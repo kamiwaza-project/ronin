@@ -6,7 +6,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 
 | ADR | Title | Status |
 |---|---|---|
-| 001 | Clean-room two-team process (D-05) | Accepted (pending legal, OQ-01) |
+| 001 | Clean-room two-team process (D-05) | Accepted (counsel sign-off, OQ-01) |
 | 002 | openraft for consensus; no mixed Go/Rust server Raft groups (D-03) | Accepted |
 | 003 | redb for Raft log and client state | Accepted (spike: storage suite, turmoil cluster tests, benchmark vs fjall) |
 | 004 | Serf/memberlist: own implementation (`memberlist` crate is not wire-compatible) | Accepted |
@@ -24,7 +24,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 
 | ID | Question | Needed by | Proposed default |
 |---|---|---|---|
-| OQ-01 | Counsel sign-off on the clean-room process, use of the reference binary for fixtures, running BUSL test suites (Go `api` tests) as black-box CI, and AI-assistant use (CR-4). | Phase 0 end | Block Phase 1 until signed off |
+| OQ-01 | Counsel sign-off on the clean-room process, use of the reference binary for fixtures, running BUSL test suites (Go `api` tests) as black-box CI, and AI-assistant use (CR-4). | Phase 0 end | **Resolved 2026-10-15:** signed off by counsel, covering all four points. Phase 1 is unblocked. |
 | OQ-02 | Interface copyright: are wire-visible names/struct shapes and `.proto` re-creations acceptable for an Apache-2.0 project? | Phase 0 end | Treat as facts (interoperability), document provenance |
 | OQ-03 | Which version should rsmad **report** on `/v1/agent/self`, gossip tags and the `version` command, since Go clients/SDKs gate features on it? | Phase 1 | Report `2.0.7` as compat version + separate `rsmad` version field |
 | OQ-04 | Who forms the protocol team vs implementation team, and what is the team size and timeline? | Phase 0 | — |

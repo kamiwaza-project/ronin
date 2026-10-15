@@ -3,7 +3,7 @@
 Each phase ends with exit criteria verified by CI and by traceability reports. Phases overlap. The protocol team runs ahead.
 
 ## Phase 0 — Foundations
-- Legal review of the clean-room process (OQ-01). Team assignment.
+- Legal review of the clean-room process (OQ-01, signed off 2026-10-15). Team assignment.
 - Repo bootstrap: workspace, toolchain pin, lints, CI with all gates live from day one (coverage gate active on empty crates).
 - Dev environment ([13](13-dev-environment.md)): dev image, `./dev` wrapper, devcontainer, compose profiles, and their tests (DEV-010).
 - Protocol team: `protocol/http-api.md` + fixtures for jobs/allocs/nodes/evals, `rpc.md`, `snapshot.md`.

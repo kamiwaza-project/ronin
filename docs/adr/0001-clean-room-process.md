@@ -1,6 +1,6 @@
 # ADR-0001: Clean-room two-team process
 
-- Status: Accepted (pending legal review, OQ-01)
+- Status: Accepted (counsel sign-off 2026-10-15, OQ-01)
 - Date: 2026-10-15
 - Spec: [12-decisions.md](../spec/12-decisions.md)
 

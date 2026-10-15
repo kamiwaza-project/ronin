@@ -4,7 +4,7 @@ MADR format. Index and status: [spec 12](../spec/12-decisions.md).
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-clean-room-process.md) | Clean-room two-team process | Accepted (pending legal review, OQ-01) |
+| [0001](0001-clean-room-process.md) | Clean-room two-team process | Accepted |
 | [0002](0002-openraft.md) | openraft for consensus | Accepted |
 | [0003](0003-redb-storage.md) | redb for Raft log and client state | Accepted |
 | [0004](0004-gossip.md) | Serf/memberlist implementation | Accepted |

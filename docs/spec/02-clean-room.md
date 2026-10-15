@@ -1,6 +1,6 @@
 # 02 — Clean-Room Process
 
-> ⚠️ **Not legal advice.** This process must be reviewed by counsel before Phase 0 ends (OQ-01).
+> ⚠️ **Not legal advice.** Counsel signed off this process on 2026-10-15 (OQ-01).
 
 ## 1. Background
 
@@ -24,7 +24,7 @@ Rules:
    - prompts reference only `docs/` material;
    - CI runs a **similarity scanner** (token-level winnowing, e.g. a MOSS-style fingerprint) against the BUSL Nomad tree. It fails on any match ≥ 30 tokens that is not in an allow-list of trivial idioms. The scanner runs in an isolated CI job that holds the Nomad source. Its output is a pass/fail plus a pointer, never source text;
    - identifiers in rsmad follow Rust conventions and rsmad's own domain model. Wire-visible names are the exception (JSON keys, msgpack field names, CLI flags), because they are interface facts.
-5. **CR-5** Black-box test suites MAY run against rsmad as long as they are not distributed with it: the Terraform provider (MPL-2.0), nomad-pack, and Nomad's Go `api` package (BUSL, used non-productively). This must be confirmed by counsel (OQ-01).
+5. **CR-5** Black-box test suites MAY run against rsmad as long as they are not distributed with it: the Terraform provider (MPL-2.0), nomad-pack, and Nomad's Go `api` package (BUSL, used non-productively). Confirmed by counsel (OQ-01).
 6. **CR-6** No HashiCorp logos, icons, color palettes or UI copy. The UI is designed from scratch on Tabler.
 
 ## 3. Deliverables of the protocol team (Phase 0–1)
