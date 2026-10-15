@@ -1,0 +1,28 @@
+{
+  // Dev Containers configuration (docs/spec/13-dev-environment.md, DEV-005).
+  // "image" is rewritten by `./dev image build|sync` and the dev-image workflow so
+  // it always matches devenv/image.lock.
+  "name": "rsmad",
+  "image": "3b96af7874a3f783df67d7ece7545ee8171dd8ea2592f78010d09e9381075140",
+  "runArgs": ["--userns=keep-id", "--init"],
+  "workspaceMount": "source=${localWorkspaceFolder},target=/work,type=bind,Z",
+  "workspaceFolder": "/work",
+  "mounts": [
+    "source=rsmad-cargo-registry,target=/opt/cargo/registry,type=volume",
+    "source=rsmad-cargo-git,target=/opt/cargo/git,type=volume",
+    "source=rsmad-target,target=/cache/target,type=volume",
+    "source=rsmad-playwright,target=/cache/playwright,type=volume"
+  ],
+  "containerEnv": { "HOME": "/home/dev" },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "timonwong.shellcheck",
+        "jetmore.vscode-bats"
+      ],
+      "settings": { "dev.containers.dockerPath": "podman" }
+    }
+  }
+}
