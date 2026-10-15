@@ -5,9 +5,10 @@ Each phase ends with exit criteria verified by CI and by traceability reports. P
 ## Phase 0 — Foundations
 - Legal review of the clean-room process (OQ-01). Team assignment.
 - Repo bootstrap: workspace, toolchain pin, lints, CI with all gates live from day one (coverage gate active on empty crates).
+- Dev environment ([13](13-dev-environment.md)): dev image, `./dev` wrapper, devcontainer, compose profiles, and their tests (DEV-010).
 - Protocol team: `protocol/http-api.md` + fixtures for jobs/allocs/nodes/evals, `rpc.md`, `snapshot.md`.
 - Spikes (each ends with an ADR): openraft + redb + turmoil harness; msgpack codec golden compatibility; htmx 4 + Tabler + askama fragment/SSE pattern; Serf interop (`memberlist` crate vs own); `libcontainer` for `exec`.
-- **Exit:** ADRs 001–008 accepted, CI green with gates, codec decodes 100 % of captured RPC fixtures.
+- **Exit:** ADRs 001–008 and 011 accepted. A fresh machine with only Podman runs `./dev test` green (DEV-011). CI green with gates, codec decodes 100 % of captured RPC fixtures.
 
 ## Phase 1 — Single-region control plane
 - structs, codec, jobspec, state store, FSM, openraft cluster, eval broker, generic + system schedulers, plan applier, HTTP API for jobs/evals/allocs/nodes/deployments, blocking queries, CLI core (`job`, `node`, `alloc status`, `eval`, `status`, `operator raft`), snapshot save/restore.

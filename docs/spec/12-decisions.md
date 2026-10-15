@@ -16,6 +16,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 008 | Coverage gates and tooling (D-09) | Accepted |
 | 009 | Binary name `rsmad`, `NOMAD_*` env compatibility (D-07) | Accepted |
 | 010 | cgroups v2 only | Proposed (OQ-05) |
+| 011 | Podman dev container is the required toolchain (D-12) | Accepted |
 
 ## Open questions
 
@@ -32,3 +33,4 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | OQ-09 | Secure-by-default deviations from 2.0 behaviour (e.g. join requires `agent:write`, as 2.1 will). Is that acceptable when it breaks strict 2.0 compatibility? | Phase 1 | Secure default, `compat_mode = "2.0"` switch |
 | OQ-10 | Should the UI support Enterprise-only pages as disabled stubs, or hide them? | Phase 3 | Hide |
 | OQ-11 | Is a documentation site needed (mdBook) and in which languages? | Phase 5 | mdBook, English |
+| OQ-12 | Which registry and org name for the dev image (e.g. `ghcr.io/<org>/rsmad-dev`)? | Phase 0 | GitHub Container Registry under the project org |

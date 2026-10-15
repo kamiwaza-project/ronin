@@ -26,6 +26,7 @@
 | 10 | [Security & operations](10-security-ops.md) | Threat model, TLS, observability, packaging |
 | 11 | [Roadmap](11-roadmap.md) | Phases, milestones, exit criteria |
 | 12 | [Decisions & open questions](12-decisions.md) | Decision log (ADR index) and unresolved items |
+| 13 | [Development environment](13-dev-environment.md) | Podman dev image, `./dev` wrapper, devcontainer, compose profiles |
 
 ## Decisions made so far
 
@@ -42,6 +43,7 @@
 | D-09 | **Quality gate:** ≥90 % line / ≥80 % branch coverage per crate, enforced in CI, plus mutation testing on critical crates. |
 | D-10 | **UI:** Tabler 1.6 + htmx 4.0, server-rendered, keeping the Ember UI's `/ui/*` URL structure. |
 | D-11 | **Dependencies:** Use the latest stable versions. Pre-release crates are allowed only with an ADR. |
+| D-12 | **Dev tooling:** All dev tools run in a pinned Podman image (used by `./dev`, devcontainer and CI). The host needs only Podman. |
 
 ## Conventions in this spec
 

@@ -15,6 +15,9 @@
 ```
 rsmad/
 ├─ Cargo.toml                      # [workspace], lints, profiles, shared deps
+├─ dev                             # Podman wrapper script (see 13)
+├─ dev/                            # Containerfile, image.lock, compose.yaml, tools.toml, tests
+├─ .devcontainer/                  # devcontainer.json (same image digest)
 ├─ rust-toolchain.toml             # channel = "1.99.0"
 ├─ crates/
 │  ├─ rsmad/                       # bin: argument dispatch only

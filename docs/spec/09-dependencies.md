@@ -67,6 +67,19 @@ Versions are the latest stable releases from crates.io/npm as of **2026-10-15**.
 | typos-cli | 1.51.1 |
 | cargo-dist (releases) | 0.32.0 |
 
+## Dev image (see [13](13-dev-environment.md))
+
+| Item | Version |
+|---|---|
+| Podman (host) | ≥ 6.1 (latest 6.1.4) |
+| podman-compose | 1.6.0 |
+| Base image | Debian 13 (trixie) slim, by digest |
+| Node.js | 24 LTS (24.22.0) |
+| cargo-binstall | 1.25.3 |
+| protoc | 36.2 |
+| bats-core / shellcheck / hadolint | 1.14.0 / 0.11.0 / 2.15.1 |
+| diff-cover | 10.6.0 |
+
 ## Front-end (vendored)
 
 | Package | Version |
