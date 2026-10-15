@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["devenv/image.lock", "*.lock", "fixtures/**"]
+extend-exclude = ["devenv/image.lock", "*.lock", "fixtures/**", "ui/vendor/**", "ui/package-lock.json"]
 
 [default.extend-words]
 # "rsmad" and Nomad domain terms

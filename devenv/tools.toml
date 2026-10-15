@@ -55,3 +55,11 @@ shellcheck_version = "0.11.0"
 hadolint_version = "2.15.1"
 # renovate: datasource=pypi depName=diff-cover
 diff_cover_version = "10.6.0"
+
+# Vendored UI assets (spec 07 §1); refreshed by devenv/scripts/ui-vendor.sh
+# renovate: datasource=npm depName=@tabler/core
+tabler_core = "1.6.1"
+# renovate: datasource=npm depName=@tabler/icons
+tabler_icons = "3.49.0"
+# renovate: datasource=npm depName=htmx.org
+htmx = "4.0.0"

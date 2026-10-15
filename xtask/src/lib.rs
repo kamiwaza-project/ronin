@@ -8,6 +8,7 @@
 //! | `trace` | 08 §4: requirement → test traceability |
 //! | `similarity` | 02 §2: clean-room similarity scanner (CR-4) |
 //! | `mutation-score` | 08 §3: minimum cargo-mutants score (COV-8) |
+//! | `ui-vendor` | 07 §1: vendored UI assets match `ui/vendor.lock` |
 
 pub mod coverage;
 pub mod exemptions;
@@ -15,6 +16,7 @@ pub mod layers;
 pub mod mutants;
 pub mod similarity;
 pub mod trace;
+pub mod vendor;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -94,6 +96,8 @@ enum Command {
         #[arg(long, default_value_t = 85.0)]
         min: f64,
     },
+    /// Verify vendored UI assets against ui/vendor.lock (refresh with devenv/scripts/ui-vendor.sh).
+    UiVendor,
 }
 
 /// Runs xtask with the given arguments. Returns the process exit code.
@@ -222,6 +226,7 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
             writeln!(out, "{summary}")?;
             report_violations(out, "mutation-score", &violations)
         }
+        Command::UiVendor => report_violations(out, "ui-vendor", &vendor::check(root)?),
     }
 }
 

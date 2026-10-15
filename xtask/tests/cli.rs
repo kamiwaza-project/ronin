@@ -63,3 +63,12 @@ fn mutation_score_gate() {
         .code(1)
         .stdout(predicate::str::contains("score 50.00% is below 85.00%"));
 }
+
+#[test]
+fn vendored_ui_assets_match_lock() {
+    xtask()
+        .arg("ui-vendor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ui-vendor: ok"));
+}
