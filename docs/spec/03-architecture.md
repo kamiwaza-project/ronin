@@ -63,7 +63,7 @@ rsmad/
 └─ docs/ (spec, protocol, adr)
 ```
 
-Dependency direction: `core` ← `structs` ← `{codec, jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `rsmad`. `rsmad-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `rsmad-scheduler`).
+Dependency direction: `{core, codec}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `rsmad`. `rsmad-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `rsmad-scheduler`).
 
 ## 3. Process model
 

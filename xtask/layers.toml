@@ -6,6 +6,7 @@ exempt = ["xtask"]
 
 [layers]
 rsmad-core = 0
+rsmad-codec = 0
 
 rsmad-structs = 1
 rsmad-sys = 1
@@ -13,7 +14,6 @@ rsmad-gotemplate = 1
 rsmad-telemetry = 1
 rsmad-testkit = 1
 
-rsmad-codec = 2
 rsmad-jobspec = 2
 rsmad-state = 2
 rsmad-scheduler = 2

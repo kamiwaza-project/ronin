@@ -107,6 +107,12 @@ impl<'a> ser::Serializer for &'a mut Serializer {
     type SerializeStruct = Struct<'a>;
     type SerializeStructVariant = Struct<'a>;
 
+    /// msgpack is a binary format: types with a text form (times, byte
+    /// slices, addresses) use their binary form.
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
     fn serialize_bool(self, v: bool) -> Result<()> {
         self.out.push(if v { 0xc3 } else { 0xc2 });
         Ok(())
