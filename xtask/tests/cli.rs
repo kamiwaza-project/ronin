@@ -199,3 +199,14 @@ fn similarity_cli_reports_shared_runs() {
         .assert()
         .success();
 }
+
+// req: TPL-001
+#[test]
+fn gotemplate_goldens_match_go() {
+    // Runs the Go harness from the dev image against the committed goldens.
+    xtask()
+        .args(["gotemplate-golden", "--check"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("gotemplate-golden: up to date"));
+}

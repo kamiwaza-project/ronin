@@ -244,8 +244,8 @@
     "output": "before "
   },
   "functions/custom-funcs": {
-    "error": "template: functions/custom-funcs:1:20: executing \"functions/custom-funcs\" at <.L>: wrong type for value; expected []string; got []interface {}",
-    "output": "UP "
+    "error": null,
+    "output": "UP x-y 5"
   },
   "functions/eq-int-float-error": {
     "error": "template: functions/eq-int-float-error:1:2: executing \"functions/eq-int-float-error\" at <eq 1 1.0>: error calling eq: incompatible types for comparison: int and float64",

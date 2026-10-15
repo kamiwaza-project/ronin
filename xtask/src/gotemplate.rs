@@ -115,12 +115,23 @@ pub trait Go {
     fn run(&self, harness: &Path, input: &str) -> Result<String>;
 }
 
-/// The real `go run`.
-pub struct GoCommand;
+/// Runs `<program> run .` in the harness directory (the program is `go` in practice).
+pub struct GoCommand {
+    /// The Go executable.
+    pub program: std::ffi::OsString,
+}
+
+impl Default for GoCommand {
+    fn default() -> Self {
+        Self {
+            program: "go".into(),
+        }
+    }
+}
 
 impl Go for GoCommand {
     fn run(&self, harness: &Path, input: &str) -> Result<String> {
-        let mut child = Command::new("go")
+        let mut child = Command::new(&self.program)
             .args(["run", "."])
             .current_dir(harness)
             .stdin(Stdio::piped())
@@ -270,6 +281,13 @@ mod tests {
                 .to_string()
                 .contains("invalid JSON data")
         );
+        let unreadable = workspace(&[]);
+        std::fs::write(
+            unreadable.path().join(CASES_DIR).join("bad.toml"),
+            [0xff, 0xfe],
+        )
+        .unwrap();
+        assert!(load_cases(unreadable.path()).is_err());
         let bad_toml = workspace(&[("a.toml", "[[case]]\nnope = 1\n")]);
         assert!(load_cases(bad_toml.path()).is_err());
         assert!(load_cases(Path::new("/nonexistent")).is_err());
@@ -289,7 +307,8 @@ mod tests {
             "gotemplate-golden: wrote 1 cases"
         );
         let golden = std::fs::read_to_string(dir.path().join(GOLDEN)).unwrap();
-        assert!(golden.contains("\"a/x\"") && golden.ends_with("}\n"));
+        assert!(golden.contains("\"a/x\""), "{golden}");
+        assert!(golden.ends_with("}\n"), "{golden}");
         assert_eq!(
             run(dir.path(), &Echo, true).unwrap(),
             "gotemplate-golden: up to date (1 cases)"
@@ -318,6 +337,29 @@ mod tests {
     #[test]
     fn go_command_reports_missing_harness() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(GoCommand.run(&dir.path().join("missing"), "[]").is_err());
+        assert!(
+            GoCommand::default()
+                .run(&dir.path().join("missing"), "[]")
+                .is_err()
+        );
+
+        // Stand-ins for `go`: one echoes stdin, one fails.
+        let script = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            GoCommand {
+                program: path.into_os_string(),
+            }
+        };
+        assert_eq!(
+            script("echo-go", "cat").run(dir.path(), "[1]").unwrap(),
+            "[1]"
+        );
+        let err = script("bad-go", "echo oops >&2; exit 3")
+            .run(dir.path(), "[]")
+            .unwrap_err();
+        assert_eq!(err.to_string(), "go harness failed: oops");
     }
 }

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 	"text/template"
 )
@@ -106,9 +105,15 @@ func normalize(v any) any {
 // The Rust side registers equivalents.
 var funcs = template.FuncMap{
 	"upper": strings.ToUpper,
-	"join":  strings.Join,
-	"add":   func(a, b int) int { return a + b },
-	"fail":  func() (string, error) { return "", fmt.Errorf("custom failure") },
+	"join": func(items []any, sep string) string {
+		parts := make([]string, len(items))
+		for i, item := range items {
+			parts[i] = fmt.Sprint(item)
+		}
+		return strings.Join(parts, sep)
+	},
+	"add":  func(a, b int) int { return a + b },
+	"fail": func() (string, error) { return "", fmt.Errorf("custom failure") },
 }
 
 func run(c testCase) result {
@@ -158,17 +163,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "reading cases:", err)
 		os.Exit(2)
 	}
+	// encoding/json writes map keys in sorted order.
 	results := make(map[string]result, len(cases))
-	names := make([]string, 0, len(cases))
 	for _, c := range cases {
 		if _, dup := results[c.Name]; dup {
 			fmt.Fprintln(os.Stderr, "duplicate case name:", c.Name)
 			os.Exit(2)
 		}
 		results[c.Name] = run(c)
-		names = append(names, c.Name)
 	}
-	sort.Strings(names)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)

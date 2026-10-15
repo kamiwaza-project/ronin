@@ -259,7 +259,7 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
             writeln!(
                 out,
                 "{}",
-                gotemplate::run(root, &gotemplate::GoCommand, check)?
+                gotemplate::run(root, &gotemplate::GoCommand::default(), check)?
             )?;
             Ok(())
         }
