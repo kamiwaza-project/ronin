@@ -196,3 +196,16 @@ EOF
     UPDATE_BASELINE=1 run "$WS/dev" cov
     logged UPDATE_BASELINE
 }
+
+@test "image verify passes the registry login to cosign" {
+    printf 'image = "ghcr.io/o/rsmad-dev"\ndigest = "%s"\n' "$DIGEST" >"$WS/devenv/image.lock"
+    printf '{"auths":{}}' >"$BATS_TEST_TMPDIR/auth.json"
+    REGISTRY_AUTH_FILE="$BATS_TEST_TMPDIR/auth.json" run "$WS/dev" image verify
+    [ "$status" -eq 0 ]
+    logged "$BATS_TEST_TMPDIR/auth.json:/cosign-auth/config.json:ro"
+    logged DOCKER_CONFIG=/cosign-auth
+
+    HOME="$BATS_TEST_TMPDIR/nohome" XDG_RUNTIME_DIR="" run "$WS/dev" image verify
+    [ "$status" -eq 0 ]
+    run ! logged DOCKER_CONFIG=/cosign-auth
+}

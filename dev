@@ -75,6 +75,18 @@ sync_devcontainer() {
     mv "$file.tmp" "$file"
 }
 
+# Prints podman's registry auth file, if any (same format cosign reads as Docker config).
+auth_file() {
+    for f in "${REGISTRY_AUTH_FILE:-}" "${XDG_RUNTIME_DIR:-}/containers/auth.json" \
+        "$HOME/.config/containers/auth.json" "$HOME/.docker/config.json"; do
+        if [ -n "$f" ] && [ -f "$f" ]; then
+            printf '%s\n' "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Converts every `key = "value"` in tools.toml into `--build-arg KEY=value`.
 build_args() {
     sed -n 's/^\([a-z0-9_]*\)[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1 \2/p' "$TOOLS" |
@@ -109,7 +121,12 @@ cmd_image() {
             ref=$(image_ref)
             [ "$(toml_get "$LOCK" image)" != "$LOCAL_IMAGE" ] || die "image.lock pins a local build; it is not signed"
             identity=${COSIGN_IDENTITY_REGEXP:-'^https://github.com/.+/rsmad/\.github/workflows/dev-image\.yml@.+$'}
-            "$PODMAN" run --rm "$COSIGN_IMAGE" verify \
+            # cosign runs in a container; give it podman's registry login (read-only).
+            set --
+            if auth=$(auth_file); then
+                set -- --security-opt label=disable --volume "$auth:/cosign-auth/config.json:ro" --env DOCKER_CONFIG=/cosign-auth
+            fi
+            "$PODMAN" run --rm "$@" "$COSIGN_IMAGE" verify \
                 --certificate-identity-regexp "$identity" \
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
                 "$ref"
