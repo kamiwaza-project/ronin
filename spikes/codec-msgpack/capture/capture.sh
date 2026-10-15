@@ -17,7 +17,7 @@ trap cleanup EXIT
 cleanup
 
 "$ROOT/dev" sh -c 'cd spikes/codec-msgpack && CARGO_TARGET_DIR=/cache/target/spike-codec cargo build -q --bin proxy'
-rm -rf "$OUT/conns"
+rm -rf "$OUT/conns" "$OUT/snapshot.snap"
 mkdir -p "$OUT/conns"
 
 podman network exists "$NET" || podman network create --subnet 10.89.77.0/24 "$NET" >/dev/null
@@ -56,6 +56,20 @@ wait_for() { # description, command...
   nomad alloc status "$alloc"
   nomad alloc logs "$alloc" | head -3
   nomad alloc fs "$alloc" t/local/out.txt
+  nomad service list
+  # 2.0 job fields, version tags, drain and variable locks.
+  nomad job run -detach /capture/features.nomad.hcl
+  wait_for "features running" sh -c "podman exec codec-server nomad job status features | grep -q 'running'"
+  nomad job tag apply -name v1 -description "first tag" features || echo "job tag: failed"
+  nomad job run -detach /capture/features2.nomad.hcl || echo "features2: failed"
+  nomad action -job features -group g -task t hello || echo "action: failed"
+  node=$(podman exec codec-server nomad node status -t '{{range .}}{{.ID}}{{end}}')
+  nomad node drain -enable -deadline 1m -detach -yes "$node" || echo "drain: failed"
+  sleep 3
+  nomad node drain -disable -yes "$node" || echo "drain disable: failed"
+  nomad node eligibility -enable "$node" || true
+  podman exec codec-server timeout 5 nomad var lock -ttl 15s nomad/jobs/features/lock sleep 2 || echo "var lock: failed"
+  nomad job stop -detach features
   nomad service list
   nomad job stop -detach capture
   sleep 5

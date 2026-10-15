@@ -6,3 +6,7 @@ extend-exclude = ["devenv/image.lock", "*.lock", "fixtures/**", "ui/vendor/**", 
 alloc = "alloc"
 allocs = "allocs"
 flate = "flate"
+
+[default.extend-identifiers]
+# Nomad wire key, spelled as Nomad sends it (docs/protocol/schema).
+OverrideWitholdCompute = "OverrideWitholdCompute"

@@ -41,6 +41,8 @@ Nomad encodes with go-msgpack v2. All rules below hold for 161 of 161 captured m
 - **Unsigned integers** use the smallest unsigned form (`cc`/`cd`/`ce`/`cf`).
 - **Signed integers** use a positive fixint up to 127. Otherwise they take the smallest signed form, even when positive: 300 is `d1 01 2c`. A decoder must keep "signed" separate from "unsigned" to re-encode identically.
 - **Floats** keep their width. Only float64 (`cb`) was observed.
+- **`time.Time`** values are 15 raw bytes, Go's binary time form: version `0x01`, seconds since year 1 (u64), nanoseconds (u32), zone offset in minutes (i16, `-1` for UTC). Other timestamps are `int64` Unix nanoseconds (`CreateTime`, `ModifyTime`). A `time.Duration` is a signed int64 of nanoseconds.
+- **Embedded struct pointers:** when an embedded struct is a nil pointer, its promoted fields are still written, each as nil (observed on identity claims).
 - **Structs** are maps keyed by field name in **byte-wise sorted order** (426 of 426 struct maps). Nil pointers, slices and maps are msgpack nil.
 - **Go maps** (`map[string]…`, e.g. node `Attributes`, `Drivers`, `Meta`, scoring metadata) are written in Go's **random iteration order** (16 maps observed unsorted, and the same node's drivers in different orders in two `Node.Register` calls). Byte-identical re-encoding of a decoded map therefore needs the original entry order. For values rsmad creates, any order is accepted by Go decoders.
 
@@ -57,4 +59,4 @@ Captures contain the throwaway dev cluster's node secret as `AuthToken`; it has 
 - TLS upgrade preamble and mTLS (WIRE-006).
 - Streaming RPC framing (logs, exec, event stream) and server-to-server forwarding.
 - Per-method request/response schemas, in the fixture format of `fixtures/api`.
-- Time values: no `time.Time` encoding (ext or otherwise) appeared in the capture.
+- Field-level types: `docs/protocol/schema/` (base from MPL v1.6.5, overlay for 2.0.7).

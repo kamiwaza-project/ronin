@@ -1,0 +1,366 @@
+# Overlay: what Nomad 2.0.7 adds to or changes in the v1.6.5 base schema.
+# Every entry carries its evidence (README.md, "Deriving the overlay").
+# Sources: fixtures/wire/rpc/nomad-2.0.7 (msgpack: RPC bodies, snapshot records),
+# fixtures/api/recorded (JSON), public job specification docs where noted.
+# Integer signedness of added fields comes from their encoding (d1-d3 signed, cc-cf unsigned).
+# Fields typed "interface{}" were nil in every capture: kept as opaque values until a
+# capture shows them set.
+
+# ---------------------------------------------------------------- omitempty
+# Generated from `cargo xtask schema-check` missing-field findings.
+
+[types.AllocListStub.change]
+AllocatedResources = { omitempty = true, evidence = "absent from 5 samples, e.g. allocations/job-allocations-running[]" }
+
+[types.AllocUpdateRequest.change]
+AllocsStopped = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request" }
+AllocsUpdated = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request" }
+Job = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request" }
+
+[types.Allocation.change]
+AllocModifyIndex = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+AllocStates = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+AllocatedResources = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+ClientDescription = { omitempty = true, evidence = "absent from 3 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+CreateIndex = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+CreateTime = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+DeploymentID = { omitempty = true, evidence = "absent from 9 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+DeploymentStatus = { omitempty = true, evidence = "absent from 11 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+DesiredDescription = { omitempty = true, evidence = "absent from 13 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+DesiredStatus = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+DesiredTransition = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+EvalID = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+FollowupEvalID = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+Job = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+JobID = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+Metrics = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+ModifyIndex = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+ModifyTime = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+Name = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+Namespace = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+NetworkStatus = { omitempty = true, evidence = "absent from 3 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+NextAllocation = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+NodeName = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+PreemptedAllocations = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+PreemptedByAllocation = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+PreviousAllocation = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+RescheduleTracker = { omitempty = true, evidence = "absent from 17 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+Resources = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+SharedResources = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+SignedIdentities = { omitempty = true, evidence = "absent from 9 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+SigningKeyID = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+TaskGroup = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+TaskResources = { omitempty = true, evidence = "absent from 7 samples, e.g. Node.UpdateAlloc request.Alloc[]" }
+TaskStates = { omitempty = true, evidence = "absent from 3 samples, e.g. Alloc.GetAllocs response.Allocs[]" }
+
+[types.Evaluation.change]
+AnnotatePlan = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+BlockedEval = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+ClassEligibility = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+DeploymentID = { omitempty = true, evidence = "absent from 1 samples, e.g. snapshot 3" }
+EscapedComputedClass = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+FailedTGAllocs = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+JobModifyIndex = { omitempty = true, evidence = "absent from 3 samples, e.g. snapshot 3" }
+LeaderACL = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+NextEval = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+NodeID = { omitempty = true, evidence = "absent from 17 samples, e.g. snapshot 3" }
+NodeModifyIndex = { omitempty = true, evidence = "absent from 17 samples, e.g. snapshot 3" }
+PreviousEval = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+QuotaLimitReached = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+RelatedEvals = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+StatusDescription = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+Wait = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+WaitUntil = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+
+[types.Job.change]
+ConsulToken = { omitempty = true, evidence = "absent from 21 samples, e.g. Alloc.GetAllocs response.Allocs[].Job" }
+VaultToken = { omitempty = true, evidence = "absent from 21 samples, e.g. Alloc.GetAllocs response.Allocs[].Job" }
+
+[types.JobListStub.change]
+Meta = { omitempty = true, evidence = "absent from 2 samples, e.g. jobs/list[]" }
+
+[types.NetworkResource.change]
+CIDR = { omitempty = true, evidence = "absent from 6 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+DNS = { omitempty = true, evidence = "absent from 15 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+Device = { omitempty = true, evidence = "absent from 6 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+DynamicPorts = { omitempty = true, evidence = "absent from 15 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+Hostname = { omitempty = true, evidence = "absent from 15 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+IP = { omitempty = true, evidence = "absent from 6 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+MBits = { omitempty = true, evidence = "absent from 6 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+ReservedPorts = { omitempty = true, evidence = "absent from 15 samples, e.g. Node.Register request.Node.NodeResources.Networks[]" }
+
+[types.Node.change]
+Reserved = { omitempty = true, evidence = "absent from 5 samples, e.g. Node.Register request.Node" }
+Resources = { omitempty = true, evidence = "absent from 5 samples, e.g. Node.Register request.Node" }
+
+[types.NodeListStub.change]
+Attributes = { omitempty = true, evidence = "absent from 2 samples, e.g. nodes/list[]" }
+NodeResources = { omitempty = true, evidence = "absent from 1 samples, e.g. nodes/list[]" }
+ReservedResources = { omitempty = true, evidence = "absent from 1 samples, e.g. nodes/list[]" }
+
+[types.TaskState.change]
+TaskHandle = { omitempty = true, evidence = "absent from 20 samples, e.g. Alloc.GetAllocs response.Allocs[].TaskStates{t}" }
+
+# ---------------------------------------------------------------- added fields
+
+[types.AllocMetric]
+add = [{ name = "NodePool", wire = "NodePool", type = "string", evidence = "Alloc.GetAllocs response: string \"default\"" }]
+
+[types.AllocNetworkStatus]
+add = [{ name = "AddressIPv6", wire = "AddressIPv6", type = "string", evidence = "Alloc.GetAllocs response: string" }]
+
+[types.AllocsGetResponse]
+add = [{ name = "SignedIdentities", wire = "SignedIdentities", type = "interface{}", evidence = "nil in all captures" }]
+
+[types.Deployment]
+add = [
+  { name = "CreateTime", wire = "CreateTime", type = "int64", evidence = "snapshot 10: signed int64 (d3), Unix nanoseconds" },
+  { name = "ModifyTime", wire = "ModifyTime", type = "int64", evidence = "snapshot 10: signed int64 (d3), Unix nanoseconds" },
+]
+
+[types.DesiredTransition]
+add = [{ name = "MigrateDisablePlacement", wire = "MigrateDisablePlacement", type = "*bool", evidence = "nil in all captures; sibling fields are *bool" }]
+
+[types.DesiredUpdates]
+add = [
+  { name = "Disconnect", wire = "Disconnect", type = "uint64", evidence = "plan Annotations.DesiredTGUpdates: int; siblings are uint64" },
+  { name = "Reconnect", wire = "Reconnect", type = "uint64", evidence = "as Disconnect" },
+  { name = "RescheduleLater", wire = "RescheduleLater", type = "uint64", evidence = "as Disconnect" },
+  { name = "RescheduleNow", wire = "RescheduleNow", type = "uint64", evidence = "as Disconnect" },
+]
+
+[types.Evaluation]
+add = [{ name = "PlanAnnotations", wire = "PlanAnnotations", type = "*PlanAnnotations", evidence = "snapshot 3 and GET /v1/evaluation: map {DesiredTGUpdates, PreemptedAllocs}" }]
+
+# IdentityClaims embeds go-jose's jwt.Claims (Apache-2.0: Issuer, Subject, Audience,
+# Expiry, NotBefore, IssuedAt, ID) and nil-able claim groups whose promoted fields the
+# codec writes as nil when the group is absent.
+[types.IdentityClaims]
+add = [
+  { name = "Issuer", wire = "Issuer", type = "string", evidence = "ACL.WhoAmI response; go-jose jwt.Claims" },
+  { name = "Subject", wire = "Subject", type = "string", evidence = "ACL.WhoAmI response; go-jose jwt.Claims" },
+  { name = "Audience", wire = "Audience", type = "[]string", evidence = "ACL.WhoAmI response: array; go-jose jwt.Audience" },
+  { name = "Expiry", wire = "Expiry", type = "*int64", evidence = "nil in captures; go-jose *NumericDate (int64 seconds)" },
+  { name = "NotBefore", wire = "NotBefore", type = "*int64", evidence = "nil in captures; go-jose *NumericDate" },
+  { name = "IssuedAt", wire = "IssuedAt", type = "*int64", evidence = "nil in captures; go-jose *NumericDate" },
+  { name = "ID", wire = "ID", type = "string", evidence = "ACL.WhoAmI response: UUID string" },
+  { name = "ConsulNamespace", wire = "ConsulNamespace", type = "string", evidence = "ACL.WhoAmI response: string" },
+  { name = "VaultNamespace", wire = "VaultNamespace", type = "string", evidence = "ACL.WhoAmI response: string" },
+  { name = "VaultRole", wire = "VaultRole", type = "string", evidence = "ACL.WhoAmI response: string" },
+  { name = "ServiceName", wire = "ServiceName", type = "string", evidence = "ACL.WhoAmI response: string" },
+  { name = "ExtraClaims", wire = "ExtraClaims", type = "map[string]string", evidence = "nil in captures; identity extra_claims (job specification docs)" },
+  { name = "NodeID", wire = "NodeID", type = "*string", evidence = "nil (absent node claim group)" },
+  { name = "NodeName", wire = "NodeName", type = "*string", evidence = "nil (absent node claim group)" },
+  { name = "NodeClass", wire = "NodeClass", type = "*string", evidence = "nil (absent node claim group)" },
+  { name = "NodeDatacenter", wire = "NodeDatacenter", type = "*string", evidence = "nil (absent node claim group)" },
+  { name = "NodePool", wire = "NodePool", type = "*string", evidence = "nil (absent node claim group)" },
+]
+
+[types.Job]
+add = [
+  { name = "UI", wire = "UI", type = "*JobUIConfig", evidence = "snapshot 1 (job features): {Description, Links}" },
+  { name = "VersionTag", wire = "VersionTag", type = "*JobVersionTag", evidence = "snapshot 1/9 after `nomad job tag apply`" },
+]
+
+[types.Namespace]
+add = [
+  { name = "ConsulConfiguration", wire = "ConsulConfiguration", type = "interface{}", evidence = "nil in all captures" },
+  { name = "VaultConfiguration", wire = "VaultConfiguration", type = "interface{}", evidence = "nil in all captures" },
+  { name = "RequiredExtraClaims", wire = "RequiredExtraClaims", type = "interface{}", evidence = "nil in all captures" },
+  { name = "OptionalExtraClaims", wire = "OptionalExtraClaims", type = "interface{}", evidence = "nil in all captures" },
+]
+
+[types.Node]
+add = [
+  { name = "Drain", wire = "Drain", type = "bool", only = "json", evidence = "GET /v1/node and node stubs: bool; absent from the msgpack node (computed by the HTTP API)" },
+  { name = "GCVolumesOnNodeGC", wire = "GCVolumesOnNodeGC", type = "bool", evidence = "Node.Register request: bool" },
+  { name = "IdentitySigningKeyID", wire = "IdentitySigningKeyID", type = "string", evidence = "Node.Register request, snapshot 0: string" },
+  { name = "NodeMaxAllocs", wire = "NodeMaxAllocs", type = "int", evidence = "Node.Register request: int 0" },
+]
+
+[types.NodePool]
+add = [{ name = "NodeIdentityTTL", wire = "NodeIdentityTTL", type = "time.Duration", evidence = "snapshot 28: signed 86400000000000 (24h)" }]
+
+[types.NodeResources]
+add = [{ name = "Processors", wire = "Processors", type = "NodeProcessorResources", evidence = "Node.Register request, snapshot 0: {Topology}" }]
+
+[types.NodeUpdateResponse]
+add = [{ name = "SignedIdentity", wire = "SignedIdentity", type = "*string", evidence = "Node.Register response: JWT string or nil" }]
+
+[types.NodeUpdateStatusRequest]
+add = [
+  { name = "ForceIdentityRenewal", wire = "ForceIdentityRenewal", type = "bool", evidence = "Node.UpdateStatus request: bool" },
+  { name = "IdentitySigningKeyID", wire = "IdentitySigningKeyID", type = "string", evidence = "Node.UpdateStatus request: string" },
+]
+
+[types.Resources]
+add = [
+  { name = "SecretsMB", wire = "SecretsMB", type = "int", evidence = "task resources: int 0" },
+  { name = "NUMA", wire = "NUMA", type = "*NUMA", evidence = "job features2: {Affinity, Devices}" },
+]
+
+[types.RootKeyMeta]
+add = [
+  { name = "PublishTime", wire = "PublishTime", type = "int64", evidence = "snapshot 30: int 0; sibling CreateTime is int64" },
+  { name = "WrappedKeys", wire = "WrappedKeys", type = "interface{}", evidence = "snapshot 30: array of wrapped key objects (shape not yet documented)" },
+]
+
+[types.SchedulerConfiguration]
+add = [{ name = "NodeLimitForFeasibilityChecks", wire = "NodeLimitForFeasibilityChecks", type = "int", evidence = "snapshot 13: int 0" }]
+
+[types.Service]
+add = [
+  { name = "Cluster", wire = "Cluster", type = "string", evidence = "group service: string \"default\"" },
+  { name = "Kind", wire = "Kind", type = "string", evidence = "group service: string" },
+  { name = "Identity", wire = "Identity", type = "*WorkloadIdentity", evidence = "nil in captures; service identity block (job specification docs)" },
+  { name = "Weights", wire = "Weights", type = "interface{}", evidence = "nil in all captures" },
+]
+
+[types.Task]
+add = [
+  { name = "Actions", wire = "Actions", type = "[]*Action", evidence = "job features: [{Name, Command, Args}]" },
+  { name = "Consul", wire = "Consul", type = "*TaskConsul", evidence = "job features2: {Cluster, Namespace, Partition}" },
+  { name = "Identities", wire = "Identities", type = "[]*WorkloadIdentity", evidence = "job features: named identities" },
+  { name = "Schedule", wire = "Schedule", type = "interface{}", evidence = "nil in all captures" },
+  { name = "Secrets", wire = "Secrets", type = "[]*Secret", evidence = "job features2: [{Name, Provider, Path, Config, Env}]" },
+]
+
+[types.TaskGroup]
+add = [
+  { name = "Disconnect", wire = "Disconnect", type = "*DisconnectStrategy", evidence = "job features: {LostAfter, Replace, Reconcile, StopOnClientAfter}" },
+  { name = "HasPerAllocVolumes", wire = "HasPerAllocVolumes", type = "bool", evidence = "task group: bool" },
+  { name = "MaxRunDuration", wire = "MaxRunDuration", type = "interface{}", evidence = "nil in all captures" },
+  { name = "PreventRescheduleOnLost", wire = "PreventRescheduleOnLost", type = "bool", evidence = "task group: bool" },
+]
+
+[types.TaskState]
+add = [{ name = "Paused", wire = "Paused", type = "string", evidence = "TaskStates: string" }]
+
+[types.Template]
+add = [{ name = "Once", wire = "Once", type = "bool", evidence = "templates: bool; job features sets once = true" }]
+
+[types.VariableDecrypted]
+add = [{ name = "Lock", wire = "Lock", type = "interface{}", evidence = "nil in all captures (locks were released before capture)" }]
+
+[types.VariableEncrypted]
+add = [{ name = "Lock", wire = "Lock", type = "interface{}", evidence = "nil in all captures (locks were released before capture)" }]
+
+[types.WorkloadIdentity]
+add = [
+  { name = "Name", wire = "Name", type = "string", evidence = "task identity: \"default\" / \"extra\"" },
+  { name = "Audience", wire = "Audience", type = "[]string", evidence = "task identity: [\"nomadproject.io\"]" },
+  { name = "ChangeMode", wire = "ChangeMode", type = "string", evidence = "job features: \"signal\"" },
+  { name = "ChangeSignal", wire = "ChangeSignal", type = "string", evidence = "job features: \"SIGHUP\"" },
+  { name = "ExtraClaims", wire = "ExtraClaims", type = "[]string", evidence = "nil in captures; identity extra_claims is a list (job specification docs)" },
+  { name = "Filepath", wire = "Filepath", type = "string", evidence = "job features: \"local/extra.jwt\"" },
+  { name = "ServiceName", wire = "ServiceName", type = "string", evidence = "task identity: string" },
+  { name = "TTL", wire = "TTL", type = "time.Duration", evidence = "job features: signed 3600000000000 (1h)" },
+]
+
+# ---------------------------------------------------------------- new types
+
+[types.SnapshotIndexEntry]
+evidence = "snapshot 2: {Key: table name, Value: Raft index}"
+fields = [
+  { name = "Key", wire = "Key", type = "string" },
+  { name = "Value", wire = "Value", type = "uint64" },
+]
+
+[types.EvalCountResponse]
+evidence = "GET /v1/evaluations/count: {Count, Index, KnownLeader, LastContact, NextToken}"
+fields = [
+  { name = "Count", wire = "Count", type = "int" },
+  { embedded = true, type = "QueryMeta" },
+]
+
+[types.JobUIConfig]
+evidence = "job features ui block: {Description, Links}"
+fields = [
+  { name = "Description", wire = "Description", type = "string" },
+  { name = "Links", wire = "Links", type = "[]*JobUILink" },
+]
+
+[types.JobUILink]
+evidence = "job features ui link block: {Label, Url}"
+fields = [
+  { name = "Label", wire = "Label", type = "string" },
+  { name = "URL", wire = "Url", type = "string" },
+]
+
+[types.JobVersionTag]
+evidence = "after `nomad job tag apply -name v1 -description ...`: {Name, Description, TaggedTime}"
+fields = [
+  { name = "Name", wire = "Name", type = "string" },
+  { name = "Description", wire = "Description", type = "string" },
+  { name = "TaggedTime", wire = "TaggedTime", type = "int64" },
+]
+
+[types.DisconnectStrategy]
+evidence = "job features disconnect block; LostAfter signed (Duration), StopOnClientAfter nil"
+fields = [
+  { name = "LostAfter", wire = "LostAfter", type = "time.Duration" },
+  { name = "Replace", wire = "Replace", type = "*bool" },
+  { name = "Reconcile", wire = "Reconcile", type = "string" },
+  { name = "StopOnClientAfter", wire = "StopOnClientAfter", type = "*time.Duration" },
+]
+
+[types.Action]
+evidence = "job features action block"
+fields = [
+  { name = "Name", wire = "Name", type = "string" },
+  { name = "Command", wire = "Command", type = "string" },
+  { name = "Args", wire = "Args", type = "[]string" },
+]
+
+[types.TaskConsul]
+evidence = "job features2 task consul block"
+fields = [
+  { name = "Cluster", wire = "Cluster", type = "string" },
+  { name = "Namespace", wire = "Namespace", type = "string" },
+  { name = "Partition", wire = "Partition", type = "string" },
+]
+
+[types.Secret]
+evidence = "job features2 secret block; Config and Env nil (docs: config block, env map)"
+fields = [
+  { name = "Name", wire = "Name", type = "string" },
+  { name = "Provider", wire = "Provider", type = "string" },
+  { name = "Path", wire = "Path", type = "string" },
+  { name = "Config", wire = "Config", type = "map[string]interface{}" },
+  { name = "Env", wire = "Env", type = "map[string]string" },
+]
+
+[types.NUMA]
+evidence = "job features2 numa block; Devices nil (docs: list of strings)"
+fields = [
+  { name = "Affinity", wire = "Affinity", type = "string" },
+  { name = "Devices", wire = "Devices", type = "[]string" },
+]
+
+[types.NodeProcessorResources]
+evidence = "Node.Register request NodeResources.Processors"
+fields = [{ name = "Topology", wire = "Topology", type = "*NumaTopology" }]
+
+[types.NumaTopology]
+evidence = "Node.Register request Processors.Topology; OverrideTotalCompute unsigned (cd 0f a0); Nodes is a raw bitmap"
+fields = [
+  { name = "BusAssociativity", wire = "BusAssociativity", type = "map[string]interface{}", only = "msgpack", evidence = "{} in msgpack; absent from the API's node JSON" },
+  { name = "Cores", wire = "Cores", type = "[]NumaCore" },
+  { name = "Distances", wire = "Distances", type = "interface{}" },
+  { name = "Nodes", wire = "Nodes", type = "[]byte" },
+  { name = "OverrideTotalCompute", wire = "OverrideTotalCompute", type = "uint64" },
+  { name = "OverrideWitholdCompute", wire = "OverrideWitholdCompute", type = "uint64" },
+]
+
+[types.NumaCore]
+evidence = "Processors.Topology.Cores[]; speeds are MHz (unsigned, as OverrideTotalCompute)"
+fields = [
+  { name = "SocketID", wire = "SocketID", type = "uint8" },
+  { name = "NodeID", wire = "NodeID", type = "uint8" },
+  { name = "ID", wire = "ID", type = "uint16" },
+  { name = "Grade", wire = "Grade", type = "bool" },
+  { name = "Disable", wire = "Disable", type = "bool" },
+  { name = "BaseSpeed", wire = "BaseSpeed", type = "uint64" },
+  { name = "MaxSpeed", wire = "MaxSpeed", type = "uint64" },
+  { name = "GuessSpeed", wire = "GuessSpeed", type = "uint64" },
+]

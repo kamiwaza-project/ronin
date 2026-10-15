@@ -31,6 +31,12 @@ Response field sets, names and values are in the recordings, which are the refer
 - `GET /v1/job/:id/versions` returns an object `{Versions, Diffs, Index, KnownLeader, LastContact, NextToken}`, not a bare array.
 - `GET /v1/evaluations/count` returns `{Count, Index, KnownLeader, LastContact, NextToken}`.
 
+### Encoding
+
+- The JSON uses the same struct field names and omitempty rules as the msgpack wire (`docs/protocol/schema/`).
+- A zero `time.Time` is `null`; set times are RFC 3339 strings with nanoseconds.
+- Some fields exist only in the JSON. The node's `Drain` boolean is absent from the msgpack node. Others exist only in msgpack: the CPU topology's `BusAssociativity` is absent from the node JSON. The schema marks them with `only`.
+
 ### Errors
 
 - Errors are `Content-Type: text/plain; charset=utf-8` with a short message as the body, not JSON.

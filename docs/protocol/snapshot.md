@@ -38,11 +38,27 @@ One msgpack value (the header; observed as an empty map `0x80`), then records un
 [record type u8][msgpack value]
 ```
 
-Record values follow the msgpack rules in `rpc.md` §3. All 32 records of the capture round-trip byte-identically.
+Record values follow the msgpack rules in `rpc.md` §3. Every record of the capture round-trips byte-identically (`rsmad-codec` corpus test).
 
-Observed record types and counts (empty cluster with one node, one job, one variable, one service registration): 0 ×1, 1 ×1, 2 ×13, 3 ×2, 4 ×1, 7 ×1, 9 ×2, 10 ×1, 13 ×1, 14 ×1, 22 ×1, 23 ×1, 28 ×2, 29 ×2, 30 ×1, 64 ×1.
+Record types observed so far, with the stored type (checked by `cargo xtask schema-check`, `docs/protocol/schema/samples.toml`):
 
-- Type 2 is a table index: `{Key: <table name>, Value: <raft index>}` (`allocs`, `csi_plugins`, `deployment`, `evals`, …).
-- Type 0 holds a node: the record contains the client's attribute map.
+| Type | Stored value |
+|---|---|
+| 0 | Node |
+| 1 | Job (current version) |
+| 2 | Table index `{Key: <table name>, Value: <Raft index>}` (`allocs`, `csi_plugins`, `deployment`, `evals`, …) |
+| 3 | Evaluation |
+| 4 | Allocation |
+| 7 | JobSummary |
+| 9 | Job (each stored version) |
+| 10 | Deployment |
+| 13 | SchedulerConfiguration |
+| 14 | ClusterMetadata |
+| 22 | VariableEncrypted |
+| 23 | Variable usage per namespace (`VariablesQuota`: `{Namespace, Size, CreateIndex, ModifyIndex}`) |
+| 28 | NodePool |
+| 29 | JobSubmission (the submitted job source) |
+| 30 | RootKeyMeta |
+| 64 | Namespace |
 
-*Open:* the mapping of every record type to its table and value shape (Phase 1, from MPL-2.0 Nomad ≤ 1.6 sources and further captures), and how restore treats unknown types.
+*Open:* the record types of tables the captures have not populated yet (ACL, CSI, deployments with canaries, …), and how restore treats unknown types.

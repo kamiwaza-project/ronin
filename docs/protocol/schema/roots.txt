@@ -29,3 +29,12 @@ ServiceRegistrationDeleteByIDResponse
 ACLWhoAmIResponse
 VariablesReadRequest
 VariablesReadResponse
+JobListStub
+AllocListStub
+NodeListStub
+JobVersionsResponse
+JobPlanResponse
+JobRegisterResponse
+JobDeregisterResponse
+NodeEligibilityUpdateResponse
+AllocStopResponse

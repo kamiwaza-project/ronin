@@ -1,7 +1,7 @@
 # Wire schema facts extracted by devenv/schema-extract from hashicorp/nomad v1.6.5 nomad/structs (MPL-2.0).
 # Generated; do not edit. Deltas for later versions live in separate overlay files.
 source = "hashicorp/nomad v1.6.5 nomad/structs"
-roots = ["Node", "Job", "Evaluation", "Allocation", "JobSummary", "Deployment", "SchedulerConfiguration", "ClusterMetadata", "VariableEncrypted", "VariablesQuota", "RootKeyMeta", "JobSubmission", "NodePool", "Namespace", "NodeRegisterRequest", "NodeUpdateResponse", "NodeUpdateStatusRequest", "NodeSpecificRequest", "NodeClientAllocsResponse", "AllocsGetRequest", "AllocsGetResponse", "AllocUpdateRequest", "GenericResponse", "GenericRequest", "ServiceRegistrationUpsertRequest", "ServiceRegistrationUpsertResponse", "ServiceRegistrationDeleteByIDRequest", "ServiceRegistrationDeleteByIDResponse", "ACLWhoAmIResponse", "VariablesReadRequest", "VariablesReadResponse"]
+roots = ["Node", "Job", "Evaluation", "Allocation", "JobSummary", "Deployment", "SchedulerConfiguration", "ClusterMetadata", "VariableEncrypted", "VariablesQuota", "RootKeyMeta", "JobSubmission", "NodePool", "Namespace", "NodeRegisterRequest", "NodeUpdateResponse", "NodeUpdateStatusRequest", "NodeSpecificRequest", "NodeClientAllocsResponse", "AllocsGetRequest", "AllocsGetResponse", "AllocUpdateRequest", "GenericResponse", "GenericRequest", "ServiceRegistrationUpsertRequest", "ServiceRegistrationUpsertResponse", "ServiceRegistrationDeleteByIDRequest", "ServiceRegistrationDeleteByIDResponse", "ACLWhoAmIResponse", "VariablesReadRequest", "VariablesReadResponse", "JobListStub", "AllocListStub", "NodeListStub", "JobVersionsResponse", "JobPlanResponse", "JobRegisterResponse", "JobDeregisterResponse", "NodeEligibilityUpdateResponse", "AllocStopResponse"]
 
 [types.ACLToken]
 file = "structs.go"
@@ -121,6 +121,117 @@ name = "ModifyIndex"
 wire = "ModifyIndex"
 type = "uint64"
 
+[types.AllocListStub]
+file = "structs.go"
+[[types.AllocListStub.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "EvalID"
+wire = "EvalID"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "NodeName"
+wire = "NodeName"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "JobType"
+wire = "JobType"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "JobVersion"
+wire = "JobVersion"
+type = "uint64"
+[[types.AllocListStub.fields]]
+name = "TaskGroup"
+wire = "TaskGroup"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "AllocatedResources"
+wire = "AllocatedResources"
+type = "*AllocatedResources"
+[[types.AllocListStub.fields]]
+name = "DesiredStatus"
+wire = "DesiredStatus"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "DesiredDescription"
+wire = "DesiredDescription"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "ClientStatus"
+wire = "ClientStatus"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "ClientDescription"
+wire = "ClientDescription"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "DesiredTransition"
+wire = "DesiredTransition"
+type = "DesiredTransition"
+[[types.AllocListStub.fields]]
+name = "TaskStates"
+wire = "TaskStates"
+type = "map[string]*TaskState"
+[[types.AllocListStub.fields]]
+name = "DeploymentStatus"
+wire = "DeploymentStatus"
+type = "*AllocDeploymentStatus"
+[[types.AllocListStub.fields]]
+name = "FollowupEvalID"
+wire = "FollowupEvalID"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "NextAllocation"
+wire = "NextAllocation"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "RescheduleTracker"
+wire = "RescheduleTracker"
+type = "*RescheduleTracker"
+[[types.AllocListStub.fields]]
+name = "PreemptedAllocations"
+wire = "PreemptedAllocations"
+type = "[]string"
+[[types.AllocListStub.fields]]
+name = "PreemptedByAllocation"
+wire = "PreemptedByAllocation"
+type = "string"
+[[types.AllocListStub.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.AllocListStub.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.AllocListStub.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+[[types.AllocListStub.fields]]
+name = "ModifyTime"
+wire = "ModifyTime"
+type = "int64"
+
 [types.AllocMetric]
 file = "structs.go"
 [[types.AllocMetric.fields]]
@@ -217,6 +328,16 @@ type = "time.Time"
 [types.AllocStateField]
 file = "structs.go"
 underlying = "uint8"
+
+[types.AllocStopResponse]
+file = "structs.go"
+[[types.AllocStopResponse.fields]]
+name = "EvalID"
+wire = "EvalID"
+type = "string"
+[[types.AllocStopResponse.fields]]
+embedded = true
+type = "WriteMeta"
 
 [types.AllocUpdateRequest]
 file = "structs.go"
@@ -1250,6 +1371,45 @@ name = "NoShutdownDelay"
 wire = "NoShutdownDelay"
 type = "*bool"
 
+[types.DesiredUpdates]
+file = "structs.go"
+[[types.DesiredUpdates.fields]]
+name = "Ignore"
+wire = "Ignore"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "Place"
+wire = "Place"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "Migrate"
+wire = "Migrate"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "Stop"
+wire = "Stop"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "InPlaceUpdate"
+wire = "InPlaceUpdate"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "DestructiveUpdate"
+wire = "DestructiveUpdate"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "Canary"
+wire = "Canary"
+type = "uint64"
+[[types.DesiredUpdates.fields]]
+name = "Preemptions"
+wire = "Preemptions"
+type = "uint64"
+
+[types.DiffType]
+file = "diff.go"
+underlying = "string"
+
 [types.DispatchPayloadConfig]
 file = "structs.go"
 [[types.DispatchPayloadConfig.fields]]
@@ -1549,6 +1709,29 @@ name = "ModifyTime"
 wire = "ModifyTime"
 type = "int64"
 
+[types.FieldDiff]
+file = "diff.go"
+[[types.FieldDiff.fields]]
+name = "Type"
+wire = "Type"
+type = "DiffType"
+[[types.FieldDiff.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.FieldDiff.fields]]
+name = "Old"
+wire = "Old"
+type = "string"
+[[types.FieldDiff.fields]]
+name = "New"
+wire = "New"
+type = "string"
+[[types.FieldDiff.fields]]
+name = "Annotations"
+wire = "Annotations"
+type = "[]string"
+
 [types.GenericRequest]
 file = "structs.go"
 [[types.GenericRequest.fields]]
@@ -1752,6 +1935,194 @@ name = "Dead"
 wire = "Dead"
 type = "int64"
 
+[types.JobDeregisterResponse]
+file = "structs.go"
+[[types.JobDeregisterResponse.fields]]
+name = "EvalID"
+wire = "EvalID"
+type = "string"
+[[types.JobDeregisterResponse.fields]]
+name = "EvalCreateIndex"
+wire = "EvalCreateIndex"
+type = "uint64"
+[[types.JobDeregisterResponse.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+[[types.JobDeregisterResponse.fields]]
+name = "VolumeEvalID"
+wire = "VolumeEvalID"
+type = "string"
+[[types.JobDeregisterResponse.fields]]
+name = "VolumeEvalIndex"
+wire = "VolumeEvalIndex"
+type = "uint64"
+[[types.JobDeregisterResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
+[types.JobDiff]
+file = "diff.go"
+[[types.JobDiff.fields]]
+name = "Type"
+wire = "Type"
+type = "DiffType"
+[[types.JobDiff.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.JobDiff.fields]]
+name = "Fields"
+wire = "Fields"
+type = "[]*FieldDiff"
+[[types.JobDiff.fields]]
+name = "Objects"
+wire = "Objects"
+type = "[]*ObjectDiff"
+[[types.JobDiff.fields]]
+name = "TaskGroups"
+wire = "TaskGroups"
+type = "[]*TaskGroupDiff"
+
+[types.JobListStub]
+file = "structs.go"
+[[types.JobListStub.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.JobListStub.fields]]
+name = "ParentID"
+wire = "ParentID"
+type = "string"
+[[types.JobListStub.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.JobListStub.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.JobListStub.fields]]
+name = "Datacenters"
+wire = "Datacenters"
+type = "[]string"
+[[types.JobListStub.fields]]
+name = "NodePool"
+wire = "NodePool"
+type = "string"
+[[types.JobListStub.fields]]
+name = "Multiregion"
+wire = "Multiregion"
+type = "*Multiregion"
+[[types.JobListStub.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.JobListStub.fields]]
+name = "Priority"
+wire = "Priority"
+type = "int"
+[[types.JobListStub.fields]]
+name = "Periodic"
+wire = "Periodic"
+type = "bool"
+[[types.JobListStub.fields]]
+name = "ParameterizedJob"
+wire = "ParameterizedJob"
+type = "bool"
+[[types.JobListStub.fields]]
+name = "Stop"
+wire = "Stop"
+type = "bool"
+[[types.JobListStub.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.JobListStub.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.JobListStub.fields]]
+name = "JobSummary"
+wire = "JobSummary"
+type = "*JobSummary"
+[[types.JobListStub.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.JobListStub.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.JobListStub.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+[[types.JobListStub.fields]]
+name = "SubmitTime"
+wire = "SubmitTime"
+type = "int64"
+[[types.JobListStub.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+
+[types.JobPlanResponse]
+file = "structs.go"
+[[types.JobPlanResponse.fields]]
+name = "Annotations"
+wire = "Annotations"
+type = "*PlanAnnotations"
+[[types.JobPlanResponse.fields]]
+name = "FailedTGAllocs"
+wire = "FailedTGAllocs"
+type = "map[string]*AllocMetric"
+[[types.JobPlanResponse.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+[[types.JobPlanResponse.fields]]
+name = "CreatedEvals"
+wire = "CreatedEvals"
+type = "[]*Evaluation"
+[[types.JobPlanResponse.fields]]
+name = "Diff"
+wire = "Diff"
+type = "*JobDiff"
+[[types.JobPlanResponse.fields]]
+name = "NextPeriodicLaunch"
+wire = "NextPeriodicLaunch"
+type = "time.Time"
+[[types.JobPlanResponse.fields]]
+name = "Warnings"
+wire = "Warnings"
+type = "string"
+[[types.JobPlanResponse.fields]]
+embedded = true
+type = "WriteMeta"
+
+[types.JobRegisterResponse]
+file = "structs.go"
+[[types.JobRegisterResponse.fields]]
+name = "EvalID"
+wire = "EvalID"
+type = "string"
+[[types.JobRegisterResponse.fields]]
+name = "EvalCreateIndex"
+wire = "EvalCreateIndex"
+type = "uint64"
+[[types.JobRegisterResponse.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+[[types.JobRegisterResponse.fields]]
+name = "Warnings"
+wire = "Warnings"
+type = "string"
+[[types.JobRegisterResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
 [types.JobSubmission]
 file = "structs.go"
 [[types.JobSubmission.fields]]
@@ -1813,6 +2184,20 @@ type = "uint64"
 name = "ModifyIndex"
 wire = "ModifyIndex"
 type = "uint64"
+
+[types.JobVersionsResponse]
+file = "structs.go"
+[[types.JobVersionsResponse.fields]]
+name = "Versions"
+wire = "Versions"
+type = "[]*Job"
+[[types.JobVersionsResponse.fields]]
+name = "Diffs"
+wire = "Diffs"
+type = "[]*JobDiff"
+[[types.JobVersionsResponse.fields]]
+embedded = true
+type = "QueryMeta"
 
 [types.LogConfig]
 file = "structs.go"
@@ -2221,6 +2606,24 @@ name = "DiskMB"
 wire = "DiskMB"
 type = "int64"
 
+[types.NodeEligibilityUpdateResponse]
+file = "structs.go"
+[[types.NodeEligibilityUpdateResponse.fields]]
+name = "NodeModifyIndex"
+wire = "NodeModifyIndex"
+type = "uint64"
+[[types.NodeEligibilityUpdateResponse.fields]]
+name = "EvalIDs"
+wire = "EvalIDs"
+type = "[]string"
+[[types.NodeEligibilityUpdateResponse.fields]]
+name = "EvalCreateIndex"
+wire = "EvalCreateIndex"
+type = "uint64"
+[[types.NodeEligibilityUpdateResponse.fields]]
+embedded = true
+type = "WriteMeta"
+
 [types.NodeEvent]
 file = "structs.go"
 [[types.NodeEvent.fields]]
@@ -2242,6 +2645,85 @@ type = "time.Time"
 [[types.NodeEvent.fields]]
 name = "CreateIndex"
 wire = "CreateIndex"
+type = "uint64"
+
+[types.NodeListStub]
+file = "structs.go"
+[[types.NodeListStub.fields]]
+name = "Address"
+wire = "Address"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "Attributes"
+wire = "Attributes"
+type = "map[string]string"
+[[types.NodeListStub.fields]]
+name = "Datacenter"
+wire = "Datacenter"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "NodePool"
+wire = "NodePool"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "NodeClass"
+wire = "NodeClass"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "Version"
+wire = "Version"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "Drain"
+wire = "Drain"
+type = "bool"
+[[types.NodeListStub.fields]]
+name = "SchedulingEligibility"
+wire = "SchedulingEligibility"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.NodeListStub.fields]]
+name = "Drivers"
+wire = "Drivers"
+type = "map[string]*DriverInfo"
+[[types.NodeListStub.fields]]
+name = "HostVolumes"
+wire = "HostVolumes"
+type = "map[string]*ClientHostVolumeConfig"
+[[types.NodeListStub.fields]]
+name = "NodeResources"
+wire = "NodeResources"
+type = "*NodeResources"
+[[types.NodeListStub.fields]]
+name = "ReservedResources"
+wire = "ReservedResources"
+type = "*NodeReservedResources"
+[[types.NodeListStub.fields]]
+name = "LastDrain"
+wire = "LastDrain"
+type = "*DrainMetadata"
+[[types.NodeListStub.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.NodeListStub.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
 type = "uint64"
 
 [types.NodeMemoryResources]
@@ -2559,6 +3041,25 @@ type = "int64"
 embedded = true
 type = "WriteRequest"
 
+[types.ObjectDiff]
+file = "diff.go"
+[[types.ObjectDiff.fields]]
+name = "Type"
+wire = "Type"
+type = "DiffType"
+[[types.ObjectDiff.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ObjectDiff.fields]]
+name = "Fields"
+wire = "Fields"
+type = "[]*FieldDiff"
+[[types.ObjectDiff.fields]]
+name = "Objects"
+wire = "Objects"
+type = "[]*ObjectDiff"
+
 [types.ParameterizedJobConfig]
 file = "structs.go"
 [[types.ParameterizedJobConfig.fields]]
@@ -2600,6 +3101,17 @@ type = "bool"
 name = "TimeZone"
 wire = "TimeZone"
 type = "string"
+
+[types.PlanAnnotations]
+file = "structs.go"
+[[types.PlanAnnotations.fields]]
+name = "DesiredTGUpdates"
+wire = "DesiredTGUpdates"
+type = "map[string]*DesiredUpdates"
+[[types.PlanAnnotations.fields]]
+name = "PreemptedAllocs"
+wire = "PreemptedAllocs"
+type = "[]*AllocListStub"
 
 [types.Port]
 file = "structs.go"
@@ -3422,6 +3934,29 @@ name = "HealthTimeout"
 wire = "HealthTimeout"
 type = "time.Duration"
 
+[types.TaskDiff]
+file = "diff.go"
+[[types.TaskDiff.fields]]
+name = "Type"
+wire = "Type"
+type = "DiffType"
+[[types.TaskDiff.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.TaskDiff.fields]]
+name = "Fields"
+wire = "Fields"
+type = "[]*FieldDiff"
+[[types.TaskDiff.fields]]
+name = "Objects"
+wire = "Objects"
+type = "[]*ObjectDiff"
+[[types.TaskDiff.fields]]
+name = "Annotations"
+wire = "Annotations"
+type = "[]string"
+
 [types.TaskEvent]
 file = "structs.go"
 [[types.TaskEvent.fields]]
@@ -3603,6 +4138,33 @@ type = "*time.Duration"
 name = "MaxClientDisconnect"
 wire = "MaxClientDisconnect"
 type = "*time.Duration"
+
+[types.TaskGroupDiff]
+file = "diff.go"
+[[types.TaskGroupDiff.fields]]
+name = "Type"
+wire = "Type"
+type = "DiffType"
+[[types.TaskGroupDiff.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.TaskGroupDiff.fields]]
+name = "Fields"
+wire = "Fields"
+type = "[]*FieldDiff"
+[[types.TaskGroupDiff.fields]]
+name = "Objects"
+wire = "Objects"
+type = "[]*ObjectDiff"
+[[types.TaskGroupDiff.fields]]
+name = "Tasks"
+wire = "Tasks"
+type = "[]*TaskDiff"
+[[types.TaskGroupDiff.fields]]
+name = "Updates"
+wire = "Updates"
+type = "map[string]uint64"
 
 [types.TaskGroupSummary]
 file = "structs.go"
