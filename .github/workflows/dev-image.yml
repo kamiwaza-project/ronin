@@ -83,7 +83,12 @@ jobs:
           echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
       - uses: sigstore/cosign-installer@v4.1.2
       - name: Sign (keyless)
-        run: cosign sign --yes "$IMAGE@${{ steps.manifest.outputs.digest }}"
+        # cosign does not read podman's auth file; it needs its own login.
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cosign login ghcr.io --username "${{ github.actor }}" --password "$GHCR_TOKEN"
+          cosign sign --yes "$IMAGE@${{ steps.manifest.outputs.digest }}"
       - name: Pin in image.lock and devcontainer
         run: |
           cat > devenv/image.lock <<LOCK
