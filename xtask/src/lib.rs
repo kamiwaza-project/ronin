@@ -9,9 +9,11 @@
 //! | `similarity` | 02 §2: clean-room similarity scanner (CR-4) |
 //! | `mutation-score` | 08 §3: minimum cargo-mutants score (COV-8) |
 //! | `ui-vendor` | 07 §1: vendored UI assets match `ui/vendor.lock` |
+//! | `fixtures` | 02 §3, 08 §5: record and diff black-box API fixtures |
 
 pub mod coverage;
 pub mod exemptions;
+pub mod fixtures;
 pub mod layers;
 pub mod mutants;
 pub mod similarity;
@@ -98,6 +100,34 @@ enum Command {
     },
     /// Verify vendored UI assets against ui/vendor.lock (refresh with devenv/scripts/ui-vendor.sh).
     UiVendor,
+    /// Record and compare black-box API fixtures.
+    Fixtures {
+        #[command(subcommand)]
+        command: FixturesCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FixturesCommand {
+    /// Replay scenarios against an agent and write normalised recordings.
+    Record {
+        /// Base URL of the agent, e.g. `http://127.0.0.1:4646`.
+        #[arg(long)]
+        target: String,
+        /// Output directory.
+        #[arg(long, default_value = "fixtures/api/recorded")]
+        out: PathBuf,
+        /// Scenario files.
+        #[arg(required = true)]
+        scenarios: Vec<PathBuf>,
+    },
+    /// Compare two recordings; fails on any difference.
+    Diff {
+        /// The expected recording (e.g. from the reference agent).
+        expected: PathBuf,
+        /// The actual recording (e.g. from rsmad).
+        actual: PathBuf,
+    },
 }
 
 /// Runs xtask with the given arguments. Returns the process exit code.
@@ -133,6 +163,7 @@ fn default_root() -> PathBuf {
 fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
     match command {
         Command::Layers { metadata } => {
+            let metadata = metadata.map(|m| root.join(m));
             let meta = layers::Metadata::load(root, metadata.as_deref())?;
             let config = layers::Config::load(&root.join("xtask/layers.toml"))?;
             let violations = layers::check(&meta, &config);
@@ -144,27 +175,15 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
             baseline,
             update_baseline,
             metadata,
-        } => {
-            let meta = layers::Metadata::load(root, metadata.as_deref())?;
-            let thresholds = coverage::Thresholds::load(&root.join(config))?;
-            let report = coverage::Report::load(&root.join(report))?;
-            let baseline_path = root.join(baseline);
-            let previous = coverage::Baseline::load_optional(&baseline_path)?;
-            let results = coverage::evaluate(
-                &report,
-                &meta.workspace_crates(),
-                &thresholds,
-                previous.as_ref(),
-            );
-            write!(out, "{}", coverage::render_table(&results))?;
-            let failures: Vec<String> = results.iter().flat_map(|r| r.failures.clone()).collect();
-            report_violations(out, "coverage-gate", &failures)?;
-            if update_baseline {
-                coverage::Baseline::from_results(&results).save(&baseline_path)?;
-                writeln!(out, "baseline written to {}", baseline_path.display())?;
-            }
-            Ok(())
-        }
+        } => coverage_gate(
+            root,
+            out,
+            &report,
+            &config,
+            &baseline,
+            update_baseline,
+            metadata.as_deref(),
+        ),
         Command::Exemptions { check } => {
             let entries = exemptions::scan(root)?;
             let rendered = exemptions::render(&entries);
@@ -227,6 +246,71 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
             report_violations(out, "mutation-score", &violations)
         }
         Command::UiVendor => report_violations(out, "ui-vendor", &vendor::check(root)?),
+        Command::Fixtures { command } => fixtures_command(command, root, out),
+    }
+}
+
+fn coverage_gate(
+    root: &Path,
+    out: &mut dyn Write,
+    report: &Path,
+    config: &Path,
+    baseline: &Path,
+    update_baseline: bool,
+    metadata: Option<&Path>,
+) -> Result<()> {
+    let metadata = metadata.map(|m| root.join(m));
+    let meta = layers::Metadata::load(root, metadata.as_deref())?;
+    let thresholds = coverage::Thresholds::load(&root.join(config))?;
+    let report = coverage::Report::load(&root.join(report))?;
+    let baseline_path = root.join(baseline);
+    let previous = coverage::Baseline::load_optional(&baseline_path)?;
+    let results = coverage::evaluate(
+        &report,
+        &meta.workspace_crates(),
+        &thresholds,
+        previous.as_ref(),
+    );
+    write!(out, "{}", coverage::render_table(&results))?;
+    let failures: Vec<String> = results.iter().flat_map(|r| r.failures.clone()).collect();
+    report_violations(out, "coverage-gate", &failures)?;
+    if update_baseline {
+        coverage::Baseline::from_results(&results).save(&baseline_path)?;
+        writeln!(out, "baseline written to {}", baseline_path.display())?;
+    }
+    Ok(())
+}
+
+fn fixtures_command(command: FixturesCommand, root: &Path, out: &mut dyn Write) -> Result<()> {
+    match command {
+        FixturesCommand::Record {
+            target,
+            out: dir,
+            scenarios,
+        } => {
+            let transport = fixtures::HttpTransport::default();
+            for path in scenarios {
+                let scenario = fixtures::Scenario::load(&root.join(&path))?;
+                let recording = fixtures::record(&scenario, &target, &transport)?;
+                let file = root.join(&dir).join(format!("{}.json", scenario.name));
+                fixtures::write(&file, &recording)?;
+                writeln!(
+                    out,
+                    "recorded {} ({} steps) to {}",
+                    scenario.name,
+                    scenario.steps.len(),
+                    file.display()
+                )?;
+            }
+            Ok(())
+        }
+        FixturesCommand::Diff { expected, actual } => {
+            let differences = fixtures::diff(
+                &fixtures::read(&root.join(expected))?,
+                &fixtures::read(&root.join(actual))?,
+            );
+            report_violations(out, "fixtures diff", &differences)
+        }
     }
 }
 

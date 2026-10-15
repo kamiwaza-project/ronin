@@ -1,0 +1,751 @@
+//! Black-box API fixture recording (spec 02 §3, CR-2; spec 08 §5 `compat-api`).
+//!
+//! The protocol team describes request sequences as TOML scenarios. `record`
+//! replays a scenario against a running agent (the reference Nomad binary, or
+//! rsmad) and writes the responses as normalised, deterministic JSON. `diff`
+//! compares two recordings structurally; that is how rsmad's behaviour is
+//! checked against the reference.
+//!
+//! The tool holds no knowledge of any API: which fields are timestamps or
+//! indexes, and which headers matter, is declared per scenario.
+//!
+//! ```toml
+//! name = "status"
+//! [normalize]
+//! index_keys = ["x-nomad-index"]
+//! headers = ["content-type", "x-nomad-index"]
+//! addresses = true
+//! [[step]]
+//! name = "leader"
+//! path = "/v1/status/leader"
+//! expect_status = 200
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+/// A recorded request sequence.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    /// Name; also the output file name.
+    pub name: String,
+    /// What the scenario covers.
+    #[serde(default)]
+    pub description: String,
+    /// Normalisation rules.
+    #[serde(default)]
+    pub normalize: Normalize,
+    /// Requests, in order.
+    #[serde(rename = "step")]
+    pub steps: Vec<Step>,
+}
+
+/// Rules that make recordings deterministic.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Normalize {
+    /// Object keys (or lower-case header names) holding timestamps; non-zero values become `"<time>"`.
+    #[serde(default)]
+    pub time_keys: Vec<String>,
+    /// Keys holding monotonically increasing indexes; values become `"<index:N>"` by ascending rank.
+    #[serde(default)]
+    pub index_keys: Vec<String>,
+    /// Response headers to record (lower case). Others are dropped.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    /// Keep UUID-shaped strings instead of replacing them with `<uuid:N>`.
+    #[serde(default)]
+    pub keep_uuids: bool,
+    /// Replace `ip:port` strings with `<addr>`.
+    #[serde(default)]
+    pub addresses: bool,
+}
+
+/// One request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    /// Step name.
+    pub name: String,
+    /// HTTP method.
+    #[serde(default = "default_method")]
+    pub method: String,
+    /// Path and query; `${var}` is substituted from captures.
+    pub path: String,
+    /// Request headers; values are substituted.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Request body (JSON text); substituted.
+    pub body: Option<String>,
+    /// Fail the recording if the status differs.
+    pub expect_status: Option<u16>,
+    /// Variables to capture from the JSON response: name → JSON pointer.
+    #[serde(default)]
+    pub capture: BTreeMap<String, String>,
+}
+
+fn default_method() -> String {
+    "GET".to_owned()
+}
+
+impl Scenario {
+    /// Loads a scenario file.
+    ///
+    /// # Errors
+    /// Fails if the file cannot be read or parsed.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+}
+
+static VAR: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{([A-Za-z0-9_]+)\}"));
+static UUID: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+});
+static ADDR: LazyLock<Regex> = LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b"));
+
+#[allow(clippy::expect_used)] // constant patterns, covered by tests
+fn compile(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("valid regex")
+}
+
+/// Replaces `${name}` with captured values.
+///
+/// # Errors
+/// Fails on an unknown variable.
+pub fn substitute(text: &str, vars: &BTreeMap<String, String>) -> Result<String> {
+    let mut missing = None;
+    let out = VAR.replace_all(text, |c: &regex::Captures<'_>| {
+        let name = &c[1];
+        vars.get(name).cloned().unwrap_or_else(|| {
+            missing.get_or_insert_with(|| name.to_owned());
+            String::new()
+        })
+    });
+    match missing {
+        Some(name) => bail!("unknown variable ${{{name}}}"),
+        None => Ok(out.into_owned()),
+    }
+}
+
+/// Reads a captured value: strings as-is, other JSON values as JSON text.
+///
+/// # Errors
+/// Fails if the pointer does not resolve.
+pub fn capture(body: &Value, pointer: &str) -> Result<String> {
+    match body.pointer(pointer) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(other) => Ok(other.to_string()),
+        None => bail!("capture {pointer} not found in response"),
+    }
+}
+
+/// An HTTP exchange as seen by the recorder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exchange {
+    /// Status code.
+    pub status: u16,
+    /// Response headers (lower-case names).
+    pub headers: BTreeMap<String, String>,
+    /// Response body.
+    pub body: String,
+}
+
+/// Sends requests; abstracted so recording logic is testable without a network.
+pub trait Transport {
+    /// Performs one request.
+    ///
+    /// # Errors
+    /// Fails on transport errors (not on HTTP error statuses).
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        body: Option<&str>,
+    ) -> Result<Exchange>;
+}
+
+/// Plain HTTP via ureq.
+pub struct HttpTransport {
+    agent: ureq::Agent,
+}
+
+impl Default for HttpTransport {
+    fn default() -> Self {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+        }
+    }
+}
+
+impl Transport for HttpTransport {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        body: Option<&str>,
+    ) -> Result<Exchange> {
+        let mut request = ureq::http::Request::builder().method(method).uri(url);
+        for (k, v) in headers {
+            request = request.header(k, v);
+        }
+        let request = request.body(body.unwrap_or_default().to_owned())?;
+        let mut response = self
+            .agent
+            .run(request)
+            .with_context(|| format!("{method} {url}"))?;
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_ascii_lowercase(),
+                    v.to_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string()?;
+        Ok(Exchange {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+fn parse_body(text: &str) -> Value {
+    if text.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_str(text).unwrap_or_else(|_| json!({ "text": text }))
+}
+
+/// Runs a scenario against `base_url` and returns the normalised recording.
+///
+/// # Errors
+/// Fails on transport errors, unexpected statuses, failed captures or unknown variables.
+pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) -> Result<Value> {
+    let mut vars = BTreeMap::new();
+    let mut steps = Vec::new();
+    let keep: BTreeSet<&str> = scenario
+        .normalize
+        .headers
+        .iter()
+        .map(String::as_str)
+        .collect();
+    for step in &scenario.steps {
+        let path = substitute(&step.path, &vars)?;
+        let headers = step
+            .headers
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), substitute(v, &vars)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let body = step
+            .body
+            .as_deref()
+            .map(|b| substitute(b, &vars))
+            .transpose()?;
+        let url = format!("{}{path}", base_url.trim_end_matches('/'));
+        let exchange = transport.send(&step.method, &url, &headers, body.as_deref())?;
+        if let Some(expected) = step.expect_status
+            && expected != exchange.status
+        {
+            bail!(
+                "step {:?}: expected status {expected}, got {}: {}",
+                step.name,
+                exchange.status,
+                exchange.body
+            );
+        }
+        let response_body = parse_body(&exchange.body);
+        for (name, pointer) in &step.capture {
+            let value = capture(&response_body, pointer)
+                .with_context(|| format!("step {:?}", step.name))?;
+            vars.insert(name.clone(), value);
+        }
+        let recorded_headers: Map<String, Value> = exchange
+            .headers
+            .into_iter()
+            .filter(|(k, _)| keep.contains(k.as_str()))
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        steps.push(json!({
+            "name": step.name,
+            "request": { "method": step.method, "path": path, "body": body.as_deref().map(parse_body) },
+            "response": { "status": exchange.status, "headers": recorded_headers, "body": response_body },
+        }));
+    }
+    let mut recording = json!({ "scenario": scenario.name, "steps": steps });
+    normalize(&mut recording, &scenario.normalize);
+    Ok(recording)
+}
+
+fn index_value(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn collect_indexes(value: &Value, keys: &BTreeSet<&str>, out: &mut BTreeSet<u64>) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if keys.contains(k.as_str())
+                    && let Some(n) = index_value(v).filter(|n| *n > 0)
+                {
+                    out.insert(n);
+                }
+                collect_indexes(v, keys, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_indexes(v, keys, out)),
+        _ => {}
+    }
+}
+
+struct Normalizer<'a> {
+    rules: &'a Normalize,
+    time_keys: BTreeSet<&'a str>,
+    index_keys: BTreeSet<&'a str>,
+    index_rank: HashMap<u64, usize>,
+    uuids: HashMap<String, usize>,
+}
+
+impl Normalizer<'_> {
+    fn string(&mut self, s: &str) -> String {
+        let mut out = s.to_owned();
+        if !self.rules.keep_uuids {
+            let uuids = &mut self.uuids;
+            out = UUID
+                .replace_all(&out, |c: &regex::Captures<'_>| {
+                    let next = uuids.len() + 1;
+                    let n = *uuids.entry(c[0].to_ascii_lowercase()).or_insert(next);
+                    format!("<uuid:{n}>")
+                })
+                .into_owned();
+        }
+        if self.rules.addresses {
+            out = ADDR.replace_all(&out, "<addr>").into_owned();
+        }
+        out
+    }
+
+    fn value(&mut self, key: Option<&str>, value: &mut Value) {
+        if let Some(key) = key {
+            let is_set = index_value(value).is_some_and(|n| n > 0)
+                || matches!(value, Value::String(s) if !s.is_empty() && s != "0");
+            if self.time_keys.contains(key) && is_set {
+                *value = Value::String("<time>".into());
+                return;
+            }
+            if self.index_keys.contains(key)
+                && let Some(rank) = index_value(value).and_then(|n| self.index_rank.get(&n))
+            {
+                *value = Value::String(format!("<index:{rank}>"));
+                return;
+            }
+        }
+        match value {
+            Value::String(s) => *s = self.string(s),
+            Value::Array(items) => items.iter_mut().for_each(|v| self.value(None, v)),
+            Value::Object(map) => {
+                for (k, v) in map.iter_mut() {
+                    self.value(Some(k.as_str()), v);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Normalises a recording in place.
+pub fn normalize(recording: &mut Value, rules: &Normalize) {
+    let index_keys: BTreeSet<&str> = rules.index_keys.iter().map(String::as_str).collect();
+    let mut indexes = BTreeSet::new();
+    collect_indexes(recording, &index_keys, &mut indexes);
+    let mut normalizer = Normalizer {
+        rules,
+        time_keys: rules.time_keys.iter().map(String::as_str).collect(),
+        index_rank: indexes.into_iter().zip(1..).collect(),
+        index_keys,
+        uuids: HashMap::new(),
+    };
+    normalizer.value(None, recording);
+}
+
+fn escape_pointer(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+fn describe(value: &Value) -> String {
+    let text = value.to_string();
+    if text.len() > 80 {
+        format!(
+            "{}…",
+            &text[..text.char_indices().nth(79).map_or(text.len(), |(i, _)| i)]
+        )
+    } else {
+        text
+    }
+}
+
+/// Structural differences between two recordings, as JSON-pointer lines.
+#[must_use]
+pub fn diff(expected: &Value, actual: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    diff_at("", expected, actual, &mut out);
+    out
+}
+
+fn diff_at(path: &str, expected: &Value, actual: &Value, out: &mut Vec<String>) {
+    match (expected, actual) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, va) in a {
+                let p = format!("{path}/{}", escape_pointer(k));
+                match b.get(k) {
+                    Some(vb) => diff_at(&p, va, vb, out),
+                    None => out.push(format!("{p}: missing")),
+                }
+            }
+            for k in b.keys().filter(|k| !a.contains_key(*k)) {
+                out.push(format!("{path}/{}: unexpected", escape_pointer(k)));
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            if a.len() != b.len() {
+                out.push(format!(
+                    "{path}: expected {} items, got {}",
+                    a.len(),
+                    b.len()
+                ));
+            }
+            for (i, (va, vb)) in a.iter().zip(b).enumerate() {
+                diff_at(&format!("{path}/{i}"), va, vb, out);
+            }
+        }
+        (a, b) if a != b => out.push(format!(
+            "{path}: expected {}, got {}",
+            describe(a),
+            describe(b)
+        )),
+        _ => {}
+    }
+}
+
+/// Writes a recording as pretty JSON with a trailing newline.
+///
+/// # Errors
+/// Fails on I/O errors.
+pub fn write(path: &Path, recording: &Value) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = serde_json::to_string_pretty(recording)?;
+    text.push('\n');
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Reads a recording.
+///
+/// # Errors
+/// Fails if the file cannot be read or parsed.
+pub fn read(path: &Path) -> Result<Value> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    type Seen = Vec<(String, String, BTreeMap<String, String>, Option<String>)>;
+    type Reply<'a> = (u16, &'a [(&'a str, &'a str)], &'a str);
+
+    /// Replies from a queue and records the requests it saw.
+    struct Fake {
+        replies: RefCell<Vec<Exchange>>,
+        seen: RefCell<Seen>,
+    }
+
+    impl Fake {
+        fn new(replies: Vec<Reply<'_>>) -> Self {
+            let replies = replies
+                .into_iter()
+                .rev()
+                .map(|(status, headers, body)| Exchange {
+                    status,
+                    headers: headers
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                    body: body.to_owned(),
+                })
+                .collect();
+            Self {
+                replies: RefCell::new(replies),
+                seen: RefCell::default(),
+            }
+        }
+    }
+
+    impl Transport for Fake {
+        fn send(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &BTreeMap<String, String>,
+            body: Option<&str>,
+        ) -> Result<Exchange> {
+            self.seen.borrow_mut().push((
+                method.into(),
+                url.into(),
+                headers.clone(),
+                body.map(Into::into),
+            ));
+            self.replies.borrow_mut().pop().context("no reply queued")
+        }
+    }
+
+    fn scenario(text: &str) -> Scenario {
+        toml::from_str(text).unwrap()
+    }
+
+    const UUID_A: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
+    const UUID_B: &str = "ffffffff-0000-1111-2222-333333333333";
+
+    #[test]
+    fn substitution_and_capture() {
+        let vars = BTreeMap::from([("id".to_owned(), "42".to_owned())]);
+        assert_eq!(
+            substitute("/v1/x/${id}?a=${id}", &vars).unwrap(),
+            "/v1/x/42?a=42"
+        );
+        assert_eq!(substitute("plain", &vars).unwrap(), "plain");
+        assert_eq!(
+            substitute("${nope}", &vars).unwrap_err().to_string(),
+            "unknown variable ${nope}"
+        );
+
+        let body = json!({"Eval": {"ID": "e1", "Index": 7}});
+        assert_eq!(capture(&body, "/Eval/ID").unwrap(), "e1");
+        assert_eq!(capture(&body, "/Eval/Index").unwrap(), "7");
+        assert!(capture(&body, "/Missing").is_err());
+    }
+
+    // req: CR-2
+    #[test]
+    fn records_steps_with_captures_and_normalisation() {
+        let s = scenario(
+            r#"
+            name = "demo"
+            [normalize]
+            time_keys = ["SubmitTime"]
+            index_keys = ["ModifyIndex", "x-index"]
+            headers = ["x-index"]
+            addresses = true
+            [[step]]
+            name = "create"
+            method = "PUT"
+            path = "/v1/things"
+            headers = { "X-Token" = "secret" }
+            body = '{"Name": "a"}'
+            expect_status = 200
+            capture = { id = "/ID" }
+            [[step]]
+            name = "read"
+            path = "/v1/thing/${id}"
+            "#,
+        );
+        let fake = Fake::new(vec![
+            (
+                200,
+                &[("x-index", "17"), ("date", "now")],
+                &format!(r#"{{"ID": "{UUID_A}", "ModifyIndex": 17}}"#),
+            ),
+            (
+                200,
+                &[("x-index", "19")],
+                &format!(
+                    r#"{{"ID": "{UUID_A}", "Other": "{UUID_B}", "ModifyIndex": 19, "SubmitTime": 1700000000, "Leader": "10.0.0.1:4647"}}"#
+                ),
+            ),
+        ]);
+        let recording = record(&s, "http://ref:4646/", &fake).unwrap();
+
+        let seen = fake.seen.borrow();
+        assert_eq!(seen[0].1, "http://ref:4646/v1/things");
+        assert_eq!(seen[0].2.get("X-Token").map(String::as_str), Some("secret"));
+        assert_eq!(seen[1].1, format!("http://ref:4646/v1/thing/{UUID_A}"));
+
+        let read = &recording["steps"][1];
+        assert_eq!(read["request"]["path"], "/v1/thing/<uuid:1>");
+        assert_eq!(read["response"]["body"]["ID"], "<uuid:1>");
+        assert_eq!(read["response"]["body"]["Other"], "<uuid:2>");
+        assert_eq!(read["response"]["body"]["ModifyIndex"], "<index:2>");
+        assert_eq!(read["response"]["body"]["SubmitTime"], "<time>");
+        assert_eq!(read["response"]["body"]["Leader"], "<addr>");
+        assert_eq!(read["response"]["headers"], json!({"x-index": "<index:2>"}));
+        let create = &recording["steps"][0];
+        assert_eq!(create["request"]["body"], json!({"Name": "a"}));
+        assert_eq!(
+            create["response"]["headers"],
+            json!({"x-index": "<index:1>"})
+        );
+        assert_eq!(read["request"]["body"], Value::Null);
+    }
+
+    #[test]
+    fn unexpected_status_and_bad_capture_fail() {
+        let s =
+            scenario("name = \"x\"\n[[step]]\nname = \"a\"\npath = \"/\"\nexpect_status = 200\n");
+        let err = record(&s, "http://h", &Fake::new(vec![(500, &[], "boom")])).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("expected status 200, got 500: boom"),
+            "{err}"
+        );
+
+        let s = scenario(
+            "name = \"x\"\n[[step]]\nname = \"a\"\npath = \"/\"\ncapture = { id = \"/ID\" }\n",
+        );
+        let err = record(&s, "http://h", &Fake::new(vec![(200, &[], "{}")])).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("capture /ID not found"),
+            "{err:#}"
+        );
+
+        let s = scenario("name = \"x\"\n[[step]]\nname = \"a\"\npath = \"/${missing}\"\n");
+        assert!(record(&s, "http://h", &Fake::new(vec![])).is_err());
+        let s = scenario(
+            "name = \"x\"\n[[step]]\nname = \"a\"\npath = \"/\"\nheaders = { A = \"${missing}\" }\n",
+        );
+        assert!(record(&s, "http://h", &Fake::new(vec![])).is_err());
+        let s =
+            scenario("name = \"x\"\n[[step]]\nname = \"a\"\npath = \"/\"\nbody = \"${missing}\"\n");
+        assert!(record(&s, "http://h", &Fake::new(vec![])).is_err());
+        let s = scenario("name = \"x\"\n[[step]]\nname = \"a\"\npath = \"/\"\n");
+        assert!(record(&s, "http://h", &Fake::new(vec![])).is_err());
+    }
+
+    #[test]
+    fn bodies_that_are_not_json_are_kept_as_text() {
+        assert_eq!(parse_body(""), Value::Null);
+        assert_eq!(parse_body("not json"), json!({"text": "not json"}));
+        assert_eq!(parse_body("[1]"), json!([1]));
+    }
+
+    #[test]
+    fn normalisation_keeps_zero_and_respects_options() {
+        let rules = Normalize {
+            time_keys: vec!["T".into()],
+            index_keys: vec!["I".into()],
+            keep_uuids: true,
+            ..Normalize::default()
+        };
+        let mut v = json!({"T": 0, "I": 0, "U": UUID_A, "A": "10.0.0.1:1", "E": "", "S": "0", "Nested": [{"T": "2026-01-01T00:00:00Z"}]});
+        normalize(&mut v, &rules);
+        assert_eq!(
+            v,
+            json!({"T": 0, "I": 0, "U": UUID_A, "A": "10.0.0.1:1", "E": "", "S": "0", "Nested": [{"T": "<time>"}]})
+        );
+        let mut empty_time = json!({"T": ""});
+        normalize(&mut empty_time, &rules);
+        assert_eq!(empty_time, json!({"T": ""}));
+    }
+
+    #[test]
+    fn index_ranks_follow_numeric_order() {
+        let rules = Normalize {
+            index_keys: vec!["I".into()],
+            ..Normalize::default()
+        };
+        let mut v = json!([{"I": 30}, {"I": "10"}, {"I": 20}, {"I": 30}, {"I": true}]);
+        normalize(&mut v, &rules);
+        assert_eq!(
+            v,
+            json!([{"I": "<index:3>"}, {"I": "<index:1>"}, {"I": "<index:2>"}, {"I": "<index:3>"}, {"I": true}])
+        );
+    }
+
+    #[test]
+    fn uuids_are_numbered_case_insensitively_in_order_of_appearance() {
+        let mut v = json!({"a": UUID_B, "b": format!("/x/{}", UUID_A.to_uppercase()), "c": UUID_A});
+        normalize(&mut v, &Normalize::default());
+        assert_eq!(
+            v,
+            json!({"a": "<uuid:1>", "b": "/x/<uuid:2>", "c": "<uuid:2>"})
+        );
+    }
+
+    #[test]
+    fn diff_reports_paths() {
+        let a = json!({"x": 1, "y": [1, 2], "z": {"k/~": "a"}, "gone": true});
+        let b = json!({"x": 2, "y": [1], "z": {"k/~": "b"}, "new": null});
+        assert_eq!(
+            diff(&a, &b),
+            vec![
+                "/gone: missing",
+                "/x: expected 1, got 2",
+                "/y: expected 2 items, got 1",
+                "/z/k~1~0: expected \"a\", got \"b\"",
+                "/new: unexpected",
+            ]
+        );
+        assert_eq!(diff(&a, &a), Vec::<String>::new());
+        let long = Value::String("é".repeat(100));
+        assert!(diff(&long, &Value::Null)[0].contains('…'));
+    }
+
+    #[test]
+    fn read_write_and_load_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out/rec.json");
+        write(&path, &json!({"a": 1})).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().ends_with("}\n"));
+        assert_eq!(read(&path).unwrap(), json!({"a": 1}));
+        assert!(read(&dir.path().join("none.json")).is_err());
+        std::fs::write(dir.path().join("bad.json"), "{").unwrap();
+        assert!(read(&dir.path().join("bad.json")).is_err());
+        assert!(write(Path::new(""), &json!(null)).is_err());
+
+        std::fs::write(
+            dir.path().join("s.toml"),
+            "name = \"s\"\n[[step]]\nname = \"a\"\npath = \"/\"\n",
+        )
+        .unwrap();
+        let s = Scenario::load(&dir.path().join("s.toml")).unwrap();
+        assert_eq!(
+            (
+                s.name.as_str(),
+                s.steps[0].method.as_str(),
+                s.description.as_str()
+            ),
+            ("s", "GET", "")
+        );
+        assert!(Scenario::load(&dir.path().join("none.toml")).is_err());
+        std::fs::write(dir.path().join("bad.toml"), "name = 1").unwrap();
+        assert!(Scenario::load(&dir.path().join("bad.toml")).is_err());
+    }
+}
