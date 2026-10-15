@@ -73,8 +73,9 @@ mod tests {
     fn system_clock_is_monotonic_and_current() {
         let clock = SystemClock::new();
         let a = clock.monotonic();
+        std::thread::sleep(Duration::from_millis(2));
         let b = clock.monotonic();
-        assert!(b >= a);
+        assert!(b >= a + Duration::from_millis(2));
         let wall = clock.now();
         assert!(wall > jiff::Timestamp::UNIX_EPOCH);
     }

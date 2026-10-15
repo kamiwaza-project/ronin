@@ -126,15 +126,74 @@ mod tests {
         }
     }
 
+    // Reference vectors computed with an independent implementation of the
+    // published algorithms (SplitMix64 and xoshiro256++ by Blackman and Vigna).
+
     #[test]
     fn xoshiro_matches_reference_vector() {
-        // Reference: state [1, 2, 3, 4] produces 41943041, 58720359, 3588806011781223.
         let mut rng = Xoshiro256PlusPlus {
             state: [1, 2, 3, 4],
         };
-        assert_eq!(rng.next_value(), 41_943_041);
-        assert_eq!(rng.next_value(), 58_720_359);
-        assert_eq!(rng.next_value(), 3_588_806_011_781_223);
+        let outputs: Vec<u64> = (0..8).map(|_| rng.next_value()).collect();
+        assert_eq!(
+            outputs,
+            [
+                41_943_041,
+                58_720_359,
+                3_588_806_011_781_223,
+                3_591_011_842_654_386,
+                9_228_616_714_210_784_205,
+                9_973_669_472_204_895_162,
+                14_011_001_112_246_962_877,
+                12_406_186_145_184_390_807,
+            ]
+        );
+    }
+
+    #[test]
+    fn splitmix_seeding_matches_reference_vector() {
+        // SplitMix64 from seed 0 is the widely published sequence starting e220a8397b1dcdaf.
+        assert_eq!(
+            Xoshiro256PlusPlus::from_seed(0).state,
+            [
+                0xe220_a839_7b1d_cdaf,
+                0x6e78_9e6a_a1b9_65f4,
+                0x06c4_5d18_8009_454f,
+                0xf88b_b8a8_724c_81ec,
+            ]
+        );
+        let rng = SystemRng::with_seed(42);
+        let outputs: Vec<u64> = (0..4).map(|_| rng.next_u64()).collect();
+        assert_eq!(
+            outputs,
+            [
+                15_021_278_609_987_233_951,
+                5_881_210_131_331_364_753,
+                18_149_643_915_985_481_100,
+                12_933_668_939_759_105_464,
+            ]
+        );
+    }
+
+    #[test]
+    fn below_rejects_exactly_the_biased_tail() {
+        // bound 10: u64::MAX % 10 == 5, so values >= u64::MAX - 5 are rejected.
+        let zone = u64::MAX - 5;
+        let rng = Sequence(Mutex::new(vec![zone, zone - 1]));
+        assert_eq!(below(&rng, 10), Some((zone - 1) % 10));
+        assert_eq!(rng.0.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn shuffle_reaches_every_permutation() {
+        // Fisher–Yates must produce all 3! orderings (a Sattolo-style bug produces only cycles).
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..300 {
+            let mut items = [0_u8, 1, 2];
+            shuffle(&SystemRng::with_seed(seed), &mut items);
+            seen.insert(items);
+        }
+        assert_eq!(seen.len(), 6);
     }
 
     #[test]
