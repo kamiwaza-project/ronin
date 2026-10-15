@@ -21,6 +21,7 @@ rsmad/
 ├─ rust-toolchain.toml             # channel = "1.99.0"
 ├─ crates/
 │  ├─ rsmad/                       # bin: argument dispatch only
+│  ├─ rsmad-core/                  # generic: Clock/Rng/IdGen traits (ARC-7), task supervisor
 │  ├─ rsmad-structs/               # domain model: Job, TaskGroup, Alloc, Node, Eval, Deployment…
 │  │                               #   serde for JSON (API) + msgpack (wire), wire-name attributes
 │  ├─ rsmad-jobspec/               # HCL2 + JSON jobspec → structs; variables, locals, functions
@@ -55,12 +56,14 @@ rsmad/
 ├─ tests/                          # cross-crate integration & compat suites (see 08)
 ├─ fixtures/                       # protocol team outputs (api/, wire/, cli/, jobspec/, snapshot/)
 ├─ ui/                             # vendored front-end assets + Playwright tests (no bundler)
+├─ xtask/                        # cargo xtask: layers, coverage-gate, exemptions, trace, similarity, mutation-score
+├─ coverage.toml                 # coverage thresholds (COV-2/3); coverage-baseline.json (COV-5)
 ├─ bench/                          # criterion/divan benches + cluster-scale benchmarks
 ├─ fuzz/                           # cargo-fuzz targets
 └─ docs/ (spec, protocol, adr)
 ```
 
-Dependency direction: `structs` ← `{codec, jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `rsmad`. `rsmad-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo-deny` bans per crate plus a `xtask check-layers`.
+Dependency direction: `core` ← `structs` ← `{codec, jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `rsmad`. `rsmad-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `rsmad-scheduler`).
 
 ## 3. Process model
 
