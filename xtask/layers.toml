@@ -1,0 +1,56 @@
+# Crate dependency layers (docs/spec/03-architecture.md §2).
+# A crate may depend only on workspace crates in a strictly lower layer.
+# Checked by `cargo xtask layers` and in CI.
+
+exempt = ["xtask"]
+
+[layers]
+rsmad-core = 0
+
+rsmad-structs = 1
+rsmad-sys = 1
+rsmad-gotemplate = 1
+rsmad-telemetry = 1
+rsmad-testkit = 1
+
+rsmad-codec = 2
+rsmad-jobspec = 2
+rsmad-state = 2
+rsmad-scheduler = 2
+rsmad-acl = 2
+rsmad-identity = 2
+rsmad-config = 2
+rsmad-api = 2
+
+rsmad-fsm = 3
+rsmad-rpc = 3
+rsmad-gossip = 3
+rsmad-consul = 3
+rsmad-vault = 3
+rsmad-artifact = 3
+rsmad-network = 3
+rsmad-csi = 3
+rsmad-plugin-host = 3
+rsmad-cli = 3
+
+rsmad-raft = 4
+rsmad-template = 4
+rsmad-drivers = 4
+
+rsmad-server = 5
+rsmad-client = 5
+
+rsmad-http = 6
+rsmad-ui = 6
+
+rsmad = 7
+
+# SCH-007: the scheduler is pure — no async runtime, no I/O.
+[[forbid]]
+crate = "rsmad-scheduler"
+packages = ["tokio", "mio", "hyper", "reqwest", "axum", "tonic", "redb", "openraft", "bollard"]
+
+# The domain model stays free of runtimes and transports.
+[[forbid]]
+crate = "rsmad-structs"
+packages = ["tokio", "mio", "hyper", "axum", "tonic"]

@@ -1,0 +1,31 @@
+# Coverage gates (docs/spec/08-testing.md §3). Checked by `cargo xtask coverage-gate`.
+
+# COV-2: every crate
+[default]
+line = 90.0
+branch = 80.0
+
+# COV-3: critical crates
+[crates.rsmad-scheduler]
+line = 95.0
+branch = 90.0
+
+[crates.rsmad-fsm]
+line = 95.0
+branch = 90.0
+
+[crates.rsmad-state]
+line = 95.0
+branch = 90.0
+
+[crates.rsmad-acl]
+line = 95.0
+branch = 90.0
+
+[crates.rsmad-codec]
+line = 95.0
+branch = 90.0
+
+[crates.rsmad-jobspec]
+line = 95.0
+branch = 90.0

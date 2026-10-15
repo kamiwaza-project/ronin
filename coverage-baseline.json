@@ -1,0 +1,136 @@
+{
+  "crates": {
+    "rsmad": {
+      "line": 100.0,
+      "branch": null
+    },
+    "rsmad-acl": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-api": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-artifact": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-cli": {
+      "line": 97.18,
+      "branch": 100.0
+    },
+    "rsmad-client": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-codec": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-config": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-consul": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-core": {
+      "line": 99.62,
+      "branch": 83.33
+    },
+    "rsmad-csi": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-drivers": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-fsm": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-gossip": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-gotemplate": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-http": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-identity": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-jobspec": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-network": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-plugin-host": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-raft": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-rpc": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-scheduler": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-server": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-state": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-structs": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-sys": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-telemetry": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-template": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-testkit": {
+      "line": 100.0,
+      "branch": 100.0
+    },
+    "rsmad-ui": {
+      "line": null,
+      "branch": null
+    },
+    "rsmad-vault": {
+      "line": null,
+      "branch": null
+    },
+    "xtask": {
+      "line": 97.05,
+      "branch": 91.04
+    }
+  }
+}
