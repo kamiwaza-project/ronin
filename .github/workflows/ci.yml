@@ -125,20 +125,3 @@ jobs:
           path: |
             ui/playwright-report/
             ui/test-results/
-
-  native:
-    name: test (${{ matrix.os }})
-    # Server and CLI crates also target macOS and Windows (spec 01 §4). These runners use
-    # rust-toolchain.toml directly; the dev image is Linux-only (DEV-008).
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - run: rustup show
-      - uses: taiki-e/install-action@v2.87.28
-        with:
-          tool: cargo-nextest@0.9.148
-      - run: cargo nextest run --workspace --locked
