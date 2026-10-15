@@ -16,10 +16,6 @@ case = "control/truthiness"
 reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
 
 [[deviation]]
-case = "define/template-no-arg"
-reason = "gotmpl passes dot to {{template}} without an argument; Go passes nil"
-
-[[deviation]]
 case = "define/undefined-template"
 reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
 
@@ -41,7 +37,7 @@ reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executin
 
 [[deviation]]
 case = "errors/parse-bad-number"
-reason = "parser accepts an invalid template that Go rejects"
+reason = "error text differs from Go (parse errors carry a column; Go reports only the line)"
 
 [[deviation]]
 case = "errors/parse-empty-pipeline"
@@ -49,7 +45,7 @@ reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executin
 
 [[deviation]]
 case = "errors/parse-missing-end"
-reason = "parser accepts an invalid template that Go rejects"
+reason = "error text differs from Go (parse errors carry a column; Go reports only the line)"
 
 [[deviation]]
 case = "errors/parse-multiline-position"
@@ -61,7 +57,7 @@ reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executin
 
 [[deviation]]
 case = "errors/parse-unexpected-end"
-reason = "parser accepts an invalid template that Go rejects"
+reason = "error text differs from Go (parse errors carry a column; Go reports only the line)"
 
 [[deviation]]
 case = "errors/parse-unterminated-string"
@@ -94,14 +90,6 @@ reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executin
 [[deviation]]
 case = "functions/undefined-function"
 reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
-
-[[deviation]]
-case = "printf/printf-float-v"
-reason = "%v of floats does not use Go's %g exponent formatting"
-
-[[deviation]]
-case = "printf/printf-int-bases"
-reason = "%O verb not supported"
 
 [[deviation]]
 case = "range/range-string-error"

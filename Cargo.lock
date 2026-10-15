@@ -888,8 +888,7 @@ dependencies = [
 [[package]]
 name = "gotmpl"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f8c7ae308224bc99eabb16a4adef18d7b540b13cd618e23b9494eee83aedad5"
+source = "git+https://github.com/moser-systems/gotmpl-rs?rev=c23effb0f69eb70a9732b46004b8c6dea55f51da#c23effb0f69eb70a9732b46004b8c6dea55f51da"
 dependencies = [
  "serde",
  "smol_str",
