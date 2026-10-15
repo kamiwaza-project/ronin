@@ -37,6 +37,12 @@ jobs:
         run: |
           rust=$(sed -n 's/^rust_version = "\(.*\)"$/\1/p' devenv/tools.toml)
           echo "tag=$rust-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Free disk space
+        # The image is ~8 GB and podman keeps intermediate layers; runners start with ~14 GB free.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h / | tail -1
       - name: Build
         run: ./dev image build
       - name: Smoke test (DEV-010)
