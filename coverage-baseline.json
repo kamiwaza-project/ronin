@@ -121,16 +121,16 @@
       "branch": 100.0
     },
     "rsmad-ui": {
-      "line": null,
-      "branch": null
+      "line": 99.51,
+      "branch": 100.0
     },
     "rsmad-vault": {
       "line": null,
       "branch": null
     },
     "xtask": {
-      "line": 97.3,
-      "branch": 91.18
+      "line": 97.45,
+      "branch": 91.43
     }
   }
 }
