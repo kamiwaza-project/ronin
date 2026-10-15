@@ -8,7 +8,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 |---|---|---|
 | 001 | Clean-room two-team process (D-05) | Accepted (pending legal, OQ-01) |
 | 002 | openraft for consensus; no mixed Go/Rust server Raft groups (D-03) | Accepted |
-| 003 | redb for Raft log and client state | Proposed, confirm in Phase 0 spike (vs fjall 3.x for write-heavy logs) |
+| 003 | redb for Raft log and client state | Accepted (spike: storage suite, turmoil cluster tests, benchmark vs fjall) |
 | 004 | Serf/memberlist: own implementation vs `memberlist` crate | Spike |
 | 005 | Server-rendered UI: askama + htmx 4 + Tabler, no SPA (D-10) | Accepted |
 | 006 | `exec` driver isolation: own `rsmad-sys` vs youki `libcontainer` | Spike |

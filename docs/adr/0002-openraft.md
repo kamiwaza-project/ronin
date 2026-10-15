@@ -12,6 +12,10 @@ rsmad needs Raft. Reimplementing hashicorp/raft wire-compatibly would allow mixe
 
 Use openraft 0.9.x (latest stable). Raft traffic is rsmad-internal over an rsmad-rpc stream type.
 
+## Evidence (Phase 0 spike)
+
+`rsmad-raft` wires openraft 0.9.25 to the redb log store (ADR-0003) and a stream transport that runs over tokio TCP and turmoil's simulated network. Deterministic turmoil tests cover replication, leader isolation (the isolated leader cannot commit; the majority elects a new leader and continues; the old leader discards its uncommitted entry after healing), crash and restart from disk, and snapshot install for a node that fell behind a purged log. Line coverage 98.6 %, branch coverage 100 %, mutation score 100 % excluding one documented equivalent mutant.
+
 ## Consequences
 
 - Go and Rust servers cannot share a Raft group (NG-2); servers migrate via snapshot restore (SNAP-001/002).
