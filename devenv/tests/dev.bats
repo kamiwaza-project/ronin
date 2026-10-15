@@ -151,6 +151,8 @@ EOF
     logged RUST_VERSION=1.0.0
     logged CARGO_NEXTEST=0.1
     logged --no-cache
+    logged --format
+    logged docker
     grep -qx "digest = \"$DIGEST\"" "$WS/devenv/image.lock"
 }
 

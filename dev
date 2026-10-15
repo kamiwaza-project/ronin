@@ -90,10 +90,11 @@ cmd_image() {
         build)
             rust=$(toml_get "$TOOLS" rust_version)
             tag="$LOCAL_IMAGE:$rust-local"
+            # --format docker: the OCI format ignores SHELL, which would drop pipefail.
             # shellcheck disable=SC2046 # word splitting on newline-separated args is intended
             (IFS='
 '
-                exec "$PODMAN" build -f "$ROOT/devenv/Containerfile" -t "$tag" $(build_args) "$@" "$ROOT/devenv")
+                exec "$PODMAN" build --format docker -f "$ROOT/devenv/Containerfile" -t "$tag" $(build_args) "$@" "$ROOT/devenv")
             id=$("$PODMAN" image inspect --format '{{.Id}}' "$tag")
             case $id in sha256:*) ;; *) id="sha256:$id" ;; esac
             write_lock "$LOCAL_IMAGE" "$id"
