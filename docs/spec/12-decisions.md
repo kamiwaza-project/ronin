@@ -17,6 +17,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 009 | Binary name `rsmad`, `NOMAD_*` env compatibility (D-07) | Accepted |
 | 010 | cgroups v2 only | Proposed (OQ-05) |
 | 011 | Podman dev container is the required toolchain (D-12) | Accepted |
+| 012 | Go template engine: adopt `gotmpl`, fix gaps in a fork, upstream fixes | Accepted |
 
 ## Open questions
 

@@ -42,7 +42,7 @@ Common trait `TaskDriver` (fingerprint, start, wait, stop, destroy, inspect, sta
 
 ## 7. Templates
 
-- **TPL-001** `rsmad-gotemplate` implements Go `text/template` (parse, actions, pipelines, range/with/define/block, whitespace trimming, the built-in functions, and identical error messages for `-t` output).
+- **TPL-001** `rsmad-gotemplate` implements Go `text/template` (parse, actions, pipelines, range/with/define/block, whitespace trimming, the built-in functions, and identical error messages for `-t` output). It wraps `gotmpl` (ADR-0012); conformance is a differential test against goldens from Go 1.27 (`fixtures/gotemplate`).
 - **TPL-002** `rsmad-template` implements the consul-template function set that Nomad exposes, including Nomad-specific functions (`nomadVar`, `nomadVarList`, `nomadService`, `nomadServices`), Consul (`key`, `keyOrDefault`, `ls`, `tree`, `service`, `services`, `connect`, `caRoots`, `caLeaf`), Vault (`secret`, `secrets`, `pkiCert`), and helpers (`env`, `file` with sandbox, `sockaddr`, `toJSON`, `parseJSON`, `split`, `join`, …).
 - **TPL-003** Change modes (`noop`, `restart`, `signal`, `script`), `splay`, `wait`, `error_on_missing_key`, `once`, `run_on_first_render` (2.0.4) for `change_script`, and permissions/uid/gid.
 - **TPL-004** A conformance corpus compares rendered output against consul-template (MPL-2.0, may be run as a black box) for ≥ 500 template cases.
