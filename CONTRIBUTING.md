@@ -28,8 +28,6 @@ Everything runs in the pinned Podman image ([spec 13](docs/spec/13-dev-environme
 ./dev bats devenv/tests            # tests for ./dev
 ```
 
-On machines with little memory, set `CARGO_BUILD_JOBS=2`.
-
 ## Definition of done
 
 From [spec 08 §1](docs/spec/08-testing.md#1-definition-of-done-per-pr):
