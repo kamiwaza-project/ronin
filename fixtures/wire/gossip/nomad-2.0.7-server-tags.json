@@ -1,0 +1,19 @@
+{
+  "source": "Nomad 2.0.7 server agent (-server -bootstrap-expect=1), Serf LAN member meta decoded by spikes/gossip-memberlist; values normalised",
+  "name_format": "<node-name>.<region>",
+  "vsn": [1, 5, 2, 2, 5, 4],
+  "tags": {
+    "role": "nomad",
+    "region": "global",
+    "dc": "dc1",
+    "build": "2.0.7",
+    "revision": "<git-sha>",
+    "id": "<uuid>",
+    "rpc_addr": "<ip>",
+    "port": "4647",
+    "vsn": "1",
+    "raft_vsn": "3",
+    "expect": "1",
+    "bootstrap": "1"
+  }
+}

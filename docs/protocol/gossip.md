@@ -1,0 +1,132 @@
+# Gossip protocol (Serf over memberlist)
+
+Status: draft from the Phase 0 spike (ADR-0004). Covers what a member needs to join a Nomad 2.0.7 Serf pool and stay alive. Sections marked *open* are filled in Phase 1.
+
+## Sources (CR-1)
+
+| Source | Licence | Used for |
+|---|---|---|
+| `github.com/hashicorp/memberlist` v0.7.0: `net.go`, `security.go`, `label.go`, `util.go`, `state.go`, `config.go` | MPL-2.0 | Message types, framing, encryption, compression |
+| `github.com/hashicorp/serf` v0.11.0: `serf/serf.go`, `serf/messages.go`, `serf/delegate.go`, `serf/config.go` | MPL-2.0 | Tag encoding, push/pull user state, protocol versions |
+| Nomad 2.0.7 reference binary, `go version -m` build info | observed | Module versions: memberlist v0.7.0, serf v0.11.0, go-msgpack/v2 v2.1.5 |
+| Nomad 2.0.7 reference agent (server-only), black-box join from `spikes/gossip-memberlist/reference.sh` | observed | Server tag set, merge-delegate behaviour, `fixtures/wire/gossip/` |
+| Wire captures in `spikes/gossip-memberlist` runs against the Go library versions above | observed | Field order, compression on the wire |
+
+## 1. Transport
+
+- One port (Nomad LAN default 4648) serves both UDP (packets) and TCP (streams). The WAN pool uses 4648 as well on servers (*open*: WAN config differences).
+- UDP carries pings, acks, and gossip broadcasts (`alive`, `suspect`, `dead`, user messages), often bundled as compound messages.
+- TCP carries push/pull state exchanges (join and periodic anti-entropy), fallback pings, and large user messages. A stream carries one request and at most one response.
+
+## 2. Encoding
+
+Every message is one type byte followed by msgpack, written by go-msgpack v2's `MsgpackHandle{}` with default settings:
+
+- **Old msgpack spec:** strings and `[]byte` are both "raw": fixraw `0xa0–0xbf`, raw16 `0xda`, raw32 `0xdb`. No `str8` (`0xd9`) and no `bin` types are written; readers should still accept them.
+- **Structs are maps** keyed by Go field name, written in **alphabetical field order** (observed: push/pull header is `Join, Nodes, UserStateLen`; node state is `Addr, Incarnation, Meta, Name, Port, State, Vsn`). Decoders match keys by name, so order does not matter for interoperability, only for byte-identical output.
+- Fields tagged `omitempty` are left out when zero.
+- `[]uint8` (`Vsn`, `Addr`, `Meta`) is raw bytes; a nil slice is msgpack nil (`0xc0`).
+- Integers use the smallest encoding (observed: port 17946 as `cd 46 1a`).
+
+### Message types
+
+| Value | Name | Body |
+|---|---|---|
+| 0 | ping | `{SeqNo u32, Node string, SourceAddr []byte?, SourcePort u16?, SourceNode string?}` (`?` = omitempty) |
+| 1 | indirectPing | `{SeqNo u32, Target []byte, Port u16, Node string, Nack bool, SourceAddr?, SourcePort?, SourceNode?}` |
+| 2 | ackResp | `{SeqNo u32, Payload []byte}` (Serf puts its network coordinate in `Payload`; nil is accepted) |
+| 3 | suspect | `{Incarnation u32, Node string, From string}` |
+| 4 | alive | `{Incarnation u32, Node string, Addr []byte, Port u16, Meta []byte, Vsn []uint8}` |
+| 5 | dead | `{Incarnation u32, Node string, From string}`; `From == Node` means the node left |
+| 6 | pushPull | see §4 |
+| 7 | compound | see §5 |
+| 8 | user | opaque delegate (Serf) payload; on a stream it is preceded by `{UserMsgLen int}` |
+| 9 | compress | `{Algo u8 (0 = LZW), Buf []byte}`; `Buf` decompresses to a complete inner message (type byte first) |
+| 10 | encrypt | stream framing only, see §3 |
+| 11 | nackResp | `{SeqNo u32}` |
+| 12 | hasCrc | packet framing only, see §5 |
+| 13 | err | `{Error string}`, sent on a stream when the receiver fails to read the request |
+| 244 | hasLabel | optional label header, see §5 |
+
+Node states (`State` in push/pull): 0 alive, 1 suspect, 2 dead, 3 left.
+
+`Vsn` is six bytes: memberlist protocol min, max, current; delegate (Serf) protocol min, max, current. Go memberlist v0.7.0 speaks 1–5 and defaults to 2. Serf v0.11.0 speaks 2–5 and defaults to 4 (observed from Nomad 2.0.7: `[1 5 2 2 5 4]`). A peer whose ranges do not overlap the local ones is rejected during push/pull merge.
+
+## 3. Encryption
+
+Enabled when a keyring is configured (Nomad `encrypt`, a base64 AES key of 16, 24 or 32 bytes; Nomad generates 32).
+
+- AES-GCM, 12-byte random nonce, 16-byte tag. Payload: `[version u8][nonce 12][ciphertext+tag]`.
+- Version 0 pads the plaintext with PKCS#7 to the AES block size before sealing. Version 1 has no padding. Senders use version 1 unless the memberlist protocol version is 1. Receivers accept both.
+- Receivers try every key in the keyring. Senders use the primary key.
+- **Packets:** the whole packet (after any label header) is encrypted. Additional authenticated data (AAD) is the label (empty when unlabelled).
+- **Streams:** `[10][length u32 BE][encrypted payload]`. The AAD is the first five bytes (`10` and the length) followed by the label. The encrypted plaintext is a complete message, possibly `compress`.
+- With `GossipVerifyIncoming` (default on), plaintext is rejected once a key is configured. Nomad's keyring rotation goes through Serf queries (*open*: `_serf_*` key queries).
+
+## 4. Push/pull
+
+The joiner (or the periodic anti-entropy initiator) opens a stream and sends:
+
+```
+[6] {Join bool, Nodes int, UserStateLen int}
+    Nodes × {Addr []byte, Incarnation u32, Meta []byte, Name string, Port u16, State int, Vsn []uint8}
+    UserStateLen raw bytes (delegate state, not msgpack-framed)
+```
+
+The receiver reads it, replies with its own state in the same shape (`Join` false), and merges. The initiator merges the reply. A stream response may come back as `compress` (§5) and/or `encrypt` (§3). Go compresses stream messages by default (`EnableCompression`, observed: a 94-byte push/pull sent as 117 bytes of `compress`).
+
+Nodes in the list are merged as alive/suspect/dead broadcasts. This is how a joiner becomes known to the whole pool. The default anti-entropy interval is 30 s on LAN.
+
+### Serf user state
+
+`UserStateLen` bytes holding `[2]` (Serf `messagePushPullType`) followed by msgpack:
+
+```
+{EventLTime u64, Events []userEvents (nil allowed), LTime u64, LeftMembers []string, QueryLTime u64, StatusLTimes map[string]u64}
+```
+
+Serf logs and ignores a state it cannot decode. The memberlist join still succeeds.
+
+## 5. Packet framing
+
+Outer to inner:
+
+1. Optional label header: `[244][len u8][label]`. Nomad does not set a label (*open*: confirm for WAN).
+2. Encryption (§3) if a keyring is configured.
+3. Optional checksum: `[12][crc32 IEEE BE u32]` over the rest. Senders add it when the target's protocol max is ≥ 5. Receivers verify it when present.
+4. Optional `compress` (type 9) when compression shrinks the packet.
+5. The message, or a compound: `[7][n u8][n × len u16 BE][parts…]`, each part a complete message.
+
+## 6. Serf tags (node meta)
+
+Serf protocol ≥ 3 encodes tags as `[0xff]` followed by a msgpack `map[string]string`. Meta is limited to 512 bytes. Below protocol 3 the meta is the bare role string.
+
+### Nomad server tags (observed, Nomad 2.0.7)
+
+Recorded in `fixtures/wire/gossip/nomad-2.0.7-server-tags.json`:
+
+| Tag | Example | Notes |
+|---|---|---|
+| `role` | `nomad` | |
+| `region` | `global` | |
+| `dc` | `dc1` | |
+| `build` | `2.0.7` | reported version (OQ-03) |
+| `revision` | git SHA | |
+| `id` | UUID | server node ID |
+| `rpc_addr` | `10.89.3.6` | RPC advertise IP |
+| `port` | `4647` | RPC port |
+| `vsn` | `1` | |
+| `raft_vsn` | `3` | |
+| `expect` | `1` | `bootstrap_expect` |
+| `bootstrap` | `1` | only when bootstrapping in dev/single-server mode |
+
+Node names in the LAN pool are `<name>.<region>`.
+
+**Merge filter (observed):** Nomad's LAN pool rejects a member whose tags do not describe a server, logging `Failed push/pull merge: member '<name>' is not a server`. A member with the tags `role, region, dc, build, id, rpc_addr, port, vsn, raft_vsn, expect` (without `revision` and `bootstrap`) was accepted, listed by `nomad server members` as alive, and then health-checked over RPC at `rpc_addr:port` (*open*: the exact set of required tags).
+
+## 7. Open items (Phase 1)
+
+- Serf user messages: join/leave intents, user events, queries and responses (including keyring queries), conflict resolution, relays.
+- Probing and suspicion timing (LAN and WAN profiles), indirect pings, awareness.
+- WAN pool: tags, name format, cross-region routing.
+- Labels and `GossipVerifyIncoming/Outgoing` toggles in Nomad's configuration.

@@ -8,6 +8,7 @@ Nomad source code.
 |---|---|
 | `api/scenarios/*.toml` | Request sequences with capture and normalisation rules |
 | `api/recorded/*.json` | Normalised recordings from the reference agent |
+| `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
 
 ## Recording
 

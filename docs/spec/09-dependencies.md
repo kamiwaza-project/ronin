@@ -49,7 +49,7 @@ Versions are the latest stable releases from crates.io/npm as of **2026-10-15**.
 | OpenAPI | utoipa | 6.0.0 |
 | systemd | sd-notify | 0.5.0 |
 
-**Go templates:** `gotmpl` 0.6.1 (MIT) behind `rsmad-gotemplate`, checked against Go 1.27 goldens (ADR-0012). **Not used / built in-house:** go-bexpr, Serf/memberlist (evaluate the `memberlist` crate 0.8.5 in a spike, ADR-004), go-plugin host protocol.
+**Go templates:** `gotmpl` 0.6.1 (MIT) behind `rsmad-gotemplate`, checked against Go 1.27 goldens (ADR-0012). **Not used / built in-house:** go-bexpr, Serf/memberlist (the `memberlist` crate 0.8.5 is not wire-compatible with Go; ADR-004), go-plugin host protocol.
 
 ## Dev / test crates & tools
 
