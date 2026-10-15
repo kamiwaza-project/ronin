@@ -1,3 +1,3 @@
 # Pinned dev image (DEV-003). Managed by './dev image build' and the dev-image workflow.
-image = "localhost/rsmad-dev"
-digest = "sha256:5b0ebadab374ff8a3aa0053f3b616a4d4b1880e409ca9b5351f1b17d215b4c6c"
+image = "ghcr.io/moser-systems/rsmad-dev"
+digest = "sha256:b2c0a33ec89acf5268a8c562cd8e8757208efe378231a00da64667c21e317236"
