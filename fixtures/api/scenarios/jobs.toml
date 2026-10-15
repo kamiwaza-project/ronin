@@ -1,0 +1,146 @@
+# Job lifecycle over the HTTP API. Written from the public API documentation:
+# https://developer.hashicorp.com/nomad/api-docs/jobs and /json-jobs.
+name = "jobs"
+description = "Register a raw_exec service job, read it in every documented view, plan a change, stop and purge it."
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+# Scheduler timing, and node attributes whose value follows Go map order.
+volatile_keys = ["AllocationTime", "os.signals", "ComputedClass"]
+addresses = true
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {
+  "ID": "fixture-jobs", "Name": "fixture-jobs", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{
+    "Name": "g", "Count": 1,
+    "Tasks": [{
+      "Name": "t", "Driver": "raw_exec",
+      "Config": {"command": "/bin/sh", "args": ["-c", "sleep 3600"]},
+      "Resources": {"CPU": 50, "MemoryMB": 32}
+    }]
+  }]
+}}
+'''
+expect_status = 200
+capture = { eval = "/EvalID" }
+
+[[step]]
+name = "register-evaluation"
+path = "/v1/evaluation/${eval}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete" }
+
+[[step]]
+name = "allocations-running"
+path = "/v1/job/fixture-jobs/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step]]
+name = "list"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "list-prefix"
+path = "/v1/jobs?prefix=fixture-j"
+expect_status = 200
+
+[[step]]
+name = "read"
+path = "/v1/job/fixture-jobs"
+expect_status = 200
+
+[[step]]
+name = "versions"
+path = "/v1/job/fixture-jobs/versions"
+expect_status = 200
+
+[[step]]
+name = "summary"
+path = "/v1/job/fixture-jobs/summary"
+expect_status = 200
+
+[[step]]
+name = "evaluations"
+path = "/v1/job/fixture-jobs/evaluations"
+expect_status = 200
+
+[[step]]
+name = "deployment"
+path = "/v1/job/fixture-jobs/deployment"
+expect_status = 200
+
+[[step]]
+name = "plan-scale-up"
+method = "POST"
+path = "/v1/job/fixture-jobs/plan"
+body = '''
+{"Diff": true, "Job": {
+  "ID": "fixture-jobs", "Name": "fixture-jobs", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{
+    "Name": "g", "Count": 2,
+    "Tasks": [{
+      "Name": "t", "Driver": "raw_exec",
+      "Config": {"command": "/bin/sh", "args": ["-c", "sleep 3600"]},
+      "Resources": {"CPU": 50, "MemoryMB": 32}
+    }]
+  }]
+}}
+'''
+expect_status = 200
+
+[[step]]
+name = "read-missing"
+path = "/v1/job/fixture-does-not-exist"
+expect_status = 404
+
+[[step]]
+name = "register-invalid"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "fixture-invalid", "Type": "service", "TaskGroups": []}}'
+expect_status = 500
+
+[[step]]
+name = "stop"
+method = "DELETE"
+path = "/v1/job/fixture-jobs"
+expect_status = 200
+capture = { stop_eval = "/EvalID" }
+
+[[step]]
+name = "stop-evaluation"
+path = "/v1/evaluation/${stop_eval}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete" }
+
+[[step]]
+name = "read-stopped"
+path = "/v1/job/fixture-jobs"
+expect_status = 200
+
+[[step]]
+name = "purge"
+method = "DELETE"
+path = "/v1/job/fixture-jobs?purge=true"
+expect_status = 200
+
+[[step]]
+name = "read-purged"
+path = "/v1/job/fixture-jobs"
+expect_status = 404

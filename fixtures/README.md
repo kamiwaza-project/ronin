@@ -14,11 +14,17 @@ Nomad source code.
 ## Recording
 
 ```sh
-./dev compose --profile reference up -d          # Nomad 2.0.7 dev agent on :4646
-./dev cargo xtask fixtures record \
-    --target http://host.containers.internal:4646 \
+fixtures/api/record.sh                           # all scenarios, each on a fresh reference agent
+fixtures/api/record.sh /cache/target/rec jobs.toml   # one scenario into another directory
+```
+
+`record.sh` restarts the Nomad 2.0.7 reference agent (compose profile `reference`) before each
+scenario, because state left by one scenario (e.g. a purged job's evaluations) changes later
+responses. The underlying command is:
+
+```sh
+./dev cargo xtask fixtures record --target http://host.containers.internal:4646 \
     fixtures/api/scenarios/<name>.toml           # writes fixtures/api/recorded/<name>.json
-./dev compose --profile reference down
 ```
 
 Record twice and diff the results to check that the scenario's normalisation rules make the
@@ -39,6 +45,7 @@ time_keys = ["SubmitTime"]              # non-zero values become "<time>"
 index_keys = ["ModifyIndex", "x-nomad-index"]   # values become "<index:N>" by ascending rank
 headers = ["content-type", "x-nomad-index"]     # response headers to keep (lower case)
 addresses = true                        # ip:port strings become "<addr>"
+volatile_keys = ["AllocationTime"]      # values become "<volatile>" (measured, or Go map order)
 # keep_uuids = true                     # otherwise UUIDs become "<uuid:N>" in order of appearance
 
 [[step]]

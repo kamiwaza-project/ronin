@@ -1,0 +1,1191 @@
+{
+  "scenario": "allocations",
+  "steps": [
+    {
+      "name": "register",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "fixture-allocs",
+            "Name": "fixture-allocs",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "-c",
+                        "sleep 3600"
+                      ],
+                      "command": "/bin/sh"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:1>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "job-allocations-running",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-allocs/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "fixture-allocs",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Name": "fixture-allocs.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": null,
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "<time>",
+                "State": "running"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "fixture-allocs",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Name": "fixture-allocs.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": null,
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "<time>",
+                "State": "running"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-with-resources",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?resources=true"
+      },
+      "response": {
+        "body": [
+          {
+            "AllocatedResources": {
+              "Shared": {
+                "DiskMB": 300,
+                "Networks": null,
+                "Ports": null
+              },
+              "TaskLifecycles": {
+                "t": null
+              },
+              "Tasks": {
+                "t": {
+                  "Cpu": {
+                    "CpuShares": 50,
+                    "ReservedCores": null
+                  },
+                  "Devices": null,
+                  "Memory": {
+                    "MemoryMB": 32,
+                    "MemoryMaxMB": 0
+                  },
+                  "Networks": null
+                }
+              }
+            },
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "fixture-allocs",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Name": "fixture-allocs.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": null,
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "<time>",
+                "State": "running"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-prefix",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?prefix=<uuid:2>"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "fixture-allocs",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Name": "fixture-allocs.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": null,
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "<time>",
+                "State": "running"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocation/<uuid:2>"
+      },
+      "response": {
+        "body": {
+          "AllocModifyIndex": "<index:2>",
+          "AllocatedResources": {
+            "Shared": {
+              "DiskMB": 300,
+              "Networks": null,
+              "Ports": null
+            },
+            "TaskLifecycles": {
+              "t": null
+            },
+            "Tasks": {
+              "t": {
+                "Cpu": {
+                  "CpuShares": 50,
+                  "ReservedCores": null
+                },
+                "Devices": null,
+                "Memory": {
+                  "MemoryMB": 32,
+                  "MemoryMaxMB": 0
+                },
+                "Networks": null
+              }
+            }
+          },
+          "ClientDescription": "Tasks are running",
+          "ClientStatus": "running",
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "DeploymentID": "<uuid:4>",
+          "DesiredStatus": "run",
+          "EvalID": "<uuid:1>",
+          "ID": "<uuid:2>",
+          "Job": {
+            "Affinities": null,
+            "AllAtOnce": false,
+            "Constraints": null,
+            "ConsulNamespace": "",
+            "CreateIndex": "<index:1>",
+            "Datacenters": [
+              "*"
+            ],
+            "DispatchIdempotencyToken": "",
+            "Dispatched": false,
+            "ID": "fixture-allocs",
+            "JobModifyIndex": "<index:1>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Multiregion": null,
+            "Name": "fixture-allocs",
+            "Namespace": "default",
+            "NodePool": "default",
+            "NomadTokenID": "",
+            "ParameterizedJob": null,
+            "ParentID": "",
+            "Payload": null,
+            "Periodic": null,
+            "Priority": 50,
+            "Region": "global",
+            "Spreads": null,
+            "Stable": false,
+            "Status": "pending",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": "<time>",
+            "TaskGroups": [
+              {
+                "Affinities": null,
+                "Constraints": null,
+                "Consul": null,
+                "Count": 1,
+                "Disconnect": null,
+                "EphemeralDisk": {
+                  "Migrate": false,
+                  "SizeMB": 300,
+                  "Sticky": false
+                },
+                "HasPerAllocVolumes": false,
+                "MaxClientDisconnect": null,
+                "MaxRunDuration": null,
+                "Meta": null,
+                "Migrate": {
+                  "HealthCheck": "checks",
+                  "HealthyDeadline": 300000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 10000000000
+                },
+                "Name": "g",
+                "Networks": null,
+                "PreventRescheduleOnLost": false,
+                "ReschedulePolicy": {
+                  "Attempts": 0,
+                  "Delay": 30000000000,
+                  "DelayFunction": "exponential",
+                  "Interval": 0,
+                  "MaxDelay": 3600000000000,
+                  "Unlimited": true
+                },
+                "RestartPolicy": {
+                  "Attempts": 2,
+                  "Delay": 15000000000,
+                  "Interval": 1800000000000,
+                  "Mode": "fail",
+                  "RenderTemplates": false
+                },
+                "Scaling": null,
+                "Services": null,
+                "ShutdownDelay": null,
+                "Spreads": null,
+                "StopAfterClientDisconnect": null,
+                "Tasks": [
+                  {
+                    "Actions": null,
+                    "Affinities": null,
+                    "Artifacts": null,
+                    "CSIPluginConfig": null,
+                    "Config": {
+                      "args": [
+                        "-c",
+                        "sleep 3600"
+                      ],
+                      "command": "/bin/sh"
+                    },
+                    "Constraints": null,
+                    "Consul": null,
+                    "DispatchPayload": null,
+                    "Driver": "raw_exec",
+                    "Env": null,
+                    "Identities": null,
+                    "Identity": {
+                      "Audience": [
+                        "nomadproject.io"
+                      ],
+                      "ChangeMode": "",
+                      "ChangeSignal": "",
+                      "Env": false,
+                      "ExtraClaims": null,
+                      "File": false,
+                      "Filepath": "",
+                      "Name": "default",
+                      "ServiceName": "",
+                      "TTL": 0
+                    },
+                    "KillSignal": "",
+                    "KillTimeout": 5000000000,
+                    "Kind": "",
+                    "Leader": false,
+                    "Lifecycle": null,
+                    "LogConfig": {
+                      "Disabled": false,
+                      "MaxFileSizeMB": 10,
+                      "MaxFiles": 10
+                    },
+                    "Meta": null,
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "Cores": 0,
+                      "Devices": null,
+                      "DiskMB": 0,
+                      "IOPS": 0,
+                      "MemoryMB": 32,
+                      "MemoryMaxMB": 0,
+                      "NUMA": null,
+                      "Networks": null,
+                      "SecretsMB": 0
+                    },
+                    "RestartPolicy": {
+                      "Attempts": 2,
+                      "Delay": 15000000000,
+                      "Interval": 1800000000000,
+                      "Mode": "fail",
+                      "RenderTemplates": false
+                    },
+                    "ScalingPolicies": null,
+                    "Schedule": null,
+                    "Secrets": null,
+                    "Services": null,
+                    "ShutdownDelay": 0,
+                    "Templates": null,
+                    "User": "",
+                    "Vault": null,
+                    "VolumeMounts": null
+                  }
+                ],
+                "Update": {
+                  "AutoPromote": false,
+                  "AutoRevert": false,
+                  "Canary": 0,
+                  "HealthCheck": "checks",
+                  "HealthyDeadline": 300000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 10000000000,
+                  "ProgressDeadline": 600000000000,
+                  "Stagger": 30000000000
+                },
+                "Volumes": null
+              }
+            ],
+            "Type": "service",
+            "UI": null,
+            "Update": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "Canary": 0,
+              "HealthCheck": "",
+              "HealthyDeadline": 0,
+              "MaxParallel": 1,
+              "MinHealthyTime": 0,
+              "ProgressDeadline": 0,
+              "Stagger": 30000000000
+            },
+            "VaultNamespace": "",
+            "Version": 0,
+            "VersionTag": null
+          },
+          "JobID": "fixture-allocs",
+          "Metrics": {
+            "AllocationTime": "<volatile>",
+            "ClassExhausted": null,
+            "ClassFiltered": null,
+            "CoalescedFailures": 0,
+            "ConstraintFiltered": null,
+            "DimensionExhausted": null,
+            "NodePool": "default",
+            "NodesAvailable": {
+              "dc1": 1
+            },
+            "NodesEvaluated": 1,
+            "NodesExhausted": 0,
+            "NodesFiltered": 0,
+            "NodesInPool": 1,
+            "QuotaExhausted": null,
+            "ResourcesExhausted": null,
+            "ScoreMetaData": [
+              {
+                "NodeID": "<uuid:3>",
+                "NormScore": 0.019186934086239345,
+                "Scores": {
+                  "binpack": 0.019186934086239345,
+                  "job-anti-affinity": 0.0,
+                  "node-affinity": 0.0,
+                  "node-reschedule-penalty": 0.0
+                }
+              }
+            ],
+            "Scores": null
+          },
+          "ModifyIndex": "<index:3>",
+          "ModifyTime": "<time>",
+          "Name": "fixture-allocs.g[0]",
+          "Namespace": "default",
+          "NetworkStatus": {
+            "Address": "",
+            "AddressIPv6": "",
+            "DNS": null,
+            "InterfaceName": ""
+          },
+          "NodeID": "<uuid:3>",
+          "NodeName": "nomad-reference",
+          "Resources": {
+            "CPU": 50,
+            "Cores": 0,
+            "Devices": null,
+            "DiskMB": 300,
+            "IOPS": 0,
+            "MemoryMB": 32,
+            "MemoryMaxMB": 32,
+            "NUMA": null,
+            "Networks": null,
+            "SecretsMB": 0
+          },
+          "SharedResources": {
+            "CPU": 0,
+            "Cores": 0,
+            "Devices": null,
+            "DiskMB": 300,
+            "IOPS": 0,
+            "MemoryMB": 0,
+            "MemoryMaxMB": 0,
+            "NUMA": null,
+            "Networks": null,
+            "SecretsMB": 0
+          },
+          "SigningKeyID": "<uuid:5>",
+          "TaskGroup": "g",
+          "TaskResources": {
+            "t": {
+              "CPU": 50,
+              "Cores": 0,
+              "Devices": null,
+              "DiskMB": 0,
+              "IOPS": 0,
+              "MemoryMB": 32,
+              "MemoryMaxMB": 0,
+              "NUMA": null,
+              "Networks": null,
+              "SecretsMB": 0
+            }
+          },
+          "TaskStates": {
+            "t": {
+              "Events": [
+                {
+                  "Details": {},
+                  "DiskLimit": 0,
+                  "DisplayMessage": "Task received by client",
+                  "DownloadError": "",
+                  "DriverError": "",
+                  "DriverMessage": "",
+                  "ExitCode": 0,
+                  "FailedSibling": "",
+                  "FailsTask": false,
+                  "GenericSource": "",
+                  "KillError": "",
+                  "KillReason": "",
+                  "KillTimeout": 0,
+                  "Message": "",
+                  "RestartReason": "",
+                  "SetupError": "",
+                  "Signal": 0,
+                  "StartDelay": 0,
+                  "TaskSignal": "",
+                  "TaskSignalReason": "",
+                  "Time": "<time>",
+                  "Type": "Received",
+                  "ValidationError": "",
+                  "VaultError": ""
+                },
+                {
+                  "Details": {
+                    "message": "Building Task Directory"
+                  },
+                  "DiskLimit": 0,
+                  "DisplayMessage": "Building Task Directory",
+                  "DownloadError": "",
+                  "DriverError": "",
+                  "DriverMessage": "",
+                  "ExitCode": 0,
+                  "FailedSibling": "",
+                  "FailsTask": false,
+                  "GenericSource": "",
+                  "KillError": "",
+                  "KillReason": "",
+                  "KillTimeout": 0,
+                  "Message": "Building Task Directory",
+                  "RestartReason": "",
+                  "SetupError": "",
+                  "Signal": 0,
+                  "StartDelay": 0,
+                  "TaskSignal": "",
+                  "TaskSignalReason": "",
+                  "Time": "<time>",
+                  "Type": "Task Setup",
+                  "ValidationError": "",
+                  "VaultError": ""
+                },
+                {
+                  "Details": {},
+                  "DiskLimit": 0,
+                  "DisplayMessage": "Task started by client",
+                  "DownloadError": "",
+                  "DriverError": "",
+                  "DriverMessage": "",
+                  "ExitCode": 0,
+                  "FailedSibling": "",
+                  "FailsTask": false,
+                  "GenericSource": "",
+                  "KillError": "",
+                  "KillReason": "",
+                  "KillTimeout": 0,
+                  "Message": "",
+                  "RestartReason": "",
+                  "SetupError": "",
+                  "Signal": 0,
+                  "StartDelay": 0,
+                  "TaskSignal": "",
+                  "TaskSignalReason": "",
+                  "Time": "<time>",
+                  "Type": "Started",
+                  "ValidationError": "",
+                  "VaultError": ""
+                }
+              ],
+              "Failed": false,
+              "FinishedAt": null,
+              "LastRestart": null,
+              "Paused": "",
+              "Restarts": 0,
+              "StartedAt": "<time>",
+              "State": "running"
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocation/<uuid:6>"
+      },
+      "response": {
+        "body": {
+          "text": "alloc not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "stop-allocation",
+      "request": {
+        "body": null,
+        "method": "POST",
+        "path": "/v1/allocation/<uuid:2>/stop"
+      },
+      "response": {
+        "body": {
+          "EvalID": "<uuid:7>",
+          "Index": "<index:4>"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "stop-evaluation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:7>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:4>",
+          "CreateTime": "<time>",
+          "DeploymentID": "<uuid:4>",
+          "ID": "<uuid:7>",
+          "JobID": "fixture-allocs",
+          "JobModifyIndex": "<index:1>",
+          "ModifyIndex": "<index:5>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 1,
+                "Place": 0,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 0
+          },
+          "SnapshotIndex": "<index:4>",
+          "Status": "complete",
+          "TriggeredBy": "alloc-stop",
+          "Type": "service"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "purge",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/job/fixture-allocs?purge=true"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:6>",
+          "EvalID": "<uuid:8>",
+          "Index": "<index:6>",
+          "JobModifyIndex": "<index:6>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "VolumeEvalID": "",
+          "VolumeEvalIndex": 0
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

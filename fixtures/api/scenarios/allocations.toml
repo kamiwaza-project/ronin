@@ -1,0 +1,89 @@
+# Allocation reads over the HTTP API. Written from the public API documentation:
+# https://developer.hashicorp.com/nomad/api-docs/allocations
+name = "allocations"
+description = "Run one allocation, read it through the list and single views, and stop it."
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+# Scheduler timing, and node attributes whose value follows Go map order.
+volatile_keys = ["AllocationTime", "os.signals", "ComputedClass"]
+addresses = true
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {
+  "ID": "fixture-allocs", "Name": "fixture-allocs", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{
+    "Name": "g", "Count": 1,
+    "Tasks": [{
+      "Name": "t", "Driver": "raw_exec",
+      "Config": {"command": "/bin/sh", "args": ["-c", "sleep 3600"]},
+      "Resources": {"CPU": 50, "MemoryMB": 32}
+    }]
+  }]
+}}
+'''
+expect_status = 200
+
+[[step]]
+name = "job-allocations-running"
+path = "/v1/job/fixture-allocs/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+capture = { alloc = "/0/ID" }
+
+[[step]]
+name = "list"
+path = "/v1/allocations"
+expect_status = 200
+
+[[step]]
+name = "list-with-resources"
+path = "/v1/allocations?resources=true"
+expect_status = 200
+
+[[step]]
+name = "list-prefix"
+path = "/v1/allocations?prefix=${alloc}"
+expect_status = 200
+
+[[step]]
+name = "read"
+path = "/v1/allocation/${alloc}"
+expect_status = 200
+
+[[step]]
+name = "read-missing"
+path = "/v1/allocation/00000000-0000-0000-0000-000000000000"
+expect_status = 404
+
+[[step]]
+name = "stop-allocation"
+method = "POST"
+path = "/v1/allocation/${alloc}/stop"
+expect_status = 200
+capture = { stop_eval = "/EvalID" }
+
+[[step]]
+name = "stop-evaluation"
+path = "/v1/evaluation/${stop_eval}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete" }
+
+[[step]]
+name = "purge"
+method = "DELETE"
+path = "/v1/job/fixture-allocs?purge=true"
+expect_status = 200

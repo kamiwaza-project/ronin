@@ -22,6 +22,8 @@ services:
   nomad-reference:
     profiles: ["reference"]
     image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    # A fixed hostname keeps the node name stable across recordings.
+    hostname: nomad-reference
     entrypoint: ["/etc/nomad.d/entrypoint.sh"]
     command: ["agent", "-dev", "-bind=0.0.0.0", "-log-level=INFO", "-config=/etc/nomad.d/nomad.hcl"]
     privileged: true

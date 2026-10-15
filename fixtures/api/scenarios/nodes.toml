@@ -1,0 +1,103 @@
+# Node reads and eligibility over the HTTP API. Written from the public API documentation:
+# https://developer.hashicorp.com/nomad/api-docs/nodes
+name = "nodes"
+description = "List and read the dev agent's node, toggle scheduling eligibility, and list its allocations."
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+# Scheduler timing, and node attributes whose value follows Go map order.
+volatile_keys = ["AllocationTime", "os.signals", "ComputedClass"]
+addresses = true
+
+[[step]]
+name = "list"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step]]
+name = "list-with-resources"
+path = "/v1/nodes?resources=true"
+expect_status = 200
+
+[[step]]
+name = "read"
+path = "/v1/node/${node}"
+expect_status = 200
+
+[[step]]
+name = "allocations-empty"
+path = "/v1/node/${node}/allocations"
+expect_status = 200
+
+[[step]]
+name = "ineligible"
+method = "POST"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "ineligible"}'
+expect_status = 200
+
+[[step]]
+name = "read-ineligible"
+path = "/v1/node/${node}"
+expect_status = 200
+
+[[step]]
+name = "eligible"
+method = "POST"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step]]
+name = "eligibility-invalid"
+method = "POST"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "maybe"}'
+# Observed: an invalid value is a 500, not a 400.
+expect_status = 500
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {
+  "ID": "fixture-nodes", "Name": "fixture-nodes", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{
+    "Name": "g", "Count": 1,
+    "Tasks": [{
+      "Name": "t", "Driver": "raw_exec",
+      "Config": {"command": "/bin/sh", "args": ["-c", "sleep 3600"]},
+      "Resources": {"CPU": 50, "MemoryMB": 32}
+    }]
+  }]
+}}
+'''
+expect_status = 200
+
+[[step]]
+name = "allocations-running"
+path = "/v1/node/${node}/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step]]
+name = "read-missing"
+path = "/v1/node/00000000-0000-0000-0000-000000000000"
+expect_status = 404
+
+[[step]]
+name = "purge"
+method = "DELETE"
+path = "/v1/job/fixture-nodes?purge=true"
+expect_status = 200

@@ -1,0 +1,96 @@
+# Evaluation reads over the HTTP API. Written from the public API documentation:
+# https://developer.hashicorp.com/nomad/api-docs/evaluations
+name = "evaluations"
+description = "Create evaluations by registering a job and forcing a re-evaluation, then read them in the list, single and allocation views."
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+# Scheduler timing, and node attributes whose value follows Go map order.
+volatile_keys = ["AllocationTime", "os.signals", "ComputedClass"]
+addresses = true
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {
+  "ID": "fixture-evals", "Name": "fixture-evals", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{
+    "Name": "g", "Count": 1,
+    "Tasks": [{
+      "Name": "t", "Driver": "raw_exec",
+      "Config": {"command": "/bin/sh", "args": ["-c", "sleep 3600"]},
+      "Resources": {"CPU": 50, "MemoryMB": 32}
+    }]
+  }]
+}}
+'''
+expect_status = 200
+capture = { eval = "/EvalID" }
+
+[[step]]
+name = "read"
+path = "/v1/evaluation/${eval}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete" }
+
+[[step]]
+name = "read-related"
+path = "/v1/evaluation/${eval}?related=true"
+expect_status = 200
+
+[[step]]
+name = "allocations"
+path = "/v1/evaluation/${eval}/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step]]
+name = "force-evaluate"
+method = "POST"
+path = "/v1/job/fixture-evals/evaluate"
+body = '{"JobID": "fixture-evals", "EvalOptions": {"ForceReschedule": false}}'
+expect_status = 200
+capture = { forced = "/EvalID" }
+
+[[step]]
+name = "read-forced"
+path = "/v1/evaluation/${forced}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete" }
+
+[[step]]
+name = "list"
+path = "/v1/evaluations"
+expect_status = 200
+
+[[step]]
+name = "list-filtered"
+path = "/v1/evaluations?filter=TriggeredBy%20%3D%3D%20%22job-register%22"
+expect_status = 200
+
+[[step]]
+name = "count"
+path = "/v1/evaluations/count"
+expect_status = 200
+
+[[step]]
+name = "read-missing"
+path = "/v1/evaluation/00000000-0000-0000-0000-000000000000"
+expect_status = 404
+
+[[step]]
+name = "purge"
+method = "DELETE"
+path = "/v1/job/fixture-evals?purge=true"
+expect_status = 200

@@ -1,0 +1,1411 @@
+{
+  "scenario": "jobs",
+  "steps": [
+    {
+      "name": "register",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "fixture-jobs",
+            "Name": "fixture-jobs",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "-c",
+                        "sleep 3600"
+                      ],
+                      "command": "/bin/sh"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:1>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-evaluation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:1>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:1>",
+          "CreateTime": "<time>",
+          "DeploymentID": "<uuid:2>",
+          "ID": "<uuid:1>",
+          "JobID": "fixture-jobs",
+          "JobModifyIndex": "<index:1>",
+          "ModifyIndex": "<index:3>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 0
+          },
+          "SnapshotIndex": "<index:1>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "service"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-running",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:3>",
+            "JobID": "fixture-jobs",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Name": "fixture-jobs.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:4>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": "<time>",
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": null,
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "<time>",
+                "State": "running"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "fixture-jobs",
+            "JobModifyIndex": "<index:1>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:1>",
+              "JobID": "fixture-jobs",
+              "ModifyIndex": "<index:4>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 0,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 1,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:2>",
+            "Multiregion": null,
+            "Name": "fixture-jobs",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "running",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": "<time>",
+            "Type": "service"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-prefix",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs?prefix=fixture-j"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "fixture-jobs",
+            "JobModifyIndex": "<index:1>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:1>",
+              "JobID": "fixture-jobs",
+              "ModifyIndex": "<index:4>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 0,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 1,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:2>",
+            "Multiregion": null,
+            "Name": "fixture-jobs",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "running",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": "<time>",
+            "Type": "service"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs"
+      },
+      "response": {
+        "body": {
+          "Affinities": null,
+          "AllAtOnce": false,
+          "Constraints": null,
+          "ConsulNamespace": "",
+          "CreateIndex": "<index:1>",
+          "Datacenters": [
+            "*"
+          ],
+          "DispatchIdempotencyToken": "",
+          "Dispatched": false,
+          "ID": "fixture-jobs",
+          "JobModifyIndex": "<index:1>",
+          "Meta": null,
+          "ModifyIndex": "<index:2>",
+          "Multiregion": null,
+          "Name": "fixture-jobs",
+          "Namespace": "default",
+          "NodePool": "default",
+          "NomadTokenID": "",
+          "ParameterizedJob": null,
+          "ParentID": "",
+          "Payload": null,
+          "Periodic": null,
+          "Priority": 50,
+          "Region": "global",
+          "Spreads": null,
+          "Stable": false,
+          "Status": "running",
+          "StatusDescription": "",
+          "Stop": false,
+          "SubmitTime": "<time>",
+          "TaskGroups": [
+            {
+              "Affinities": null,
+              "Constraints": null,
+              "Consul": null,
+              "Count": 1,
+              "Disconnect": null,
+              "EphemeralDisk": {
+                "Migrate": false,
+                "SizeMB": 300,
+                "Sticky": false
+              },
+              "HasPerAllocVolumes": false,
+              "MaxClientDisconnect": null,
+              "MaxRunDuration": null,
+              "Meta": null,
+              "Migrate": {
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000
+              },
+              "Name": "g",
+              "Networks": null,
+              "PreventRescheduleOnLost": false,
+              "ReschedulePolicy": {
+                "Attempts": 0,
+                "Delay": 30000000000,
+                "DelayFunction": "exponential",
+                "Interval": 0,
+                "MaxDelay": 3600000000000,
+                "Unlimited": true
+              },
+              "RestartPolicy": {
+                "Attempts": 2,
+                "Delay": 15000000000,
+                "Interval": 1800000000000,
+                "Mode": "fail",
+                "RenderTemplates": false
+              },
+              "Scaling": null,
+              "Services": null,
+              "ShutdownDelay": null,
+              "Spreads": null,
+              "StopAfterClientDisconnect": null,
+              "Tasks": [
+                {
+                  "Actions": null,
+                  "Affinities": null,
+                  "Artifacts": null,
+                  "CSIPluginConfig": null,
+                  "Config": {
+                    "args": [
+                      "-c",
+                      "sleep 3600"
+                    ],
+                    "command": "/bin/sh"
+                  },
+                  "Constraints": null,
+                  "Consul": null,
+                  "DispatchPayload": null,
+                  "Driver": "raw_exec",
+                  "Env": null,
+                  "Identities": null,
+                  "Identity": {
+                    "Audience": [
+                      "nomadproject.io"
+                    ],
+                    "ChangeMode": "",
+                    "ChangeSignal": "",
+                    "Env": false,
+                    "ExtraClaims": null,
+                    "File": false,
+                    "Filepath": "",
+                    "Name": "default",
+                    "ServiceName": "",
+                    "TTL": 0
+                  },
+                  "KillSignal": "",
+                  "KillTimeout": 5000000000,
+                  "Kind": "",
+                  "Leader": false,
+                  "Lifecycle": null,
+                  "LogConfig": {
+                    "Disabled": false,
+                    "MaxFileSizeMB": 10,
+                    "MaxFiles": 10
+                  },
+                  "Meta": null,
+                  "Name": "t",
+                  "Resources": {
+                    "CPU": 50,
+                    "Cores": 0,
+                    "Devices": null,
+                    "DiskMB": 0,
+                    "IOPS": 0,
+                    "MemoryMB": 32,
+                    "MemoryMaxMB": 0,
+                    "NUMA": null,
+                    "Networks": null,
+                    "SecretsMB": 0
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "ScalingPolicies": null,
+                  "Schedule": null,
+                  "Secrets": null,
+                  "Services": null,
+                  "ShutdownDelay": 0,
+                  "Templates": null,
+                  "User": "",
+                  "Vault": null,
+                  "VolumeMounts": null
+                }
+              ],
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000,
+                "ProgressDeadline": 600000000000,
+                "Stagger": 30000000000
+              },
+              "Volumes": null
+            }
+          ],
+          "Type": "service",
+          "UI": null,
+          "Update": {
+            "AutoPromote": false,
+            "AutoRevert": false,
+            "Canary": 0,
+            "HealthCheck": "",
+            "HealthyDeadline": 0,
+            "MaxParallel": 1,
+            "MinHealthyTime": 0,
+            "ProgressDeadline": 0,
+            "Stagger": 30000000000
+          },
+          "VaultNamespace": "",
+          "Version": 0,
+          "VersionTag": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "versions",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs/versions"
+      },
+      "response": {
+        "body": {
+          "Diffs": null,
+          "Index": "<index:2>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "Versions": [
+            {
+              "Affinities": null,
+              "AllAtOnce": false,
+              "Constraints": null,
+              "ConsulNamespace": "",
+              "CreateIndex": "<index:1>",
+              "Datacenters": [
+                "*"
+              ],
+              "DispatchIdempotencyToken": "",
+              "Dispatched": false,
+              "ID": "fixture-jobs",
+              "JobModifyIndex": "<index:1>",
+              "Meta": null,
+              "ModifyIndex": "<index:2>",
+              "Multiregion": null,
+              "Name": "fixture-jobs",
+              "Namespace": "default",
+              "NodePool": "default",
+              "NomadTokenID": "",
+              "ParameterizedJob": null,
+              "ParentID": "",
+              "Payload": null,
+              "Periodic": null,
+              "Priority": 50,
+              "Region": "global",
+              "Spreads": null,
+              "Stable": false,
+              "Status": "running",
+              "StatusDescription": "",
+              "Stop": false,
+              "SubmitTime": "<time>",
+              "TaskGroups": [
+                {
+                  "Affinities": null,
+                  "Constraints": null,
+                  "Consul": null,
+                  "Count": 1,
+                  "Disconnect": null,
+                  "EphemeralDisk": {
+                    "Migrate": false,
+                    "SizeMB": 300,
+                    "Sticky": false
+                  },
+                  "HasPerAllocVolumes": false,
+                  "MaxClientDisconnect": null,
+                  "MaxRunDuration": null,
+                  "Meta": null,
+                  "Migrate": {
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000
+                  },
+                  "Name": "g",
+                  "Networks": null,
+                  "PreventRescheduleOnLost": false,
+                  "ReschedulePolicy": {
+                    "Attempts": 0,
+                    "Delay": 30000000000,
+                    "DelayFunction": "exponential",
+                    "Interval": 0,
+                    "MaxDelay": 3600000000000,
+                    "Unlimited": true
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "Scaling": null,
+                  "Services": null,
+                  "ShutdownDelay": null,
+                  "Spreads": null,
+                  "StopAfterClientDisconnect": null,
+                  "Tasks": [
+                    {
+                      "Actions": null,
+                      "Affinities": null,
+                      "Artifacts": null,
+                      "CSIPluginConfig": null,
+                      "Config": {
+                        "args": [
+                          "-c",
+                          "sleep 3600"
+                        ],
+                        "command": "/bin/sh"
+                      },
+                      "Constraints": null,
+                      "Consul": null,
+                      "DispatchPayload": null,
+                      "Driver": "raw_exec",
+                      "Env": null,
+                      "Identities": null,
+                      "Identity": {
+                        "Audience": [
+                          "nomadproject.io"
+                        ],
+                        "ChangeMode": "",
+                        "ChangeSignal": "",
+                        "Env": false,
+                        "ExtraClaims": null,
+                        "File": false,
+                        "Filepath": "",
+                        "Name": "default",
+                        "ServiceName": "",
+                        "TTL": 0
+                      },
+                      "KillSignal": "",
+                      "KillTimeout": 5000000000,
+                      "Kind": "",
+                      "Leader": false,
+                      "Lifecycle": null,
+                      "LogConfig": {
+                        "Disabled": false,
+                        "MaxFileSizeMB": 10,
+                        "MaxFiles": 10
+                      },
+                      "Meta": null,
+                      "Name": "t",
+                      "Resources": {
+                        "CPU": 50,
+                        "Cores": 0,
+                        "Devices": null,
+                        "DiskMB": 0,
+                        "IOPS": 0,
+                        "MemoryMB": 32,
+                        "MemoryMaxMB": 0,
+                        "NUMA": null,
+                        "Networks": null,
+                        "SecretsMB": 0
+                      },
+                      "RestartPolicy": {
+                        "Attempts": 2,
+                        "Delay": 15000000000,
+                        "Interval": 1800000000000,
+                        "Mode": "fail",
+                        "RenderTemplates": false
+                      },
+                      "ScalingPolicies": null,
+                      "Schedule": null,
+                      "Secrets": null,
+                      "Services": null,
+                      "ShutdownDelay": 0,
+                      "Templates": null,
+                      "User": "",
+                      "Vault": null,
+                      "VolumeMounts": null
+                    }
+                  ],
+                  "Update": {
+                    "AutoPromote": false,
+                    "AutoRevert": false,
+                    "Canary": 0,
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000,
+                    "ProgressDeadline": 600000000000,
+                    "Stagger": 30000000000
+                  },
+                  "Volumes": null
+                }
+              ],
+              "Type": "service",
+              "UI": null,
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "",
+                "HealthyDeadline": 0,
+                "MaxParallel": 1,
+                "MinHealthyTime": 0,
+                "ProgressDeadline": 0,
+                "Stagger": 30000000000
+              },
+              "VaultNamespace": "",
+              "Version": 0,
+              "VersionTag": null
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "summary",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs/summary"
+      },
+      "response": {
+        "body": {
+          "Children": {
+            "Dead": 0,
+            "Pending": 0,
+            "Running": 0
+          },
+          "CreateIndex": "<index:1>",
+          "JobID": "fixture-jobs",
+          "ModifyIndex": "<index:4>",
+          "Namespace": "default",
+          "Summary": {
+            "g": {
+              "Complete": 0,
+              "Failed": 0,
+              "Lost": 0,
+              "Queued": 0,
+              "Running": 1,
+              "Starting": 0,
+              "Unknown": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs/evaluations"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "CreateTime": "<time>",
+            "DeploymentID": "<uuid:2>",
+            "ID": "<uuid:1>",
+            "JobID": "fixture-jobs",
+            "JobModifyIndex": "<index:1>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:1>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "deployment",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs/deployment"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:2>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "fixture-jobs",
+          "JobModifyIndex": "<index:1>",
+          "JobSpecModifyIndex": "<index:1>",
+          "JobVersion": 0,
+          "ModifyIndex": "<index:2>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 0,
+              "DesiredTotal": 1,
+              "HealthyAllocs": 0,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": null,
+              "ProgressDeadline": 600000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "plan-scale-up",
+      "request": {
+        "body": {
+          "Diff": true,
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "fixture-jobs",
+            "Name": "fixture-jobs",
+            "TaskGroups": [
+              {
+                "Count": 2,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "-c",
+                        "sleep 3600"
+                      ],
+                      "command": "/bin/sh"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "POST",
+        "path": "/v1/job/fixture-jobs/plan"
+      },
+      "response": {
+        "body": {
+          "Annotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 1,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "CreatedEvals": null,
+          "Diff": {
+            "Fields": null,
+            "ID": "fixture-jobs",
+            "Objects": null,
+            "TaskGroups": [
+              {
+                "Fields": [
+                  {
+                    "Annotations": [
+                      "forces create"
+                    ],
+                    "Name": "Count",
+                    "New": "2",
+                    "Old": "1",
+                    "Type": "Edited"
+                  }
+                ],
+                "Name": "g",
+                "Objects": null,
+                "Tasks": [
+                  {
+                    "Annotations": null,
+                    "Fields": null,
+                    "Name": "t",
+                    "Objects": null,
+                    "Type": "None"
+                  }
+                ],
+                "Type": "Edited",
+                "Updates": {
+                  "create": 1,
+                  "in-place update": 1
+                }
+              }
+            ],
+            "Type": "Edited"
+          },
+          "FailedTGAllocs": null,
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "NextPeriodicLaunch": null,
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-does-not-exist"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "register-invalid",
+      "request": {
+        "body": {
+          "Job": {
+            "ID": "fixture-invalid",
+            "TaskGroups": [],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "text": "1 error occurred:\n\t* Missing job task groups\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "stop",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/job/fixture-jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:5>",
+          "EvalID": "<uuid:5>",
+          "Index": "<index:5>",
+          "JobModifyIndex": "<index:5>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "VolumeEvalID": "",
+          "VolumeEvalIndex": 0
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "stop-evaluation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:5>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "DeploymentID": "<uuid:2>",
+          "ID": "<uuid:5>",
+          "JobID": "fixture-jobs",
+          "JobModifyIndex": "<index:5>",
+          "ModifyIndex": "<index:6>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 0,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 1
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 0
+          },
+          "SnapshotIndex": "<index:5>",
+          "Status": "complete",
+          "TriggeredBy": "job-deregister",
+          "Type": "service"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-stopped",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs"
+      },
+      "response": {
+        "body": {
+          "Affinities": null,
+          "AllAtOnce": false,
+          "Constraints": null,
+          "ConsulNamespace": "",
+          "CreateIndex": "<index:1>",
+          "Datacenters": [
+            "*"
+          ],
+          "DispatchIdempotencyToken": "",
+          "Dispatched": false,
+          "ID": "fixture-jobs",
+          "JobModifyIndex": "<index:5>",
+          "Meta": null,
+          "ModifyIndex": "<index:6>",
+          "Multiregion": null,
+          "Name": "fixture-jobs",
+          "Namespace": "default",
+          "NodePool": "default",
+          "NomadTokenID": "",
+          "ParameterizedJob": null,
+          "ParentID": "",
+          "Payload": null,
+          "Periodic": null,
+          "Priority": 50,
+          "Region": "global",
+          "Spreads": null,
+          "Stable": false,
+          "Status": "dead",
+          "StatusDescription": "",
+          "Stop": true,
+          "SubmitTime": "<time>",
+          "TaskGroups": [
+            {
+              "Affinities": null,
+              "Constraints": null,
+              "Consul": null,
+              "Count": 1,
+              "Disconnect": null,
+              "EphemeralDisk": {
+                "Migrate": false,
+                "SizeMB": 300,
+                "Sticky": false
+              },
+              "HasPerAllocVolumes": false,
+              "MaxClientDisconnect": null,
+              "MaxRunDuration": null,
+              "Meta": null,
+              "Migrate": {
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000
+              },
+              "Name": "g",
+              "Networks": null,
+              "PreventRescheduleOnLost": false,
+              "ReschedulePolicy": {
+                "Attempts": 0,
+                "Delay": 30000000000,
+                "DelayFunction": "exponential",
+                "Interval": 0,
+                "MaxDelay": 3600000000000,
+                "Unlimited": true
+              },
+              "RestartPolicy": {
+                "Attempts": 2,
+                "Delay": 15000000000,
+                "Interval": 1800000000000,
+                "Mode": "fail",
+                "RenderTemplates": false
+              },
+              "Scaling": null,
+              "Services": null,
+              "ShutdownDelay": null,
+              "Spreads": null,
+              "StopAfterClientDisconnect": null,
+              "Tasks": [
+                {
+                  "Actions": null,
+                  "Affinities": null,
+                  "Artifacts": null,
+                  "CSIPluginConfig": null,
+                  "Config": {
+                    "args": [
+                      "-c",
+                      "sleep 3600"
+                    ],
+                    "command": "/bin/sh"
+                  },
+                  "Constraints": null,
+                  "Consul": null,
+                  "DispatchPayload": null,
+                  "Driver": "raw_exec",
+                  "Env": null,
+                  "Identities": null,
+                  "Identity": {
+                    "Audience": [
+                      "nomadproject.io"
+                    ],
+                    "ChangeMode": "",
+                    "ChangeSignal": "",
+                    "Env": false,
+                    "ExtraClaims": null,
+                    "File": false,
+                    "Filepath": "",
+                    "Name": "default",
+                    "ServiceName": "",
+                    "TTL": 0
+                  },
+                  "KillSignal": "",
+                  "KillTimeout": 5000000000,
+                  "Kind": "",
+                  "Leader": false,
+                  "Lifecycle": null,
+                  "LogConfig": {
+                    "Disabled": false,
+                    "MaxFileSizeMB": 10,
+                    "MaxFiles": 10
+                  },
+                  "Meta": null,
+                  "Name": "t",
+                  "Resources": {
+                    "CPU": 50,
+                    "Cores": 0,
+                    "Devices": null,
+                    "DiskMB": 0,
+                    "IOPS": 0,
+                    "MemoryMB": 32,
+                    "MemoryMaxMB": 0,
+                    "NUMA": null,
+                    "Networks": null,
+                    "SecretsMB": 0
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "ScalingPolicies": null,
+                  "Schedule": null,
+                  "Secrets": null,
+                  "Services": null,
+                  "ShutdownDelay": 0,
+                  "Templates": null,
+                  "User": "",
+                  "Vault": null,
+                  "VolumeMounts": null
+                }
+              ],
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000,
+                "ProgressDeadline": 600000000000,
+                "Stagger": 30000000000
+              },
+              "Volumes": null
+            }
+          ],
+          "Type": "service",
+          "UI": null,
+          "Update": {
+            "AutoPromote": false,
+            "AutoRevert": false,
+            "Canary": 0,
+            "HealthCheck": "",
+            "HealthyDeadline": 0,
+            "MaxParallel": 1,
+            "MinHealthyTime": 0,
+            "ProgressDeadline": 0,
+            "Stagger": 30000000000
+          },
+          "VaultNamespace": "",
+          "Version": 1,
+          "VersionTag": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "purge",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/job/fixture-jobs?purge=true"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:7>",
+          "EvalID": "<uuid:6>",
+          "Index": "<index:7>",
+          "JobModifyIndex": "<index:7>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "VolumeEvalID": "",
+          "VolumeEvalIndex": 0
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:7>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-purged",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/fixture-jobs"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:7>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    }
+  ]
+}
