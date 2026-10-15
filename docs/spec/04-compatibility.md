@@ -54,7 +54,7 @@ The HCL engine is `hcl-rs` (+ `hcl-edit` for `job validate` diagnostics with pos
 | WIRE-004 | RPC forwarding between rsmad servers inside a region uses the same protocol (one codec path). |
 | WIRE-005 | Server↔server **Raft** traffic is rsmad-internal (openraft over an rsmad-rpc stream type that Go Nomad does not use). A Go server that tries to join a rsmad Raft group MUST be rejected with a clear error, and the reverse MUST fail just as safely (D-03). |
 | WIRE-006 | Gossip encryption keys and the TLS configuration (mTLS, `verify_server_hostname` with `server.<region>.nomad` SANs) are interoperable. |
-| WIRE-007 | The msgpack codec is verified against `fixtures/wire/` golden captures for every RPC request/response type, in both directions (decode-then-re-encode is byte-stable). |
+| WIRE-007 | The msgpack codec is verified against `fixtures/wire/` golden captures for every RPC request/response type, in both directions. Decode-then-re-encode is byte-stable, except for the entry order of Go maps, which Go randomises; rsmad's own encoding is deterministic (ADR-0013). |
 | WIRE-008 | Protocol/version negotiation: rsmad advertises a Nomad-compatible build version in gossip tags so Go peers enable the right feature flags. The exact value is OQ-03. |
 
 **Implementation notes.** Gossip is a fresh Serf/memberlist implementation in `rsmad-gossip`. The `memberlist` crate (0.8) MAY be evaluated in a spike, but our conformance suite against Go members gates it (ADR-004). Multiplexing uses the `yamux` crate, which implements the same spec as hashicorp/yamux. This is verified by interop tests.

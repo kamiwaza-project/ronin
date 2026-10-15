@@ -16,3 +16,4 @@ MADR format. Index and status: [spec 12](../spec/12-decisions.md).
 | [0010](0010-cgroups-v2.md) | cgroups v2 only | Proposed (OQ-05) |
 | [0011](0011-podman-dev-container.md) | Podman dev container is the required toolchain | Accepted |
 | [0012](0012-gotemplate-engine.md) | Go template engine | Accepted |
+| [0013](0013-msgpack-codec.md) | msgpack codec | Accepted |

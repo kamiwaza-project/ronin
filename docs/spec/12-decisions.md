@@ -18,6 +18,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 010 | cgroups v2 only | Proposed (OQ-05) |
 | 011 | Podman dev container is the required toolchain (D-12) | Accepted |
 | 012 | Go template engine: adopt `gotmpl`, fix gaps in a fork, upstream fixes | Accepted |
+| 013 | msgpack codec: in-house serde codec with go-msgpack rules (`rmp-serde`/`rmpv` not byte-compatible) | Accepted |
 
 ## Open questions
 

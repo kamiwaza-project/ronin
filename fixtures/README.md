@@ -9,6 +9,7 @@ Nomad source code.
 | `api/scenarios/*.toml` | Request sequences with capture and normalisation rules |
 | `api/recorded/*.json` | Normalised recordings from the reference agent |
 | `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
+| `wire/rpc/nomad-2.0.7/` | Raw client↔server RPC recording (`conns/NNN.c2s`, `.s2c`), a snapshot and the workload log (`docs/protocol/rpc.md`, `snapshot.md`); recorded with `spikes/codec-msgpack/capture/capture.sh` |
 
 ## Recording
 

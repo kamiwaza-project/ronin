@@ -1,0 +1,60 @@
+# RPC wire protocol
+
+Status: draft from the Phase 0 codec spike (ADR-0013). Covers the framing and msgpack rules observed on a Nomad 2.0.7 client↔server connection. Method-level request/response shapes are Phase 1 work (*open*).
+
+## Sources (CR-1)
+
+| Source | Licence | Used for |
+|---|---|---|
+| Recording of a Nomad 2.0.7 client↔server connection through a TCP proxy (`spikes/codec-msgpack/capture/capture.sh`), stored in `fixtures/wire/rpc/nomad-2.0.7/conns/` | observed | All framing facts below; the msgpack corpus |
+| `github.com/hashicorp/yamux` `spec.md` | MPL-2.0 | yamux header layout, cross-checked against the capture |
+| Nomad 2.0.7 binary build info (`go version -m`) | observed | yamux v0.1.2, go-msgpack/v2 v2.1.5, net-rpc-msgpackrpc/v2 v2.0.1 |
+
+## 1. Connection
+
+- The client opens a TCP connection to the server's RPC port (4647) and sends a single **preamble byte**. Observed: `0x06` (multiplexed connection, version 2), sent by the 2.0.7 client agent. *Open:* the other preamble values (plain RPC, Raft, TLS upgrade, streaming), from MPL-2.0 Nomad ≤ 1.6 and further captures.
+- After the preamble, both directions carry **yamux** frames. Each frame has a 12-byte header, all fields big-endian:
+
+  | Field | Size | Values |
+  |---|---|---|
+  | version | 1 | 0 |
+  | type | 1 | 0 data, 1 window update, 2 ping, 3 go away |
+  | flags | 2 | 1 SYN, 2 ACK, 4 FIN, 8 RST |
+  | stream ID | 4 | odd: client-opened, even: server-opened; 0 for session pings and go away |
+  | length | 4 | data: payload bytes that follow; window update: window delta; ping: opaque value; go away: reason code |
+
+- The server also opens streams on the same session to call client endpoints (observed: `FileSystem.Stat`, `Allocations.Stats`, `Allocations.Checks` for `nomad alloc fs/status`).
+
+## 2. Streams
+
+- The stream opener's first payload byte is the **stream RPC type**. Observed: `0x01` (msgpack RPC) on every stream. *Open:* the streaming-RPC type used by logs, exec and event streams, which the capture did not exercise (the CLI read logs from the client's HTTP API directly).
+- A msgpack-RPC stream carries consecutive msgpack values with no further length framing:
+  - request: header `{Seq u64, ServiceMethod string}`, then the request body;
+  - response: header `{Error string, Seq u64, ServiceMethod string}`, then the response body. `Error` is empty on success.
+- Streams are reused for several sequential calls (observed: 32 calls over 7 streams). `Seq` increases per call.
+
+## 3. msgpack encoding
+
+Nomad encodes with go-msgpack v2. All rules below hold for 161 of 161 captured messages, including the snapshot records (`snapshot.md`). They re-encode byte-identically from a generic value tree:
+
+- **Strings are old-spec raw:** fixraw `0xa0–0xbf`, raw16 `0xda`, raw32 `0xdb`. No `str8`, `bin` or ext values appeared (a 36-character token is `da 00 24 …`).
+- **Unsigned integers** use the smallest unsigned form (`cc`/`cd`/`ce`/`cf`).
+- **Signed integers** use a positive fixint up to 127. Otherwise they take the smallest signed form, even when positive: 300 is `d1 01 2c`. A decoder must keep "signed" separate from "unsigned" to re-encode identically.
+- **Floats** keep their width. Only float64 (`cb`) was observed.
+- **Structs** are maps keyed by field name in **byte-wise sorted order** (426 of 426 struct maps). Nil pointers, slices and maps are msgpack nil.
+- **Go maps** (`map[string]…`, e.g. node `Attributes`, `Drivers`, `Meta`, scoring metadata) are written in Go's **random iteration order** (16 maps observed unsorted, and the same node's drivers in different orders in two `Node.Register` calls). Byte-identical re-encoding of a decoded map therefore needs the original entry order. For values rsmad creates, any order is accepted by Go decoders.
+
+The `rmpv` crate re-encodes only 91 of 161 messages identically (it writes `str8` and unsigned forms).
+
+## 4. Methods observed
+
+`Status.Ping`, `Node.Register`, `Node.UpdateStatus`, `Node.GetClientAllocs`, `Node.UpdateAlloc`, `Alloc.GetAllocs`, `ACL.WhoAmI`, `Variables.Read`, `ServiceRegistration.Upsert`, `ServiceRegistration.DeleteByID`, and the server-to-client calls `FileSystem.Stat`, `Allocations.Stats` and `Allocations.Checks`.
+
+Captures contain the throwaway dev cluster's node secret as `AuthToken`; it has no meaning outside the recording.
+
+## 5. Open items (Phase 1)
+
+- TLS upgrade preamble and mTLS (WIRE-006).
+- Streaming RPC framing (logs, exec, event stream) and server-to-server forwarding.
+- Per-method request/response schemas, in the fixture format of `fixtures/api`.
+- Time values: no `time.Time` encoding (ext or otherwise) appeared in the capture.
