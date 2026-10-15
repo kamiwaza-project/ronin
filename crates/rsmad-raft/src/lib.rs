@@ -1,5 +1,18 @@
-//! Consensus integration on openraft: network, log store, snapshots.
+//! Consensus integration on openraft (spec 05 §1, ADR-0002, ADR-0003).
 //!
-//! Skeleton crate (spec Phase 0). Its contents are specified in
-//! `docs/spec/05-server.md#1-consensus-openraft` and are implemented once the clean-room protocol
-//! documents for this area exist (`docs/spec/02-clean-room.md`).
+//! - [`log_store`]: durable Raft log, vote and commit pointer on redb.
+//! - [`network`]: Raft RPCs over any byte stream ([`network::Connector`]).
+//! - [`kv`]: a reference key-value state machine used by tests and the
+//!   Phase 0 consensus spike.
+//!
+//! Nothing here is Nomad-specific; the replicated state machine (`rsmad-fsm`)
+//! and the `rsmad-rpc` transport plug in later.
+
+// openraft's storage traits are async; the redb and in-memory implementations are synchronous.
+#![allow(clippy::unused_async_trait_impl)]
+
+pub mod kv;
+pub mod log_store;
+pub mod network;
+
+pub use openraft;
