@@ -11,6 +11,7 @@
 //! | `ui-vendor` | 07 §1: vendored UI assets match `ui/vendor.lock` |
 //! | `fixtures` | 02 §3, 08 §5: record and diff black-box API fixtures |
 //! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `rsmad-gotemplate` |
+//! | `schema-check` | 02 §3, 04 §4: captured objects against `docs/protocol/schema` |
 
 pub mod coverage;
 pub mod exemptions;
@@ -18,6 +19,7 @@ pub mod fixtures;
 pub mod gotemplate;
 pub mod layers;
 pub mod mutants;
+pub mod schema;
 pub mod similarity;
 pub mod trace;
 pub mod vendor;
@@ -108,6 +110,8 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Check every captured object against the wire schema.
+    SchemaCheck,
     /// Record and compare black-box API fixtures.
     Fixtures {
         #[command(subcommand)]
@@ -255,6 +259,7 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
         }
         Command::UiVendor => report_violations(out, "ui-vendor", &vendor::check(root)?),
         Command::Fixtures { command } => fixtures_command(command, root, out),
+        Command::SchemaCheck => schema_check(root, out),
         Command::GotemplateGolden { check } => {
             writeln!(
                 out,
@@ -264,6 +269,18 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn schema_check(root: &Path, out: &mut dyn Write) -> Result<()> {
+    let (lines, clean) = schema::run(root)?;
+    for line in &lines {
+        writeln!(out, "{line}")?;
+    }
+    if !clean {
+        bail!("schema-check: {} finding(s)", lines.len());
+    }
+    writeln!(out, "schema-check: ok")?;
+    Ok(())
 }
 
 fn coverage_gate(
