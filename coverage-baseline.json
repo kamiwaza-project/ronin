@@ -37,7 +37,7 @@
       "branch": null
     },
     "rsmad-core": {
-      "line": 99.62,
+      "line": 99.68,
       "branch": 83.33
     },
     "rsmad-csi": {
@@ -129,8 +129,8 @@
       "branch": null
     },
     "xtask": {
-      "line": 97.05,
-      "branch": 91.04
+      "line": 97.3,
+      "branch": 91.18
     }
   }
 }
