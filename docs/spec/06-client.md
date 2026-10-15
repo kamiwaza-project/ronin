@@ -38,7 +38,7 @@ Common trait `TaskDriver` (fingerprint, start, wait, stop, destroy, inspect, sta
 ## 6. Consul / Connect / Vault
 
 - Service registration and checks to Consul (agent API), with Consul workload identity tokens, token fallback (2.0.4), and Connect sidecar task injection (Envoy) with bootstrap via `consul connect envoy`-equivalent config. Gateways (ingress/terminating/mesh).
-- Vault: JWT login with workload identity, lease renewal, `change_mode`. Clients use `vaultrs` 0.8 or a thin in-house client (ADR-007).
+- Vault: JWT login with workload identity, lease renewal, `change_mode`. Thin in-house Consul and Vault clients on `reqwest` (ADR-007).
 
 ## 7. Templates
 

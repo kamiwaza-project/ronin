@@ -12,7 +12,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 004 | Serf/memberlist: own implementation (`memberlist` crate is not wire-compatible) | Accepted |
 | 005 | Server-rendered UI: askama + htmx 4 + Tabler, no SPA (D-10) | Accepted |
 | 006 | `exec` driver isolation: youki `libcontainer`, libseccomp linked dynamically (D-13) | Accepted |
-| 007 | Consul/Vault clients: crates vs in-house thin clients | Spike |
+| 007 | Consul/Vault clients: in-house thin clients on reqwest (`rs-consul`/`vaultrs` lack needed endpoints) | Accepted |
 | 008 | Coverage gates and tooling (D-09) | Accepted |
 | 009 | Binary name `rsmad`, `NOMAD_*` env compatibility (D-07) | Accepted |
 | 010 | cgroups v2 only | Proposed (OQ-05) |
