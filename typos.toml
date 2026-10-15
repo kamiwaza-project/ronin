@@ -5,3 +5,4 @@ extend-exclude = ["devenv/image.lock", "*.lock", "fixtures/**"]
 # "rsmad" and Nomad domain terms
 alloc = "alloc"
 allocs = "allocs"
+flate = "flate"
