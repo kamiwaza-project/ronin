@@ -79,8 +79,8 @@ jobs:
           podman manifest create rsmad-dev
           podman manifest add rsmad-dev "docker://$IMAGE:$tag-amd64"
           podman manifest add rsmad-dev "docker://$IMAGE:$tag-arm64"
-          podman manifest push --digestfile digest rsmad-dev "docker://$IMAGE:$tag"
-          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+          podman manifest push --digestfile "$RUNNER_TEMP/digest" rsmad-dev "docker://$IMAGE:$tag"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
       - uses: sigstore/cosign-installer@v4.1.2
       - name: Sign (keyless)
         # cosign does not read podman's auth file; it needs its own login.
