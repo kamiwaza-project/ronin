@@ -19,6 +19,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 011 | Podman dev container is the required toolchain (D-12) | Accepted |
 | 012 | Go template engine: adopt `gotmpl`, fix gaps in a fork, upstream fixes | Accepted |
 | 013 | msgpack codec: in-house serde codec with go-msgpack rules (`rmp-serde`/`rmpv` not byte-compatible) | Accepted |
+| 014 | Domain types generated from the wire schema (MPL v1.6.5 base + 2.0.7 overlay) | Accepted |
 
 ## Open questions
 

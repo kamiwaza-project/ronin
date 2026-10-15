@@ -101,6 +101,11 @@ ReservedResources = { omitempty = true, evidence = "absent from 1 samples, e.g. 
 [types.TaskState.change]
 TaskHandle = { omitempty = true, evidence = "absent from 20 samples, e.g. Alloc.GetAllocs response.Allocs[].TaskStates{t}" }
 
+# ---------------------------------------------------------------- type changes
+
+[types.AuthenticatedIdentity.change]
+Claims = { type = "interface{}", evidence = "ACL.WhoAmI response: the claims map carries the key NodePool twice (two embedded claim groups promote it); kept opaque so both entries round-trip" }
+
 # ---------------------------------------------------------------- added fields
 
 [types.AllocMetric]
@@ -349,7 +354,7 @@ fields = [
   { name = "Distances", wire = "Distances", type = "interface{}" },
   { name = "Nodes", wire = "Nodes", type = "[]byte" },
   { name = "OverrideTotalCompute", wire = "OverrideTotalCompute", type = "uint64" },
-  { name = "OverrideWitholdCompute", wire = "OverrideWitholdCompute", type = "uint64" },
+  { name = "OverrideWithholdCompute", wire = "OverrideWitholdCompute", type = "uint64", evidence = "wire key spelled as Nomad sends it" },
 ]
 
 [types.NumaCore]

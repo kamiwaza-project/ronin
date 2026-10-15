@@ -17,3 +17,4 @@ MADR format. Index and status: [spec 12](../spec/12-decisions.md).
 | [0011](0011-podman-dev-container.md) | Podman dev container is the required toolchain | Accepted |
 | [0012](0012-gotemplate-engine.md) | Go template engine | Accepted |
 | [0013](0013-msgpack-codec.md) | msgpack codec | Accepted |
+| [0014](0014-domain-model-generation.md) | Domain types generated from the wire schema | Accepted |
