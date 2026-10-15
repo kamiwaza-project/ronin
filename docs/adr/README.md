@@ -1,0 +1,17 @@
+# Architecture decision records
+
+MADR format. Index and status: [spec 12](../spec/12-decisions.md).
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-clean-room-process.md) | Clean-room two-team process | Accepted (pending legal review, OQ-01) |
+| [0002](0002-openraft.md) | openraft for consensus | Accepted |
+| [0003](0003-redb-storage.md) | redb for Raft log and client state | Proposed (confirm in Phase 0 spike) |
+| [0004](0004-gossip.md) | Serf/memberlist implementation | Spike |
+| [0005](0005-server-rendered-ui.md) | Server-rendered UI with askama, htmx 4 and Tabler | Accepted |
+| [0006](0006-exec-isolation.md) | exec driver isolation | Spike |
+| [0007](0007-consul-vault-clients.md) | Consul and Vault clients | Spike |
+| [0008](0008-coverage-gates.md) | Coverage gates and tooling | Accepted |
+| [0009](0009-naming.md) | Binary name rsmad with NOMAD_* compatibility | Accepted |
+| [0010](0010-cgroups-v2.md) | cgroups v2 only | Proposed (OQ-05) |
+| [0011](0011-podman-dev-container.md) | Podman dev container is the required toolchain | Accepted |
