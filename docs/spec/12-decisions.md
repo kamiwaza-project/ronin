@@ -1,0 +1,34 @@
+# 12 — Decisions & Open Questions
+
+## ADR index
+
+ADRs live in `docs/adr/NNNN-title.md` (MADR format).
+
+| ADR | Title | Status |
+|---|---|---|
+| 001 | Clean-room two-team process (D-05) | Accepted (pending legal, OQ-01) |
+| 002 | openraft for consensus; no mixed Go/Rust server Raft groups (D-03) | Accepted |
+| 003 | redb for Raft log and client state | Proposed, confirm in Phase 0 spike (vs fjall 3.x for write-heavy logs) |
+| 004 | Serf/memberlist: own implementation vs `memberlist` crate | Spike |
+| 005 | Server-rendered UI: askama + htmx 4 + Tabler, no SPA (D-10) | Accepted |
+| 006 | `exec` driver isolation: own `rsmad-sys` vs youki `libcontainer` | Spike |
+| 007 | Consul/Vault clients: crates vs in-house thin clients | Spike |
+| 008 | Coverage gates and tooling (D-09) | Accepted |
+| 009 | Binary name `rsmad`, `NOMAD_*` env compatibility (D-07) | Accepted |
+| 010 | cgroups v2 only | Proposed (OQ-05) |
+
+## Open questions
+
+| ID | Question | Needed by | Proposed default |
+|---|---|---|---|
+| OQ-01 | Counsel sign-off on the clean-room process, use of the reference binary for fixtures, running BUSL test suites (Go `api` tests) as black-box CI, and AI-assistant use (CR-4). | Phase 0 end | Block Phase 1 until signed off |
+| OQ-02 | Interface copyright: are wire-visible names/struct shapes and `.proto` re-creations acceptable for an Apache-2.0 project? | Phase 0 end | Treat as facts (interoperability), document provenance |
+| OQ-03 | Which version should rsmad **report** on `/v1/agent/self`, gossip tags and the `version` command, since Go clients/SDKs gate features on it? | Phase 1 | Report `2.0.7` as compat version + separate `rsmad` version field |
+| OQ-04 | Who forms the protocol team vs implementation team, and what is the team size and timeline? | Phase 0 | — |
+| OQ-05 | Drop cgroups v1 entirely? | Phase 2 | Yes |
+| OQ-06 | Should rsmad expose **additions** (OpenAPI doc, OTel tracing, `/v1/openapi.json`) by default or behind a flag? | Phase 1 | Behind config flags, off by default |
+| OQ-07 | Exact list of features removed or changed in Nomad 2.0 vs 1.x that affect scope (e.g. legacy Vault token workflow). | Phase 0 | Protocol team inventory |
+| OQ-08 | CI platform and privileged runners for system tests (GitHub Actions + self-hosted bare-metal?). | Phase 0 | GitHub Actions + self-hosted Linux runners |
+| OQ-09 | Secure-by-default deviations from 2.0 behaviour (e.g. join requires `agent:write`, as 2.1 will). Is that acceptable when it breaks strict 2.0 compatibility? | Phase 1 | Secure default, `compat_mode = "2.0"` switch |
+| OQ-10 | Should the UI support Enterprise-only pages as disabled stubs, or hide them? | Phase 3 | Hide |
+| OQ-11 | Is a documentation site needed (mdBook) and in which languages? | Phase 5 | mdBook, English |
