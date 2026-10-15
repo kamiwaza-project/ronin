@@ -40,3 +40,26 @@ fn trace_writes_reports() {
 fn unknown_command_is_usage_error() {
     xtask().arg("nope").assert().code(2);
 }
+
+#[test]
+fn mutation_score_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outcomes.json");
+    std::fs::write(
+        &path,
+        r#"{"caught": 1, "missed": 1, "timeout": 0, "outcomes": []}"#,
+    )
+    .unwrap();
+    xtask()
+        .args(["mutation-score", "--min", "50", "--outcomes"])
+        .arg(&path)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("mutation-score: 50.00%"));
+    xtask()
+        .args(["mutation-score", "--outcomes"])
+        .arg(&path)
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("score 50.00% is below 85.00%"));
+}

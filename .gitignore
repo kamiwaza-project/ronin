@@ -4,3 +4,4 @@ lcov.info
 /ui/node_modules
 /ui/test-results
 .DS_Store
+/mutants.out*

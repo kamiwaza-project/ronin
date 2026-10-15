@@ -7,10 +7,12 @@
 //! | `exemptions` | 08 §3: coverage exemption register (COV-6) |
 //! | `trace` | 08 §4: requirement → test traceability |
 //! | `similarity` | 02 §2: clean-room similarity scanner (CR-4) |
+//! | `mutation-score` | 08 §3: minimum cargo-mutants score (COV-8) |
 
 pub mod coverage;
 pub mod exemptions;
 pub mod layers;
+pub mod mutants;
 pub mod similarity;
 pub mod trace;
 
@@ -82,6 +84,15 @@ enum Command {
         /// Allow-list of accepted fingerprints.
         #[arg(long, default_value = "xtask/similarity-allow.txt")]
         allow: PathBuf,
+    },
+    /// Enforce a minimum mutation score on cargo-mutants output.
+    MutationScore {
+        /// cargo-mutants `outcomes.json`.
+        #[arg(long, default_value = "mutants.out/outcomes.json")]
+        outcomes: PathBuf,
+        /// Minimum score in percent.
+        #[arg(long, default_value_t = 85.0)]
+        min: f64,
     },
 }
 
@@ -204,6 +215,12 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
             let matches = similarity::scan(root, &corpus, min_tokens, &allow)?;
             let lines: Vec<String> = matches.iter().map(ToString::to_string).collect();
             report_violations(out, "similarity", &lines)
+        }
+        Command::MutationScore { outcomes, min } => {
+            let outcomes = mutants::Outcomes::load(&root.join(outcomes))?;
+            let (summary, violations) = mutants::check(&outcomes, min);
+            writeln!(out, "{summary}")?;
+            report_violations(out, "mutation-score", &violations)
         }
     }
 }
