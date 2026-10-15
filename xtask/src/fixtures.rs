@@ -78,6 +78,11 @@ pub struct Normalize {
     /// Replace `ip:port` strings with `<addr>`.
     #[serde(default)]
     pub addresses: bool,
+    /// Keys whose values vary between runs for reasons outside the API's
+    /// contract (measured durations, Go map order in a joined string); their
+    /// values become `"<volatile>"`.
+    #[serde(default)]
+    pub volatile_keys: Vec<String>,
 }
 
 /// One request.
@@ -398,6 +403,7 @@ fn collect_indexes(value: &Value, keys: &BTreeSet<&str>, out: &mut BTreeSet<u64>
 
 struct Normalizer<'a> {
     rules: &'a Normalize,
+    volatile_keys: BTreeSet<&'a str>,
     time_keys: BTreeSet<&'a str>,
     index_keys: BTreeSet<&'a str>,
     index_rank: HashMap<u64, usize>,
@@ -425,6 +431,10 @@ impl Normalizer<'_> {
 
     fn value(&mut self, key: Option<&str>, value: &mut Value) {
         if let Some(key) = key {
+            if self.volatile_keys.contains(key) {
+                *value = Value::String("<volatile>".into());
+                return;
+            }
             let is_set = index_value(value).is_some_and(|n| n > 0)
                 || matches!(value, Value::String(s) if !s.is_empty() && s != "0");
             if self.time_keys.contains(key) && is_set {
@@ -458,6 +468,7 @@ pub fn normalize(recording: &mut Value, rules: &Normalize) {
     collect_indexes(recording, &index_keys, &mut indexes);
     let mut normalizer = Normalizer {
         rules,
+        volatile_keys: rules.volatile_keys.iter().map(String::as_str).collect(),
         time_keys: rules.time_keys.iter().map(String::as_str).collect(),
         index_rank: indexes.into_iter().zip(1..).collect(),
         index_keys,
@@ -813,6 +824,20 @@ wait = { pointer = "/Status", equals = "running", attempts = 1 }
         let mut empty_time = json!({"T": ""});
         normalize(&mut empty_time, &rules);
         assert_eq!(empty_time, json!({"T": ""}));
+    }
+
+    #[test]
+    fn volatile_keys_are_masked() {
+        let rules = Normalize {
+            volatile_keys: vec!["Took".into()],
+            ..Normalize::default()
+        };
+        let mut v = json!({"Took": 123, "Nested": [{"Took": "x", "Kept": 1}]});
+        normalize(&mut v, &rules);
+        assert_eq!(
+            v,
+            json!({"Took": "<volatile>", "Nested": [{"Took": "<volatile>", "Kept": 1}]})
+        );
     }
 
     #[test]
