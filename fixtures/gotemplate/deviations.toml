@@ -1,0 +1,140 @@
+# Known differences between gotmpl and Go's text/template for cases in cases/*.toml.
+# The conformance test fails on mismatches not listed here, and on listed cases that
+# match again (so the list cannot go stale). Each entry needs a reason.
+# Fix plan: docs/adr/0012-gotemplate-engine.md.
+
+[[deviation]]
+case = "basics/no-trim-without-space"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "basics/parenthesized"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "control/truthiness"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "define/template-no-arg"
+reason = "gotmpl passes dot to {{template}} without an argument; Go passes nil"
+
+[[deviation]]
+case = "define/undefined-template"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/exec-error-in-define"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/exec-field-on-string"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/exec-missing-key-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/exec-partial-output"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/parse-bad-number"
+reason = "parser accepts an invalid template that Go rejects"
+
+[[deviation]]
+case = "errors/parse-empty-pipeline"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/parse-missing-end"
+reason = "parser accepts an invalid template that Go rejects"
+
+[[deviation]]
+case = "errors/parse-multiline-position"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/parse-unclosed-action"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "errors/parse-unexpected-end"
+reason = "parser accepts an invalid template that Go rejects"
+
+[[deviation]]
+case = "errors/parse-unterminated-string"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/call-non-function-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/custom-func-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/eq-int-float-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/index-out-of-range"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/len-int-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/lt-mixed-types-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "functions/undefined-function"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "printf/printf-float-v"
+reason = "%v of floats does not use Go's %g exponent formatting"
+
+[[deviation]]
+case = "printf/printf-int-bases"
+reason = "%O verb not supported"
+
+[[deviation]]
+case = "range/range-string-error"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "structs/struct-nil-pointer-chain-error"
+reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+
+[[deviation]]
+case = "structs/struct-nil-pointer-field"
+reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+
+[[deviation]]
+case = "structs/struct-print"
+reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+
+[[deviation]]
+case = "structs/struct-printf-plus-v"
+reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+
+[[deviation]]
+case = "structs/struct-unknown-field-error"
+reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+
+[[deviation]]
+case = "structs/typed-ints"
+reason = "%T verb not supported (and no sized integer types)"
+
+[[deviation]]
+case = "variables/scope-ends-with-block"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"
+
+[[deviation]]
+case = "variables/undefined-variable"
+reason = "error text differs from Go (missing 'template: NAME:LINE:COL: executing ... at <...>' context or different wording)"

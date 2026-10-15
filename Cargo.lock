@@ -886,6 +886,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gotmpl"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f8c7ae308224bc99eabb16a4adef18d7b540b13cd618e23b9494eee83aedad5"
+dependencies = [
+ "serde",
+ "smol_str",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hash32"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1750,6 +1761,12 @@ version = "0.1.0"
 [[package]]
 name = "rsmad-gotemplate"
 version = "0.1.0"
+dependencies = [
+ "gotmpl",
+ "serde",
+ "serde_json",
+ "toml",
+]
 
 [[package]]
 name = "rsmad-http"
@@ -2134,6 +2151,12 @@ name = "smallvec"
 version = "1.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+
+[[package]]
+name = "smol_str"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa7368fcf4852a4c2dd92df0cace6a71f2091ca0a23391ce7f3a31833f1523"
 
 [[package]]
 name = "socket2"
