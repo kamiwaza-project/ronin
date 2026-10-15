@@ -56,6 +56,7 @@ jobs:
       - run: cargo xtask layers
       - run: cargo xtask exemptions --check
       - run: cargo xtask ui-vendor
+      - run: cargo xtask gotemplate-golden --check
       - run: shellcheck dev devenv/tests/smoke.sh devenv/scripts/*.sh devenv/reference/*.sh && shellcheck -s bash devenv/tests/*.bats
       - run: hadolint devenv/Containerfile
 

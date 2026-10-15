@@ -1,0 +1,67 @@
+# Parse and execution errors (Go error text is part of the contract).
+[[case]]
+name = "parse-unclosed-action"
+template = 'a {{.Name'
+
+[[case]]
+name = "parse-unexpected-end"
+template = '{{end}}'
+
+[[case]]
+name = "parse-missing-end"
+template = '{{if .}}x'
+
+[[case]]
+name = "parse-bad-number"
+template = '{{08}}'
+
+[[case]]
+name = "parse-unterminated-string"
+template = '{{"abc}}'
+
+[[case]]
+name = "parse-empty-pipeline"
+template = '{{}}'
+
+[[case]]
+name = "parse-multiline-position"
+template = '''
+line one
+{{if}}
+'''
+
+[[case]]
+name = "exec-missing-key-default"
+template = '[{{.Missing}}]'
+data = '{"A": 1}'
+
+[[case]]
+name = "exec-missing-key-zero"
+template = '[{{.Missing}}]'
+data = '{"A": 1}'
+missingkey = "zero"
+
+[[case]]
+name = "exec-missing-key-error"
+template = '[{{.Missing}}]'
+data = '{"A": 1}'
+missingkey = "error"
+
+[[case]]
+name = "exec-field-on-string"
+template = '{{.A.B}}'
+data = '{"A": "s"}'
+
+[[case]]
+name = "exec-field-on-nil"
+template = '{{.A.B}}'
+data = '{}'
+
+[[case]]
+name = "exec-partial-output"
+template = 'ok {{index . 9}} never'
+data = '[]'
+
+[[case]]
+name = "exec-error-in-define"
+template = '{{define "t"}}{{len 1}}{{end}}x{{template "t"}}'

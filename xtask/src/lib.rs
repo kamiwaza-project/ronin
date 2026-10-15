@@ -10,10 +10,12 @@
 //! | `mutation-score` | 08 §3: minimum cargo-mutants score (COV-8) |
 //! | `ui-vendor` | 07 §1: vendored UI assets match `ui/vendor.lock` |
 //! | `fixtures` | 02 §3, 08 §5: record and diff black-box API fixtures |
+//! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `rsmad-gotemplate` |
 
 pub mod coverage;
 pub mod exemptions;
 pub mod fixtures;
+pub mod gotemplate;
 pub mod layers;
 pub mod mutants;
 pub mod similarity;
@@ -100,6 +102,12 @@ enum Command {
     },
     /// Verify vendored UI assets against ui/vendor.lock (refresh with devenv/scripts/ui-vendor.sh).
     UiVendor,
+    /// Generate (or check) Go text/template goldens for rsmad-gotemplate.
+    GotemplateGolden {
+        /// Fail if the stored goldens differ instead of writing them.
+        #[arg(long)]
+        check: bool,
+    },
     /// Record and compare black-box API fixtures.
     Fixtures {
         #[command(subcommand)]
@@ -247,6 +255,14 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
         }
         Command::UiVendor => report_violations(out, "ui-vendor", &vendor::check(root)?),
         Command::Fixtures { command } => fixtures_command(command, root, out),
+        Command::GotemplateGolden { check } => {
+            writeln!(
+                out,
+                "{}",
+                gotemplate::run(root, &gotemplate::GoCommand, check)?
+            )?;
+            Ok(())
+        }
     }
 }
 

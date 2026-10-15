@@ -1,0 +1,68 @@
+# range over lists, maps, integers; break/continue; variables.
+[[case]]
+name = "range-list"
+template = '{{range .}}<{{.}}>{{end}}'
+data = '["a", "b", "c"]'
+
+[[case]]
+name = "range-index"
+template = '{{range $i, $e := .}}{{$i}}={{$e}} {{end}}'
+data = '["a", "b"]'
+
+[[case]]
+name = "range-single-var"
+template = '{{range $e := .}}{{$e}}{{end}}'
+data = '[1, 2]'
+
+[[case]]
+name = "range-map-sorted"
+template = '{{range $k, $v := .}}{{$k}}:{{$v}},{{end}}'
+data = '{"zeta": 1, "alpha": 2, "mid": 3}'
+
+[[case]]
+name = "range-map-values"
+template = '{{range .}}{{.}}{{end}}'
+data = '{"b": "2", "a": "1"}'
+
+[[case]]
+name = "range-empty-else"
+template = '{{range .}}x{{else}}empty{{end}}'
+data = '[]'
+
+[[case]]
+name = "range-nil-else"
+template = '{{range .Missing}}x{{else}}empty{{end}}'
+data = '{}'
+
+[[case]]
+name = "range-int"
+template = '{{range 3}}{{.}}{{end}}'
+
+[[case]]
+name = "range-int-var"
+template = '{{range $i := 3}}{{$i}}{{end}}'
+
+[[case]]
+name = "range-break"
+template = '{{range .}}{{if eq . 3}}{{break}}{{end}}{{.}}{{end}}'
+data = '[1, 2, 3, 4]'
+
+[[case]]
+name = "range-continue"
+template = '{{range .}}{{if eq . 2}}{{continue}}{{end}}{{.}}{{end}}'
+data = '[1, 2, 3]'
+
+[[case]]
+name = "range-nested-dollar"
+template = '{{range .Items}}{{$.Prefix}}{{.}} {{end}}'
+data = '{"Prefix": "#", "Items": ["a", "b"]}'
+
+[[case]]
+name = "range-of-maps"
+template = '{{range .}}{{.Name}};{{end}}'
+data = '[{"Name": "x"}, {"Name": "y"}]'
+
+[[case]]
+name = "range-string-error"
+template = '{{range .}}{{.}}{{end}}'
+data = '"abc"'

@@ -1,0 +1,36 @@
+# Variables, assignment and scoping.
+[[case]]
+name = "declare"
+template = '{{$x := "v"}}{{$x}}'
+
+[[case]]
+name = "assign"
+template = '{{$x := 1}}{{$x = 2}}{{$x}}'
+
+[[case]]
+name = "assign-in-range-persists"
+template = '{{$last := ""}}{{range .}}{{$last = .}}{{end}}{{$last}}'
+data = '["a", "b"]'
+
+[[case]]
+name = "scope-ends-with-block"
+template = '{{if true}}{{$x := 1}}{{end}}{{$x}}'
+
+[[case]]
+name = "dollar-is-data"
+template = '{{$}}'
+data = '"root"'
+
+[[case]]
+name = "variable-field"
+template = '{{$m := .}}{{$m.A}}'
+data = '{"A": "fa"}'
+
+[[case]]
+name = "undefined-variable"
+template = '{{$nope}}'
+
+[[case]]
+name = "pipeline-into-variable"
+template = '{{$n := len .}}{{$n}}'
+data = '[1, 2, 3]'

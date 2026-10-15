@@ -1,0 +1,118 @@
+# Built-in functions and custom functions.
+[[case]]
+name = "len"
+template = '{{len .S}} {{len .L}} {{len .M}}'
+data = '{"S": "héllo", "L": [1, 2], "M": {"a": 1}}'
+
+[[case]]
+name = "len-int-error"
+template = '{{len 3}}'
+
+[[case]]
+name = "index-list"
+template = '{{index . 1}}'
+data = '["a", "b"]'
+
+[[case]]
+name = "index-map"
+template = '{{index . "k"}}'
+data = '{"k": "v"}'
+
+[[case]]
+name = "index-nested"
+template = '{{index . 0 1}}'
+data = '[["a", "b"]]'
+
+[[case]]
+name = "index-missing-map-key"
+template = '[{{index . "nope"}}]'
+data = '{"k": "v"}'
+
+[[case]]
+name = "index-out-of-range"
+template = '{{index . 5}}'
+data = '["a"]'
+
+[[case]]
+name = "slice-list"
+template = '{{slice . 1 3}}'
+data = '[1, 2, 3, 4]'
+
+[[case]]
+name = "slice-string"
+template = '{{slice . 1}} {{slice . 0 2}}'
+data = '"hello"'
+
+[[case]]
+name = "and-or-values"
+template = '{{and 1 2}} {{and 0 2}} {{or 0 ""}} {{or 0 "x"}}'
+
+[[case]]
+name = "and-short-circuit"
+template = '{{and false (index .L 9)}}'
+data = '{"L": []}'
+
+[[case]]
+name = "not"
+template = '{{not 0}} {{not "x"}}'
+
+[[case]]
+name = "comparisons"
+template = '{{eq 1 1}} {{ne 1 2}} {{lt 1 2}} {{le 2 2}} {{gt "b" "a"}} {{ge 1.5 1.5}}'
+
+[[case]]
+name = "eq-multi"
+template = '{{eq . "a" "b" "c"}}'
+data = '"c"'
+
+[[case]]
+name = "eq-int-float-error"
+template = '{{eq 1 1.0}}'
+
+[[case]]
+name = "lt-mixed-types-error"
+template = '{{lt 1 "a"}}'
+
+[[case]]
+name = "print-functions"
+template = '{{print "a" 1 2 "b"}}|{{println "x" 1}}|{{print}}'
+
+[[case]]
+name = "html-escape"
+template = '{{html .}}'
+data = '"<a href=\"x\">&\u0027</a>"'
+
+[[case]]
+name = "js-escape"
+template = '{{js .}}'
+data = '"it\u0027s \"q\" <tag> \\ \n"'
+
+[[case]]
+name = "urlquery"
+template = '{{urlquery .}}'
+data = '"a b&c=d/é"'
+
+[[case]]
+name = "pipe-into-function"
+template = '{{. | printf "%s!"}} {{"x" | len}}'
+data = '"hi"'
+
+[[case]]
+name = "custom-funcs"
+template = '{{upper .A}} {{join .L "-"}} {{add 2 3}}'
+data = '{"A": "up", "L": ["x", "y"]}'
+funcs = true
+
+[[case]]
+name = "custom-func-error"
+template = 'before {{fail}} after'
+funcs = true
+
+[[case]]
+name = "undefined-function"
+template = '{{nope 1}}'
+
+[[case]]
+name = "call-non-function-error"
+template = '{{call .}}'
+data = '"x"'

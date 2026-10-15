@@ -1,0 +1,54 @@
+# Go fmt verbs through printf.
+[[case]]
+name = "printf-basic"
+template = '{{printf "%s=%d %v %t" "a" 1 2.5 true}}'
+
+[[case]]
+name = "printf-width"
+template = '{{printf "[%5s][%-5s][%05d][%-4d]" "ab" "ab" 42 7}}'
+
+[[case]]
+name = "printf-precision"
+template = '{{printf "%.2f %8.3f %.0f %e %g %g" 3.14159 2.5 2.5 1234.5678 0.000012 100000000.0}}'
+
+[[case]]
+name = "printf-int-bases"
+template = '{{printf "%x %X %o %O %b %#x %c %U" 255 255 8 8 5 255 65 9731}}'
+
+[[case]]
+name = "printf-quote"
+template = '{{printf "%q %q" "a\"b" 65}}'
+
+[[case]]
+name = "printf-v-collections"
+template = '{{printf "%v|%v|%+v" .L .M .M}}'
+data = '{"L": [1, "a", [2]], "M": {"b": 1, "a": [true]}}'
+
+[[case]]
+name = "printf-percent"
+template = '{{printf "100%%"}}'
+
+[[case]]
+name = "printf-wrong-type"
+template = '{{printf "%d" "x"}}'
+
+[[case]]
+name = "printf-missing-arg"
+template = '{{printf "%s %s" "a"}}'
+
+[[case]]
+name = "printf-extra-arg"
+template = '{{printf "%s" "a" "b"}}'
+
+[[case]]
+name = "printf-nil"
+template = '{{printf "%v %s %d" nil nil nil}}'
+
+[[case]]
+name = "printf-float-v"
+template = '{{printf "%v %v %v %v" 1.0 0.1 1e21 1e-7}}'
+
+[[case]]
+name = "printf-uint"
+template = '{{printf "%d %x" . .}}'
+data = '18446744073709551615'

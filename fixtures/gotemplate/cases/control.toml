@@ -1,0 +1,45 @@
+# if, with, else chains and truthiness.
+[[case]]
+name = "if-true"
+template = '{{if .}}yes{{end}}'
+data = 'true'
+
+[[case]]
+name = "if-false"
+template = '{{if .}}yes{{else}}no{{end}}'
+data = 'false'
+
+[[case]]
+name = "truthiness"
+template = '{{if 0}}0{{end}}{{if 1}}1{{end}}{{if ""}}e{{end}}{{if "x"}}s{{end}}{{if .L}}l{{end}}{{if .E}}el{{end}}{{if .M}}m{{end}}{{if .Z}}z{{end}}{{if nil}}n{{end}}'
+data = '{"L": [1], "E": [], "M": {}, "Z": 0.0}'
+
+[[case]]
+name = "else-if"
+template = '{{if eq . 1}}one{{else if eq . 2}}two{{else}}many{{end}}'
+data = '2'
+
+[[case]]
+name = "with"
+template = '{{with .A}}[{{.}}]{{end}}'
+data = '{"A": "x"}'
+
+[[case]]
+name = "with-empty"
+template = '{{with .A}}[{{.}}]{{else}}none{{end}}'
+data = '{"A": ""}'
+
+[[case]]
+name = "else-with"
+template = '{{with .A}}a{{else with .B}}b={{.}}{{else}}none{{end}}'
+data = '{"A": 0, "B": "bee"}'
+
+[[case]]
+name = "if-pipeline-and"
+template = '{{if and .A .B}}both{{else}}not{{end}}'
+data = '{"A": 1, "B": 0}'
+
+[[case]]
+name = "nested-if"
+template = '{{if .A}}{{if .B}}ab{{else}}a{{end}}{{end}}'
+data = '{"A": true, "B": false}'

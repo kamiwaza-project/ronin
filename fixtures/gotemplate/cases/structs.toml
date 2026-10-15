@@ -1,0 +1,50 @@
+# Go struct fixtures (see devenv/gotemplate-harness): struct formatting, typed ints.
+[[case]]
+name = "struct-field"
+template = '{{.ID}} {{.Priority}} {{.Weight}} {{.Stop}}'
+fixture = "job"
+
+[[case]]
+name = "struct-print"
+template = '{{.}}'
+fixture = "task"
+
+[[case]]
+name = "struct-printf-plus-v"
+template = '{{printf "%+v" .}}'
+fixture = "task"
+
+[[case]]
+name = "struct-nested-range"
+template = '{{range .Tasks}}{{.Name}}:{{.Driver}}:{{.CPU}}:{{.Memory}};{{end}}'
+fixture = "job"
+
+[[case]]
+name = "struct-map-field"
+template = '{{range $k, $v := .Meta}}{{$k}}={{$v}} {{end}}{{index .Meta "team"}}'
+fixture = "job"
+
+[[case]]
+name = "struct-nil-pointer-field"
+template = '[{{.Parent}}]'
+fixture = "job"
+
+[[case]]
+name = "struct-nil-pointer-chain-error"
+template = '{{.Parent.ID}}'
+fixture = "job"
+
+[[case]]
+name = "struct-unknown-field-error"
+template = '{{.Nope}}'
+fixture = "job"
+
+[[case]]
+name = "struct-nil-map-in-slice"
+template = '{{range .Tasks}}{{len .Env}}{{end}}'
+fixture = "job"
+
+[[case]]
+name = "typed-ints"
+template = '{{.I8}} {{.U8}} {{.I64}} {{.U64}} {{.F32}} {{printf "%T %T %T" .I8 .U64 .F32}}'
+fixture = "ints"

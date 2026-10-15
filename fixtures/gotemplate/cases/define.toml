@@ -1,0 +1,32 @@
+# define, template, block.
+[[case]]
+name = "define-and-call"
+template = '{{define "t"}}[{{.}}]{{end}}{{template "t" "x"}}'
+
+[[case]]
+name = "template-dot"
+template = '{{define "t"}}{{.Name}}{{end}}{{template "t" .}}'
+data = '{"Name": "n"}'
+
+[[case]]
+name = "template-no-arg"
+template = '{{define "t"}}<{{.}}>{{end}}{{template "t"}}'
+data = '"ignored"'
+
+[[case]]
+name = "block-default"
+template = '{{block "b" .}}default {{.}}{{end}}'
+data = '"d"'
+
+[[case]]
+name = "nested-define"
+template = '{{define "a"}}a{{template "b"}}{{end}}{{define "b"}}b{{end}}{{template "a"}}'
+
+[[case]]
+name = "recursion"
+template = '{{define "r"}}{{if .}}{{index . 0}}{{template "r" (slice . 1)}}{{end}}{{end}}{{template "r" .}}'
+data = '[1, 2, 3]'
+
+[[case]]
+name = "undefined-template"
+template = '{{template "missing"}}'

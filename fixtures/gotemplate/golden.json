@@ -1,0 +1,506 @@
+{
+  "basics/bool-literals": {
+    "error": null,
+    "output": "true false"
+  },
+  "basics/char-literal": {
+    "error": null,
+    "output": "97 10"
+  },
+  "basics/comment": {
+    "error": null,
+    "output": "ab"
+  },
+  "basics/comment-trim": {
+    "error": null,
+    "output": "ab"
+  },
+  "basics/custom-delims": {
+    "error": null,
+    "output": "x {{.Name}}"
+  },
+  "basics/dot-nil": {
+    "error": null,
+    "output": "<no value>"
+  },
+  "basics/dot-string": {
+    "error": null,
+    "output": "plain"
+  },
+  "basics/empty": {
+    "error": null,
+    "output": ""
+  },
+  "basics/field": {
+    "error": null,
+    "output": "Hello, World!"
+  },
+  "basics/float-literal": {
+    "error": null,
+    "output": "1.5 1000 -0.25 0.5"
+  },
+  "basics/int-literal": {
+    "error": null,
+    "output": "1 -2 31 15 5 1000"
+  },
+  "basics/list-print": {
+    "error": null,
+    "output": "[1 two 3.5 true <nil>]"
+  },
+  "basics/lowercase-key": {
+    "error": null,
+    "output": "lower"
+  },
+  "basics/map-int-values": {
+    "error": null,
+    "output": "3 0.5 18446744073709551615"
+  },
+  "basics/map-print-sorted": {
+    "error": null,
+    "output": "map[a:1 b:2 c:map[z:1]]"
+  },
+  "basics/nested-field": {
+    "error": null,
+    "output": "deep"
+  },
+  "basics/nil-literal-print": {
+    "error": null,
+    "output": "<nil>"
+  },
+  "basics/no-trim-without-space": {
+    "error": "template: basics/no-trim-without-space:1:2: executing \"basics/no-trim-without-space\" at <3>: can't give argument to non-function 3",
+    "output": ""
+  },
+  "basics/parenthesized": {
+    "error": "template: basics/parenthesized:1:3: executing \"basics/parenthesized\" at <index . 1>: error calling index: value has type int; should be string",
+    "output": ""
+  },
+  "basics/root-from-nested": {
+    "error": null,
+    "output": "t/b"
+  },
+  "basics/string-literals": {
+    "error": null,
+    "output": "double raw\\n esc\ttab"
+  },
+  "basics/text-only": {
+    "error": null,
+    "output": "hello world"
+  },
+  "basics/trim-left": {
+    "error": null,
+    "output": "ab"
+  },
+  "basics/trim-newlines": {
+    "error": null,
+    "output": "firstxlast\n"
+  },
+  "basics/trim-right": {
+    "error": null,
+    "output": "ab"
+  },
+  "basics/unicode-text": {
+    "error": null,
+    "output": "größe ünï ✓"
+  },
+  "control/else-if": {
+    "error": null,
+    "output": "two"
+  },
+  "control/else-with": {
+    "error": null,
+    "output": "b=bee"
+  },
+  "control/if-false": {
+    "error": null,
+    "output": "no"
+  },
+  "control/if-pipeline-and": {
+    "error": null,
+    "output": "not"
+  },
+  "control/if-true": {
+    "error": null,
+    "output": "yes"
+  },
+  "control/nested-if": {
+    "error": null,
+    "output": "a"
+  },
+  "control/truthiness": {
+    "error": "template: control/truthiness:1:141: executing \"control/truthiness\" at <nil>: nil is not a command",
+    "output": "1sl"
+  },
+  "control/with": {
+    "error": null,
+    "output": "[x]"
+  },
+  "control/with-empty": {
+    "error": null,
+    "output": "none"
+  },
+  "define/block-default": {
+    "error": null,
+    "output": "default d"
+  },
+  "define/define-and-call": {
+    "error": null,
+    "output": "[x]"
+  },
+  "define/nested-define": {
+    "error": null,
+    "output": "ab"
+  },
+  "define/recursion": {
+    "error": null,
+    "output": "123"
+  },
+  "define/template-dot": {
+    "error": null,
+    "output": "n"
+  },
+  "define/template-no-arg": {
+    "error": null,
+    "output": "<<no value>>"
+  },
+  "define/undefined-template": {
+    "error": "template: define/undefined-template:1:11: executing \"define/undefined-template\" at <{{template \"missing\"}}>: template \"missing\" not defined",
+    "output": ""
+  },
+  "errors/exec-error-in-define": {
+    "error": "template: errors/exec-error-in-define:1:16: executing \"t\" at <len 1>: error calling len: len of type int",
+    "output": "x"
+  },
+  "errors/exec-field-on-nil": {
+    "error": null,
+    "output": "<no value>"
+  },
+  "errors/exec-field-on-string": {
+    "error": "template: errors/exec-field-on-string:1:4: executing \"errors/exec-field-on-string\" at <.A.B>: can't evaluate field B in type interface {}",
+    "output": ""
+  },
+  "errors/exec-missing-key-default": {
+    "error": null,
+    "output": "[<no value>]"
+  },
+  "errors/exec-missing-key-error": {
+    "error": "template: errors/exec-missing-key-error:1:3: executing \"errors/exec-missing-key-error\" at <.Missing>: map has no entry for key \"Missing\"",
+    "output": "["
+  },
+  "errors/exec-missing-key-zero": {
+    "error": null,
+    "output": "[<no value>]"
+  },
+  "errors/exec-partial-output": {
+    "error": "template: errors/exec-partial-output:1:5: executing \"errors/exec-partial-output\" at <index . 9>: error calling index: index out of range: 9",
+    "output": "ok "
+  },
+  "errors/parse-bad-number": {
+    "error": "template: errors/parse-bad-number:1: integer overflow: \"08\"",
+    "output": ""
+  },
+  "errors/parse-empty-pipeline": {
+    "error": "template: errors/parse-empty-pipeline:1: missing value for command",
+    "output": ""
+  },
+  "errors/parse-missing-end": {
+    "error": "template: errors/parse-missing-end:1: unexpected EOF",
+    "output": ""
+  },
+  "errors/parse-multiline-position": {
+    "error": "template: errors/parse-multiline-position:2: missing value for if",
+    "output": ""
+  },
+  "errors/parse-unclosed-action": {
+    "error": "template: errors/parse-unclosed-action:1: unclosed action",
+    "output": ""
+  },
+  "errors/parse-unexpected-end": {
+    "error": "template: errors/parse-unexpected-end:1: unexpected {{end}}",
+    "output": ""
+  },
+  "errors/parse-unterminated-string": {
+    "error": "template: errors/parse-unterminated-string:1: unterminated quoted string",
+    "output": ""
+  },
+  "functions/and-or-values": {
+    "error": null,
+    "output": "2 0  x"
+  },
+  "functions/and-short-circuit": {
+    "error": null,
+    "output": "false"
+  },
+  "functions/call-non-function-error": {
+    "error": "template: functions/call-non-function-error:1:2: executing \"functions/call-non-function-error\" at <call .>: error calling call: non-function . of type string",
+    "output": ""
+  },
+  "functions/comparisons": {
+    "error": null,
+    "output": "true true true true true true"
+  },
+  "functions/custom-func-error": {
+    "error": "template: functions/custom-func-error:1:9: executing \"functions/custom-func-error\" at <fail>: error calling fail: custom failure",
+    "output": "before "
+  },
+  "functions/custom-funcs": {
+    "error": "template: functions/custom-funcs:1:20: executing \"functions/custom-funcs\" at <.L>: wrong type for value; expected []string; got []interface {}",
+    "output": "UP "
+  },
+  "functions/eq-int-float-error": {
+    "error": "template: functions/eq-int-float-error:1:2: executing \"functions/eq-int-float-error\" at <eq 1 1.0>: error calling eq: incompatible types for comparison: int and float64",
+    "output": ""
+  },
+  "functions/eq-multi": {
+    "error": null,
+    "output": "true"
+  },
+  "functions/html-escape": {
+    "error": null,
+    "output": "&lt;a href=&#34;x&#34;&gt;&amp;&#39;&lt;/a&gt;"
+  },
+  "functions/index-list": {
+    "error": null,
+    "output": "b"
+  },
+  "functions/index-map": {
+    "error": null,
+    "output": "v"
+  },
+  "functions/index-missing-map-key": {
+    "error": null,
+    "output": "[<no value>]"
+  },
+  "functions/index-nested": {
+    "error": null,
+    "output": "b"
+  },
+  "functions/index-out-of-range": {
+    "error": "template: functions/index-out-of-range:1:2: executing \"functions/index-out-of-range\" at <index . 5>: error calling index: index out of range: 5",
+    "output": ""
+  },
+  "functions/js-escape": {
+    "error": null,
+    "output": "it\\'s \\\"q\\\" \\u003Ctag\\u003E \\\\ \\u000A"
+  },
+  "functions/len": {
+    "error": null,
+    "output": "6 2 1"
+  },
+  "functions/len-int-error": {
+    "error": "template: functions/len-int-error:1:2: executing \"functions/len-int-error\" at <len 3>: error calling len: len of type int",
+    "output": ""
+  },
+  "functions/lt-mixed-types-error": {
+    "error": "template: functions/lt-mixed-types-error:1:2: executing \"functions/lt-mixed-types-error\" at <lt 1 \"a\">: error calling lt: incompatible types for comparison: int and string",
+    "output": ""
+  },
+  "functions/not": {
+    "error": null,
+    "output": "true false"
+  },
+  "functions/pipe-into-function": {
+    "error": null,
+    "output": "hi! 1"
+  },
+  "functions/print-functions": {
+    "error": null,
+    "output": "a1 2b|x 1\n|"
+  },
+  "functions/slice-list": {
+    "error": null,
+    "output": "[2 3]"
+  },
+  "functions/slice-string": {
+    "error": null,
+    "output": "ello he"
+  },
+  "functions/undefined-function": {
+    "error": "template: functions/undefined-function:1: function \"nope\" not defined",
+    "output": ""
+  },
+  "functions/urlquery": {
+    "error": null,
+    "output": "a+b%26c%3Dd%2F%C3%A9"
+  },
+  "printf/printf-basic": {
+    "error": null,
+    "output": "a=1 2.5 true"
+  },
+  "printf/printf-extra-arg": {
+    "error": null,
+    "output": "a%!(EXTRA string=b)"
+  },
+  "printf/printf-float-v": {
+    "error": null,
+    "output": "1 0.1 1e+21 1e-07"
+  },
+  "printf/printf-int-bases": {
+    "error": null,
+    "output": "ff FF 10 0o10 101 0xff A U+2603"
+  },
+  "printf/printf-missing-arg": {
+    "error": null,
+    "output": "a %!s(MISSING)"
+  },
+  "printf/printf-nil": {
+    "error": null,
+    "output": "<nil> %!s(<nil>) %!d(<nil>)"
+  },
+  "printf/printf-percent": {
+    "error": null,
+    "output": "100%"
+  },
+  "printf/printf-precision": {
+    "error": null,
+    "output": "3.14    2.500 2 1.234568e+03 1.2e-05 1e+08"
+  },
+  "printf/printf-quote": {
+    "error": null,
+    "output": "\"a\\\"b\" 'A'"
+  },
+  "printf/printf-uint": {
+    "error": null,
+    "output": "18446744073709551615 ffffffffffffffff"
+  },
+  "printf/printf-v-collections": {
+    "error": null,
+    "output": "[1 a [2]]|map[a:[true] b:1]|map[a:[true] b:1]"
+  },
+  "printf/printf-width": {
+    "error": null,
+    "output": "[   ab][ab   ][00042][7   ]"
+  },
+  "printf/printf-wrong-type": {
+    "error": null,
+    "output": "%!d(string=x)"
+  },
+  "range/range-break": {
+    "error": null,
+    "output": "12"
+  },
+  "range/range-continue": {
+    "error": null,
+    "output": "13"
+  },
+  "range/range-empty-else": {
+    "error": null,
+    "output": "empty"
+  },
+  "range/range-index": {
+    "error": null,
+    "output": "0=a 1=b "
+  },
+  "range/range-int": {
+    "error": null,
+    "output": "012"
+  },
+  "range/range-int-var": {
+    "error": null,
+    "output": "012"
+  },
+  "range/range-list": {
+    "error": null,
+    "output": "<a><b><c>"
+  },
+  "range/range-map-sorted": {
+    "error": null,
+    "output": "alpha:2,mid:3,zeta:1,"
+  },
+  "range/range-map-values": {
+    "error": null,
+    "output": "12"
+  },
+  "range/range-nested-dollar": {
+    "error": null,
+    "output": "#a #b "
+  },
+  "range/range-nil-else": {
+    "error": null,
+    "output": "empty"
+  },
+  "range/range-of-maps": {
+    "error": null,
+    "output": "x;y;"
+  },
+  "range/range-single-var": {
+    "error": null,
+    "output": "12"
+  },
+  "range/range-string-error": {
+    "error": "template: range/range-string-error:1:8: executing \"range/range-string-error\" at <.>: range can't iterate over abc",
+    "output": ""
+  },
+  "structs/struct-field": {
+    "error": null,
+    "output": "web 50 1.5 false"
+  },
+  "structs/struct-map-field": {
+    "error": null,
+    "output": "env=prod team=core core"
+  },
+  "structs/struct-nested-range": {
+    "error": null,
+    "output": "server:docker:500:256;sidecar:exec:100:64;"
+  },
+  "structs/struct-nil-map-in-slice": {
+    "error": null,
+    "output": "20"
+  },
+  "structs/struct-nil-pointer-chain-error": {
+    "error": "template: structs/struct-nil-pointer-chain-error:1:9: executing \"structs/struct-nil-pointer-chain-error\" at <.Parent.ID>: nil pointer evaluating *main.Job.ID",
+    "output": ""
+  },
+  "structs/struct-nil-pointer-field": {
+    "error": null,
+    "output": "[<nil>]"
+  },
+  "structs/struct-print": {
+    "error": null,
+    "output": "{server docker 500 256 map[]}"
+  },
+  "structs/struct-printf-plus-v": {
+    "error": null,
+    "output": "{Name:server Driver:docker CPU:500 Memory:256 Env:map[]}"
+  },
+  "structs/struct-unknown-field-error": {
+    "error": "template: structs/struct-unknown-field-error:1:2: executing \"structs/struct-unknown-field-error\" at <.Nope>: can't evaluate field Nope in type main.Job",
+    "output": ""
+  },
+  "structs/typed-ints": {
+    "error": null,
+    "output": "-8 8 -64 9223372036854775808 1.25 int8 uint64 float32"
+  },
+  "variables/assign": {
+    "error": null,
+    "output": "2"
+  },
+  "variables/assign-in-range-persists": {
+    "error": null,
+    "output": "b"
+  },
+  "variables/declare": {
+    "error": null,
+    "output": "v"
+  },
+  "variables/dollar-is-data": {
+    "error": null,
+    "output": "root"
+  },
+  "variables/pipeline-into-variable": {
+    "error": null,
+    "output": "3"
+  },
+  "variables/scope-ends-with-block": {
+    "error": "template: variables/scope-ends-with-block:1: undefined variable \"$x\"",
+    "output": ""
+  },
+  "variables/undefined-variable": {
+    "error": "template: variables/undefined-variable:1: undefined variable \"$nope\"",
+    "output": ""
+  },
+  "variables/variable-field": {
+    "error": null,
+    "output": "fa"
+  }
+}

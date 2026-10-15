@@ -1,0 +1,120 @@
+# Text, actions, fields, literals, comments, trimming, delimiters.
+[[case]]
+name = "text-only"
+template = 'hello world'
+
+[[case]]
+name = "empty"
+template = ''
+
+[[case]]
+name = "dot-string"
+template = '{{.}}'
+data = '"plain"'
+
+[[case]]
+name = "dot-nil"
+template = '{{.}}'
+
+[[case]]
+name = "field"
+template = 'Hello, {{.Name}}!'
+data = '{"Name": "World"}'
+
+[[case]]
+name = "nested-field"
+template = '{{.A.B.C}}'
+data = '{"A": {"B": {"C": "deep"}}}'
+
+[[case]]
+name = "root-from-nested"
+template = '{{with .A}}{{$.Top}}/{{.B}}{{end}}'
+data = '{"Top": "t", "A": {"B": "b"}}'
+
+[[case]]
+name = "lowercase-key"
+template = '{{.name}}'
+data = '{"name": "lower"}'
+
+[[case]]
+name = "int-literal"
+template = '{{1}} {{-2}} {{0x1F}} {{0o17}} {{0b101}} {{1_000}}'
+
+[[case]]
+name = "float-literal"
+template = '{{1.5}} {{1e3}} {{-0.25}} {{.5}}'
+
+[[case]]
+name = "string-literals"
+template = '{{"double"}} {{`raw\n`}} {{"esc\ttab"}}'
+
+[[case]]
+name = "char-literal"
+template = '''{{print 'a'}} {{'\n'}}'''
+
+[[case]]
+name = "bool-literals"
+template = '{{true}} {{false}}'
+
+[[case]]
+name = "nil-literal-print"
+template = '{{print nil}}'
+
+[[case]]
+name = "comment"
+template = 'a{{/* ignored */}}b'
+
+[[case]]
+name = "comment-trim"
+template = 'a {{- /* ignored */ -}} b'
+
+[[case]]
+name = "trim-left"
+template = 'a   {{- "b"}}'
+
+[[case]]
+name = "trim-right"
+template = '{{"a" -}}   b'
+
+[[case]]
+name = "trim-newlines"
+template = '''
+first
+{{- "x" -}}
+last
+'''
+
+[[case]]
+name = "no-trim-without-space"
+template = '{{3 -4}}'
+
+[[case]]
+name = "custom-delims"
+template = '<<.Name>> {{.Name}}'
+data = '{"Name": "x"}'
+delims = ["<<", ">>"]
+
+[[case]]
+name = "map-int-values"
+template = '{{.Count}} {{.Ratio}} {{.Big}}'
+data = '{"Count": 3, "Ratio": 0.5, "Big": 18446744073709551615}'
+
+[[case]]
+name = "list-print"
+template = '{{.}}'
+data = '[1, "two", 3.5, true, null]'
+
+[[case]]
+name = "map-print-sorted"
+template = '{{.}}'
+data = '{"b": 2, "a": 1, "c": {"z": 1}}'
+
+[[case]]
+name = "parenthesized"
+template = '{{(index . 1)}} {{(.A).B}}'
+data = '{"A": {"B": "ab"}, "1": "one"}'
+
+[[case]]
+name = "unicode-text"
+template = 'größe {{.}} ✓'
+data = '"ünï"'
