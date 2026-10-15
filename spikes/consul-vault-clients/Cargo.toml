@@ -1,0 +1,25 @@
+# Phase 0 spike (ADR-0007): do rs-consul and vaultrs cover what the rsmad
+# client needs, compared with a thin reqwest client? Outside the product
+# workspace; runs on the host (starts Consul and Vault):
+#   spikes/consul-vault-clients/run.sh
+[package]
+name = "spike-consul-vault-clients"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+# Candidates.
+rs-consul = "0.15.0"
+vaultrs = "0.8.0"
+# Thin-client prototype on the stack spec 09 already selects.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde_json = "1.0.154"
+# rs-consul enables ring, reqwest aws-lc-rs: rustls then needs an explicit provider.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "1.53.3", features = ["full"] }
+# Workload-identity JWTs for the login flows.
+jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
