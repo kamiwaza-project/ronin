@@ -11,7 +11,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 003 | redb for Raft log and client state | Accepted (spike: storage suite, turmoil cluster tests, benchmark vs fjall) |
 | 004 | Serf/memberlist: own implementation vs `memberlist` crate | Spike |
 | 005 | Server-rendered UI: askama + htmx 4 + Tabler, no SPA (D-10) | Accepted |
-| 006 | `exec` driver isolation: own `rsmad-sys` vs youki `libcontainer` | Spike |
+| 006 | `exec` driver isolation: own `rsmad-sys` vs youki `libcontainer` | Proposed: libcontainer (spike passed; decision needed on static client builds, OQ-13) |
 | 007 | Consul/Vault clients: crates vs in-house thin clients | Spike |
 | 008 | Coverage gates and tooling (D-09) | Accepted |
 | 009 | Binary name `rsmad`, `NOMAD_*` env compatibility (D-07) | Accepted |
@@ -34,3 +34,4 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | OQ-10 | Should the UI support Enterprise-only pages as disabled stubs, or hide them? | Phase 3 | Hide |
 | OQ-11 | Is a documentation site needed (mdBook) and in which languages? | Phase 5 | mdBook, English |
 | OQ-12 | Which registry and org name for the dev image (e.g. `ghcr.io/<org>/rsmad-dev`)? | Phase 0 | GitHub Container Registry under the project org |
+| OQ-13 | Client binaries: accept dynamic linking of libseccomp (LGPL-2.1, needed by libcontainer for seccomp), or require fully static clients and implement isolation in `rsmad-sys`? (ADR-0006) | Phase 2 | Dynamic libseccomp, libcontainer |

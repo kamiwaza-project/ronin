@@ -9,7 +9,7 @@ MADR format. Index and status: [spec 12](../spec/12-decisions.md).
 | [0003](0003-redb-storage.md) | redb for Raft log and client state | Accepted |
 | [0004](0004-gossip.md) | Serf/memberlist implementation | Spike |
 | [0005](0005-server-rendered-ui.md) | Server-rendered UI with askama, htmx 4 and Tabler | Accepted |
-| [0006](0006-exec-isolation.md) | exec driver isolation | Spike |
+| [0006](0006-exec-isolation.md) | exec driver isolation | Proposed |
 | [0007](0007-consul-vault-clients.md) | Consul and Vault clients | Spike |
 | [0008](0008-coverage-gates.md) | Coverage gates and tooling | Accepted |
 | [0009](0009-naming.md) | Binary name rsmad with NOMAD_* compatibility | Accepted |
