@@ -1,0 +1,4035 @@
+# Wire schema facts extracted by devenv/schema-extract from hashicorp/nomad v1.6.5 nomad/structs (MPL-2.0).
+# Generated; do not edit. Deltas for later versions live in separate overlay files.
+source = "hashicorp/nomad v1.6.5 nomad/structs"
+roots = ["Node", "Job", "Evaluation", "Allocation", "JobSummary", "Deployment", "SchedulerConfiguration", "ClusterMetadata", "VariableEncrypted", "VariablesQuota", "RootKeyMeta", "JobSubmission", "NodePool", "Namespace", "NodeRegisterRequest", "NodeUpdateResponse", "NodeUpdateStatusRequest", "NodeSpecificRequest", "NodeClientAllocsResponse", "AllocsGetRequest", "AllocsGetResponse", "AllocUpdateRequest", "GenericResponse", "GenericRequest", "ServiceRegistrationUpsertRequest", "ServiceRegistrationUpsertResponse", "ServiceRegistrationDeleteByIDRequest", "ServiceRegistrationDeleteByIDResponse", "ACLWhoAmIResponse", "VariablesReadRequest", "VariablesReadResponse"]
+
+[types.ACLToken]
+file = "structs.go"
+[[types.ACLToken.fields]]
+name = "AccessorID"
+wire = "AccessorID"
+type = "string"
+[[types.ACLToken.fields]]
+name = "SecretID"
+wire = "SecretID"
+type = "string"
+[[types.ACLToken.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ACLToken.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.ACLToken.fields]]
+name = "Policies"
+wire = "Policies"
+type = "[]string"
+[[types.ACLToken.fields]]
+name = "Roles"
+wire = "Roles"
+type = "[]*ACLTokenRoleLink"
+[[types.ACLToken.fields]]
+name = "Global"
+wire = "Global"
+type = "bool"
+[[types.ACLToken.fields]]
+name = "Hash"
+wire = "Hash"
+type = "[]byte"
+[[types.ACLToken.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "time.Time"
+[[types.ACLToken.fields]]
+name = "ExpirationTime"
+wire = "ExpirationTime"
+type = "*time.Time"
+[[types.ACLToken.fields]]
+name = "ExpirationTTL"
+wire = "ExpirationTTL"
+type = "time.Duration"
+[[types.ACLToken.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.ACLToken.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.ACLTokenRoleLink]
+file = "acl.go"
+[[types.ACLTokenRoleLink.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.ACLTokenRoleLink.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+
+[types.ACLWhoAmIResponse]
+file = "acl.go"
+[[types.ACLWhoAmIResponse.fields]]
+name = "Identity"
+wire = "Identity"
+type = "*AuthenticatedIdentity"
+[[types.ACLWhoAmIResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
+[types.Affinities]
+file = "structs.go"
+underlying = "[]*Affinity"
+
+[types.Affinity]
+file = "structs.go"
+[[types.Affinity.fields]]
+name = "LTarget"
+wire = "LTarget"
+type = "string"
+[[types.Affinity.fields]]
+name = "RTarget"
+wire = "RTarget"
+type = "string"
+[[types.Affinity.fields]]
+name = "Operand"
+wire = "Operand"
+type = "string"
+[[types.Affinity.fields]]
+name = "Weight"
+wire = "Weight"
+type = "int8"
+
+[types.AllocDeploymentStatus]
+file = "structs.go"
+[[types.AllocDeploymentStatus.fields]]
+name = "Healthy"
+wire = "Healthy"
+type = "*bool"
+[[types.AllocDeploymentStatus.fields]]
+name = "Timestamp"
+wire = "Timestamp"
+type = "time.Time"
+[[types.AllocDeploymentStatus.fields]]
+name = "Canary"
+wire = "Canary"
+type = "bool"
+[[types.AllocDeploymentStatus.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.AllocMetric]
+file = "structs.go"
+[[types.AllocMetric.fields]]
+name = "NodesEvaluated"
+wire = "NodesEvaluated"
+type = "int"
+[[types.AllocMetric.fields]]
+name = "NodesFiltered"
+wire = "NodesFiltered"
+type = "int"
+[[types.AllocMetric.fields]]
+name = "NodesInPool"
+wire = "NodesInPool"
+type = "int"
+[[types.AllocMetric.fields]]
+name = "NodesAvailable"
+wire = "NodesAvailable"
+type = "map[string]int"
+[[types.AllocMetric.fields]]
+name = "ClassFiltered"
+wire = "ClassFiltered"
+type = "map[string]int"
+[[types.AllocMetric.fields]]
+name = "ConstraintFiltered"
+wire = "ConstraintFiltered"
+type = "map[string]int"
+[[types.AllocMetric.fields]]
+name = "NodesExhausted"
+wire = "NodesExhausted"
+type = "int"
+[[types.AllocMetric.fields]]
+name = "ClassExhausted"
+wire = "ClassExhausted"
+type = "map[string]int"
+[[types.AllocMetric.fields]]
+name = "DimensionExhausted"
+wire = "DimensionExhausted"
+type = "map[string]int"
+[[types.AllocMetric.fields]]
+name = "QuotaExhausted"
+wire = "QuotaExhausted"
+type = "[]string"
+[[types.AllocMetric.fields]]
+name = "ResourcesExhausted"
+wire = "ResourcesExhausted"
+type = "map[string]*Resources"
+[[types.AllocMetric.fields]]
+name = "Scores"
+wire = "Scores"
+type = "map[string]float64"
+[[types.AllocMetric.fields]]
+name = "ScoreMetaData"
+wire = "ScoreMetaData"
+type = "[]*NodeScoreMeta"
+[[types.AllocMetric.fields]]
+name = "AllocationTime"
+wire = "AllocationTime"
+type = "time.Duration"
+[[types.AllocMetric.fields]]
+name = "CoalescedFailures"
+wire = "CoalescedFailures"
+type = "int"
+
+[types.AllocNetworkStatus]
+file = "structs.go"
+[[types.AllocNetworkStatus.fields]]
+name = "InterfaceName"
+wire = "InterfaceName"
+type = "string"
+[[types.AllocNetworkStatus.fields]]
+name = "Address"
+wire = "Address"
+type = "string"
+[[types.AllocNetworkStatus.fields]]
+name = "DNS"
+wire = "DNS"
+type = "*DNSConfig"
+
+[types.AllocState]
+file = "structs.go"
+[[types.AllocState.fields]]
+name = "Field"
+wire = "Field"
+type = "AllocStateField"
+[[types.AllocState.fields]]
+name = "Value"
+wire = "Value"
+type = "string"
+[[types.AllocState.fields]]
+name = "Time"
+wire = "Time"
+type = "time.Time"
+
+[types.AllocStateField]
+file = "structs.go"
+underlying = "uint8"
+
+[types.AllocUpdateRequest]
+file = "structs.go"
+[[types.AllocUpdateRequest.fields]]
+name = "Alloc"
+wire = "Alloc"
+type = "[]*Allocation"
+[[types.AllocUpdateRequest.fields]]
+name = "AllocsStopped"
+wire = "AllocsStopped"
+type = "[]*AllocationDiff"
+[[types.AllocUpdateRequest.fields]]
+name = "AllocsUpdated"
+wire = "AllocsUpdated"
+type = "[]*Allocation"
+[[types.AllocUpdateRequest.fields]]
+name = "Evals"
+wire = "Evals"
+type = "[]*Evaluation"
+[[types.AllocUpdateRequest.fields]]
+name = "Job"
+wire = "Job"
+type = "*Job"
+[[types.AllocUpdateRequest.fields]]
+embedded = true
+type = "WriteRequest"
+
+[types.AllocatedCpuResources]
+file = "structs.go"
+[[types.AllocatedCpuResources.fields]]
+name = "CpuShares"
+wire = "CpuShares"
+type = "int64"
+[[types.AllocatedCpuResources.fields]]
+name = "ReservedCores"
+wire = "ReservedCores"
+type = "[]uint16"
+
+[types.AllocatedDeviceResource]
+file = "structs.go"
+[[types.AllocatedDeviceResource.fields]]
+name = "Vendor"
+wire = "Vendor"
+type = "string"
+[[types.AllocatedDeviceResource.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.AllocatedDeviceResource.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.AllocatedDeviceResource.fields]]
+name = "DeviceIDs"
+wire = "DeviceIDs"
+type = "[]string"
+
+[types.AllocatedMemoryResources]
+file = "structs.go"
+[[types.AllocatedMemoryResources.fields]]
+name = "MemoryMB"
+wire = "MemoryMB"
+type = "int64"
+[[types.AllocatedMemoryResources.fields]]
+name = "MemoryMaxMB"
+wire = "MemoryMaxMB"
+type = "int64"
+
+[types.AllocatedPortMapping]
+file = "structs.go"
+[[types.AllocatedPortMapping.fields]]
+name = "Label"
+wire = "Label"
+type = "string"
+[[types.AllocatedPortMapping.fields]]
+name = "Value"
+wire = "Value"
+type = "int"
+[[types.AllocatedPortMapping.fields]]
+name = "To"
+wire = "To"
+type = "int"
+[[types.AllocatedPortMapping.fields]]
+name = "HostIP"
+wire = "HostIP"
+type = "string"
+
+[types.AllocatedPorts]
+file = "structs.go"
+underlying = "[]AllocatedPortMapping"
+
+[types.AllocatedResources]
+file = "structs.go"
+[[types.AllocatedResources.fields]]
+name = "Tasks"
+wire = "Tasks"
+type = "map[string]*AllocatedTaskResources"
+[[types.AllocatedResources.fields]]
+name = "TaskLifecycles"
+wire = "TaskLifecycles"
+type = "map[string]*TaskLifecycleConfig"
+[[types.AllocatedResources.fields]]
+name = "Shared"
+wire = "Shared"
+type = "AllocatedSharedResources"
+
+[types.AllocatedSharedResources]
+file = "structs.go"
+[[types.AllocatedSharedResources.fields]]
+name = "Networks"
+wire = "Networks"
+type = "Networks"
+[[types.AllocatedSharedResources.fields]]
+name = "DiskMB"
+wire = "DiskMB"
+type = "int64"
+[[types.AllocatedSharedResources.fields]]
+name = "Ports"
+wire = "Ports"
+type = "AllocatedPorts"
+
+[types.AllocatedTaskResources]
+file = "structs.go"
+[[types.AllocatedTaskResources.fields]]
+name = "Cpu"
+wire = "Cpu"
+type = "AllocatedCpuResources"
+[[types.AllocatedTaskResources.fields]]
+name = "Memory"
+wire = "Memory"
+type = "AllocatedMemoryResources"
+[[types.AllocatedTaskResources.fields]]
+name = "Networks"
+wire = "Networks"
+type = "Networks"
+[[types.AllocatedTaskResources.fields]]
+name = "Devices"
+wire = "Devices"
+type = "[]*AllocatedDeviceResource"
+
+[types.Allocation]
+file = "structs.go"
+[[types.Allocation.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.Allocation.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.Allocation.fields]]
+name = "EvalID"
+wire = "EvalID"
+type = "string"
+[[types.Allocation.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.Allocation.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.Allocation.fields]]
+name = "NodeName"
+wire = "NodeName"
+type = "string"
+[[types.Allocation.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.Allocation.fields]]
+name = "Job"
+wire = "Job"
+type = "*Job"
+[[types.Allocation.fields]]
+name = "TaskGroup"
+wire = "TaskGroup"
+type = "string"
+[[types.Allocation.fields]]
+name = "Resources"
+wire = "Resources"
+type = "*Resources"
+[[types.Allocation.fields]]
+name = "SharedResources"
+wire = "SharedResources"
+type = "*Resources"
+[[types.Allocation.fields]]
+name = "TaskResources"
+wire = "TaskResources"
+type = "map[string]*Resources"
+[[types.Allocation.fields]]
+name = "AllocatedResources"
+wire = "AllocatedResources"
+type = "*AllocatedResources"
+[[types.Allocation.fields]]
+name = "Metrics"
+wire = "Metrics"
+type = "*AllocMetric"
+[[types.Allocation.fields]]
+name = "DesiredStatus"
+wire = "DesiredStatus"
+type = "string"
+[[types.Allocation.fields]]
+name = "DesiredDescription"
+wire = "DesiredDescription"
+type = "string"
+[[types.Allocation.fields]]
+name = "DesiredTransition"
+wire = "DesiredTransition"
+type = "DesiredTransition"
+[[types.Allocation.fields]]
+name = "ClientStatus"
+wire = "ClientStatus"
+type = "string"
+[[types.Allocation.fields]]
+name = "ClientDescription"
+wire = "ClientDescription"
+type = "string"
+[[types.Allocation.fields]]
+name = "TaskStates"
+wire = "TaskStates"
+type = "map[string]*TaskState"
+[[types.Allocation.fields]]
+name = "AllocStates"
+wire = "AllocStates"
+type = "[]*AllocState"
+[[types.Allocation.fields]]
+name = "PreviousAllocation"
+wire = "PreviousAllocation"
+type = "string"
+[[types.Allocation.fields]]
+name = "NextAllocation"
+wire = "NextAllocation"
+type = "string"
+[[types.Allocation.fields]]
+name = "DeploymentID"
+wire = "DeploymentID"
+type = "string"
+[[types.Allocation.fields]]
+name = "DeploymentStatus"
+wire = "DeploymentStatus"
+type = "*AllocDeploymentStatus"
+[[types.Allocation.fields]]
+name = "RescheduleTracker"
+wire = "RescheduleTracker"
+type = "*RescheduleTracker"
+[[types.Allocation.fields]]
+name = "NetworkStatus"
+wire = "NetworkStatus"
+type = "*AllocNetworkStatus"
+[[types.Allocation.fields]]
+name = "FollowupEvalID"
+wire = "FollowupEvalID"
+type = "string"
+[[types.Allocation.fields]]
+name = "PreemptedAllocations"
+wire = "PreemptedAllocations"
+type = "[]string"
+[[types.Allocation.fields]]
+name = "PreemptedByAllocation"
+wire = "PreemptedByAllocation"
+type = "string"
+[[types.Allocation.fields]]
+name = "SignedIdentities"
+wire = "SignedIdentities"
+type = "map[string]string"
+[[types.Allocation.fields]]
+name = "SigningKeyID"
+wire = "SigningKeyID"
+type = "string"
+[[types.Allocation.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.Allocation.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.Allocation.fields]]
+name = "AllocModifyIndex"
+wire = "AllocModifyIndex"
+type = "uint64"
+[[types.Allocation.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+[[types.Allocation.fields]]
+name = "ModifyTime"
+wire = "ModifyTime"
+type = "int64"
+
+[types.AllocationDiff]
+file = "structs.go"
+underlying = "Allocation"
+
+[types.AllocsGetRequest]
+file = "structs.go"
+[[types.AllocsGetRequest.fields]]
+name = "AllocIDs"
+wire = "AllocIDs"
+type = "[]string"
+[[types.AllocsGetRequest.fields]]
+embedded = true
+type = "QueryOptions"
+
+[types.AllocsGetResponse]
+file = "structs.go"
+[[types.AllocsGetResponse.fields]]
+name = "Allocs"
+wire = "Allocs"
+type = "[]*Allocation"
+[[types.AllocsGetResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
+[types.AuthenticatedIdentity]
+file = "structs.go"
+[[types.AuthenticatedIdentity.fields]]
+name = "ACLToken"
+wire = "ACLToken"
+type = "*ACLToken"
+[[types.AuthenticatedIdentity.fields]]
+name = "Claims"
+wire = "Claims"
+type = "*IdentityClaims"
+[[types.AuthenticatedIdentity.fields]]
+name = "ClientID"
+wire = "ClientID"
+type = "string"
+[[types.AuthenticatedIdentity.fields]]
+name = "TLSName"
+wire = "TLSName"
+type = "string"
+[[types.AuthenticatedIdentity.fields]]
+name = "RemoteIP"
+wire = "RemoteIP"
+type = "net.IP"
+
+[types.CSIControllerInfo]
+file = "node.go"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsCreateDelete"
+wire = "SupportsCreateDelete"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsAttachDetach"
+wire = "SupportsAttachDetach"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsListVolumes"
+wire = "SupportsListVolumes"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsGetCapacity"
+wire = "SupportsGetCapacity"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsCreateDeleteSnapshot"
+wire = "SupportsCreateDeleteSnapshot"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsListSnapshots"
+wire = "SupportsListSnapshots"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsClone"
+wire = "SupportsClone"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsReadOnlyAttach"
+wire = "SupportsReadOnlyAttach"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsExpand"
+wire = "SupportsExpand"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsListVolumesAttachedNodes"
+wire = "SupportsListVolumesAttachedNodes"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsCondition"
+wire = "SupportsCondition"
+type = "bool"
+[[types.CSIControllerInfo.fields]]
+name = "SupportsGet"
+wire = "SupportsGet"
+type = "bool"
+
+[types.CSIInfo]
+file = "node.go"
+[[types.CSIInfo.fields]]
+name = "PluginID"
+wire = "PluginID"
+type = "string"
+[[types.CSIInfo.fields]]
+name = "AllocID"
+wire = "AllocID"
+type = "string"
+[[types.CSIInfo.fields]]
+name = "Healthy"
+wire = "Healthy"
+type = "bool"
+[[types.CSIInfo.fields]]
+name = "HealthDescription"
+wire = "HealthDescription"
+type = "string"
+[[types.CSIInfo.fields]]
+name = "UpdateTime"
+wire = "UpdateTime"
+type = "time.Time"
+[[types.CSIInfo.fields]]
+name = "Provider"
+wire = "Provider"
+type = "string"
+[[types.CSIInfo.fields]]
+name = "ProviderVersion"
+wire = "ProviderVersion"
+type = "string"
+[[types.CSIInfo.fields]]
+name = "RequiresControllerPlugin"
+wire = "RequiresControllerPlugin"
+type = "bool"
+[[types.CSIInfo.fields]]
+name = "RequiresTopologies"
+wire = "RequiresTopologies"
+type = "bool"
+[[types.CSIInfo.fields]]
+name = "ControllerInfo"
+wire = "ControllerInfo"
+type = "*CSIControllerInfo"
+[[types.CSIInfo.fields]]
+name = "NodeInfo"
+wire = "NodeInfo"
+type = "*CSINodeInfo"
+
+[types.CSIMountOptions]
+file = "csi.go"
+[[types.CSIMountOptions.fields]]
+name = "FSType"
+wire = "FSType"
+type = "string"
+[[types.CSIMountOptions.fields]]
+name = "MountFlags"
+wire = "MountFlags"
+type = "[]string"
+
+[types.CSINodeInfo]
+file = "node.go"
+[[types.CSINodeInfo.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.CSINodeInfo.fields]]
+name = "MaxVolumes"
+wire = "MaxVolumes"
+type = "int64"
+[[types.CSINodeInfo.fields]]
+name = "AccessibleTopology"
+wire = "AccessibleTopology"
+type = "*CSITopology"
+[[types.CSINodeInfo.fields]]
+name = "RequiresNodeStageVolume"
+wire = "RequiresNodeStageVolume"
+type = "bool"
+[[types.CSINodeInfo.fields]]
+name = "SupportsStats"
+wire = "SupportsStats"
+type = "bool"
+[[types.CSINodeInfo.fields]]
+name = "SupportsExpand"
+wire = "SupportsExpand"
+type = "bool"
+[[types.CSINodeInfo.fields]]
+name = "SupportsCondition"
+wire = "SupportsCondition"
+type = "bool"
+
+[types.CSIPluginType]
+file = "csi.go"
+underlying = "string"
+
+[types.CSITopology]
+file = "node.go"
+[[types.CSITopology.fields]]
+name = "Segments"
+wire = "Segments"
+type = "map[string]string"
+
+[types.CSIVolumeAccessMode]
+file = "csi.go"
+underlying = "string"
+
+[types.CSIVolumeAttachmentMode]
+file = "csi.go"
+underlying = "string"
+
+[types.ChangeScript]
+file = "structs.go"
+[[types.ChangeScript.fields]]
+name = "Command"
+wire = "Command"
+type = "string"
+[[types.ChangeScript.fields]]
+name = "Args"
+wire = "Args"
+type = "[]string"
+[[types.ChangeScript.fields]]
+name = "Timeout"
+wire = "Timeout"
+type = "time.Duration"
+[[types.ChangeScript.fields]]
+name = "FailOnError"
+wire = "FailOnError"
+type = "bool"
+
+[types.CheckRestart]
+file = "structs.go"
+[[types.CheckRestart.fields]]
+name = "Limit"
+wire = "Limit"
+type = "int"
+[[types.CheckRestart.fields]]
+name = "Grace"
+wire = "Grace"
+type = "time.Duration"
+[[types.CheckRestart.fields]]
+name = "IgnoreWarnings"
+wire = "IgnoreWarnings"
+type = "bool"
+
+[types.ClientHostNetworkConfig]
+file = "network.go"
+[[types.ClientHostNetworkConfig.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ClientHostNetworkConfig.fields]]
+name = "CIDR"
+wire = "CIDR"
+type = "string"
+[[types.ClientHostNetworkConfig.fields]]
+name = "Interface"
+wire = "Interface"
+type = "string"
+[[types.ClientHostNetworkConfig.fields]]
+name = "ReservedPorts"
+wire = "ReservedPorts"
+type = "string"
+
+[types.ClientHostVolumeConfig]
+file = "volumes.go"
+[[types.ClientHostVolumeConfig.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ClientHostVolumeConfig.fields]]
+name = "Path"
+wire = "Path"
+type = "string"
+[[types.ClientHostVolumeConfig.fields]]
+name = "ReadOnly"
+wire = "ReadOnly"
+type = "bool"
+
+[types.ClusterMetadata]
+file = "structs.go"
+[[types.ClusterMetadata.fields]]
+name = "ClusterID"
+wire = "ClusterID"
+type = "string"
+[[types.ClusterMetadata.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+
+[types.Constraint]
+file = "structs.go"
+[[types.Constraint.fields]]
+name = "LTarget"
+wire = "LTarget"
+type = "string"
+[[types.Constraint.fields]]
+name = "RTarget"
+wire = "RTarget"
+type = "string"
+[[types.Constraint.fields]]
+name = "Operand"
+wire = "Operand"
+type = "string"
+
+[types.Constraints]
+file = "structs.go"
+underlying = "[]*Constraint"
+
+[types.Consul]
+file = "consul.go"
+[[types.Consul.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+
+[types.ConsulConnect]
+file = "services.go"
+[[types.ConsulConnect.fields]]
+name = "Native"
+wire = "Native"
+type = "bool"
+[[types.ConsulConnect.fields]]
+name = "SidecarService"
+wire = "SidecarService"
+type = "*ConsulSidecarService"
+[[types.ConsulConnect.fields]]
+name = "SidecarTask"
+wire = "SidecarTask"
+type = "*SidecarTask"
+[[types.ConsulConnect.fields]]
+name = "Gateway"
+wire = "Gateway"
+type = "*ConsulGateway"
+
+[types.ConsulExposeConfig]
+file = "services.go"
+[[types.ConsulExposeConfig.fields]]
+name = "Paths"
+wire = "Paths"
+type = "[]ConsulExposePath"
+
+[types.ConsulExposePath]
+file = "services.go"
+[[types.ConsulExposePath.fields]]
+name = "Path"
+wire = "Path"
+type = "string"
+[[types.ConsulExposePath.fields]]
+name = "Protocol"
+wire = "Protocol"
+type = "string"
+[[types.ConsulExposePath.fields]]
+name = "LocalPathPort"
+wire = "LocalPathPort"
+type = "int"
+[[types.ConsulExposePath.fields]]
+name = "ListenerPort"
+wire = "ListenerPort"
+type = "string"
+
+[types.ConsulGateway]
+file = "services.go"
+[[types.ConsulGateway.fields]]
+name = "Proxy"
+wire = "Proxy"
+type = "*ConsulGatewayProxy"
+[[types.ConsulGateway.fields]]
+name = "Ingress"
+wire = "Ingress"
+type = "*ConsulIngressConfigEntry"
+[[types.ConsulGateway.fields]]
+name = "Terminating"
+wire = "Terminating"
+type = "*ConsulTerminatingConfigEntry"
+[[types.ConsulGateway.fields]]
+name = "Mesh"
+wire = "Mesh"
+type = "*ConsulMeshConfigEntry"
+
+[types.ConsulGatewayBindAddress]
+file = "services.go"
+[[types.ConsulGatewayBindAddress.fields]]
+name = "Address"
+wire = "Address"
+type = "string"
+[[types.ConsulGatewayBindAddress.fields]]
+name = "Port"
+wire = "Port"
+type = "int"
+
+[types.ConsulGatewayProxy]
+file = "services.go"
+[[types.ConsulGatewayProxy.fields]]
+name = "ConnectTimeout"
+wire = "ConnectTimeout"
+type = "*time.Duration"
+[[types.ConsulGatewayProxy.fields]]
+name = "EnvoyGatewayBindTaggedAddresses"
+wire = "EnvoyGatewayBindTaggedAddresses"
+type = "bool"
+[[types.ConsulGatewayProxy.fields]]
+name = "EnvoyGatewayBindAddresses"
+wire = "EnvoyGatewayBindAddresses"
+type = "map[string]*ConsulGatewayBindAddress"
+[[types.ConsulGatewayProxy.fields]]
+name = "EnvoyGatewayNoDefaultBind"
+wire = "EnvoyGatewayNoDefaultBind"
+type = "bool"
+[[types.ConsulGatewayProxy.fields]]
+name = "EnvoyDNSDiscoveryType"
+wire = "EnvoyDNSDiscoveryType"
+type = "string"
+[[types.ConsulGatewayProxy.fields]]
+name = "Config"
+wire = "Config"
+type = "map[string]interface{}"
+
+[types.ConsulGatewayTLSConfig]
+file = "services.go"
+[[types.ConsulGatewayTLSConfig.fields]]
+name = "Enabled"
+wire = "Enabled"
+type = "bool"
+[[types.ConsulGatewayTLSConfig.fields]]
+name = "TLSMinVersion"
+wire = "TLSMinVersion"
+type = "string"
+[[types.ConsulGatewayTLSConfig.fields]]
+name = "TLSMaxVersion"
+wire = "TLSMaxVersion"
+type = "string"
+[[types.ConsulGatewayTLSConfig.fields]]
+name = "CipherSuites"
+wire = "CipherSuites"
+type = "[]string"
+
+[types.ConsulIngressConfigEntry]
+file = "services.go"
+[[types.ConsulIngressConfigEntry.fields]]
+name = "TLS"
+wire = "TLS"
+type = "*ConsulGatewayTLSConfig"
+[[types.ConsulIngressConfigEntry.fields]]
+name = "Listeners"
+wire = "Listeners"
+type = "[]*ConsulIngressListener"
+
+[types.ConsulIngressListener]
+file = "services.go"
+[[types.ConsulIngressListener.fields]]
+name = "Port"
+wire = "Port"
+type = "int"
+[[types.ConsulIngressListener.fields]]
+name = "Protocol"
+wire = "Protocol"
+type = "string"
+[[types.ConsulIngressListener.fields]]
+name = "Services"
+wire = "Services"
+type = "[]*ConsulIngressService"
+
+[types.ConsulIngressService]
+file = "services.go"
+[[types.ConsulIngressService.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ConsulIngressService.fields]]
+name = "Hosts"
+wire = "Hosts"
+type = "[]string"
+
+[types.ConsulLinkedService]
+file = "services.go"
+[[types.ConsulLinkedService.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ConsulLinkedService.fields]]
+name = "CAFile"
+wire = "CAFile"
+type = "string"
+[[types.ConsulLinkedService.fields]]
+name = "CertFile"
+wire = "CertFile"
+type = "string"
+[[types.ConsulLinkedService.fields]]
+name = "KeyFile"
+wire = "KeyFile"
+type = "string"
+[[types.ConsulLinkedService.fields]]
+name = "SNI"
+wire = "SNI"
+type = "string"
+
+[types.ConsulMeshConfigEntry]
+file = "services.go"
+
+[types.ConsulMeshGateway]
+file = "services.go"
+[[types.ConsulMeshGateway.fields]]
+name = "Mode"
+wire = "Mode"
+type = "string"
+
+[types.ConsulProxy]
+file = "services.go"
+[[types.ConsulProxy.fields]]
+name = "LocalServiceAddress"
+wire = "LocalServiceAddress"
+type = "string"
+[[types.ConsulProxy.fields]]
+name = "LocalServicePort"
+wire = "LocalServicePort"
+type = "int"
+[[types.ConsulProxy.fields]]
+name = "Upstreams"
+wire = "Upstreams"
+type = "[]ConsulUpstream"
+[[types.ConsulProxy.fields]]
+name = "Expose"
+wire = "Expose"
+type = "*ConsulExposeConfig"
+[[types.ConsulProxy.fields]]
+name = "Config"
+wire = "Config"
+type = "map[string]interface{}"
+
+[types.ConsulSidecarService]
+file = "services.go"
+[[types.ConsulSidecarService.fields]]
+name = "Tags"
+wire = "Tags"
+type = "[]string"
+[[types.ConsulSidecarService.fields]]
+name = "Port"
+wire = "Port"
+type = "string"
+[[types.ConsulSidecarService.fields]]
+name = "Proxy"
+wire = "Proxy"
+type = "*ConsulProxy"
+[[types.ConsulSidecarService.fields]]
+name = "DisableDefaultTCPCheck"
+wire = "DisableDefaultTCPCheck"
+type = "bool"
+[[types.ConsulSidecarService.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+
+[types.ConsulTerminatingConfigEntry]
+file = "services.go"
+[[types.ConsulTerminatingConfigEntry.fields]]
+name = "Services"
+wire = "Services"
+type = "[]*ConsulLinkedService"
+
+[types.ConsulUpstream]
+file = "services.go"
+[[types.ConsulUpstream.fields]]
+name = "DestinationName"
+wire = "DestinationName"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "DestinationNamespace"
+wire = "DestinationNamespace"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "DestinationPeer"
+wire = "DestinationPeer"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "DestinationType"
+wire = "DestinationType"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "LocalBindPort"
+wire = "LocalBindPort"
+type = "int"
+[[types.ConsulUpstream.fields]]
+name = "Datacenter"
+wire = "Datacenter"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "LocalBindAddress"
+wire = "LocalBindAddress"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "LocalBindSocketPath"
+wire = "LocalBindSocketPath"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "LocalBindSocketMode"
+wire = "LocalBindSocketMode"
+type = "string"
+[[types.ConsulUpstream.fields]]
+name = "MeshGateway"
+wire = "MeshGateway"
+type = "ConsulMeshGateway"
+[[types.ConsulUpstream.fields]]
+name = "Config"
+wire = "Config"
+type = "map[string]any"
+
+[types.DNSConfig]
+file = "structs.go"
+[[types.DNSConfig.fields]]
+name = "Servers"
+wire = "Servers"
+type = "[]string"
+[[types.DNSConfig.fields]]
+name = "Searches"
+wire = "Searches"
+type = "[]string"
+[[types.DNSConfig.fields]]
+name = "Options"
+wire = "Options"
+type = "[]string"
+
+[types.Deployment]
+file = "structs.go"
+[[types.Deployment.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.Deployment.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.Deployment.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.Deployment.fields]]
+name = "JobVersion"
+wire = "JobVersion"
+type = "uint64"
+[[types.Deployment.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+[[types.Deployment.fields]]
+name = "JobSpecModifyIndex"
+wire = "JobSpecModifyIndex"
+type = "uint64"
+[[types.Deployment.fields]]
+name = "JobCreateIndex"
+wire = "JobCreateIndex"
+type = "uint64"
+[[types.Deployment.fields]]
+name = "IsMultiregion"
+wire = "IsMultiregion"
+type = "bool"
+[[types.Deployment.fields]]
+name = "TaskGroups"
+wire = "TaskGroups"
+type = "map[string]*DeploymentState"
+[[types.Deployment.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.Deployment.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.Deployment.fields]]
+name = "EvalPriority"
+wire = "EvalPriority"
+type = "int"
+[[types.Deployment.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.Deployment.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.DeploymentState]
+file = "structs.go"
+[[types.DeploymentState.fields]]
+name = "AutoRevert"
+wire = "AutoRevert"
+type = "bool"
+[[types.DeploymentState.fields]]
+name = "AutoPromote"
+wire = "AutoPromote"
+type = "bool"
+[[types.DeploymentState.fields]]
+name = "ProgressDeadline"
+wire = "ProgressDeadline"
+type = "time.Duration"
+[[types.DeploymentState.fields]]
+name = "RequireProgressBy"
+wire = "RequireProgressBy"
+type = "time.Time"
+[[types.DeploymentState.fields]]
+name = "Promoted"
+wire = "Promoted"
+type = "bool"
+[[types.DeploymentState.fields]]
+name = "PlacedCanaries"
+wire = "PlacedCanaries"
+type = "[]string"
+[[types.DeploymentState.fields]]
+name = "DesiredCanaries"
+wire = "DesiredCanaries"
+type = "int"
+[[types.DeploymentState.fields]]
+name = "DesiredTotal"
+wire = "DesiredTotal"
+type = "int"
+[[types.DeploymentState.fields]]
+name = "PlacedAllocs"
+wire = "PlacedAllocs"
+type = "int"
+[[types.DeploymentState.fields]]
+name = "HealthyAllocs"
+wire = "HealthyAllocs"
+type = "int"
+[[types.DeploymentState.fields]]
+name = "UnhealthyAllocs"
+wire = "UnhealthyAllocs"
+type = "int"
+
+[types.DesiredTransition]
+file = "structs.go"
+[[types.DesiredTransition.fields]]
+name = "Migrate"
+wire = "Migrate"
+type = "*bool"
+[[types.DesiredTransition.fields]]
+name = "Reschedule"
+wire = "Reschedule"
+type = "*bool"
+[[types.DesiredTransition.fields]]
+name = "ForceReschedule"
+wire = "ForceReschedule"
+type = "*bool"
+[[types.DesiredTransition.fields]]
+name = "NoShutdownDelay"
+wire = "NoShutdownDelay"
+type = "*bool"
+
+[types.DispatchPayloadConfig]
+file = "structs.go"
+[[types.DispatchPayloadConfig.fields]]
+name = "File"
+wire = "File"
+type = "string"
+
+[types.DrainMetadata]
+file = "structs.go"
+[[types.DrainMetadata.fields]]
+name = "StartedAt"
+wire = "StartedAt"
+type = "time.Time"
+[[types.DrainMetadata.fields]]
+name = "UpdatedAt"
+wire = "UpdatedAt"
+type = "time.Time"
+[[types.DrainMetadata.fields]]
+name = "Status"
+wire = "Status"
+type = "DrainStatus"
+[[types.DrainMetadata.fields]]
+name = "AccessorID"
+wire = "AccessorID"
+type = "string"
+[[types.DrainMetadata.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+
+[types.DrainSpec]
+file = "structs.go"
+[[types.DrainSpec.fields]]
+name = "Deadline"
+wire = "Deadline"
+type = "time.Duration"
+[[types.DrainSpec.fields]]
+name = "IgnoreSystemJobs"
+wire = "IgnoreSystemJobs"
+type = "bool"
+
+[types.DrainStatus]
+file = "structs.go"
+underlying = "string"
+
+[types.DrainStrategy]
+file = "structs.go"
+[[types.DrainStrategy.fields]]
+embedded = true
+type = "DrainSpec"
+[[types.DrainStrategy.fields]]
+name = "ForceDeadline"
+wire = "ForceDeadline"
+type = "time.Time"
+[[types.DrainStrategy.fields]]
+name = "StartedAt"
+wire = "StartedAt"
+type = "time.Time"
+
+[types.DriverInfo]
+file = "node.go"
+[[types.DriverInfo.fields]]
+name = "Attributes"
+wire = "Attributes"
+type = "map[string]string"
+[[types.DriverInfo.fields]]
+name = "Detected"
+wire = "Detected"
+type = "bool"
+[[types.DriverInfo.fields]]
+name = "Healthy"
+wire = "Healthy"
+type = "bool"
+[[types.DriverInfo.fields]]
+name = "HealthDescription"
+wire = "HealthDescription"
+type = "string"
+[[types.DriverInfo.fields]]
+name = "UpdateTime"
+wire = "UpdateTime"
+type = "time.Time"
+
+[types.EncryptionAlgorithm]
+file = "keyring.go"
+underlying = "string"
+
+[types.EphemeralDisk]
+file = "structs.go"
+[[types.EphemeralDisk.fields]]
+name = "Sticky"
+wire = "Sticky"
+type = "bool"
+[[types.EphemeralDisk.fields]]
+name = "SizeMB"
+wire = "SizeMB"
+type = "int"
+[[types.EphemeralDisk.fields]]
+name = "Migrate"
+wire = "Migrate"
+type = "bool"
+
+[types.Evaluation]
+file = "structs.go"
+[[types.Evaluation.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.Evaluation.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.Evaluation.fields]]
+name = "Priority"
+wire = "Priority"
+type = "int"
+[[types.Evaluation.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.Evaluation.fields]]
+name = "TriggeredBy"
+wire = "TriggeredBy"
+type = "string"
+[[types.Evaluation.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.Evaluation.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+[[types.Evaluation.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.Evaluation.fields]]
+name = "NodeModifyIndex"
+wire = "NodeModifyIndex"
+type = "uint64"
+[[types.Evaluation.fields]]
+name = "DeploymentID"
+wire = "DeploymentID"
+type = "string"
+[[types.Evaluation.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.Evaluation.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.Evaluation.fields]]
+name = "Wait"
+wire = "Wait"
+type = "time.Duration"
+[[types.Evaluation.fields]]
+name = "WaitUntil"
+wire = "WaitUntil"
+type = "time.Time"
+[[types.Evaluation.fields]]
+name = "NextEval"
+wire = "NextEval"
+type = "string"
+[[types.Evaluation.fields]]
+name = "PreviousEval"
+wire = "PreviousEval"
+type = "string"
+[[types.Evaluation.fields]]
+name = "BlockedEval"
+wire = "BlockedEval"
+type = "string"
+[[types.Evaluation.fields]]
+name = "RelatedEvals"
+wire = "RelatedEvals"
+type = "[]*EvaluationStub"
+[[types.Evaluation.fields]]
+name = "FailedTGAllocs"
+wire = "FailedTGAllocs"
+type = "map[string]*AllocMetric"
+[[types.Evaluation.fields]]
+name = "ClassEligibility"
+wire = "ClassEligibility"
+type = "map[string]bool"
+[[types.Evaluation.fields]]
+name = "QuotaLimitReached"
+wire = "QuotaLimitReached"
+type = "string"
+[[types.Evaluation.fields]]
+name = "EscapedComputedClass"
+wire = "EscapedComputedClass"
+type = "bool"
+[[types.Evaluation.fields]]
+name = "AnnotatePlan"
+wire = "AnnotatePlan"
+type = "bool"
+[[types.Evaluation.fields]]
+name = "QueuedAllocations"
+wire = "QueuedAllocations"
+type = "map[string]int"
+[[types.Evaluation.fields]]
+name = "LeaderACL"
+wire = "LeaderACL"
+type = "string"
+[[types.Evaluation.fields]]
+name = "SnapshotIndex"
+wire = "SnapshotIndex"
+type = "uint64"
+[[types.Evaluation.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.Evaluation.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.Evaluation.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+[[types.Evaluation.fields]]
+name = "ModifyTime"
+wire = "ModifyTime"
+type = "int64"
+
+[types.EvaluationStub]
+file = "structs.go"
+[[types.EvaluationStub.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "Priority"
+wire = "Priority"
+type = "int"
+[[types.EvaluationStub.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "TriggeredBy"
+wire = "TriggeredBy"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "DeploymentID"
+wire = "DeploymentID"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "WaitUntil"
+wire = "WaitUntil"
+type = "time.Time"
+[[types.EvaluationStub.fields]]
+name = "NextEval"
+wire = "NextEval"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "PreviousEval"
+wire = "PreviousEval"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "BlockedEval"
+wire = "BlockedEval"
+type = "string"
+[[types.EvaluationStub.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.EvaluationStub.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.EvaluationStub.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+[[types.EvaluationStub.fields]]
+name = "ModifyTime"
+wire = "ModifyTime"
+type = "int64"
+
+[types.GenericRequest]
+file = "structs.go"
+[[types.GenericRequest.fields]]
+embedded = true
+type = "QueryOptions"
+
+[types.GenericResponse]
+file = "structs.go"
+[[types.GenericResponse.fields]]
+embedded = true
+type = "WriteMeta"
+
+[types.IdentityClaims]
+file = "structs.go"
+[[types.IdentityClaims.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.IdentityClaims.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.IdentityClaims.fields]]
+name = "AllocationID"
+wire = "AllocationID"
+type = "string"
+[[types.IdentityClaims.fields]]
+name = "TaskName"
+wire = "TaskName"
+type = "string"
+[[types.IdentityClaims.fields]]
+embedded = true
+type = "jwt.RegisteredClaims"
+
+[types.InternalRpcInfo]
+file = "structs.go"
+[[types.InternalRpcInfo.fields]]
+name = "Forwarded"
+wire = "Forwarded"
+type = "bool"
+
+[types.Job]
+file = "structs.go"
+[[types.Job.fields]]
+name = "Stop"
+wire = "Stop"
+type = "bool"
+[[types.Job.fields]]
+name = "Region"
+wire = "Region"
+type = "string"
+[[types.Job.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.Job.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.Job.fields]]
+name = "ParentID"
+wire = "ParentID"
+type = "string"
+[[types.Job.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.Job.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.Job.fields]]
+name = "Priority"
+wire = "Priority"
+type = "int"
+[[types.Job.fields]]
+name = "AllAtOnce"
+wire = "AllAtOnce"
+type = "bool"
+[[types.Job.fields]]
+name = "Datacenters"
+wire = "Datacenters"
+type = "[]string"
+[[types.Job.fields]]
+name = "NodePool"
+wire = "NodePool"
+type = "string"
+[[types.Job.fields]]
+name = "Constraints"
+wire = "Constraints"
+type = "[]*Constraint"
+[[types.Job.fields]]
+name = "Affinities"
+wire = "Affinities"
+type = "[]*Affinity"
+[[types.Job.fields]]
+name = "Spreads"
+wire = "Spreads"
+type = "[]*Spread"
+[[types.Job.fields]]
+name = "TaskGroups"
+wire = "TaskGroups"
+type = "[]*TaskGroup"
+[[types.Job.fields]]
+name = "Update"
+wire = "Update"
+type = "UpdateStrategy"
+[[types.Job.fields]]
+name = "Multiregion"
+wire = "Multiregion"
+type = "*Multiregion"
+[[types.Job.fields]]
+name = "Periodic"
+wire = "Periodic"
+type = "*PeriodicConfig"
+[[types.Job.fields]]
+name = "ParameterizedJob"
+wire = "ParameterizedJob"
+type = "*ParameterizedJobConfig"
+[[types.Job.fields]]
+name = "Dispatched"
+wire = "Dispatched"
+type = "bool"
+[[types.Job.fields]]
+name = "DispatchIdempotencyToken"
+wire = "DispatchIdempotencyToken"
+type = "string"
+[[types.Job.fields]]
+name = "Payload"
+wire = "Payload"
+type = "[]byte"
+[[types.Job.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.Job.fields]]
+name = "ConsulToken"
+wire = "ConsulToken"
+type = "string"
+[[types.Job.fields]]
+name = "ConsulNamespace"
+wire = "ConsulNamespace"
+type = "string"
+[[types.Job.fields]]
+name = "VaultToken"
+wire = "VaultToken"
+type = "string"
+[[types.Job.fields]]
+name = "VaultNamespace"
+wire = "VaultNamespace"
+type = "string"
+[[types.Job.fields]]
+name = "NomadTokenID"
+wire = "NomadTokenID"
+type = "string"
+[[types.Job.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.Job.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.Job.fields]]
+name = "Stable"
+wire = "Stable"
+type = "bool"
+[[types.Job.fields]]
+name = "Version"
+wire = "Version"
+type = "uint64"
+[[types.Job.fields]]
+name = "SubmitTime"
+wire = "SubmitTime"
+type = "int64"
+[[types.Job.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.Job.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.Job.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+
+[types.JobChildrenSummary]
+file = "structs.go"
+[[types.JobChildrenSummary.fields]]
+name = "Pending"
+wire = "Pending"
+type = "int64"
+[[types.JobChildrenSummary.fields]]
+name = "Running"
+wire = "Running"
+type = "int64"
+[[types.JobChildrenSummary.fields]]
+name = "Dead"
+wire = "Dead"
+type = "int64"
+
+[types.JobSubmission]
+file = "structs.go"
+[[types.JobSubmission.fields]]
+name = "Source"
+wire = "Source"
+type = "string"
+[[types.JobSubmission.fields]]
+name = "Format"
+wire = "Format"
+type = "string"
+[[types.JobSubmission.fields]]
+name = "VariableFlags"
+wire = "VariableFlags"
+type = "map[string]string"
+[[types.JobSubmission.fields]]
+name = "Variables"
+wire = "Variables"
+type = "string"
+[[types.JobSubmission.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.JobSubmission.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.JobSubmission.fields]]
+name = "Version"
+wire = "Version"
+type = "uint64"
+[[types.JobSubmission.fields]]
+name = "JobModifyIndex"
+wire = "JobModifyIndex"
+type = "uint64"
+
+[types.JobSummary]
+file = "structs.go"
+[[types.JobSummary.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.JobSummary.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.JobSummary.fields]]
+name = "Summary"
+wire = "Summary"
+type = "map[string]TaskGroupSummary"
+[[types.JobSummary.fields]]
+name = "Children"
+wire = "Children"
+type = "*JobChildrenSummary"
+[[types.JobSummary.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.JobSummary.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.LogConfig]
+file = "structs.go"
+[[types.LogConfig.fields]]
+name = "MaxFiles"
+wire = "MaxFiles"
+type = "int"
+[[types.LogConfig.fields]]
+name = "MaxFileSizeMB"
+wire = "MaxFileSizeMB"
+type = "int"
+[[types.LogConfig.fields]]
+name = "Disabled"
+wire = "Disabled"
+type = "bool"
+
+[types.MigrateStrategy]
+file = "structs.go"
+[[types.MigrateStrategy.fields]]
+name = "MaxParallel"
+wire = "MaxParallel"
+type = "int"
+[[types.MigrateStrategy.fields]]
+name = "HealthCheck"
+wire = "HealthCheck"
+type = "string"
+[[types.MigrateStrategy.fields]]
+name = "MinHealthyTime"
+wire = "MinHealthyTime"
+type = "time.Duration"
+[[types.MigrateStrategy.fields]]
+name = "HealthyDeadline"
+wire = "HealthyDeadline"
+type = "time.Duration"
+
+[types.Multiregion]
+file = "structs.go"
+[[types.Multiregion.fields]]
+name = "Strategy"
+wire = "Strategy"
+type = "*MultiregionStrategy"
+[[types.Multiregion.fields]]
+name = "Regions"
+wire = "Regions"
+type = "[]*MultiregionRegion"
+
+[types.MultiregionRegion]
+file = "structs.go"
+[[types.MultiregionRegion.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.MultiregionRegion.fields]]
+name = "Count"
+wire = "Count"
+type = "int"
+[[types.MultiregionRegion.fields]]
+name = "Datacenters"
+wire = "Datacenters"
+type = "[]string"
+[[types.MultiregionRegion.fields]]
+name = "NodePool"
+wire = "NodePool"
+type = "string"
+[[types.MultiregionRegion.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+
+[types.MultiregionStrategy]
+file = "structs.go"
+[[types.MultiregionStrategy.fields]]
+name = "MaxParallel"
+wire = "MaxParallel"
+type = "int"
+[[types.MultiregionStrategy.fields]]
+name = "OnFailure"
+wire = "OnFailure"
+type = "string"
+
+[types.Namespace]
+file = "structs.go"
+[[types.Namespace.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.Namespace.fields]]
+name = "Description"
+wire = "Description"
+type = "string"
+[[types.Namespace.fields]]
+name = "Quota"
+wire = "Quota"
+type = "string"
+[[types.Namespace.fields]]
+name = "Capabilities"
+wire = "Capabilities"
+type = "*NamespaceCapabilities"
+[[types.Namespace.fields]]
+name = "NodePoolConfiguration"
+wire = "NodePoolConfiguration"
+type = "*NamespaceNodePoolConfiguration"
+[[types.Namespace.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.Namespace.fields]]
+name = "Hash"
+wire = "Hash"
+type = "[]byte"
+[[types.Namespace.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.Namespace.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.NamespaceCapabilities]
+file = "structs.go"
+[[types.NamespaceCapabilities.fields]]
+name = "EnabledTaskDrivers"
+wire = "EnabledTaskDrivers"
+type = "[]string"
+[[types.NamespaceCapabilities.fields]]
+name = "DisabledTaskDrivers"
+wire = "DisabledTaskDrivers"
+type = "[]string"
+
+[types.NamespaceNodePoolConfiguration]
+file = "structs.go"
+[[types.NamespaceNodePoolConfiguration.fields]]
+name = "Default"
+wire = "Default"
+type = "string"
+[[types.NamespaceNodePoolConfiguration.fields]]
+name = "Allowed"
+wire = "Allowed"
+type = "[]string"
+[[types.NamespaceNodePoolConfiguration.fields]]
+name = "Denied"
+wire = "Denied"
+type = "[]string"
+
+[types.NetworkResource]
+file = "structs.go"
+[[types.NetworkResource.fields]]
+name = "Mode"
+wire = "Mode"
+type = "string"
+[[types.NetworkResource.fields]]
+name = "Device"
+wire = "Device"
+type = "string"
+[[types.NetworkResource.fields]]
+name = "CIDR"
+wire = "CIDR"
+type = "string"
+[[types.NetworkResource.fields]]
+name = "IP"
+wire = "IP"
+type = "string"
+[[types.NetworkResource.fields]]
+name = "Hostname"
+wire = "Hostname"
+type = "string"
+[[types.NetworkResource.fields]]
+name = "MBits"
+wire = "MBits"
+type = "int"
+[[types.NetworkResource.fields]]
+name = "DNS"
+wire = "DNS"
+type = "*DNSConfig"
+[[types.NetworkResource.fields]]
+name = "ReservedPorts"
+wire = "ReservedPorts"
+type = "[]Port"
+[[types.NetworkResource.fields]]
+name = "DynamicPorts"
+wire = "DynamicPorts"
+type = "[]Port"
+
+[types.Networks]
+file = "structs.go"
+underlying = "[]*NetworkResource"
+
+[types.Node]
+file = "structs.go"
+[[types.Node.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.Node.fields]]
+name = "SecretID"
+wire = "SecretID"
+type = "string"
+[[types.Node.fields]]
+name = "Datacenter"
+wire = "Datacenter"
+type = "string"
+[[types.Node.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.Node.fields]]
+name = "CgroupParent"
+wire = "CgroupParent"
+type = "string"
+[[types.Node.fields]]
+name = "HTTPAddr"
+wire = "HTTPAddr"
+type = "string"
+[[types.Node.fields]]
+name = "TLSEnabled"
+wire = "TLSEnabled"
+type = "bool"
+[[types.Node.fields]]
+name = "Attributes"
+wire = "Attributes"
+type = "map[string]string"
+[[types.Node.fields]]
+name = "NodeResources"
+wire = "NodeResources"
+type = "*NodeResources"
+[[types.Node.fields]]
+name = "ReservedResources"
+wire = "ReservedResources"
+type = "*NodeReservedResources"
+[[types.Node.fields]]
+name = "Resources"
+wire = "Resources"
+type = "*Resources"
+[[types.Node.fields]]
+name = "Reserved"
+wire = "Reserved"
+type = "*Resources"
+[[types.Node.fields]]
+name = "Links"
+wire = "Links"
+type = "map[string]string"
+[[types.Node.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.Node.fields]]
+name = "NodeClass"
+wire = "NodeClass"
+type = "string"
+[[types.Node.fields]]
+name = "NodePool"
+wire = "NodePool"
+type = "string"
+[[types.Node.fields]]
+name = "ComputedClass"
+wire = "ComputedClass"
+type = "string"
+[[types.Node.fields]]
+name = "DrainStrategy"
+wire = "DrainStrategy"
+type = "*DrainStrategy"
+[[types.Node.fields]]
+name = "SchedulingEligibility"
+wire = "SchedulingEligibility"
+type = "string"
+[[types.Node.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.Node.fields]]
+name = "StatusDescription"
+wire = "StatusDescription"
+type = "string"
+[[types.Node.fields]]
+name = "StatusUpdatedAt"
+wire = "StatusUpdatedAt"
+type = "int64"
+[[types.Node.fields]]
+name = "Events"
+wire = "Events"
+type = "[]*NodeEvent"
+[[types.Node.fields]]
+name = "Drivers"
+wire = "Drivers"
+type = "map[string]*DriverInfo"
+[[types.Node.fields]]
+name = "CSIControllerPlugins"
+wire = "CSIControllerPlugins"
+type = "map[string]*CSIInfo"
+[[types.Node.fields]]
+name = "CSINodePlugins"
+wire = "CSINodePlugins"
+type = "map[string]*CSIInfo"
+[[types.Node.fields]]
+name = "HostVolumes"
+wire = "HostVolumes"
+type = "map[string]*ClientHostVolumeConfig"
+[[types.Node.fields]]
+name = "HostNetworks"
+wire = "HostNetworks"
+type = "map[string]*ClientHostNetworkConfig"
+[[types.Node.fields]]
+name = "LastDrain"
+wire = "LastDrain"
+type = "*DrainMetadata"
+[[types.Node.fields]]
+name = "LastMissedHeartbeatIndex"
+wire = "LastMissedHeartbeatIndex"
+type = "uint64"
+[[types.Node.fields]]
+name = "LastAllocUpdateIndex"
+wire = "LastAllocUpdateIndex"
+type = "uint64"
+[[types.Node.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.Node.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.NodeClientAllocsResponse]
+file = "structs.go"
+[[types.NodeClientAllocsResponse.fields]]
+name = "Allocs"
+wire = "Allocs"
+type = "map[string]uint64"
+[[types.NodeClientAllocsResponse.fields]]
+name = "MigrateTokens"
+wire = "MigrateTokens"
+type = "map[string]string"
+[[types.NodeClientAllocsResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
+[types.NodeCpuResources]
+file = "structs.go"
+[[types.NodeCpuResources.fields]]
+name = "CpuShares"
+wire = "CpuShares"
+type = "int64"
+[[types.NodeCpuResources.fields]]
+name = "TotalCpuCores"
+wire = "TotalCpuCores"
+type = "uint16"
+[[types.NodeCpuResources.fields]]
+name = "ReservableCpuCores"
+wire = "ReservableCpuCores"
+type = "[]uint16"
+
+[types.NodeDevice]
+file = "structs.go"
+[[types.NodeDevice.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.NodeDevice.fields]]
+name = "Healthy"
+wire = "Healthy"
+type = "bool"
+[[types.NodeDevice.fields]]
+name = "HealthDescription"
+wire = "HealthDescription"
+type = "string"
+[[types.NodeDevice.fields]]
+name = "Locality"
+wire = "Locality"
+type = "*NodeDeviceLocality"
+
+[types.NodeDeviceLocality]
+file = "structs.go"
+[[types.NodeDeviceLocality.fields]]
+name = "PciBusID"
+wire = "PciBusID"
+type = "string"
+
+[types.NodeDeviceResource]
+file = "structs.go"
+[[types.NodeDeviceResource.fields]]
+name = "Vendor"
+wire = "Vendor"
+type = "string"
+[[types.NodeDeviceResource.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.NodeDeviceResource.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.NodeDeviceResource.fields]]
+name = "Instances"
+wire = "Instances"
+type = "[]*NodeDevice"
+[[types.NodeDeviceResource.fields]]
+name = "Attributes"
+wire = "Attributes"
+type = "map[string]*psstructs.Attribute"
+
+[types.NodeDiskResources]
+file = "structs.go"
+[[types.NodeDiskResources.fields]]
+name = "DiskMB"
+wire = "DiskMB"
+type = "int64"
+
+[types.NodeEvent]
+file = "structs.go"
+[[types.NodeEvent.fields]]
+name = "Message"
+wire = "Message"
+type = "string"
+[[types.NodeEvent.fields]]
+name = "Subsystem"
+wire = "Subsystem"
+type = "string"
+[[types.NodeEvent.fields]]
+name = "Details"
+wire = "Details"
+type = "map[string]string"
+[[types.NodeEvent.fields]]
+name = "Timestamp"
+wire = "Timestamp"
+type = "time.Time"
+[[types.NodeEvent.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+
+[types.NodeMemoryResources]
+file = "structs.go"
+[[types.NodeMemoryResources.fields]]
+name = "MemoryMB"
+wire = "MemoryMB"
+type = "int64"
+
+[types.NodeNetworkAF]
+file = "structs.go"
+underlying = "string"
+
+[types.NodeNetworkAddress]
+file = "structs.go"
+[[types.NodeNetworkAddress.fields]]
+name = "Family"
+wire = "Family"
+type = "NodeNetworkAF"
+[[types.NodeNetworkAddress.fields]]
+name = "Alias"
+wire = "Alias"
+type = "string"
+[[types.NodeNetworkAddress.fields]]
+name = "Address"
+wire = "Address"
+type = "string"
+[[types.NodeNetworkAddress.fields]]
+name = "ReservedPorts"
+wire = "ReservedPorts"
+type = "string"
+[[types.NodeNetworkAddress.fields]]
+name = "Gateway"
+wire = "Gateway"
+type = "string"
+
+[types.NodeNetworkResource]
+file = "structs.go"
+[[types.NodeNetworkResource.fields]]
+name = "Mode"
+wire = "Mode"
+type = "string"
+[[types.NodeNetworkResource.fields]]
+name = "Device"
+wire = "Device"
+type = "string"
+[[types.NodeNetworkResource.fields]]
+name = "MacAddress"
+wire = "MacAddress"
+type = "string"
+[[types.NodeNetworkResource.fields]]
+name = "Speed"
+wire = "Speed"
+type = "int"
+[[types.NodeNetworkResource.fields]]
+name = "Addresses"
+wire = "Addresses"
+type = "[]NodeNetworkAddress"
+
+[types.NodePool]
+file = "node_pool.go"
+[[types.NodePool.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.NodePool.fields]]
+name = "Description"
+wire = "Description"
+type = "string"
+[[types.NodePool.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.NodePool.fields]]
+name = "SchedulerConfiguration"
+wire = "SchedulerConfiguration"
+type = "*NodePoolSchedulerConfiguration"
+[[types.NodePool.fields]]
+name = "Hash"
+wire = "Hash"
+type = "[]byte"
+[[types.NodePool.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.NodePool.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.NodePoolSchedulerConfiguration]
+file = "node_pool.go"
+[[types.NodePoolSchedulerConfiguration.fields]]
+name = "SchedulerAlgorithm"
+wire = "SchedulerAlgorithm"
+type = "SchedulerAlgorithm"
+[[types.NodePoolSchedulerConfiguration.fields]]
+name = "MemoryOversubscriptionEnabled"
+wire = "MemoryOversubscriptionEnabled"
+type = "*bool"
+
+[types.NodeRegisterRequest]
+file = "structs.go"
+[[types.NodeRegisterRequest.fields]]
+name = "Node"
+wire = "Node"
+type = "*Node"
+[[types.NodeRegisterRequest.fields]]
+name = "NodeEvent"
+wire = "NodeEvent"
+type = "*NodeEvent"
+[[types.NodeRegisterRequest.fields]]
+name = "CreateNodePool"
+wire = "CreateNodePool"
+type = "bool"
+[[types.NodeRegisterRequest.fields]]
+embedded = true
+type = "WriteRequest"
+
+[types.NodeReservedCpuResources]
+file = "structs.go"
+[[types.NodeReservedCpuResources.fields]]
+name = "CpuShares"
+wire = "CpuShares"
+type = "int64"
+[[types.NodeReservedCpuResources.fields]]
+name = "ReservedCpuCores"
+wire = "ReservedCpuCores"
+type = "[]uint16"
+
+[types.NodeReservedDiskResources]
+file = "structs.go"
+[[types.NodeReservedDiskResources.fields]]
+name = "DiskMB"
+wire = "DiskMB"
+type = "int64"
+
+[types.NodeReservedMemoryResources]
+file = "structs.go"
+[[types.NodeReservedMemoryResources.fields]]
+name = "MemoryMB"
+wire = "MemoryMB"
+type = "int64"
+
+[types.NodeReservedNetworkResources]
+file = "structs.go"
+[[types.NodeReservedNetworkResources.fields]]
+name = "ReservedHostPorts"
+wire = "ReservedHostPorts"
+type = "string"
+
+[types.NodeReservedResources]
+file = "structs.go"
+[[types.NodeReservedResources.fields]]
+name = "Cpu"
+wire = "Cpu"
+type = "NodeReservedCpuResources"
+[[types.NodeReservedResources.fields]]
+name = "Memory"
+wire = "Memory"
+type = "NodeReservedMemoryResources"
+[[types.NodeReservedResources.fields]]
+name = "Disk"
+wire = "Disk"
+type = "NodeReservedDiskResources"
+[[types.NodeReservedResources.fields]]
+name = "Networks"
+wire = "Networks"
+type = "NodeReservedNetworkResources"
+
+[types.NodeResources]
+file = "structs.go"
+[[types.NodeResources.fields]]
+name = "Cpu"
+wire = "Cpu"
+type = "NodeCpuResources"
+[[types.NodeResources.fields]]
+name = "Memory"
+wire = "Memory"
+type = "NodeMemoryResources"
+[[types.NodeResources.fields]]
+name = "Disk"
+wire = "Disk"
+type = "NodeDiskResources"
+[[types.NodeResources.fields]]
+name = "Devices"
+wire = "Devices"
+type = "[]*NodeDeviceResource"
+[[types.NodeResources.fields]]
+name = "NodeNetworks"
+wire = "NodeNetworks"
+type = "[]*NodeNetworkResource"
+[[types.NodeResources.fields]]
+name = "Networks"
+wire = "Networks"
+type = "Networks"
+[[types.NodeResources.fields]]
+name = "MinDynamicPort"
+wire = "MinDynamicPort"
+type = "int"
+[[types.NodeResources.fields]]
+name = "MaxDynamicPort"
+wire = "MaxDynamicPort"
+type = "int"
+
+[types.NodeScoreMeta]
+file = "structs.go"
+[[types.NodeScoreMeta.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.NodeScoreMeta.fields]]
+name = "Scores"
+wire = "Scores"
+type = "map[string]float64"
+[[types.NodeScoreMeta.fields]]
+name = "NormScore"
+wire = "NormScore"
+type = "float64"
+
+[types.NodeServerInfo]
+file = "structs.go"
+[[types.NodeServerInfo.fields]]
+name = "RPCAdvertiseAddr"
+wire = "RPCAdvertiseAddr"
+type = "string"
+[[types.NodeServerInfo.fields]]
+name = "RPCMajorVersion"
+wire = "RPCMajorVersion"
+type = "int32"
+[[types.NodeServerInfo.fields]]
+name = "RPCMinorVersion"
+wire = "RPCMinorVersion"
+type = "int32"
+[[types.NodeServerInfo.fields]]
+name = "Datacenter"
+wire = "Datacenter"
+type = "string"
+
+[types.NodeSpecificRequest]
+file = "structs.go"
+[[types.NodeSpecificRequest.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.NodeSpecificRequest.fields]]
+name = "SecretID"
+wire = "SecretID"
+type = "string"
+[[types.NodeSpecificRequest.fields]]
+embedded = true
+type = "QueryOptions"
+
+[types.NodeUpdateResponse]
+file = "structs.go"
+[[types.NodeUpdateResponse.fields]]
+name = "HeartbeatTTL"
+wire = "HeartbeatTTL"
+type = "time.Duration"
+[[types.NodeUpdateResponse.fields]]
+name = "EvalIDs"
+wire = "EvalIDs"
+type = "[]string"
+[[types.NodeUpdateResponse.fields]]
+name = "EvalCreateIndex"
+wire = "EvalCreateIndex"
+type = "uint64"
+[[types.NodeUpdateResponse.fields]]
+name = "NodeModifyIndex"
+wire = "NodeModifyIndex"
+type = "uint64"
+[[types.NodeUpdateResponse.fields]]
+name = "Features"
+wire = "Features"
+type = "uint64"
+[[types.NodeUpdateResponse.fields]]
+name = "LeaderRPCAddr"
+wire = "LeaderRPCAddr"
+type = "string"
+[[types.NodeUpdateResponse.fields]]
+name = "NumNodes"
+wire = "NumNodes"
+type = "int32"
+[[types.NodeUpdateResponse.fields]]
+name = "Servers"
+wire = "Servers"
+type = "[]*NodeServerInfo"
+[[types.NodeUpdateResponse.fields]]
+name = "SchedulingEligibility"
+wire = "SchedulingEligibility"
+type = "string"
+[[types.NodeUpdateResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
+[types.NodeUpdateStatusRequest]
+file = "structs.go"
+[[types.NodeUpdateStatusRequest.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.NodeUpdateStatusRequest.fields]]
+name = "Status"
+wire = "Status"
+type = "string"
+[[types.NodeUpdateStatusRequest.fields]]
+name = "NodeEvent"
+wire = "NodeEvent"
+type = "*NodeEvent"
+[[types.NodeUpdateStatusRequest.fields]]
+name = "UpdatedAt"
+wire = "UpdatedAt"
+type = "int64"
+[[types.NodeUpdateStatusRequest.fields]]
+embedded = true
+type = "WriteRequest"
+
+[types.ParameterizedJobConfig]
+file = "structs.go"
+[[types.ParameterizedJobConfig.fields]]
+name = "Payload"
+wire = "Payload"
+type = "string"
+[[types.ParameterizedJobConfig.fields]]
+name = "MetaRequired"
+wire = "MetaRequired"
+type = "[]string"
+[[types.ParameterizedJobConfig.fields]]
+name = "MetaOptional"
+wire = "MetaOptional"
+type = "[]string"
+
+[types.PeriodicConfig]
+file = "structs.go"
+[[types.PeriodicConfig.fields]]
+name = "Enabled"
+wire = "Enabled"
+type = "bool"
+[[types.PeriodicConfig.fields]]
+name = "Spec"
+wire = "Spec"
+type = "string"
+[[types.PeriodicConfig.fields]]
+name = "Specs"
+wire = "Specs"
+type = "[]string"
+[[types.PeriodicConfig.fields]]
+name = "SpecType"
+wire = "SpecType"
+type = "string"
+[[types.PeriodicConfig.fields]]
+name = "ProhibitOverlap"
+wire = "ProhibitOverlap"
+type = "bool"
+[[types.PeriodicConfig.fields]]
+name = "TimeZone"
+wire = "TimeZone"
+type = "string"
+
+[types.Port]
+file = "structs.go"
+[[types.Port.fields]]
+name = "Label"
+wire = "Label"
+type = "string"
+[[types.Port.fields]]
+name = "Value"
+wire = "Value"
+type = "int"
+[[types.Port.fields]]
+name = "To"
+wire = "To"
+type = "int"
+[[types.Port.fields]]
+name = "HostNetwork"
+wire = "HostNetwork"
+type = "string"
+
+[types.PreemptionConfig]
+file = "operator.go"
+[[types.PreemptionConfig.fields]]
+name = "SystemSchedulerEnabled"
+wire = "SystemSchedulerEnabled"
+type = "bool"
+[[types.PreemptionConfig.fields]]
+name = "SysBatchSchedulerEnabled"
+wire = "SysBatchSchedulerEnabled"
+type = "bool"
+[[types.PreemptionConfig.fields]]
+name = "BatchSchedulerEnabled"
+wire = "BatchSchedulerEnabled"
+type = "bool"
+[[types.PreemptionConfig.fields]]
+name = "ServiceSchedulerEnabled"
+wire = "ServiceSchedulerEnabled"
+type = "bool"
+
+[types.QueryMeta]
+file = "structs.go"
+[[types.QueryMeta.fields]]
+name = "Index"
+wire = "Index"
+type = "uint64"
+[[types.QueryMeta.fields]]
+name = "LastContact"
+wire = "LastContact"
+type = "time.Duration"
+[[types.QueryMeta.fields]]
+name = "KnownLeader"
+wire = "KnownLeader"
+type = "bool"
+[[types.QueryMeta.fields]]
+name = "NextToken"
+wire = "NextToken"
+type = "string"
+
+[types.QueryOptions]
+file = "structs.go"
+[[types.QueryOptions.fields]]
+name = "Region"
+wire = "Region"
+type = "string"
+[[types.QueryOptions.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.QueryOptions.fields]]
+name = "MinQueryIndex"
+wire = "MinQueryIndex"
+type = "uint64"
+[[types.QueryOptions.fields]]
+name = "MaxQueryTime"
+wire = "MaxQueryTime"
+type = "time.Duration"
+[[types.QueryOptions.fields]]
+name = "AllowStale"
+wire = "AllowStale"
+type = "bool"
+[[types.QueryOptions.fields]]
+name = "Prefix"
+wire = "Prefix"
+type = "string"
+[[types.QueryOptions.fields]]
+name = "AuthToken"
+wire = "AuthToken"
+type = "string"
+[[types.QueryOptions.fields]]
+name = "Filter"
+wire = "Filter"
+type = "string"
+[[types.QueryOptions.fields]]
+name = "PerPage"
+wire = "PerPage"
+type = "int32"
+[[types.QueryOptions.fields]]
+name = "NextToken"
+wire = "NextToken"
+type = "string"
+[[types.QueryOptions.fields]]
+name = "Reverse"
+wire = "Reverse"
+type = "bool"
+[[types.QueryOptions.fields]]
+embedded = true
+type = "InternalRpcInfo"
+
+[types.RequestedDevice]
+file = "structs.go"
+[[types.RequestedDevice.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.RequestedDevice.fields]]
+name = "Count"
+wire = "Count"
+type = "uint64"
+[[types.RequestedDevice.fields]]
+name = "Constraints"
+wire = "Constraints"
+type = "Constraints"
+[[types.RequestedDevice.fields]]
+name = "Affinities"
+wire = "Affinities"
+type = "Affinities"
+
+[types.RescheduleEvent]
+file = "structs.go"
+[[types.RescheduleEvent.fields]]
+name = "RescheduleTime"
+wire = "RescheduleTime"
+type = "int64"
+[[types.RescheduleEvent.fields]]
+name = "PrevAllocID"
+wire = "PrevAllocID"
+type = "string"
+[[types.RescheduleEvent.fields]]
+name = "PrevNodeID"
+wire = "PrevNodeID"
+type = "string"
+[[types.RescheduleEvent.fields]]
+name = "Delay"
+wire = "Delay"
+type = "time.Duration"
+
+[types.ReschedulePolicy]
+file = "structs.go"
+[[types.ReschedulePolicy.fields]]
+name = "Attempts"
+wire = "Attempts"
+type = "int"
+[[types.ReschedulePolicy.fields]]
+name = "Interval"
+wire = "Interval"
+type = "time.Duration"
+[[types.ReschedulePolicy.fields]]
+name = "Delay"
+wire = "Delay"
+type = "time.Duration"
+[[types.ReschedulePolicy.fields]]
+name = "DelayFunction"
+wire = "DelayFunction"
+type = "string"
+[[types.ReschedulePolicy.fields]]
+name = "MaxDelay"
+wire = "MaxDelay"
+type = "time.Duration"
+[[types.ReschedulePolicy.fields]]
+name = "Unlimited"
+wire = "Unlimited"
+type = "bool"
+
+[types.RescheduleTracker]
+file = "structs.go"
+[[types.RescheduleTracker.fields]]
+name = "Events"
+wire = "Events"
+type = "[]*RescheduleEvent"
+
+[types.ResourceDevices]
+file = "structs.go"
+underlying = "[]*RequestedDevice"
+
+[types.Resources]
+file = "structs.go"
+[[types.Resources.fields]]
+name = "CPU"
+wire = "CPU"
+type = "int"
+[[types.Resources.fields]]
+name = "Cores"
+wire = "Cores"
+type = "int"
+[[types.Resources.fields]]
+name = "MemoryMB"
+wire = "MemoryMB"
+type = "int"
+[[types.Resources.fields]]
+name = "MemoryMaxMB"
+wire = "MemoryMaxMB"
+type = "int"
+[[types.Resources.fields]]
+name = "DiskMB"
+wire = "DiskMB"
+type = "int"
+[[types.Resources.fields]]
+name = "IOPS"
+wire = "IOPS"
+type = "int"
+[[types.Resources.fields]]
+name = "Networks"
+wire = "Networks"
+type = "Networks"
+[[types.Resources.fields]]
+name = "Devices"
+wire = "Devices"
+type = "ResourceDevices"
+
+[types.RestartPolicy]
+file = "structs.go"
+[[types.RestartPolicy.fields]]
+name = "Attempts"
+wire = "Attempts"
+type = "int"
+[[types.RestartPolicy.fields]]
+name = "Interval"
+wire = "Interval"
+type = "time.Duration"
+[[types.RestartPolicy.fields]]
+name = "Delay"
+wire = "Delay"
+type = "time.Duration"
+[[types.RestartPolicy.fields]]
+name = "Mode"
+wire = "Mode"
+type = "string"
+[[types.RestartPolicy.fields]]
+name = "RenderTemplates"
+wire = "RenderTemplates"
+type = "bool"
+
+[types.RootKeyMeta]
+file = "keyring.go"
+[[types.RootKeyMeta.fields]]
+name = "KeyID"
+wire = "KeyID"
+type = "string"
+[[types.RootKeyMeta.fields]]
+name = "Algorithm"
+wire = "Algorithm"
+type = "EncryptionAlgorithm"
+[[types.RootKeyMeta.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+[[types.RootKeyMeta.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.RootKeyMeta.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.RootKeyMeta.fields]]
+name = "State"
+wire = "State"
+type = "RootKeyState"
+
+[types.RootKeyState]
+file = "keyring.go"
+underlying = "string"
+
+[types.ScalingPolicy]
+file = "structs.go"
+[[types.ScalingPolicy.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.ScalingPolicy.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.ScalingPolicy.fields]]
+name = "Target"
+wire = "Target"
+type = "map[string]string"
+[[types.ScalingPolicy.fields]]
+name = "Policy"
+wire = "Policy"
+type = "map[string]interface{}"
+[[types.ScalingPolicy.fields]]
+name = "Min"
+wire = "Min"
+type = "int64"
+[[types.ScalingPolicy.fields]]
+name = "Max"
+wire = "Max"
+type = "int64"
+[[types.ScalingPolicy.fields]]
+name = "Enabled"
+wire = "Enabled"
+type = "bool"
+[[types.ScalingPolicy.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.ScalingPolicy.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.SchedulerAlgorithm]
+file = "operator.go"
+underlying = "string"
+
+[types.SchedulerConfiguration]
+file = "operator.go"
+[[types.SchedulerConfiguration.fields]]
+name = "SchedulerAlgorithm"
+wire = "SchedulerAlgorithm"
+type = "SchedulerAlgorithm"
+[[types.SchedulerConfiguration.fields]]
+name = "PreemptionConfig"
+wire = "PreemptionConfig"
+type = "PreemptionConfig"
+[[types.SchedulerConfiguration.fields]]
+name = "MemoryOversubscriptionEnabled"
+wire = "MemoryOversubscriptionEnabled"
+type = "bool"
+[[types.SchedulerConfiguration.fields]]
+name = "RejectJobRegistration"
+wire = "RejectJobRegistration"
+type = "bool"
+[[types.SchedulerConfiguration.fields]]
+name = "PauseEvalBroker"
+wire = "PauseEvalBroker"
+type = "bool"
+[[types.SchedulerConfiguration.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.SchedulerConfiguration.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.Service]
+file = "services.go"
+[[types.Service.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.Service.fields]]
+name = "TaskName"
+wire = "TaskName"
+type = "string"
+[[types.Service.fields]]
+name = "PortLabel"
+wire = "PortLabel"
+type = "string"
+[[types.Service.fields]]
+name = "AddressMode"
+wire = "AddressMode"
+type = "string"
+[[types.Service.fields]]
+name = "Address"
+wire = "Address"
+type = "string"
+[[types.Service.fields]]
+name = "EnableTagOverride"
+wire = "EnableTagOverride"
+type = "bool"
+[[types.Service.fields]]
+name = "Tags"
+wire = "Tags"
+type = "[]string"
+[[types.Service.fields]]
+name = "CanaryTags"
+wire = "CanaryTags"
+type = "[]string"
+[[types.Service.fields]]
+name = "Checks"
+wire = "Checks"
+type = "[]*ServiceCheck"
+[[types.Service.fields]]
+name = "Connect"
+wire = "Connect"
+type = "*ConsulConnect"
+[[types.Service.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.Service.fields]]
+name = "CanaryMeta"
+wire = "CanaryMeta"
+type = "map[string]string"
+[[types.Service.fields]]
+name = "TaggedAddresses"
+wire = "TaggedAddresses"
+type = "map[string]string"
+[[types.Service.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.Service.fields]]
+name = "OnUpdate"
+wire = "OnUpdate"
+type = "string"
+[[types.Service.fields]]
+name = "Provider"
+wire = "Provider"
+type = "string"
+
+[types.ServiceCheck]
+file = "services.go"
+[[types.ServiceCheck.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Command"
+wire = "Command"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Args"
+wire = "Args"
+type = "[]string"
+[[types.ServiceCheck.fields]]
+name = "Path"
+wire = "Path"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Protocol"
+wire = "Protocol"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "PortLabel"
+wire = "PortLabel"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Expose"
+wire = "Expose"
+type = "bool"
+[[types.ServiceCheck.fields]]
+name = "AddressMode"
+wire = "AddressMode"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Interval"
+wire = "Interval"
+type = "time.Duration"
+[[types.ServiceCheck.fields]]
+name = "Timeout"
+wire = "Timeout"
+type = "time.Duration"
+[[types.ServiceCheck.fields]]
+name = "InitialStatus"
+wire = "InitialStatus"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "TLSServerName"
+wire = "TLSServerName"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "TLSSkipVerify"
+wire = "TLSSkipVerify"
+type = "bool"
+[[types.ServiceCheck.fields]]
+name = "Method"
+wire = "Method"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "Header"
+wire = "Header"
+type = "map[string][]string"
+[[types.ServiceCheck.fields]]
+name = "CheckRestart"
+wire = "CheckRestart"
+type = "*CheckRestart"
+[[types.ServiceCheck.fields]]
+name = "GRPCService"
+wire = "GRPCService"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "GRPCUseTLS"
+wire = "GRPCUseTLS"
+type = "bool"
+[[types.ServiceCheck.fields]]
+name = "TaskName"
+wire = "TaskName"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "SuccessBeforePassing"
+wire = "SuccessBeforePassing"
+type = "int"
+[[types.ServiceCheck.fields]]
+name = "FailuresBeforeCritical"
+wire = "FailuresBeforeCritical"
+type = "int"
+[[types.ServiceCheck.fields]]
+name = "Body"
+wire = "Body"
+type = "string"
+[[types.ServiceCheck.fields]]
+name = "OnUpdate"
+wire = "OnUpdate"
+type = "string"
+
+[types.ServiceRegistration]
+file = "service_registration.go"
+[[types.ServiceRegistration.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "ServiceName"
+wire = "ServiceName"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "NodeID"
+wire = "NodeID"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "Datacenter"
+wire = "Datacenter"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "JobID"
+wire = "JobID"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "AllocID"
+wire = "AllocID"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "Tags"
+wire = "Tags"
+type = "[]string"
+[[types.ServiceRegistration.fields]]
+name = "Address"
+wire = "Address"
+type = "string"
+[[types.ServiceRegistration.fields]]
+name = "Port"
+wire = "Port"
+type = "int"
+[[types.ServiceRegistration.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.ServiceRegistration.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.ServiceRegistrationDeleteByIDRequest]
+file = "service_registration.go"
+[[types.ServiceRegistrationDeleteByIDRequest.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.ServiceRegistrationDeleteByIDRequest.fields]]
+embedded = true
+type = "WriteRequest"
+
+[types.ServiceRegistrationDeleteByIDResponse]
+file = "service_registration.go"
+[[types.ServiceRegistrationDeleteByIDResponse.fields]]
+embedded = true
+type = "WriteMeta"
+
+[types.ServiceRegistrationUpsertRequest]
+file = "service_registration.go"
+[[types.ServiceRegistrationUpsertRequest.fields]]
+name = "Services"
+wire = "Services"
+type = "[]*ServiceRegistration"
+[[types.ServiceRegistrationUpsertRequest.fields]]
+embedded = true
+type = "WriteRequest"
+
+[types.ServiceRegistrationUpsertResponse]
+file = "service_registration.go"
+[[types.ServiceRegistrationUpsertResponse.fields]]
+embedded = true
+type = "WriteMeta"
+
+[types.SidecarTask]
+file = "services.go"
+[[types.SidecarTask.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.SidecarTask.fields]]
+name = "Driver"
+wire = "Driver"
+type = "string"
+[[types.SidecarTask.fields]]
+name = "User"
+wire = "User"
+type = "string"
+[[types.SidecarTask.fields]]
+name = "Config"
+wire = "Config"
+type = "map[string]interface{}"
+[[types.SidecarTask.fields]]
+name = "Env"
+wire = "Env"
+type = "map[string]string"
+[[types.SidecarTask.fields]]
+name = "Resources"
+wire = "Resources"
+type = "*Resources"
+[[types.SidecarTask.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.SidecarTask.fields]]
+name = "KillTimeout"
+wire = "KillTimeout"
+type = "*time.Duration"
+[[types.SidecarTask.fields]]
+name = "LogConfig"
+wire = "LogConfig"
+type = "*LogConfig"
+[[types.SidecarTask.fields]]
+name = "ShutdownDelay"
+wire = "ShutdownDelay"
+type = "*time.Duration"
+[[types.SidecarTask.fields]]
+name = "KillSignal"
+wire = "KillSignal"
+type = "string"
+
+[types.Spread]
+file = "structs.go"
+[[types.Spread.fields]]
+name = "Attribute"
+wire = "Attribute"
+type = "string"
+[[types.Spread.fields]]
+name = "Weight"
+wire = "Weight"
+type = "int8"
+[[types.Spread.fields]]
+name = "SpreadTarget"
+wire = "SpreadTarget"
+type = "[]*SpreadTarget"
+
+[types.SpreadTarget]
+file = "structs.go"
+[[types.SpreadTarget.fields]]
+name = "Value"
+wire = "Value"
+type = "string"
+[[types.SpreadTarget.fields]]
+name = "Percent"
+wire = "Percent"
+type = "uint8"
+
+[types.Task]
+file = "structs.go"
+[[types.Task.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.Task.fields]]
+name = "Driver"
+wire = "Driver"
+type = "string"
+[[types.Task.fields]]
+name = "User"
+wire = "User"
+type = "string"
+[[types.Task.fields]]
+name = "Config"
+wire = "Config"
+type = "map[string]interface{}"
+[[types.Task.fields]]
+name = "Env"
+wire = "Env"
+type = "map[string]string"
+[[types.Task.fields]]
+name = "Services"
+wire = "Services"
+type = "[]*Service"
+[[types.Task.fields]]
+name = "Vault"
+wire = "Vault"
+type = "*Vault"
+[[types.Task.fields]]
+name = "Templates"
+wire = "Templates"
+type = "[]*Template"
+[[types.Task.fields]]
+name = "Constraints"
+wire = "Constraints"
+type = "[]*Constraint"
+[[types.Task.fields]]
+name = "Affinities"
+wire = "Affinities"
+type = "[]*Affinity"
+[[types.Task.fields]]
+name = "Resources"
+wire = "Resources"
+type = "*Resources"
+[[types.Task.fields]]
+name = "RestartPolicy"
+wire = "RestartPolicy"
+type = "*RestartPolicy"
+[[types.Task.fields]]
+name = "DispatchPayload"
+wire = "DispatchPayload"
+type = "*DispatchPayloadConfig"
+[[types.Task.fields]]
+name = "Lifecycle"
+wire = "Lifecycle"
+type = "*TaskLifecycleConfig"
+[[types.Task.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.Task.fields]]
+name = "KillTimeout"
+wire = "KillTimeout"
+type = "time.Duration"
+[[types.Task.fields]]
+name = "LogConfig"
+wire = "LogConfig"
+type = "*LogConfig"
+[[types.Task.fields]]
+name = "Artifacts"
+wire = "Artifacts"
+type = "[]*TaskArtifact"
+[[types.Task.fields]]
+name = "Leader"
+wire = "Leader"
+type = "bool"
+[[types.Task.fields]]
+name = "ShutdownDelay"
+wire = "ShutdownDelay"
+type = "time.Duration"
+[[types.Task.fields]]
+name = "VolumeMounts"
+wire = "VolumeMounts"
+type = "[]*VolumeMount"
+[[types.Task.fields]]
+name = "ScalingPolicies"
+wire = "ScalingPolicies"
+type = "[]*ScalingPolicy"
+[[types.Task.fields]]
+name = "KillSignal"
+wire = "KillSignal"
+type = "string"
+[[types.Task.fields]]
+name = "Kind"
+wire = "Kind"
+type = "TaskKind"
+[[types.Task.fields]]
+name = "CSIPluginConfig"
+wire = "CSIPluginConfig"
+type = "*TaskCSIPluginConfig"
+[[types.Task.fields]]
+name = "Identity"
+wire = "Identity"
+type = "*WorkloadIdentity"
+
+[types.TaskArtifact]
+file = "structs.go"
+[[types.TaskArtifact.fields]]
+name = "GetterSource"
+wire = "GetterSource"
+type = "string"
+[[types.TaskArtifact.fields]]
+name = "GetterOptions"
+wire = "GetterOptions"
+type = "map[string]string"
+[[types.TaskArtifact.fields]]
+name = "GetterHeaders"
+wire = "GetterHeaders"
+type = "map[string]string"
+[[types.TaskArtifact.fields]]
+name = "GetterMode"
+wire = "GetterMode"
+type = "string"
+[[types.TaskArtifact.fields]]
+name = "RelativeDest"
+wire = "RelativeDest"
+type = "string"
+
+[types.TaskCSIPluginConfig]
+file = "csi.go"
+[[types.TaskCSIPluginConfig.fields]]
+name = "ID"
+wire = "ID"
+type = "string"
+[[types.TaskCSIPluginConfig.fields]]
+name = "Type"
+wire = "Type"
+type = "CSIPluginType"
+[[types.TaskCSIPluginConfig.fields]]
+name = "MountDir"
+wire = "MountDir"
+type = "string"
+[[types.TaskCSIPluginConfig.fields]]
+name = "StagePublishBaseDir"
+wire = "StagePublishBaseDir"
+type = "string"
+[[types.TaskCSIPluginConfig.fields]]
+name = "HealthTimeout"
+wire = "HealthTimeout"
+type = "time.Duration"
+
+[types.TaskEvent]
+file = "structs.go"
+[[types.TaskEvent.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "Time"
+wire = "Time"
+type = "int64"
+[[types.TaskEvent.fields]]
+name = "Message"
+wire = "Message"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "DisplayMessage"
+wire = "DisplayMessage"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "Details"
+wire = "Details"
+type = "map[string]string"
+[[types.TaskEvent.fields]]
+name = "FailsTask"
+wire = "FailsTask"
+type = "bool"
+[[types.TaskEvent.fields]]
+name = "RestartReason"
+wire = "RestartReason"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "SetupError"
+wire = "SetupError"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "DriverError"
+wire = "DriverError"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "ExitCode"
+wire = "ExitCode"
+type = "int"
+[[types.TaskEvent.fields]]
+name = "Signal"
+wire = "Signal"
+type = "int"
+[[types.TaskEvent.fields]]
+name = "KillTimeout"
+wire = "KillTimeout"
+type = "time.Duration"
+[[types.TaskEvent.fields]]
+name = "KillError"
+wire = "KillError"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "KillReason"
+wire = "KillReason"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "StartDelay"
+wire = "StartDelay"
+type = "int64"
+[[types.TaskEvent.fields]]
+name = "DownloadError"
+wire = "DownloadError"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "ValidationError"
+wire = "ValidationError"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "DiskLimit"
+wire = "DiskLimit"
+type = "int64"
+[[types.TaskEvent.fields]]
+name = "FailedSibling"
+wire = "FailedSibling"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "VaultError"
+wire = "VaultError"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "TaskSignalReason"
+wire = "TaskSignalReason"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "TaskSignal"
+wire = "TaskSignal"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "DriverMessage"
+wire = "DriverMessage"
+type = "string"
+[[types.TaskEvent.fields]]
+name = "GenericSource"
+wire = "GenericSource"
+type = "string"
+
+[types.TaskGroup]
+file = "structs.go"
+[[types.TaskGroup.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.TaskGroup.fields]]
+name = "Count"
+wire = "Count"
+type = "int"
+[[types.TaskGroup.fields]]
+name = "Update"
+wire = "Update"
+type = "*UpdateStrategy"
+[[types.TaskGroup.fields]]
+name = "Migrate"
+wire = "Migrate"
+type = "*MigrateStrategy"
+[[types.TaskGroup.fields]]
+name = "Constraints"
+wire = "Constraints"
+type = "[]*Constraint"
+[[types.TaskGroup.fields]]
+name = "Scaling"
+wire = "Scaling"
+type = "*ScalingPolicy"
+[[types.TaskGroup.fields]]
+name = "RestartPolicy"
+wire = "RestartPolicy"
+type = "*RestartPolicy"
+[[types.TaskGroup.fields]]
+name = "Tasks"
+wire = "Tasks"
+type = "[]*Task"
+[[types.TaskGroup.fields]]
+name = "EphemeralDisk"
+wire = "EphemeralDisk"
+type = "*EphemeralDisk"
+[[types.TaskGroup.fields]]
+name = "Meta"
+wire = "Meta"
+type = "map[string]string"
+[[types.TaskGroup.fields]]
+name = "ReschedulePolicy"
+wire = "ReschedulePolicy"
+type = "*ReschedulePolicy"
+[[types.TaskGroup.fields]]
+name = "Affinities"
+wire = "Affinities"
+type = "[]*Affinity"
+[[types.TaskGroup.fields]]
+name = "Spreads"
+wire = "Spreads"
+type = "[]*Spread"
+[[types.TaskGroup.fields]]
+name = "Networks"
+wire = "Networks"
+type = "Networks"
+[[types.TaskGroup.fields]]
+name = "Consul"
+wire = "Consul"
+type = "*Consul"
+[[types.TaskGroup.fields]]
+name = "Services"
+wire = "Services"
+type = "[]*Service"
+[[types.TaskGroup.fields]]
+name = "Volumes"
+wire = "Volumes"
+type = "map[string]*VolumeRequest"
+[[types.TaskGroup.fields]]
+name = "ShutdownDelay"
+wire = "ShutdownDelay"
+type = "*time.Duration"
+[[types.TaskGroup.fields]]
+name = "StopAfterClientDisconnect"
+wire = "StopAfterClientDisconnect"
+type = "*time.Duration"
+[[types.TaskGroup.fields]]
+name = "MaxClientDisconnect"
+wire = "MaxClientDisconnect"
+type = "*time.Duration"
+
+[types.TaskGroupSummary]
+file = "structs.go"
+[[types.TaskGroupSummary.fields]]
+name = "Queued"
+wire = "Queued"
+type = "int"
+[[types.TaskGroupSummary.fields]]
+name = "Complete"
+wire = "Complete"
+type = "int"
+[[types.TaskGroupSummary.fields]]
+name = "Failed"
+wire = "Failed"
+type = "int"
+[[types.TaskGroupSummary.fields]]
+name = "Running"
+wire = "Running"
+type = "int"
+[[types.TaskGroupSummary.fields]]
+name = "Starting"
+wire = "Starting"
+type = "int"
+[[types.TaskGroupSummary.fields]]
+name = "Lost"
+wire = "Lost"
+type = "int"
+[[types.TaskGroupSummary.fields]]
+name = "Unknown"
+wire = "Unknown"
+type = "int"
+
+[types.TaskHandle]
+file = "structs.go"
+[[types.TaskHandle.fields]]
+name = "Version"
+wire = "Version"
+type = "int"
+[[types.TaskHandle.fields]]
+name = "DriverState"
+wire = "DriverState"
+type = "[]byte"
+
+[types.TaskKind]
+file = "structs.go"
+underlying = "string"
+
+[types.TaskLifecycleConfig]
+file = "structs.go"
+[[types.TaskLifecycleConfig.fields]]
+name = "Hook"
+wire = "Hook"
+type = "string"
+[[types.TaskLifecycleConfig.fields]]
+name = "Sidecar"
+wire = "Sidecar"
+type = "bool"
+
+[types.TaskState]
+file = "structs.go"
+[[types.TaskState.fields]]
+name = "State"
+wire = "State"
+type = "string"
+[[types.TaskState.fields]]
+name = "Failed"
+wire = "Failed"
+type = "bool"
+[[types.TaskState.fields]]
+name = "Restarts"
+wire = "Restarts"
+type = "uint64"
+[[types.TaskState.fields]]
+name = "LastRestart"
+wire = "LastRestart"
+type = "time.Time"
+[[types.TaskState.fields]]
+name = "StartedAt"
+wire = "StartedAt"
+type = "time.Time"
+[[types.TaskState.fields]]
+name = "FinishedAt"
+wire = "FinishedAt"
+type = "time.Time"
+[[types.TaskState.fields]]
+name = "Events"
+wire = "Events"
+type = "[]*TaskEvent"
+[[types.TaskState.fields]]
+name = "TaskHandle"
+wire = "TaskHandle"
+type = "*TaskHandle"
+
+[types.Template]
+file = "structs.go"
+[[types.Template.fields]]
+name = "SourcePath"
+wire = "SourcePath"
+type = "string"
+[[types.Template.fields]]
+name = "DestPath"
+wire = "DestPath"
+type = "string"
+[[types.Template.fields]]
+name = "EmbeddedTmpl"
+wire = "EmbeddedTmpl"
+type = "string"
+[[types.Template.fields]]
+name = "ChangeMode"
+wire = "ChangeMode"
+type = "string"
+[[types.Template.fields]]
+name = "ChangeSignal"
+wire = "ChangeSignal"
+type = "string"
+[[types.Template.fields]]
+name = "ChangeScript"
+wire = "ChangeScript"
+type = "*ChangeScript"
+[[types.Template.fields]]
+name = "Splay"
+wire = "Splay"
+type = "time.Duration"
+[[types.Template.fields]]
+name = "Perms"
+wire = "Perms"
+type = "string"
+[[types.Template.fields]]
+name = "Uid"
+wire = "Uid"
+type = "*int"
+[[types.Template.fields]]
+name = "Gid"
+wire = "Gid"
+type = "*int"
+[[types.Template.fields]]
+name = "LeftDelim"
+wire = "LeftDelim"
+type = "string"
+[[types.Template.fields]]
+name = "RightDelim"
+wire = "RightDelim"
+type = "string"
+[[types.Template.fields]]
+name = "Envvars"
+wire = "Envvars"
+type = "bool"
+[[types.Template.fields]]
+name = "VaultGrace"
+wire = "VaultGrace"
+type = "time.Duration"
+[[types.Template.fields]]
+name = "Wait"
+wire = "Wait"
+type = "*WaitConfig"
+[[types.Template.fields]]
+name = "ErrMissingKey"
+wire = "ErrMissingKey"
+type = "bool"
+
+[types.UpdateStrategy]
+file = "structs.go"
+[[types.UpdateStrategy.fields]]
+name = "Stagger"
+wire = "Stagger"
+type = "time.Duration"
+[[types.UpdateStrategy.fields]]
+name = "MaxParallel"
+wire = "MaxParallel"
+type = "int"
+[[types.UpdateStrategy.fields]]
+name = "HealthCheck"
+wire = "HealthCheck"
+type = "string"
+[[types.UpdateStrategy.fields]]
+name = "MinHealthyTime"
+wire = "MinHealthyTime"
+type = "time.Duration"
+[[types.UpdateStrategy.fields]]
+name = "HealthyDeadline"
+wire = "HealthyDeadline"
+type = "time.Duration"
+[[types.UpdateStrategy.fields]]
+name = "ProgressDeadline"
+wire = "ProgressDeadline"
+type = "time.Duration"
+[[types.UpdateStrategy.fields]]
+name = "AutoRevert"
+wire = "AutoRevert"
+type = "bool"
+[[types.UpdateStrategy.fields]]
+name = "AutoPromote"
+wire = "AutoPromote"
+type = "bool"
+[[types.UpdateStrategy.fields]]
+name = "Canary"
+wire = "Canary"
+type = "int"
+
+[types.VariableData]
+file = "variables.go"
+[[types.VariableData.fields]]
+name = "Data"
+wire = "Data"
+type = "[]byte"
+[[types.VariableData.fields]]
+name = "KeyID"
+wire = "KeyID"
+type = "string"
+
+[types.VariableDecrypted]
+file = "variables.go"
+[[types.VariableDecrypted.fields]]
+embedded = true
+type = "VariableMetadata"
+[[types.VariableDecrypted.fields]]
+name = "Items"
+wire = "Items"
+type = "VariableItems"
+
+[types.VariableEncrypted]
+file = "variables.go"
+[[types.VariableEncrypted.fields]]
+embedded = true
+type = "VariableMetadata"
+[[types.VariableEncrypted.fields]]
+embedded = true
+type = "VariableData"
+
+[types.VariableItems]
+file = "variables.go"
+underlying = "map[string]string"
+
+[types.VariableMetadata]
+file = "variables.go"
+[[types.VariableMetadata.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.VariableMetadata.fields]]
+name = "Path"
+wire = "Path"
+type = "string"
+[[types.VariableMetadata.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.VariableMetadata.fields]]
+name = "CreateTime"
+wire = "CreateTime"
+type = "int64"
+[[types.VariableMetadata.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+[[types.VariableMetadata.fields]]
+name = "ModifyTime"
+wire = "ModifyTime"
+type = "int64"
+
+[types.VariablesQuota]
+file = "variables.go"
+[[types.VariablesQuota.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.VariablesQuota.fields]]
+name = "Size"
+wire = "Size"
+type = "int64"
+[[types.VariablesQuota.fields]]
+name = "CreateIndex"
+wire = "CreateIndex"
+type = "uint64"
+[[types.VariablesQuota.fields]]
+name = "ModifyIndex"
+wire = "ModifyIndex"
+type = "uint64"
+
+[types.VariablesReadRequest]
+file = "variables.go"
+[[types.VariablesReadRequest.fields]]
+name = "Path"
+wire = "Path"
+type = "string"
+[[types.VariablesReadRequest.fields]]
+embedded = true
+type = "QueryOptions"
+
+[types.VariablesReadResponse]
+file = "variables.go"
+[[types.VariablesReadResponse.fields]]
+name = "Data"
+wire = "Data"
+type = "*VariableDecrypted"
+[[types.VariablesReadResponse.fields]]
+embedded = true
+type = "QueryMeta"
+
+[types.Vault]
+file = "structs.go"
+[[types.Vault.fields]]
+name = "Policies"
+wire = "Policies"
+type = "[]string"
+[[types.Vault.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.Vault.fields]]
+name = "Env"
+wire = "Env"
+type = "bool"
+[[types.Vault.fields]]
+name = "DisableFile"
+wire = "DisableFile"
+type = "bool"
+[[types.Vault.fields]]
+name = "ChangeMode"
+wire = "ChangeMode"
+type = "string"
+[[types.Vault.fields]]
+name = "ChangeSignal"
+wire = "ChangeSignal"
+type = "string"
+
+[types.VolumeMount]
+file = "volumes.go"
+[[types.VolumeMount.fields]]
+name = "Volume"
+wire = "Volume"
+type = "string"
+[[types.VolumeMount.fields]]
+name = "Destination"
+wire = "Destination"
+type = "string"
+[[types.VolumeMount.fields]]
+name = "ReadOnly"
+wire = "ReadOnly"
+type = "bool"
+[[types.VolumeMount.fields]]
+name = "PropagationMode"
+wire = "PropagationMode"
+type = "string"
+
+[types.VolumeRequest]
+file = "volumes.go"
+[[types.VolumeRequest.fields]]
+name = "Name"
+wire = "Name"
+type = "string"
+[[types.VolumeRequest.fields]]
+name = "Type"
+wire = "Type"
+type = "string"
+[[types.VolumeRequest.fields]]
+name = "Source"
+wire = "Source"
+type = "string"
+[[types.VolumeRequest.fields]]
+name = "ReadOnly"
+wire = "ReadOnly"
+type = "bool"
+[[types.VolumeRequest.fields]]
+name = "AccessMode"
+wire = "AccessMode"
+type = "CSIVolumeAccessMode"
+[[types.VolumeRequest.fields]]
+name = "AttachmentMode"
+wire = "AttachmentMode"
+type = "CSIVolumeAttachmentMode"
+[[types.VolumeRequest.fields]]
+name = "MountOptions"
+wire = "MountOptions"
+type = "*CSIMountOptions"
+[[types.VolumeRequest.fields]]
+name = "PerAlloc"
+wire = "PerAlloc"
+type = "bool"
+
+[types.WaitConfig]
+file = "structs.go"
+[[types.WaitConfig.fields]]
+name = "Min"
+wire = "Min"
+type = "*time.Duration"
+[[types.WaitConfig.fields]]
+name = "Max"
+wire = "Max"
+type = "*time.Duration"
+
+[types.WorkloadIdentity]
+file = "workload_id.go"
+[[types.WorkloadIdentity.fields]]
+name = "Env"
+wire = "Env"
+type = "bool"
+[[types.WorkloadIdentity.fields]]
+name = "File"
+wire = "File"
+type = "bool"
+
+[types.WriteMeta]
+file = "structs.go"
+[[types.WriteMeta.fields]]
+name = "Index"
+wire = "Index"
+type = "uint64"
+
+[types.WriteRequest]
+file = "structs.go"
+[[types.WriteRequest.fields]]
+name = "Region"
+wire = "Region"
+type = "string"
+[[types.WriteRequest.fields]]
+name = "Namespace"
+wire = "Namespace"
+type = "string"
+[[types.WriteRequest.fields]]
+name = "AuthToken"
+wire = "AuthToken"
+type = "string"
+[[types.WriteRequest.fields]]
+name = "IdempotencyToken"
+wire = "IdempotencyToken"
+type = "string"
+[[types.WriteRequest.fields]]
+embedded = true
+type = "InternalRpcInfo"

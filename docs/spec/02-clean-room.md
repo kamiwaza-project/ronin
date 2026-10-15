@@ -12,7 +12,7 @@ Wire compatibility (D-02) needs precise knowledge of message formats that the do
 
 | Role | May access | May not access | Output |
 |---|---|---|---|
-| **Protocol team** ("dirty") | Public docs, reference binaries, packet captures, API responses, public SDK *usage*. MPL-2.0 Nomad ≤ 1.6 source and MPL/MIT/BSD dependencies (hashicorp/memberlist, serf, yamux, go-msgpack, go-plugin are MPL-2.0) MAY be read with attribution. | Writing rsmad code. | Protocol specs in `docs/protocol/` (prose, tables, captured fixtures). No code is copied. |
+| **Protocol team** ("dirty") | Public docs, reference binaries, packet captures, API responses, public SDK *usage*. MPL-2.0 Nomad source (only tags whose `LICENSE` is MPL-2.0: up to v1.6.5; v1.6.6 and later 1.6 patches are BUSL) and MPL/MIT/BSD dependencies (hashicorp/memberlist, serf, yamux, go-msgpack, go-plugin are MPL-2.0) MAY be read with attribution. | Writing rsmad code. | Protocol specs in `docs/protocol/` (prose, tables, captured fixtures). No code is copied. |
 | **Implementation team** ("clean") | Everything in `docs/`, public docs, fixtures. | Nomad source of any version under BUSL. Go SDK source under BUSL. | rsmad code + tests. |
 | **Reviewer** | Both | — | Signs off each protocol doc for "facts not expression". |
 
