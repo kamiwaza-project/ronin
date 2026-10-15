@@ -20,6 +20,17 @@
 //! path = "/v1/status/leader"
 //! expect_status = 200
 //! ```
+//!
+//! A step can wait for asynchronous state: it repeats the request until a
+//! JSON pointer in the response has the expected value, and records only the
+//! last response.
+//!
+//! ```toml
+//! [[step]]
+//! name = "alloc-running"
+//! path = "/v1/job/web/allocations"
+//! wait = { pointer = "/0/ClientStatus", equals = "running" }
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -90,10 +101,36 @@ pub struct Step {
     /// Variables to capture from the JSON response: name → JSON pointer.
     #[serde(default)]
     pub capture: BTreeMap<String, String>,
+    /// Repeat the request until the response matches.
+    pub wait: Option<Wait>,
+}
+
+/// Repeat a request until a JSON pointer in the response equals a value.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wait {
+    /// JSON pointer into the response body.
+    pub pointer: String,
+    /// The value to wait for.
+    pub equals: Value,
+    /// Requests before giving up.
+    #[serde(default = "default_attempts")]
+    pub attempts: u32,
+    /// Pause between requests, in milliseconds.
+    #[serde(default = "default_interval_ms")]
+    pub interval_ms: u64,
 }
 
 fn default_method() -> String {
     "GET".to_owned()
+}
+
+const fn default_attempts() -> u32 {
+    60
+}
+
+const fn default_interval_ms() -> u64 {
+    500
 }
 
 impl Scenario {
@@ -174,6 +211,11 @@ pub trait Transport {
         headers: &BTreeMap<String, String>,
         body: Option<&str>,
     ) -> Result<Exchange>;
+
+    /// Pauses between the attempts of a waiting step.
+    fn pause(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// Plain HTTP via ureq.
@@ -263,7 +305,7 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
             .map(|b| substitute(b, &vars))
             .transpose()?;
         let url = format!("{}{path}", base_url.trim_end_matches('/'));
-        let exchange = transport.send(&step.method, &url, &headers, body.as_deref())?;
+        let exchange = send_until(step, transport, &url, &headers, body.as_deref())?;
         if let Some(expected) = step.expect_status
             && expected != exchange.status
         {
@@ -295,6 +337,38 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
     let mut recording = json!({ "scenario": scenario.name, "steps": steps });
     normalize(&mut recording, &scenario.normalize);
     Ok(recording)
+}
+
+/// Sends a step's request, repeating it while its `wait` condition is unmet.
+fn send_until(
+    step: &Step,
+    transport: &dyn Transport,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: Option<&str>,
+) -> Result<Exchange> {
+    let mut attempt = 1;
+    loop {
+        let exchange = transport.send(&step.method, url, headers, body)?;
+        let Some(wait) = &step.wait else {
+            return Ok(exchange);
+        };
+        let found = parse_body(&exchange.body).pointer(&wait.pointer).cloned();
+        if found.as_ref() == Some(&wait.equals) {
+            return Ok(exchange);
+        }
+        if attempt >= wait.attempts {
+            bail!(
+                "step {:?}: {} did not become {} after {attempt} attempts (last: {})",
+                step.name,
+                wait.pointer,
+                wait.equals,
+                found.map_or_else(|| "missing".to_owned(), |v| v.to_string())
+            );
+        }
+        attempt += 1;
+        transport.pause(Duration::from_millis(wait.interval_ms));
+    }
 }
 
 fn index_value(value: &Value) -> Option<u64> {
@@ -526,6 +600,15 @@ mod tests {
             ));
             self.replies.borrow_mut().pop().context("no reply queued")
         }
+
+        fn pause(&self, duration: Duration) {
+            self.seen.borrow_mut().push((
+                "PAUSE".into(),
+                format!("{duration:?}"),
+                BTreeMap::new(),
+                None,
+            ));
+        }
     }
 
     fn scenario(text: &str) -> Scenario {
@@ -534,6 +617,63 @@ mod tests {
 
     const UUID_A: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
     const UUID_B: &str = "ffffffff-0000-1111-2222-333333333333";
+
+    #[test]
+    fn waiting_steps_repeat_until_the_pointer_matches() {
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "alloc"
+path = "/v1/a"
+wait = { pointer = "/0/Status", equals = "running", interval_ms = 5 }
+"#,
+        );
+        let fake = Fake::new(vec![
+            (200, &[], r#"[{"Status":"pending"}]"#),
+            (200, &[], "[]"),
+            (200, &[], r#"[{"Status":"running"}]"#),
+        ]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(rec["steps"][0]["response"]["body"][0]["Status"], "running");
+        let seen: Vec<String> = fake.seen.borrow().iter().map(|r| r.0.clone()).collect();
+        assert_eq!(seen, ["GET", "PAUSE", "GET", "PAUSE", "GET"]);
+        assert_eq!(fake.seen.borrow()[1].1, "5ms");
+
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "alloc"
+path = "/v1/a"
+wait = { pointer = "/Status", equals = "running", attempts = 2 }
+"#,
+        );
+        let fake = Fake::new(vec![
+            (200, &[], r#"{"Status":"pending"}"#),
+            (200, &[], "{}"),
+        ]);
+        assert_eq!(
+            record(&s, "http://x", &fake).unwrap_err().to_string(),
+            r#"step "alloc": /Status did not become "running" after 2 attempts (last: missing)"#
+        );
+        let fake = Fake::new(vec![(200, &[], r#"{"Status":"dead"}"#)]);
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "alloc"
+path = "/v1/a"
+wait = { pointer = "/Status", equals = "running", attempts = 1 }
+"#,
+        );
+        assert!(
+            record(&s, "http://x", &fake)
+                .unwrap_err()
+                .to_string()
+                .ends_with(r#"after 1 attempts (last: "dead")"#)
+        );
+    }
 
     #[test]
     fn substitution_and_capture() {

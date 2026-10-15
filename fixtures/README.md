@@ -51,6 +51,12 @@ expect_status = 200
 capture = { eval = "/EvalID" }          # variable name -> JSON pointer into the response
 
 [[step]]
+name = "alloc-running"
+path = "/v1/job/web/allocations"
+wait = { pointer = "/0/ClientStatus", equals = "running" }   # repeat until it matches;
+                                        # optional attempts (60) and interval_ms (500)
+
+[[step]]
 name = "evaluation"
 path = "/v1/evaluation/${eval}"
 ```

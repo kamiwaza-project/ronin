@@ -4,9 +4,13 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+
+/// Requests seen on `/v1/counter`, which reports the count so a waiting step has to retry.
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Serves canned JSON by path, with HTTP/1.1 keep-alive, until the client disconnects.
 fn serve(listener: &TcpListener) {
@@ -49,6 +53,10 @@ fn serve(listener: &TcpListener) {
                         String::from_utf8(body).unwrap_or_default().len()
                     ),
                 ),
+                "/v1/counter" => (
+                    "200 OK",
+                    format!(r#"{{"N":{}}}"#, COUNTER.fetch_add(1, Ordering::SeqCst) + 1),
+                ),
                 _ => ("404 Not Found", "not found".to_owned()),
             };
             let response = format!(
@@ -85,6 +93,11 @@ expect_status = 200
 [[step]]
 name = "missing"
 path = "/nope"
+
+[[step]]
+name = "counted"
+path = "/v1/counter"
+wait = { pointer = "/N", equals = 3, interval_ms = 1 }
 "#;
 
 fn xtask() -> Command {
@@ -114,7 +127,7 @@ fn records_over_http_and_diffs_recordings() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("recorded things (3 steps)"));
+        .stdout(predicate::str::contains("recorded things (4 steps)"));
 
     let recording: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("rec/things.json")).unwrap())
@@ -137,6 +150,7 @@ fn records_over_http_and_diffs_recordings() {
         "/v1/thing/<uuid:1>"
     );
     assert_eq!(recording["steps"][2]["response"]["status"], 404);
+    assert_eq!(recording["steps"][3]["response"]["body"]["N"], 3);
     assert_eq!(
         recording["steps"][2]["response"]["body"]["text"],
         "not found"
