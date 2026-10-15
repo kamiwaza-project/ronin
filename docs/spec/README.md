@@ -44,6 +44,7 @@
 | D-10 | **UI:** Tabler 1.6 + htmx 4.0, server-rendered, keeping the Ember UI's `/ui/*` URL structure. |
 | D-11 | **Dependencies:** Use the latest stable versions. Pre-release crates are allowed only with an ADR. |
 | D-12 | **Dev tooling:** All dev tools run in a pinned Podman image (used by `./dev`, devcontainer and CI). The host needs only Podman. |
+| D-13 | **Task isolation:** The `exec` driver uses youki's `libcontainer`; client binaries link libseccomp dynamically (no fully static clients). |
 
 ## Conventions in this spec
 

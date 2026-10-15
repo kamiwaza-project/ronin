@@ -26,6 +26,6 @@ Assets: cluster state, variables, ACL tokens, workload identities, keyring, host
 
 ## 3. Packaging
 
-- Static-ish Linux binaries (glibc + musl variants), macOS universal, Windows MSI later. Built with `cargo-dist`.
+- Linux binaries: the CLI and server also ship as fully static musl builds; the client (agent) is a glibc build that links libseccomp (LGPL-2.1) dynamically, as required by the `exec` driver (D-13, ADR-0006). macOS universal, Windows MSI later. Built with `cargo-dist`.
 - Container image (distroless), systemd unit with `sd_notify`, Debian/RPM packages, Helm-free install docs.
 - `rsmad version` prints the rsmad version plus the compatible Nomad API version.

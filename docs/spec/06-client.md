@@ -25,7 +25,7 @@ Common trait `TaskDriver` (fingerprint, start, wait, stop, destroy, inspect, sta
 | Driver | Implementation | Notes |
 |---|---|---|
 | `raw_exec` | `tokio::process` + cgroup v2 placement | `oom_score_adj`, `denied_host_uids/gids` |
-| `exec` | `rsmad-sys`: namespaces (mount, pid, ipc, uts, net via netns), `pivot_root` into chroot built from `chroot_env`, cgroup v2 limits, seccomp default profile, capabilities allow-list, `no_new_privs` | MAY reuse `libcontainer` (youki) **only** if a spike shows it covers Nomad's semantics (ADR-006). |
+| `exec` | youki `libcontainer` (`default-features = false`, features `v2` + `libseccomp`): namespaces (mount, pid, ipc, uts, net via netns), `pivot_root` into a root built from `chroot_env`, cgroup v2 limits, seccomp default profile, capabilities allow-list, `no_new_privs` | ADR-0006. The task runs under a small rsmad init as PID 1 that forwards signals and reaps children (a plain PID 1 ignores SIGTERM). |
 | `docker` | `bollard` | Full config surface incl. auth helpers, `allowed_modes` (2.0.4), image GC, `pull_activity_timeout`, log collection, port maps, mounts (alloc logs **read-only**, 2.0.1), `pids_limit`, devices, `infra_image` for bridge networking. |
 | `java` | exec isolation + JVM args | |
 | `qemu` | process + QMP socket graceful shutdown | |

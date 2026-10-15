@@ -1,6 +1,6 @@
 # ADR-0006: exec driver isolation
 
-- Status: Proposed (recommendation below; needs a decision on static client builds)
+- Status: Accepted (2026-10-15: link libseccomp dynamically; D-13, OQ-13)
 - Date: 2026-10-15
 - Spec: [06-client.md §4](../spec/06-client.md#4-drivers), [12-decisions.md](../spec/12-decisions.md)
 
@@ -29,13 +29,13 @@ Findings:
 2. **PID 1 ignores unhandled signals.** The task is PID 1 of its PID namespace, and the kernel drops signals PID 1 has no handler for, so a plain program ignores SIGTERM (Nomad's default `kill_signal`). This applies to any implementation: rsmad needs a minimal init as PID 1 that forwards signals and reaps children (as Docker does with `--init`).
 3. **Dependency cost:** 106 crates with `v2` and `libseccomp` (systemd/D-Bus and cgroups v1 support are disabled). It pulls in `nix` 0.29 next to our 0.31, and `rust-criu` (checkpoint/restore; MIT licence file, but no licence field in its manifest, so cargo-deny needs a clarification entry).
 
-## Recommendation
+## Decision
 
 Use libcontainer for the `exec` driver, with `default-features = false, features = ["v2", "libseccomp"]`, behind the `TaskDriver` trait so it stays replaceable.
 
 - Client builds link libseccomp dynamically (glibc builds); the CLI and server can still ship fully static musl binaries.
 - rsmad ships a small init for PID 1 (signal forwarding, child reaping), used by `exec` and `java`.
-- Add a cargo-deny clarification for `rust-criu` (MIT, per its LICENSE file).
+- When libcontainer enters the workspace (Phase 2), add a cargo-deny clarification for `rust-criu` (MIT, per its LICENSE file) and `libseccomp-dev` to the dev image.
 
 ## Alternatives considered
 
