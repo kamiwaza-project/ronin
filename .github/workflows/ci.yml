@@ -55,6 +55,7 @@ jobs:
       - run: typos
       - run: cargo xtask layers
       - run: cargo xtask exemptions --check
+      - run: cargo xtask ui-vendor
       - run: shellcheck dev devenv/tests/smoke.sh devenv/scripts/*.sh devenv/reference/*.sh && shellcheck -s bash devenv/tests/*.bats
       - run: hadolint devenv/Containerfile
 
@@ -101,6 +102,29 @@ jobs:
           path: |
             lcov.info
             target/trace/
+
+  e2e:
+    name: UI end-to-end
+    needs: image
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.image.outputs.ref }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Playwright + axe in Chromium, Firefox and WebKit (spec 07 §5)
+        working-directory: ui
+        run: npm ci --no-audit --no-fund && npx playwright test
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            ui/playwright-report/
+            ui/test-results/
 
   native:
     name: test (${{ matrix.os }})
