@@ -3,6 +3,9 @@
 //! - [`FakeClock`]: time moves only when the test calls [`FakeClock::advance`].
 //! - [`SeededRng`]: reproducible randomness.
 //! - [`SeqIdGen`]: sequential, predictable UUIDs.
+//! - [`wire`]: the recorded Nomad wire corpus (`fixtures/wire/rpc`).
+
+pub mod wire;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

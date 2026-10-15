@@ -9,7 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2.workspace = true
 jiff.workspace = true
+rsmad-codec.workspace = true
+tar.workspace = true
 rsmad-core.workspace = true
 tokio.workspace = true
 uuid.workspace = true
