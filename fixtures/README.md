@@ -1,0 +1,57 @@
+# Fixtures
+
+Recorded black-box behaviour of the reference Nomad 2.0.7 binary. These are facts captured by the
+protocol team under the clean-room rules (`docs/spec/02-clean-room.md`, CR-2); they contain no
+Nomad source code.
+
+| Path | Contents |
+|---|---|
+| `api/scenarios/*.toml` | Request sequences with capture and normalisation rules |
+| `api/recorded/*.json` | Normalised recordings from the reference agent |
+
+## Recording
+
+```sh
+./dev compose --profile reference up -d          # Nomad 2.0.7 dev agent on :4646
+./dev cargo xtask fixtures record \
+    --target http://host.containers.internal:4646 \
+    fixtures/api/scenarios/<name>.toml           # writes fixtures/api/recorded/<name>.json
+./dev compose --profile reference down
+```
+
+Record twice and diff the results to check that the scenario's normalisation rules make the
+recording deterministic:
+
+```sh
+./dev cargo xtask fixtures diff <first>.json <second>.json
+```
+
+## Scenario format
+
+```toml
+name = "jobs-register"                  # output file name
+description = "Register a job and read it back."
+
+[normalize]
+time_keys = ["SubmitTime"]              # non-zero values become "<time>"
+index_keys = ["ModifyIndex", "x-nomad-index"]   # values become "<index:N>" by ascending rank
+headers = ["content-type", "x-nomad-index"]     # response headers to keep (lower case)
+addresses = true                        # ip:port strings become "<addr>"
+# keep_uuids = true                     # otherwise UUIDs become "<uuid:N>" in order of appearance
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+headers = { "X-Nomad-Token" = "..." }
+body = '{"Job": {}}'                     # JSON text; ${var} is substituted
+expect_status = 200
+capture = { eval = "/EvalID" }          # variable name -> JSON pointer into the response
+
+[[step]]
+name = "evaluation"
+path = "/v1/evaluation/${eval}"
+```
+
+The same scenarios replayed against rsmad and compared with `fixtures diff` form the `compat-api`
+suite (`docs/spec/08-testing.md` §5).

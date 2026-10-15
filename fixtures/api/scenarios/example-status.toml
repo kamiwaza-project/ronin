@@ -1,0 +1,20 @@
+# Example scenario: demonstrates the format of `cargo xtask fixtures record`.
+# Real scenarios are written by the protocol team from public documentation
+# (docs/spec/02-clean-room.md). Endpoints: https://developer.hashicorp.com/nomad/api-docs/status
+name = "example-status"
+description = "Leader and peers of a single-node dev agent."
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = ["x-nomad-index"]
+addresses = true
+
+[[step]]
+name = "leader"
+path = "/v1/status/leader"
+expect_status = 200
+
+[[step]]
+name = "peers"
+path = "/v1/status/peers"
+expect_status = 200
