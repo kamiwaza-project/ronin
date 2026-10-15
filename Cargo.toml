@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.0"
+license = "Apache-2.0"
+repository = "https://github.com/moser-systems/rsmad"
+publish = false
+
+# Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
+[workspace.dependencies]
+# workspace crates
+rsmad-core = { path = "crates/rsmad-core" }
+rsmad-testkit = { path = "crates/rsmad-testkit" }
+rsmad-cli = { path = "crates/rsmad-cli" }
+
+# runtime
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+getrandom = "0.4.3"
+jiff = "0.2.38"
+regex = "1.13.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.53.3", features = ["rt", "time", "sync", "macros"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = "1.1.8"
+uuid = { version = "1.28.0", features = ["v4"] }
+walkdir = "2.5.0"
+
+# test
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+proptest = "1.12.0"
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)"] }
+
+# ARC-6: no panics on input paths. Tests opt out via clippy.toml.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+module_name_repetitions = "allow"
+
+[profile.dev]
+# Keep link memory low inside the dev VM.
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

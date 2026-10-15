@@ -1,0 +1,12 @@
+[package]
+name = "rsmad-plugin-host"
+description = "Host for external go-plugin task driver and device plugins."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

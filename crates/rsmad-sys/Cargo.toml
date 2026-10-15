@@ -1,0 +1,12 @@
+[package]
+name = "rsmad-sys"
+description = "Linux system interfaces: cgroups v2, namespaces, seccomp, landlock, mounts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

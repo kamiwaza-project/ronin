@@ -1,0 +1,12 @@
+[package]
+name = "rsmad-state"
+description = "MVCC in-memory state store with indexes and watch sets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

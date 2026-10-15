@@ -1,0 +1,7 @@
+[files]
+extend-exclude = ["devenv/image.lock", "*.lock", "fixtures/**"]
+
+[default.extend-words]
+# "rsmad" and Nomad domain terms
+alloc = "alloc"
+allocs = "allocs"

@@ -1,0 +1,12 @@
+[package]
+name = "rsmad-consul"
+description = "Consul API client for services, checks, Connect and KV."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

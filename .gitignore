@@ -1,0 +1,6 @@
+/target
+lcov.info
+*.profraw
+/ui/node_modules
+/ui/test-results
+.DS_Store
