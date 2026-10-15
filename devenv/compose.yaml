@@ -1,0 +1,54 @@
+# Multi-service environments for compatibility and system tests (DEV-006).
+# Usage: ./dev compose --profile <profile> up -d
+#
+# Images are black-box references only (docs/spec/02-clean-room.md, CR-2):
+# they are run to observe behaviour and record fixtures; their source is never consulted.
+#
+# Profiles:
+#   reference   Nomad 2.0.7 dev agent (server + client) on :4646
+#   consul      Consul dev agent on :8500
+#   vault       Vault dev server on :8200 (root token "root")
+#   mixed       Go servers + rsmad clients and vice versa      (Phase 2; needs `rsmad agent`)
+#   federation  Go region <-> rsmad region                     (Phase 4; needs `rsmad agent`)
+#   csi         CSI hostpath driver                            (Phase 4)
+
+name: rsmad
+
+# Plain containers instead of a pod: inside a pod the Nomad client cannot set up its cgroups.
+x-podman:
+  in_pod: false
+
+services:
+  nomad-reference:
+    profiles: ["reference"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    entrypoint: ["/etc/nomad.d/entrypoint.sh"]
+    command: ["agent", "-dev", "-bind=0.0.0.0", "-log-level=INFO", "-config=/etc/nomad.d/nomad.hcl"]
+    privileged: true
+    volumes:
+      - ./reference/nomad.hcl:/etc/nomad.d/nomad.hcl:ro,Z
+      - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
+    ports:
+      - "4646:4646"
+    healthcheck:
+      test: ["CMD", "nomad", "status"]
+      interval: 5s
+      retries: 12
+
+  consul:
+    profiles: ["consul"]
+    image: docker.io/hashicorp/consul:2.0.4@sha256:8cd2d9759b25a90e2416e80b46e196a04f3ce11e8c4f6f9b90f843c7e6e4e975
+    command: ["agent", "-dev", "-client=0.0.0.0"]
+    ports:
+      - "8500:8500"
+
+  vault:
+    profiles: ["vault"]
+    image: docker.io/hashicorp/vault:2.1.2@sha256:7d8aca849b113b416a5b90b73659c46190c3720463f0b53da22440c2ada3b36e
+    command: ["server", "-dev"]
+    cap_add: ["IPC_LOCK"]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - "8200:8200"
