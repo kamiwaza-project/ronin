@@ -170,7 +170,8 @@ case $cmd in
     cov) run_in_container devenv/scripts/coverage.sh "$@" ;;
     e2e)
         [ -f "$ROOT/ui/playwright.config.ts" ] || die "no UI E2E suite yet (ui/playwright.config.ts missing; spec 11 Phase 3)"
-        run_in_container npx playwright test --config ui/playwright.config.ts "$@"
+        # shellcheck disable=SC2016 # expanded inside the container
+        run_in_container sh -c 'cd ui && npm ci --silent --no-audit --no-fund && exec npx playwright test "$@"' e2e "$@"
         ;;
     fuzz)
         [ $# -gt 0 ] || die "usage: ./dev fuzz <target> [args]"

@@ -1,7 +1,8 @@
-/target
-lcov.info
-*.profraw
-/ui/node_modules
-/ui/test-results
 .DS_Store
+*.profraw
 /mutants.out*
+/target
+/ui/node_modules
+/ui/playwright-report
+/ui/test-results
+lcov.info

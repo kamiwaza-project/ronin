@@ -18,7 +18,7 @@ use walkdir::WalkDir;
 pub const MARKER: &str = concat!("re", "q:");
 
 /// Directories scanned for tags.
-pub const SCAN_DIRS: [&str; 3] = ["crates", "xtask", "devenv/tests"];
+pub const SCAN_DIRS: [&str; 4] = ["crates", "xtask", "devenv/tests", "ui/tests"];
 
 const ID: &str = r"[A-Z]{1,5}-\d{1,3}";
 
@@ -145,7 +145,7 @@ pub fn build(root: &Path) -> Result<Report> {
     }
     let mut unknown_tags = Vec::new();
     for dir in SCAN_DIRS {
-        for file in files(root, dir, &["rs", "bats", "sh"]) {
+        for file in files(root, dir, &["rs", "bats", "sh", "ts"]) {
             let text = std::fs::read_to_string(&file)
                 .with_context(|| format!("reading {}", file.display()))?;
             for (id, loc) in tags(&relative(root, &file), &text) {

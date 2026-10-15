@@ -117,7 +117,7 @@ logged() {
     touch "$WS/ui/playwright.config.ts"
     run "$WS/dev" e2e --headed
     [ "$status" -eq 0 ]
-    logged ui/playwright.config.ts
+    logged e2e
     logged --headed
 }
 

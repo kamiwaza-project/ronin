@@ -1,0 +1,13 @@
+{
+  "name": "rsmad-ui-tests",
+  "private": true,
+  "description": "Playwright end-to-end tests for the rsmad web UI (docs/spec/07-ui.md §5). Not part of the product build.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.13.0",
+    "@playwright/test": "1.64.1"
+  }
+}
