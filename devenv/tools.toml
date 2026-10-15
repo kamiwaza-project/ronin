@@ -41,6 +41,8 @@ cargo_dist = "0.32.0"
 # Front-end test tooling
 # renovate: datasource=node-version depName=node
 node_version = "24.22.0"
+# renovate: datasource=golang-version depName=go
+go_version = "1.27.2"
 # renovate: datasource=npm depName=@playwright/test
 playwright_version = "1.64.1"
 

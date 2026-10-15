@@ -41,6 +41,7 @@ check typos "$(want typos_cli)" typos --version
 check cargo-dist "$(want cargo_dist)" dist --version
 check cargo-binstall "$(want cargo_binstall)" cargo binstall -V
 check node "v$(want node_version)" node --version
+check go "go$(want go_version) " go version
 check playwright "$(want playwright_version)" npx --no-install playwright --version
 check protoc "$(want protoc_version)" protoc --version
 check bats "$(want bats_version)" bats --version
