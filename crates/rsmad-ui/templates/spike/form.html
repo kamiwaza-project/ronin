@@ -1,0 +1,19 @@
+<form id="add-form" method="post" action="/ui/spike/items" class="row g-2"
+      hx-post="/ui/spike/items" hx-target="#add-form" hx-swap="outerHTML" hx-nonce="{{ page.nonce }}">
+  <input type="hidden" name="_csrf" value="{{ page.csrf }}">
+  <div class="col">
+    <label class="form-label visually-hidden" for="item-name">Item name</label>
+    <input id="item-name" name="name" class="form-control{% if error.is_some() %} is-invalid{% endif %}"
+           maxlength="100" placeholder="New item" value="{{ value }}"
+           {% if error.is_some() %}aria-invalid="true" aria-describedby="item-error"{% endif %}>
+    {% if let Some(message) = error %}
+    <div id="item-error" class="invalid-feedback">{{ message }}</div>
+    {% endif %}
+  </div>
+  <div class="col-auto">
+    <button class="btn btn-primary" type="submit">
+      <svg class="icon" aria-hidden="true"><use href="{{ page.assets.icons }}#plus"></use></svg>
+      Add
+    </button>
+  </div>
+</form>

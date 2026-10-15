@@ -1,0 +1,12 @@
+{% if items.is_empty() %}
+<div class="empty">
+  <p class="empty-title">No items yet</p>
+  <p class="empty-subtitle text-secondary">Add one with the form above.</p>
+</div>
+{% else %}
+<ul class="list-group list-group-flush" aria-label="Items">
+  {% for item in items %}
+  <li class="list-group-item" id="item-{{ loop.index }}">{{ item }}</li>
+  {% endfor %}
+</ul>
+{% endif %}

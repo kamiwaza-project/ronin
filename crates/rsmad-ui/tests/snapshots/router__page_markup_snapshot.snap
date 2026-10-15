@@ -1,0 +1,81 @@
+---
+source: crates/rsmad-ui/tests/router.rs
+expression: normalised
+---
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Items · rsmad</title>
+  <meta name="htmx-config" content='extensions:"hx-csp,sse"'>
+  <link rel="stylesheet" href="/ui/assets/tabler.min.HASH.css">
+  <script nonce="NONCE" src="/ui/assets/htmx.min.HASH.js"></script>
+  <script nonce="NONCE" src="/ui/assets/hx-csp.min.HASH.js"></script>
+  <script nonce="NONCE" src="/ui/assets/hx-sse.min.HASH.js"></script>
+  <script nonce="NONCE" src="/ui/assets/tabler.min.HASH.js" defer></script>
+</head>
+<body hx-headers:inherited='{"X-CSRF-Token": "CSRF"}' hx-nonce="NONCE">
+  <div class="page">
+    <header class="navbar navbar-expand-md d-print-none">
+      <div class="container-xl">
+        <a class="navbar-brand" href="/ui">rsmad</a>
+        <form method="post" action="/ui/spike/theme" class="ms-auto">
+          <input type="hidden" name="_csrf" value="CSRF">
+          
+          <button class="btn btn-ghost-secondary btn-icon" type="submit" aria-label="Switch to dark theme">
+            <svg class="icon" aria-hidden="true"><use href="/ui/assets/icons.HASH.svg#moon"></use></svg>
+          </button>
+          
+        </form>
+      </div>
+    </header>
+    <div class="page-wrapper">
+      <main class="page-body">
+        <div class="container-xl">
+          
+<div class="card">
+  <div class="card-header">
+    <h1 class="card-title">Items</h1>
+    <div class="card-actions">
+      <button class="btn btn-ghost-secondary btn-icon" type="button" aria-label="Refresh"
+              hx-get="/ui/spike" hx-target="#items" hx-swap="innerMorph" hx-nonce="NONCE">
+        <svg class="icon" aria-hidden="true"><use href="/ui/assets/icons.HASH.svg#refresh"></use></svg>
+      </button>
+    </div>
+  </div>
+  <div class="card-body">
+    <form id="add-form" method="post" action="/ui/spike/items" class="row g-2"
+      hx-post="/ui/spike/items" hx-target="#add-form" hx-swap="outerHTML" hx-nonce="NONCE">
+  <input type="hidden" name="_csrf" value="CSRF">
+  <div class="col">
+    <label class="form-label visually-hidden" for="item-name">Item name</label>
+    <input id="item-name" name="name" class="form-control"
+           maxlength="100" placeholder="New item" value=""
+           >
+    
+  </div>
+  <div class="col-auto">
+    <button class="btn btn-primary" type="submit">
+      <svg class="icon" aria-hidden="true"><use href="/ui/assets/icons.HASH.svg#plus"></use></svg>
+      Add
+    </button>
+  </div>
+</form>
+  </div>
+  <div id="items" hx-sse:connect="/ui/spike/stream" hx-swap="innerMorph" hx-nonce="NONCE">
+    
+<div class="empty">
+  <p class="empty-title">No items yet</p>
+  <p class="empty-subtitle text-secondary">Add one with the form above.</p>
+</div>
+
+  </div>
+</div>
+
+        </div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

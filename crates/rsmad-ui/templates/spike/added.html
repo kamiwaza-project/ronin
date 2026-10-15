@@ -1,0 +1,4 @@
+{% include "spike/form.html" %}
+<hx-partial hx-target="#items" hx-swap="innerMorph" hx-nonce="{{ page.nonce }}">
+  {% include "spike/list.html" %}
+</hx-partial>
