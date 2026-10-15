@@ -70,4 +70,4 @@ codegen-units = 1
 # gotmpl fork with Go-parity fixes offered upstream (ADR-0012). Drop each fix
 # from the fork once upstream releases it; drop the patch when none remain.
 [patch.crates-io]
-gotmpl = { git = "https://github.com/moser-systems/gotmpl-rs", rev = "c23effb0f69eb70a9732b46004b8c6dea55f51da" }
+gotmpl = { git = "https://github.com/moser-systems/gotmpl-rs", rev = "cd159d45eaa45a0849cb1630a9e5c024e517f92e" }

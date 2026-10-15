@@ -25,6 +25,16 @@ gotmpl 0.6.1 matches Go on 92 of 126 cases (73 %). The 34 differences:
 | Error text lacks Go's `template: NAME:LINE:COL: executing "NAME" at <…>: error calling X:` context; parse error wording | 22 | Carry node positions and context into execution errors; Go wording |
 | No struct value type (struct formatting, unknown-field and nil-pointer errors) | 5 | `Value::Struct` with ordered fields; serde maps structs to it |
 
+## Progress
+
+| Date | Engine | Cases matching Go |
+|---|---|---|
+| 2026-10-15 | gotmpl 0.6.1 | 92 / 126 |
+| 2026-10-15 | fork: parser validation, `{{template}}` nil data, `%v` floats, `%O` | 95 / 126 |
+| 2026-10-15 | fork: Go parse error format and parse-time name checks; execution errors with Go's location and node context | 120 / 126 |
+
+The remaining six cases need a struct value type (step 3).
+
 ## Consequences
 
 - Fixes land in three steps (bugs, error text, structs), each removing entries from `deviations.toml`. Target: all cases match, or a short list of reasoned deviations.
