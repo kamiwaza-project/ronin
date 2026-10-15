@@ -58,6 +58,7 @@ jobs:
       - run: cargo xtask ui-vendor
       - run: cargo xtask gotemplate-golden --check
       - run: cargo xtask schema-check
+      - run: cargo xtask structs-gen --check
       - run: shellcheck dev devenv/tests/smoke.sh devenv/scripts/*.sh devenv/reference/*.sh fixtures/api/record.sh && shellcheck -s bash devenv/tests/*.bats
       - run: hadolint devenv/Containerfile
 

@@ -18,9 +18,11 @@ publish = false
 rsmad-core = { path = "crates/rsmad-core" }
 rsmad-testkit = { path = "crates/rsmad-testkit" }
 rsmad-cli = { path = "crates/rsmad-cli" }
+rsmad-codec = { path = "crates/rsmad-codec" }
 
 # runtime
 anyhow = "1.0.104"
+base64 = "0.22.1"
 clap = { version = "4.6.7", features = ["derive"] }
 getrandom = "0.4.3"
 imbl = "7.0.2"

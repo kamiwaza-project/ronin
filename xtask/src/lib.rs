@@ -12,6 +12,7 @@
 //! | `fixtures` | 02 §3, 08 §5: record and diff black-box API fixtures |
 //! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `rsmad-gotemplate` |
 //! | `schema-check` | 02 §3, 04 §4: captured objects against `docs/protocol/schema` |
+//! | `structs-gen` | 03 §2: `rsmad-structs` types from `docs/protocol/schema` |
 
 pub mod coverage;
 pub mod exemptions;
@@ -21,6 +22,7 @@ pub mod layers;
 pub mod mutants;
 pub mod schema;
 pub mod similarity;
+pub mod structs_gen;
 pub mod trace;
 pub mod vendor;
 
@@ -112,6 +114,12 @@ enum Command {
     },
     /// Check every captured object against the wire schema.
     SchemaCheck,
+    /// Generate the rsmad-structs types from the wire schema.
+    StructsGen {
+        /// Fail if the generated file is stale instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
     /// Record and compare black-box API fixtures.
     Fixtures {
         #[command(subcommand)]
@@ -260,6 +268,10 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
         Command::UiVendor => report_violations(out, "ui-vendor", &vendor::check(root)?),
         Command::Fixtures { command } => fixtures_command(command, root, out),
         Command::SchemaCheck => schema_check(root, out),
+        Command::StructsGen { check } => {
+            writeln!(out, "{}", structs_gen::run(root, check)?)?;
+            Ok(())
+        }
         Command::GotemplateGolden { check } => {
             writeln!(
                 out,

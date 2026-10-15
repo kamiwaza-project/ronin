@@ -2,7 +2,8 @@
 //!
 //! Loads the base schema extracted from MPL Nomad v1.6.5 plus the overlay of
 //! later changes, and checks every captured object against it: the msgpack
-//! corpus in `fixtures/wire/rpc` (RPC bodies and snapshot records) and the
+//! corpus in `fixtures/wire/rpc` (RPC bodies and snapshot records, split by
+//! `rsmad_testkit::wire`) and the
 //! JSON API recordings in `fixtures/api/recorded`. `samples.toml` names the
 //! schema type of each sample.
 //!
@@ -13,7 +14,6 @@
 //! - `kind`: a value whose kind does not fit the field's Go type.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -291,9 +291,9 @@ pub struct Finding {
 }
 
 /// Collects findings while walking samples.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Checker<'a> {
-    schema: Option<&'a Schema>,
+    schema: &'a Schema,
     findings: BTreeMap<(&'static str, String, String), (usize, String)>,
     externals: BTreeSet<String>,
 }
@@ -303,8 +303,9 @@ impl<'a> Checker<'a> {
     #[must_use]
     pub fn new(schema: &'a Schema) -> Self {
         Checker {
-            schema: Some(schema),
-            ..Checker::default()
+            schema,
+            findings: BTreeMap::new(),
+            externals: BTreeSet::new(),
         }
     }
 
@@ -323,7 +324,7 @@ impl<'a> Checker<'a> {
 
     /// Checks `node` against the Go type expression `ty`.
     pub fn check(&mut self, ty: &str, node: &Node, format: Format, at: &str) {
-        let Some(schema) = self.schema else { return };
+        let schema = self.schema;
         if matches!(node, Node::Placeholder) || ty == "interface{}" {
             return;
         }
@@ -407,7 +408,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_struct(&mut self, ty: &str, node: &Node, format: Format, at: &str) {
-        let Some(schema) = self.schema else { return };
+        let schema = self.schema;
         let Node::Map(entries) = node else {
             self.report(
                 "kind",
@@ -502,112 +503,6 @@ pub struct Samples {
     pub json: BTreeMap<String, String>,
 }
 
-/// A captured msgpack message.
-#[derive(Debug)]
-pub struct Captured {
-    /// `"<Method> request"`, `"<Method> response"` or `"snapshot <type>"`.
-    pub label: String,
-    /// The decoded value.
-    pub value: Value,
-}
-
-fn yamux(
-    mut buf: &[u8],
-    c2s: bool,
-    streams: &mut BTreeMap<(u32, bool), Vec<u8>>,
-    opener: &mut BTreeMap<u32, bool>,
-) -> Result<()> {
-    while !buf.is_empty() {
-        let header: [u8; 12] = buf
-            .get(..12)
-            .context("truncated yamux header")?
-            .try_into()?;
-        let [_, kind, f0, f1, i0, i1, i2, i3, l0, l1, l2, l3] = header;
-        let id = u32::from_be_bytes([i0, i1, i2, i3]);
-        let len = usize::try_from(u32::from_be_bytes([l0, l1, l2, l3]))?;
-        if u16::from_be_bytes([f0, f1]) & 1 != 0 && id != 0 {
-            opener.entry(id).or_insert(c2s);
-        }
-        buf = buf.get(12..).unwrap_or_default();
-        if kind == 0 {
-            let payload = buf.get(..len).context("truncated yamux frame")?;
-            streams
-                .entry((id, c2s))
-                .or_default()
-                .extend_from_slice(payload);
-            buf = buf.get(len..).unwrap_or_default();
-        }
-    }
-    Ok(())
-}
-
-/// Splits a recorded connection into RPC bodies (docs/protocol/rpc.md §1–§2).
-///
-/// # Errors
-/// Fails on malformed framing or msgpack.
-pub fn split_connection(c2s: &[u8], s2c: &[u8]) -> Result<Vec<Captured>> {
-    let mut streams = BTreeMap::new();
-    let mut opener = BTreeMap::new();
-    yamux(
-        c2s.get(1..).unwrap_or_default(),
-        true,
-        &mut streams,
-        &mut opener,
-    )?;
-    yamux(s2c, false, &mut streams, &mut opener)?;
-    let mut out = Vec::new();
-    for ((id, c2s), data) in &streams {
-        let is_request = opener.get(id) == Some(c2s);
-        let mut body = if is_request {
-            data.get(1..).unwrap_or_default()
-        } else {
-            data.as_slice()
-        };
-        let mut method = String::new();
-        while !body.is_empty() {
-            let (value, used) = rsmad_codec::from_slice_partial::<Value>(body)?;
-            body = body.get(used..).unwrap_or_default();
-            if let Some(m) = value.get("ServiceMethod").and_then(Value::as_str) {
-                m.clone_into(&mut method);
-                continue;
-            }
-            let side = if is_request { "request" } else { "response" };
-            out.push(Captured {
-                label: format!("{method} {side}"),
-                value,
-            });
-        }
-    }
-    Ok(out)
-}
-
-/// Reads the records of a snapshot archive (docs/protocol/snapshot.md).
-///
-/// # Errors
-/// Fails on unreadable archives or malformed msgpack.
-pub fn snapshot_records(archive: &[u8]) -> Result<Vec<Captured>> {
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    let mut state = Vec::new();
-    for entry in tar.entries()? {
-        let mut entry = entry?;
-        if entry.path()?.to_str() == Some("state.bin") {
-            entry.read_to_end(&mut state)?;
-        }
-    }
-    let (_, used) = rsmad_codec::from_slice_partial::<Value>(&state)?;
-    let mut rest = state.get(used..).unwrap_or_default();
-    let mut out = Vec::new();
-    while let Some((&kind, record)) = rest.split_first() {
-        let (value, used) = rsmad_codec::from_slice_partial::<Value>(record)?;
-        out.push(Captured {
-            label: format!("snapshot {kind}"),
-            value,
-        });
-        rest = record.get(used..).unwrap_or_default();
-    }
-    Ok(out)
-}
-
 /// Runs all checks; returns the report lines and whether it is clean.
 ///
 /// # Errors
@@ -622,33 +517,23 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
     let mut checker = Checker::new(&schema);
     let mut unmapped = BTreeSet::new();
 
-    let wire = root.join("fixtures/wire/rpc");
-    for version in sorted_dirs(&wire)? {
-        let conns = version.join("conns");
-        for path in sorted_dirs(&conns)? {
-            if path.extension().is_none_or(|e| e != "c2s") {
-                continue;
+    for m in rsmad_testkit::wire::corpus_in(&root.join("fixtures/wire/rpc"))
+        .map_err(|e| anyhow::anyhow!(e))?
+    {
+        let ty = match m.label.strip_prefix("snapshot ") {
+            Some(kind) => samples.snapshot.get(kind),
+            None => samples.rpc.get(&m.label),
+        };
+        match ty {
+            Some(ty) if ty == "-" => {}
+            Some(ty) => {
+                let value: Value = rsmad_codec::from_slice(&m.bytes)?;
+                checker.check(ty, &Node::from_msgpack(&value), Format::Msgpack, &m.label);
             }
-            let captured = split_connection(
-                &std::fs::read(&path)?,
-                &std::fs::read(path.with_extension("s2c"))?,
-            )?;
-            check_captured(
-                &mut checker,
-                &samples.rpc,
-                &captured,
-                ToOwned::to_owned,
-                &mut unmapped,
-            );
+            None => {
+                unmapped.insert(m.label);
+            }
         }
-        let records = snapshot_records(&std::fs::read(version.join("snapshot.snap"))?)?;
-        check_captured(
-            &mut checker,
-            &samples.snapshot,
-            &records,
-            |l| l.trim_start_matches("snapshot ").to_owned(),
-            &mut unmapped,
-        );
     }
     for path in sorted_dirs(&root.join("fixtures/api/recorded"))? {
         let recording: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
@@ -697,25 +582,6 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
     Ok((lines, clean))
 }
 
-fn check_captured(
-    checker: &mut Checker<'_>,
-    map: &BTreeMap<String, String>,
-    captured: &[Captured],
-    key: impl Fn(&str) -> String,
-    unmapped: &mut BTreeSet<String>,
-) {
-    for c in captured {
-        let k = key(&c.label);
-        match map.get(&k) {
-            Some(ty) if ty == "-" => {}
-            Some(ty) => checker.check(ty, &Node::from_msgpack(&c.value), Format::Msgpack, &c.label),
-            None => {
-                unmapped.insert(c.label.clone());
-            }
-        }
-    }
-}
-
 fn sorted_dirs(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -728,6 +594,7 @@ fn sorted_dirs(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     const BASE: &str = r#"
 [types.Outer]
@@ -963,6 +830,115 @@ fields = [{ name = "Ratio", wire = "Ratio", type = "float64" }]
         assert_eq!(f[0].0.detail, r#"b: string "x""#);
     }
 
+    /// A copy of `xtask/tests/data/schema-tree` (shared with the CLI tests).
+    fn test_tree() -> tempfile::TempDir {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/schema-tree"),
+            dir.path(),
+        );
+        dir
+    }
+
+    /// Expected on the shared test tree; the CLI tests check the same lines.
+    pub(crate) const TREE_FINDINGS: &[&str] = &[
+        "kind Inner.s/bad.Ptrs{p} ×1: expected struct Inner, got int",
+        "kind net.IP.s/bad.IP ×1: expected net.IP, got int",
+        "kind string.snapshot 1.Name ×1: expected string, got int",
+        "missing-field Outer.MpOnly ×1: snapshot 1",
+        "missing-field Outer.JsonOnly ×2: s/bad",
+        "unknown-key Outer.Zzz ×2: s/bad2: string \"set\"",
+        "zero-omitempty Outer.When ×2: Thing.Get request",
+        "unmapped sample s/other",
+        "unmapped sample snapshot 9",
+        "external types (not checked): {\"pkg.Thing\"}",
+    ];
+
+    #[test]
+    fn run_on_the_test_tree() {
+        let dir = test_tree();
+        let (lines, clean) = run(dir.path()).unwrap();
+        assert!(!clean);
+        for expected in TREE_FINDINGS {
+            assert!(
+                lines.iter().any(|l| l == expected),
+                "missing {expected:?} in {lines:#?}"
+            );
+        }
+        assert_eq!(lines.len(), 45);
+    }
+
+    #[test]
+    fn edge_cases_of_loading_and_walking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("base.toml"), BASE).unwrap();
+        let s = Schema::load(&dir.path().join("base.toml"), None).unwrap();
+        assert!(s.types.contains_key("Outer"));
+        // An embedded type the schema does not define contributes no fields.
+        let mut s = s;
+        s.types.insert(
+            "Ext".into(),
+            TypeDef {
+                fields: Some(vec![Field {
+                    name: None,
+                    wire: None,
+                    ty: "pkg.Other".into(),
+                    omitempty: false,
+                    embedded: true,
+                    skip: false,
+                    only: None,
+                    evidence: None,
+                }]),
+                ..TypeDef::default()
+            },
+        );
+        assert!(s.wire_fields("Ext").unwrap().is_empty());
+        // A type with neither fields nor an underlying type is not checked.
+        s.types.insert("Bare".into(), TypeDef::default());
+        assert_eq!(
+            findings(&s, "Bare", &json("{}"), Format::Json),
+            Vec::<String>::new()
+        );
+        let kinds: Vec<&str> = [
+            Node::Nil,
+            Node::Bool(true),
+            Node::Int(1),
+            Node::Float,
+            Node::Str(String::new(), 0),
+            Node::Placeholder,
+            Node::Array(vec![]),
+            Node::Map(vec![]),
+        ]
+        .iter()
+        .map(Node::kind)
+        .collect();
+        assert_eq!(
+            kinds,
+            [
+                "nil",
+                "bool",
+                "int",
+                "float",
+                "string",
+                "placeholder",
+                "array",
+                "map"
+            ]
+        );
+    }
+
     #[test]
     fn node_views_of_both_formats() {
         assert_eq!(Node::from_json(&serde_json::json!(1.5)), Node::Float);
@@ -982,68 +958,5 @@ fields = [{ name = "Ratio", wire = "Ratio", type = "float64" }]
             Node::Array(vec![Node::Nil])
         );
         assert!(!is_zero_time(&Node::Int(0), Format::Json));
-    }
-
-    fn frame(kind: u8, flags: u16, id: u32, payload: &[u8]) -> Vec<u8> {
-        let mut f = vec![0, kind];
-        f.extend(flags.to_be_bytes());
-        f.extend(id.to_be_bytes());
-        f.extend(u32::try_from(payload.len()).unwrap().to_be_bytes());
-        f.extend(payload);
-        f
-    }
-
-    #[test]
-    fn splits_yamux_rpc_streams() {
-        let header = rsmad_codec::to_vec(&BTreeMap::from([
-            ("Seq", Value::Uint(1)),
-            ("ServiceMethod", Value::str("Status.Ping")),
-        ]))
-        .unwrap();
-        let body = rsmad_codec::to_vec(&BTreeMap::from([("Region", "global")])).unwrap();
-        let mut request = vec![1u8];
-        request.extend(&header);
-        request.extend(&body);
-        let mut c2s = vec![6u8];
-        c2s.extend(frame(1, 1, 1, &[]));
-        c2s.extend(frame(0, 0, 1, &request));
-        c2s.extend(frame(2, 0, 0, &[]));
-        let s2c = frame(
-            0,
-            2,
-            1,
-            &rsmad_codec::to_vec(&BTreeMap::<String, u8>::new()).unwrap(),
-        );
-        let captured = split_connection(&c2s, &s2c).unwrap();
-        let labels: Vec<&str> = captured.iter().map(|c| c.label.as_str()).collect();
-        // The response stream carried no header: its method is unknown.
-        assert_eq!(labels, [" response", "Status.Ping request"]);
-        assert!(split_connection(&[6, 0, 0], &[]).is_err());
-        assert!(split_connection(&[6], &frame(0, 0, 1, &[1])[..13]).is_ok());
-        let mut truncated = frame(0, 0, 1, &[1, 2]);
-        truncated.pop();
-        assert!(split_connection(&[6], &truncated).is_err());
-    }
-
-    #[test]
-    fn reads_snapshot_records() {
-        let mut state = rsmad_codec::to_vec(&BTreeMap::<String, u8>::new()).unwrap();
-        state.push(2);
-        state.extend(rsmad_codec::to_vec(&BTreeMap::from([("Key", "jobs")])).unwrap());
-        let mut tar = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_gnu();
-        header.set_size(state.len() as u64);
-        header.set_cksum();
-        tar.append_data(&mut header, "state.bin", state.as_slice())
-            .unwrap();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        std::io::Write::write_all(&mut gz, &tar.into_inner().unwrap()).unwrap();
-        let records = snapshot_records(&gz.finish().unwrap()).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].label, "snapshot 2");
-        assert_eq!(
-            records[0].value.get("Key").and_then(Value::as_str),
-            Some("jobs")
-        );
     }
 }
