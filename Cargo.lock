@@ -888,7 +888,7 @@ dependencies = [
 [[package]]
 name = "gotmpl"
 version = "0.6.1"
-source = "git+https://github.com/moser-systems/gotmpl-rs?rev=cd159d45eaa45a0849cb1630a9e5c024e517f92e#cd159d45eaa45a0849cb1630a9e5c024e517f92e"
+source = "git+https://github.com/moser-systems/gotmpl-rs?rev=587f5e6bb3117a989e49f2d1a5c555d00e93cfbe#587f5e6bb3117a989e49f2d1a5c555d00e93cfbe"
 dependencies = [
  "serde",
  "smol_str",

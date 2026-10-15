@@ -32,8 +32,14 @@ gotmpl 0.6.1 matches Go on 92 of 126 cases (73 %). The 34 differences:
 | 2026-10-15 | gotmpl 0.6.1 | 92 / 126 |
 | 2026-10-15 | fork: parser validation, `{{template}}` nil data, `%v` floats, `%O` | 95 / 126 |
 | 2026-10-15 | fork: Go parse error format and parse-time name checks; execution errors with Go's location and node context | 120 / 126 |
+| 2026-10-15 | fork: `Value::Struct` (serde structs keep Go type name and field order; Go formatting, field errors, comparison); 11 struct cases added | 132 / 137 |
 
-The remaining six cases need a struct value type (step 3).
+The five remaining deviations come from two gaps Rust data cannot express through serde:
+
+- **Typed nil pointers** (2 cases): serde serializes `None` without its type, so a nil pointer field prints `<no value>` instead of `<nil>`, and Go's `nil pointer evaluating *main.Job.ID` cannot name the type.
+- **Sized integer types** (3 cases): gotmpl has one signed and one unsigned integer type, so `%T` and `%!s(uint64=…)` cannot name `int8` or `uint64`.
+
+Both are accepted for now. Nomad's `-t` output and task templates rarely format nil pointers or Go type names; revisit if a recorded fixture shows otherwise.
 
 ## Consequences
 

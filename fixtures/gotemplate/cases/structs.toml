@@ -48,3 +48,59 @@ fixture = "job"
 name = "typed-ints"
 template = '{{.I8}} {{.U8}} {{.I64}} {{.U64}} {{.F32}} {{printf "%T %T %T" .I8 .U64 .F32}}'
 fixture = "ints"
+
+[[case]]
+name = "struct-print-nested"
+template = '{{.}}'
+fixture = "job"
+
+[[case]]
+name = "struct-printf-plus-v-nested"
+template = '{{printf "%+v" .}}'
+fixture = "job"
+
+[[case]]
+name = "struct-truthy"
+template = '{{if .}}yes{{end}} {{with .}}{{.Name}}{{end}}'
+fixture = "task"
+
+[[case]]
+name = "struct-unknown-field-in-slice-error"
+template = '{{range .Tasks}}{{.Nope}}{{end}}'
+fixture = "job"
+
+[[case]]
+name = "struct-unknown-field-missingkey-zero-error"
+template = '{{.Nope}}'
+fixture = "task"
+missingkey = "zero"
+
+[[case]]
+name = "struct-len-error"
+template = '{{len .}}'
+fixture = "task"
+
+[[case]]
+name = "struct-index-error"
+template = '{{index . 0}}'
+fixture = "task"
+
+[[case]]
+name = "struct-range-error"
+template = '{{range .}}x{{end}}'
+fixture = "task"
+
+[[case]]
+name = "struct-lt-error"
+template = '{{lt . .}}'
+fixture = "task"
+
+[[case]]
+name = "struct-eq-non-comparable-error"
+template = '{{eq . .}}'
+fixture = "task"
+
+[[case]]
+name = "struct-eq-different-types-error"
+template = '{{eq . (index .Tasks 0)}}'
+fixture = "job"

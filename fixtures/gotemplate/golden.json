@@ -431,9 +431,29 @@
     "error": "template: range/range-string-error:1:8: executing \"range/range-string-error\" at <.>: range can't iterate over abc",
     "output": ""
   },
+  "structs/struct-eq-different-types-error": {
+    "error": "template: structs/struct-eq-different-types-error:1:2: executing \"structs/struct-eq-different-types-error\" at <eq . (index .Tasks 0)>: error calling eq: non-comparable type {server docker %!s(int=500) %!s(uint64=256) map[MODE:prod PORT:8080]}: main.Task",
+    "output": ""
+  },
+  "structs/struct-eq-non-comparable-error": {
+    "error": "template: structs/struct-eq-non-comparable-error:1:2: executing \"structs/struct-eq-non-comparable-error\" at <eq . .>: error calling eq: non-comparable type {server docker %!s(int=500) %!s(uint64=256) map[]}: main.Task",
+    "output": ""
+  },
   "structs/struct-field": {
     "error": null,
     "output": "web 50 1.5 false"
+  },
+  "structs/struct-index-error": {
+    "error": "template: structs/struct-index-error:1:2: executing \"structs/struct-index-error\" at <index . 0>: error calling index: can't index item of type main.Task",
+    "output": ""
+  },
+  "structs/struct-len-error": {
+    "error": "template: structs/struct-len-error:1:2: executing \"structs/struct-len-error\" at <len .>: error calling len: len of type main.Task",
+    "output": ""
+  },
+  "structs/struct-lt-error": {
+    "error": "template: structs/struct-lt-error:1:2: executing \"structs/struct-lt-error\" at <lt . .>: error calling lt: invalid type for comparison",
+    "output": ""
   },
   "structs/struct-map-field": {
     "error": null,
@@ -459,12 +479,36 @@
     "error": null,
     "output": "{server docker 500 256 map[]}"
   },
+  "structs/struct-print-nested": {
+    "error": null,
+    "output": "{web 50 1.5 false [{server docker 500 256 map[MODE:prod PORT:8080]} {sidecar exec 100 64 map[]}] map[env:prod team:core] <nil> [a b]}"
+  },
   "structs/struct-printf-plus-v": {
     "error": null,
     "output": "{Name:server Driver:docker CPU:500 Memory:256 Env:map[]}"
   },
+  "structs/struct-printf-plus-v-nested": {
+    "error": null,
+    "output": "{ID:web Priority:50 Weight:1.5 Stop:false Tasks:[{Name:server Driver:docker CPU:500 Memory:256 Env:map[MODE:prod PORT:8080]} {Name:sidecar Driver:exec CPU:100 Memory:64 Env:map[]}] Meta:map[env:prod team:core] Parent:<nil> Tags:[a b]}"
+  },
+  "structs/struct-range-error": {
+    "error": "template: structs/struct-range-error:1:8: executing \"structs/struct-range-error\" at <.>: range can't iterate over {server docker 500 256 map[]}",
+    "output": ""
+  },
+  "structs/struct-truthy": {
+    "error": null,
+    "output": "yes server"
+  },
   "structs/struct-unknown-field-error": {
     "error": "template: structs/struct-unknown-field-error:1:2: executing \"structs/struct-unknown-field-error\" at <.Nope>: can't evaluate field Nope in type main.Job",
+    "output": ""
+  },
+  "structs/struct-unknown-field-in-slice-error": {
+    "error": "template: structs/struct-unknown-field-in-slice-error:1:18: executing \"structs/struct-unknown-field-in-slice-error\" at <.Nope>: can't evaluate field Nope in type main.Task",
+    "output": ""
+  },
+  "structs/struct-unknown-field-missingkey-zero-error": {
+    "error": "template: structs/struct-unknown-field-missingkey-zero-error:1:2: executing \"structs/struct-unknown-field-missingkey-zero-error\" at <.Nope>: can't evaluate field Nope in type main.Task",
     "output": ""
   },
   "structs/typed-ints": {

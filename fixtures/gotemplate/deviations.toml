@@ -4,26 +4,21 @@
 # Fix plan: docs/adr/0012-gotemplate-engine.md.
 
 [[deviation]]
+case = "structs/struct-eq-different-types-error"
+reason = "no sized integer types: a u64 field prints as %!s(uint=256), Go says uint64"
+
+[[deviation]]
+case = "structs/struct-eq-non-comparable-error"
+reason = "no sized integer types: a u64 field prints as %!s(uint=256), Go says uint64"
+
+[[deviation]]
 case = "structs/struct-nil-pointer-chain-error"
-reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+reason = "no typed nil: serde serializes a None pointer without its type, so the nil pointer error cannot name *main.Job"
 
 [[deviation]]
 case = "structs/struct-nil-pointer-field"
-reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
-
-[[deviation]]
-case = "structs/struct-print"
-reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
-
-[[deviation]]
-case = "structs/struct-printf-plus-v"
-reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
-
-[[deviation]]
-case = "structs/struct-unknown-field-error"
-reason = "no struct value type: structs become maps (formatting, unknown-field and nil-pointer errors differ)"
+reason = "no typed nil: a nil pointer field prints <no value> instead of Go's <nil>"
 
 [[deviation]]
 case = "structs/typed-ints"
 reason = "%T verb not supported (and no sized integer types)"
-

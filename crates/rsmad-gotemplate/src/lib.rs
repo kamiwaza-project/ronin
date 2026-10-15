@@ -10,6 +10,6 @@
 //! replaceable and the conformance suite guards any upgrade.
 
 pub use gotmpl::{
-    FuncMap, MissingKey, Template, TemplateError, ToSerdeValue, ToValue, Value, ValueFunc, is_true,
-    to_value,
+    FuncMap, MissingKey, StructValue, Template, TemplateError, ToSerdeValue, ToValue, Value,
+    ValueFunc, is_true, to_value,
 };

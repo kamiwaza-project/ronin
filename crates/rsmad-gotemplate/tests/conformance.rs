@@ -53,6 +53,7 @@ struct Deviation {
 
 // Struct fixtures, mirroring the Go harness (devenv/gotemplate-harness/main.go).
 #[derive(Serialize)]
+#[serde(rename = "main.Task")]
 struct Task {
     #[serde(rename = "Name")]
     name: String,
@@ -68,6 +69,7 @@ struct Task {
 }
 
 #[derive(Serialize)]
+#[serde(rename = "main.Job")]
 struct Job {
     #[serde(rename = "ID")]
     id: String,
