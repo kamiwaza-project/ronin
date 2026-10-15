@@ -1,0 +1,20 @@
+# Phase 0 spike (WIRE-007): can rsmad decode and byte-stably re-encode Nomad's
+# msgpack RPC traffic and snapshots? Outside the product workspace:
+#   spikes/codec-msgpack/capture/capture.sh     (host: records Nomad 2.0.7 traffic)
+#   ./dev spikes/codec-msgpack/run.sh           (splits and round-trips it)
+[package]
+name = "spike-codec-msgpack"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+tokio = { version = "1.53.3", features = ["full"] }
+flate2 = "1.1.10"
+tar = "0.4.46"
+sha2 = "0.11.1"
+# Generic msgpack crate, compared against the Go encoding rules.
+rmpv = "1.3.1"
