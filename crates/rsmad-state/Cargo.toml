@@ -8,5 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+arc-swap.workspace = true
+imbl.workspace = true
+rsmad-structs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rsmad-codec.workspace = true
+rsmad-testkit.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,384 @@
+//! State store behaviour: transactions, snapshot isolation, table indexes and
+//! secondary indexes (spec 03 §4).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use rsmad_state::{Error, StateStore, Table};
+use rsmad_structs::{
+    Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
+};
+
+fn alloc(id: &str, node: &str, job: &str, eval: &str, deployment: &str) -> Allocation {
+    Allocation {
+        id: id.into(),
+        namespace: "default".into(),
+        node_id: node.into(),
+        job_id: job.into(),
+        eval_id: eval.into(),
+        deployment_id: deployment.into(),
+        ..Default::default()
+    }
+}
+
+fn job(ns: &str, id: &str, version: u64) -> Job {
+    Job {
+        namespace: ns.into(),
+        id: id.into(),
+        version,
+        ..Default::default()
+    }
+}
+
+/// The primary key of a stored object, for comparing listings.
+trait Key {
+    fn key(&self) -> &str;
+}
+
+macro_rules! key {
+    ($($t:ty => $f:ident),*) => {$(
+        impl Key for $t {
+            fn key(&self) -> &str {
+                &self.$f
+            }
+        }
+    )*};
+}
+
+key!(Allocation => id, Node => id, Job => id, Evaluation => id, Deployment => id, Namespace => name, NodePool => name);
+
+fn ids<'a, T: Key + 'a>(it: impl Iterator<Item = &'a std::sync::Arc<T>>) -> Vec<String> {
+    it.map(|x| x.key().to_owned()).collect()
+}
+
+// req: STS-1
+#[test]
+fn txn_index_must_increase() {
+    let mut store = StateStore::new();
+    assert_eq!(
+        store.txn(0).err(),
+        Some(Error::IndexNotAfter {
+            index: 0,
+            current: 0
+        })
+    );
+    let _ = store.txn(5).unwrap().commit();
+    let err = store.txn(5).err().unwrap();
+    assert_eq!(
+        err,
+        Error::IndexNotAfter {
+            index: 5,
+            current: 5
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "transaction index 5 is not after the store index 5"
+    );
+    assert!(store.txn(4).is_err());
+    assert_eq!(store.txn(6).unwrap().index(), 6);
+}
+
+// req: STS-1
+#[test]
+fn snapshots_are_isolated_from_later_writes() {
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    let empty = reader.snapshot();
+
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_node(Node {
+        id: "n1".into(),
+        ..Default::default()
+    });
+    // Uncommitted writes are visible inside the transaction only.
+    assert!(txn.state().node("n1").is_some());
+    assert!(reader.snapshot().node("n1").is_none());
+    let committed = txn.commit();
+
+    assert_eq!(committed.index(), 10);
+    assert!(committed.node("n1").is_some());
+    assert!(empty.node("n1").is_none());
+    assert_eq!(empty.index(), 0);
+    assert_eq!(reader.snapshot().index(), 10);
+    assert_eq!(store.snapshot().index(), 10);
+
+    let mut txn = store.txn(11).unwrap();
+    txn.delete_node("n1").unwrap();
+    let _ = txn.commit();
+    assert!(committed.node("n1").is_some());
+    assert!(reader.snapshot().node("n1").is_none());
+}
+
+// req: STS-1
+#[test]
+fn dropping_a_txn_discards_its_writes() {
+    let mut store = StateStore::new();
+    {
+        let mut txn = store.txn(3).unwrap();
+        txn.upsert_namespace(Namespace {
+            name: "dev".into(),
+            ..Default::default()
+        });
+    }
+    let snap = store.snapshot();
+    assert_eq!(snap.index(), 0);
+    assert!(snap.namespace("dev").is_none());
+    // The index was not consumed.
+    assert!(store.txn(3).is_ok());
+}
+
+// req: STS-2, BQ-1
+#[test]
+fn writes_set_table_indexes() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(7).unwrap();
+    txn.upsert_eval(Evaluation {
+        id: "e1".into(),
+        ..Default::default()
+    });
+    txn.upsert_job(job("default", "web", 0));
+    let _ = txn.commit();
+
+    let mut txn = store.txn(9).unwrap();
+    txn.upsert_alloc(alloc("a1", "n1", "web", "e1", ""));
+    // Deleting something missing changes nothing.
+    assert!(txn.delete_eval("nope").is_none());
+    assert!(txn.delete_job("default", "nope").is_none());
+    let snap = txn.commit();
+
+    assert_eq!(snap.table_index(Table::Evals), 7);
+    assert_eq!(snap.table_index(Table::Jobs), 7);
+    assert_eq!(snap.table_index(Table::Allocs), 9);
+    assert_eq!(snap.table_index(Table::Nodes), 0);
+    assert_eq!(snap.max_index(&[Table::Jobs, Table::Allocs]), 9);
+    assert_eq!(snap.max_index(&[Table::Nodes]), 0);
+    assert_eq!(snap.max_index(&[]), 0);
+}
+
+// req: SNAP-001
+#[test]
+fn table_index_can_be_set_for_restore() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(21).unwrap();
+    txn.set_table_index(Table::Deployment, 12);
+    let snap = txn.commit();
+    assert_eq!(snap.table_index(Table::Deployment), 12);
+    assert_eq!(snap.index(), 21);
+}
+
+// req: STS-2
+#[test]
+fn alloc_indexes_follow_updates_and_deletes() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_alloc(alloc("a1", "n1", "web", "e1", "d1"));
+    txn.upsert_alloc(alloc("a2", "n1", "web", "e1", ""));
+    txn.upsert_alloc(alloc("b1", "n2", "db", "e2", "d2"));
+    let s = txn.commit();
+
+    assert_eq!(ids(s.allocs_by_node("n1")), ["a1", "a2"]);
+    assert_eq!(ids(s.allocs_by_job("default", "web")), ["a1", "a2"]);
+    assert_eq!(ids(s.allocs_by_job("other", "web")), Vec::<String>::new());
+    assert_eq!(ids(s.allocs_by_eval("e2")), ["b1"]);
+    assert_eq!(ids(s.allocs_by_deployment("d1")), ["a1"]);
+    assert_eq!(ids(s.allocs_by_prefix("a")), ["a1", "a2"]);
+    assert_eq!(ids(s.allocs()), ["a1", "a2", "b1"]);
+    assert_eq!(s.alloc("b1").unwrap().node_id, "n2");
+
+    // Moving a1 to another node re-files it.
+    let mut txn = store.txn(2).unwrap();
+    txn.upsert_alloc(alloc("a1", "n2", "web", "e3", "d1"));
+    let s = txn.commit();
+    assert_eq!(ids(s.allocs_by_node("n1")), ["a2"]);
+    assert_eq!(ids(s.allocs_by_node("n2")), ["a1", "b1"]);
+    assert_eq!(ids(s.allocs_by_eval("e1")), ["a2"]);
+    assert_eq!(ids(s.allocs_by_eval("e3")), ["a1"]);
+
+    let mut txn = store.txn(3).unwrap();
+    assert_eq!(txn.delete_alloc("a1").unwrap().node_id, "n2");
+    assert!(txn.delete_alloc("a1").is_none());
+    let s = txn.commit();
+    assert_eq!(ids(s.allocs_by_node("n2")), ["b1"]);
+    assert_eq!(ids(s.allocs_by_deployment("d1")), Vec::<String>::new());
+    assert!(s.alloc("a1").is_none());
+}
+
+// req: STS-2
+#[test]
+fn nodes_by_pool_and_prefix() {
+    let mut store = StateStore::new();
+    let node = |id: &str, pool: &str| Node {
+        id: id.into(),
+        node_pool: pool.into(),
+        ..Default::default()
+    };
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_node(node("abc", "default"));
+    txn.upsert_node(node("abe", "gpu"));
+    txn.upsert_node(node("x", "default"));
+    txn.upsert_node(node("abe", "default"));
+    let s = txn.commit();
+
+    assert_eq!(ids(s.nodes_by_pool("default")), ["abc", "abe", "x"]);
+    assert_eq!(ids(s.nodes_by_pool("gpu")), Vec::<String>::new());
+    assert_eq!(ids(s.nodes_by_prefix("ab")), ["abc", "abe"]);
+    assert_eq!(ids(s.nodes_by_prefix("z")), Vec::<String>::new());
+    assert_eq!(ids(s.nodes()), ["abc", "abe", "x"]);
+
+    let mut txn = store.txn(2).unwrap();
+    assert!(txn.delete_node("x").is_some());
+    assert!(txn.delete_node("x").is_none());
+    let s = txn.commit();
+    assert_eq!(ids(s.nodes_by_pool("default")), ["abc", "abe"]);
+    assert_eq!(s.table_index(Table::Nodes), 2);
+}
+
+// req: STS-2
+#[test]
+fn jobs_by_namespace_prefix_and_versions() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    for (ns, id) in [
+        ("default", "web"),
+        ("default", "web-2"),
+        ("default", "db"),
+        ("dev", "web"),
+    ] {
+        txn.upsert_job(job(ns, id, 0));
+    }
+    for v in [2, 0, 1] {
+        txn.upsert_job_version(job("default", "web", v));
+    }
+    txn.upsert_job_version(job("default", "web-2", 0));
+    txn.upsert_job_summary(JobSummary {
+        namespace: "default".into(),
+        job_id: "web".into(),
+        ..Default::default()
+    });
+    let s = txn.commit();
+
+    assert_eq!(ids(s.jobs_by_prefix("default", "web")), ["web", "web-2"]);
+    assert_eq!(ids(s.jobs_by_prefix("default", "")), ["db", "web", "web-2"]);
+    assert_eq!(ids(s.jobs_by_prefix("dev", "")), ["web"]);
+    assert_eq!(ids(s.jobs_by_prefix("prod", "")), Vec::<String>::new());
+    assert_eq!(s.jobs().count(), 4);
+    assert_eq!(s.job("dev", "web").unwrap().namespace, "dev");
+    assert!(s.job("dev", "db").is_none());
+
+    let versions: Vec<u64> = s
+        .job_versions("default", "web")
+        .map(|j| j.version)
+        .collect();
+    assert_eq!(versions, [0, 1, 2]);
+    assert_eq!(s.job_version("default", "web", 1).unwrap().version, 1);
+    assert!(s.job_version("default", "web", 3).is_none());
+    assert!(s.job_summary("default", "web").is_some());
+    assert!(s.job_summary("default", "db").is_none());
+
+    let mut txn = store.txn(2).unwrap();
+    assert!(txn.delete_job("default", "web").is_some());
+    assert!(txn.delete_job_version("default", "web", 1).is_some());
+    assert!(txn.delete_job_version("default", "web", 1).is_none());
+    assert!(txn.delete_job_summary("default", "web").is_some());
+    assert!(txn.delete_job_summary("default", "web").is_none());
+    let s = txn.commit();
+    assert!(s.job("default", "web").is_none());
+    let versions: Vec<u64> = s
+        .job_versions("default", "web")
+        .map(|j| j.version)
+        .collect();
+    assert_eq!(versions, [0, 2]);
+    for t in [Table::Jobs, Table::JobVersion, Table::JobSummary] {
+        assert_eq!(s.table_index(t), 2);
+    }
+}
+
+// req: STS-2
+#[test]
+fn evals_and_deployments_by_job() {
+    let mut store = StateStore::new();
+    let eval = |id: &str, job: &str| Evaluation {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: job.into(),
+        ..Default::default()
+    };
+    let dep = |id: &str, job: &str| Deployment {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: job.into(),
+        ..Default::default()
+    };
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_eval(eval("e1", "web"));
+    txn.upsert_eval(eval("e2", "web"));
+    txn.upsert_eval(eval("f1", "db"));
+    txn.upsert_eval(eval("e2", "db"));
+    txn.upsert_deployment(dep("d1", "web"));
+    txn.upsert_deployment(dep("d2", "web"));
+    txn.upsert_deployment(dep("d2", "db"));
+    let s = txn.commit();
+
+    assert_eq!(ids(s.evals_by_job("default", "web")), ["e1"]);
+    assert_eq!(ids(s.evals_by_job("default", "db")), ["e2", "f1"]);
+    assert_eq!(ids(s.evals_by_prefix("e")), ["e1", "e2"]);
+    assert_eq!(ids(s.evals()), ["e1", "e2", "f1"]);
+    assert_eq!(s.eval("f1").unwrap().job_id, "db");
+    assert_eq!(ids(s.deployments_by_job("default", "web")), ["d1"]);
+    assert_eq!(ids(s.deployments_by_job("default", "db")), ["d2"]);
+    assert_eq!(ids(s.deployments_by_prefix("d")), ["d1", "d2"]);
+    assert_eq!(ids(s.deployments()), ["d1", "d2"]);
+    assert_eq!(s.deployment("d1").unwrap().job_id, "web");
+
+    let mut txn = store.txn(2).unwrap();
+    assert!(txn.delete_eval("e2").is_some());
+    assert!(txn.delete_deployment("d1").is_some());
+    assert!(txn.delete_deployment("d1").is_none());
+    let s = txn.commit();
+    assert_eq!(ids(s.evals_by_job("default", "db")), ["f1"]);
+    assert_eq!(
+        ids(s.deployments_by_job("default", "web")),
+        Vec::<String>::new()
+    );
+    assert_eq!(s.table_index(Table::Deployment), 2);
+}
+
+// req: STS-2
+#[test]
+fn namespaces_and_node_pools() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(4).unwrap();
+    for name in ["default", "dev"] {
+        txn.upsert_namespace(Namespace {
+            name: name.into(),
+            ..Default::default()
+        });
+    }
+    for name in ["all", "default"] {
+        txn.upsert_node_pool(NodePool {
+            name: name.into(),
+            ..Default::default()
+        });
+    }
+    let s = txn.commit();
+    assert_eq!(ids(s.namespaces()), ["default", "dev"]);
+    assert_eq!(ids(s.node_pools()), ["all", "default"]);
+    assert!(s.namespace("dev").is_some());
+    assert!(s.node_pool("all").is_some());
+
+    let mut txn = store.txn(5).unwrap();
+    assert!(txn.delete_namespace("dev").is_some());
+    assert!(txn.delete_namespace("dev").is_none());
+    assert!(txn.delete_node_pool("all").is_some());
+    assert!(txn.delete_node_pool("all").is_none());
+    let s = txn.commit();
+    assert!(s.namespace("dev").is_none());
+    assert!(s.node_pool("all").is_none());
+    assert_eq!(s.table_index(Table::Namespaces), 5);
+    assert_eq!(s.table_index(Table::NodePools), 5);
+}

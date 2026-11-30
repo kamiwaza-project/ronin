@@ -1,5 +1,25 @@
-//! MVCC in-memory state store with indexes and watch sets.
+//! MVCC in-memory state store with indexes and watch sets
+//! (`docs/spec/03-architecture.md` §4).
 //!
-//! Skeleton crate (spec Phase 0). Its contents are specified in
-//! `docs/spec/03-architecture.md#4-state-store` and are implemented once the clean-room protocol
-//! documents for this area exist (`docs/spec/02-clean-room.md`).
+//! - [`StateStore`] holds the current [`State`]. Its single writer (the FSM)
+//!   applies each Raft entry in a [`Txn`] and publishes the result atomically
+//!   on commit (STS-1).
+//! - Readers ([`StateReader`], or the store itself) take a [`Snapshot`]: a
+//!   consistent view at one Raft index that never blocks and never changes.
+//! - [`State`] reads tables by primary key, by id prefix, and through
+//!   secondary indexes: jobs by namespace, allocations by node, job, eval and
+//!   deployment, evaluations and deployments by job, nodes by pool (STS-2).
+//! - Every [`Table`] tracks the Raft index of its last change, which blocking
+//!   queries report and snapshots store.
+//!
+//! Stored objects are the wire types of `rsmad-structs`, kept as-is: the store
+//! does not set `CreateIndex`/`ModifyIndex` or apply any other Nomad rule.
+//! That is the FSM's job.
+
+mod state;
+mod store;
+mod table;
+
+pub use state::State;
+pub use store::{Error, Snapshot, StateReader, StateStore, Txn};
+pub use table::Table;
