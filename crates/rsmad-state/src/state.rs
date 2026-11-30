@@ -8,6 +8,7 @@ use rsmad_structs::{
 };
 
 use crate::table::Table;
+use crate::watch::WatchKey;
 
 /// A `(namespace, id)` key.
 pub(crate) type NsKey = (String, String);
@@ -27,6 +28,8 @@ pub(crate) type Index<G> = OrdSet<(G, String)>;
 pub struct State {
     pub(crate) index: u64,
     pub(crate) table_index: OrdMap<Table, u64>,
+    /// Raft index of the last change per watch-key bucket (STS-3).
+    pub(crate) bucket_index: OrdMap<u16, u64>,
 
     pub(crate) nodes: OrdMap<String, Arc<Node>>,
     pub(crate) nodes_by_pool: Index<String>,
@@ -105,6 +108,18 @@ impl State {
             .map(|&t| self.table_index(t))
             .max()
             .unwrap_or(0)
+    }
+
+    /// The Raft index of the last change to `key`, or to another key that
+    /// shares its bucket (0 if none). Never lower than the key's real last
+    /// change.
+    #[must_use]
+    pub fn key_index(&self, key: &WatchKey) -> u64 {
+        self.bucket_index(key.bucket())
+    }
+
+    pub(crate) fn bucket_index(&self, bucket: u16) -> u64 {
+        self.bucket_index.get(&bucket).copied().unwrap_or(0)
     }
 
     // --- nodes ---

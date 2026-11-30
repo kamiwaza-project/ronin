@@ -11,6 +11,8 @@
 //!   deployment, evaluations and deployments by job, nodes by pool (STS-2).
 //! - Every [`Table`] tracks the Raft index of its last change, which blocking
 //!   queries report and snapshots store.
+//! - Blocking queries collect what they read in a [`WatchSet`] and wait for a
+//!   change with [`StateReader::watch`] (STS-3).
 //!
 //! Stored objects are the wire types of `rsmad-structs`, kept as-is: the store
 //! does not set `CreateIndex`/`ModifyIndex` or apply any other Nomad rule.
@@ -19,7 +21,9 @@
 mod state;
 mod store;
 mod table;
+mod watch;
 
 pub use state::State;
 pub use store::{Error, Snapshot, StateReader, StateStore, Txn};
 pub use table::Table;
+pub use watch::{KEY_BUCKETS, Watch, WatchKey, WatchSet};
