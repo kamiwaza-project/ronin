@@ -25,8 +25,8 @@
       "branch": null
     },
     "rsmad-codec": {
-      "line": null,
-      "branch": null
+      "line": 97.83,
+      "branch": 100.0
     },
     "rsmad-config": {
       "line": null,
@@ -101,8 +101,8 @@
       "branch": 100.0
     },
     "rsmad-structs": {
-      "line": null,
-      "branch": null
+      "line": 97.7,
+      "branch": 80.56
     },
     "rsmad-sys": {
       "line": null,
@@ -129,8 +129,8 @@
       "branch": null
     },
     "xtask": {
-      "line": 99.25,
-      "branch": 95.21
+      "line": 99.28,
+      "branch": 96.51
     }
   }
 }
