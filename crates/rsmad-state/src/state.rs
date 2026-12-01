@@ -30,6 +30,13 @@ pub struct State {
     pub(crate) table_index: OrdMap<Table, u64>,
     /// Raft index of the last change per watch-key bucket (STS-3).
     pub(crate) bucket_index: OrdMap<u16, u64>,
+    /// Index of the snapshot restore this state descends from: everything
+    /// may have changed at it, so watches treat it as a floor.
+    pub(crate) restored_at: u64,
+    /// Snapshot index records of tables the store does not model.
+    pub(crate) other_table_index: OrdMap<String, u64>,
+    /// Snapshot records of types the store does not model.
+    pub(crate) opaque: imbl::Vector<(u8, Arc<[u8]>)>,
 
     pub(crate) nodes: OrdMap<String, Arc<Node>>,
     pub(crate) nodes_by_pool: Index<String>,

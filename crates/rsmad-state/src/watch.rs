@@ -76,10 +76,11 @@ pub(crate) enum Slot {
 impl Slot {
     /// The Raft index of the slot's last change in `state`.
     fn index(self, state: &State) -> u64 {
-        match self {
+        let changed = match self {
             Self::Table(t) => state.table_index(t),
             Self::Bucket(b) => state.bucket_index(b),
-        }
+        };
+        changed.max(state.restored_at)
     }
 }
 
@@ -178,6 +179,14 @@ impl Hub {
                 .collect()
         };
         for w in fired.iter().filter_map(Weak::upgrade) {
+            w.fire();
+        }
+    }
+
+    /// Wakes every waiter (after a restore replaced the whole state).
+    pub(crate) fn fire_all(&self) {
+        let all: Vec<Weak<Waiter>> = lock(&self.waiters).drain().flat_map(|(_, v)| v).collect();
+        for w in all.iter().filter_map(Weak::upgrade) {
             w.fire();
         }
     }

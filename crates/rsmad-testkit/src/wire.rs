@@ -99,11 +99,11 @@ pub fn rpc_bodies(c2s: &[u8], s2c: &[u8], origin: &str) -> Result<Vec<Message>, 
     Ok(out)
 }
 
-/// Records of a snapshot archive, labelled `"snapshot <type>"`.
+/// The `state.bin` of a snapshot archive (empty if it has none).
 ///
 /// # Errors
-/// Fails on unreadable archives or malformed msgpack.
-pub fn snapshot_records(archive: &[u8], origin: &str) -> Result<Vec<Message>, Error> {
+/// Fails on unreadable archives.
+pub fn snapshot_state_bin(archive: &[u8]) -> Result<Vec<u8>, Error> {
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut state = Vec::new();
     for entry in tar.entries()? {
@@ -112,6 +112,15 @@ pub fn snapshot_records(archive: &[u8], origin: &str) -> Result<Vec<Message>, Er
             entry.read_to_end(&mut state)?;
         }
     }
+    Ok(state)
+}
+
+/// Records of a snapshot archive, labelled `"snapshot <type>"`.
+///
+/// # Errors
+/// Fails on unreadable archives or malformed msgpack.
+pub fn snapshot_records(archive: &[u8], origin: &str) -> Result<Vec<Message>, Error> {
+    let state = snapshot_state_bin(archive)?;
     let (_, used) = rsmad_codec::from_slice_partial::<Value>(&state)?;
     let mut rest = state.get(used..).unwrap_or_default();
     let mut out = Vec::new();

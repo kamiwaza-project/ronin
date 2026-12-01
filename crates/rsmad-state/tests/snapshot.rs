@@ -1,0 +1,223 @@
+//! Snapshot restore and save: errors, index records, opaque records, and
+//! watches across a restore (SNAP-001, SNAP-002, STS-3).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Waker};
+
+use rsmad_state::{SnapshotError, StateStore, Table, Watch, WatchKey, WatchSet};
+use rsmad_structs::{Job, Node, SnapshotIndexEntry};
+
+fn ready(w: &mut Watch) -> bool {
+    Pin::new(w)
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready()
+}
+
+fn rec(out: &mut Vec<u8>, kind: u8, value: &impl serde::Serialize) {
+    out.push(kind);
+    out.extend(rsmad_codec::to_vec(value).unwrap());
+}
+
+fn index(key: &str, value: u64) -> SnapshotIndexEntry {
+    SnapshotIndexEntry {
+        key: key.into(),
+        value,
+    }
+}
+
+fn node(id: &str) -> Node {
+    Node {
+        id: id.into(),
+        node_pool: "default".into(),
+        ..Default::default()
+    }
+}
+
+fn job(id: &str) -> Job {
+    Job {
+        namespace: "default".into(),
+        id: id.into(),
+        ..Default::default()
+    }
+}
+
+// req: SNAP-001
+#[test]
+fn index_records_and_defaults() {
+    let mut bin = vec![0x80];
+    rec(&mut bin, 2, &index("nodes", 7));
+    rec(&mut bin, 2, &index("csi_plugins", 3));
+    rec(&mut bin, 0, &node("n1"));
+    rec(&mut bin, 1, &job("web"));
+    let s = StateStore::new().restore(9, &bin).unwrap();
+
+    assert_eq!(s.table_index(Table::Nodes), 7);
+    // Data without an index record gets the restore index.
+    assert_eq!(s.table_index(Table::Jobs), 9);
+    // No data, no record: never written.
+    assert_eq!(s.table_index(Table::Evals), 0);
+
+    // Saving merges modelled and unmodelled index records by name.
+    let mut out = Vec::new();
+    s.write_snapshot(&mut out).unwrap();
+    let mut expected = vec![0x80];
+    rec(&mut expected, 2, &index("csi_plugins", 3));
+    rec(&mut expected, 2, &index("jobs", 9));
+    rec(&mut expected, 2, &index("nodes", 7));
+    rec(&mut expected, 0, &node("n1"));
+    rec(&mut expected, 1, &job("web"));
+    assert_eq!(out, expected);
+}
+
+// req: SNAP-002
+#[test]
+fn an_empty_state_saves_as_the_header_only() {
+    let store = StateStore::new();
+    let mut out = Vec::new();
+    store.snapshot().write_snapshot(&mut out).unwrap();
+    assert_eq!(out, [0x80]);
+    let s = StateStore::new().restore(1, &out).unwrap();
+    assert_eq!(s.nodes().count(), 0);
+    assert_eq!(s.opaque_records().count(), 0);
+}
+
+// req: SNAP-001
+#[test]
+fn unknown_record_types_are_kept_in_order() {
+    let mut bin = vec![0x80];
+    rec(&mut bin, 99, &vec![1u8, 2]);
+    rec(&mut bin, 0, &node("n1"));
+    rec(&mut bin, 13, &"config");
+    let s = StateStore::new().restore(2, &bin).unwrap();
+    let opaque: Vec<(u8, Vec<u8>)> = s.opaque_records().map(|(k, b)| (k, b.to_vec())).collect();
+    assert_eq!(
+        opaque,
+        [
+            (99, rsmad_codec::to_vec(&vec![1u8, 2]).unwrap()),
+            (13, rsmad_codec::to_vec(&"config").unwrap())
+        ]
+    );
+}
+
+// req: SNAP-001
+#[test]
+fn malformed_input_fails_and_leaves_the_store_unchanged() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_node(node("keep"));
+    let _ = txn.commit();
+
+    let err = store.restore(9, &[]).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::Header(rsmad_codec::Error::Truncated)),
+        "{err}"
+    );
+    assert_eq!(err.to_string(), "snapshot header: unexpected end of input");
+    assert!(std::error::Error::source(&err).is_some());
+
+    // A node record that is a string.
+    let mut bin = vec![0x80];
+    rec(&mut bin, 0, &node("n1"));
+    let bad_at = bin.len();
+    rec(&mut bin, 0, &"not a node");
+    rec(&mut bin, 0, &node("n2"));
+    match store.restore(9, &bin).unwrap_err() {
+        SnapshotError::Record {
+            record,
+            kind,
+            offset,
+            ..
+        } => assert_eq!((record, kind, offset), (1, 0, bad_at)),
+        e => panic!("{e}"),
+    }
+
+    // A truncated record of an unmodelled type.
+    let mut bin = vec![0x80];
+    rec(&mut bin, 40, &vec![1u8, 2, 3]);
+    bin.pop();
+    let err = store.restore(9, &bin).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "snapshot record 0 (type 40) at byte 1: unexpected end of input"
+    );
+
+    let err = store.restore(0, &[0x80]).unwrap_err();
+    assert!(matches!(err, SnapshotError::ZeroIndex));
+    assert_eq!(err.to_string(), "snapshot restore at index 0");
+
+    let s = store.snapshot();
+    assert_eq!(s.index(), 5);
+    assert!(s.node("keep").is_some());
+}
+
+// req: SNAP-001
+#[test]
+fn restore_replaces_the_state_and_later_txns_follow_it() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(50).unwrap();
+    txn.upsert_node(node("old"));
+    let _ = txn.commit();
+
+    // An operator restore may go back in Raft index.
+    let mut bin = vec![0x80];
+    rec(&mut bin, 0, &node("new"));
+    let s = store.restore(30, &bin).unwrap();
+    assert!(s.node("old").is_none());
+    assert!(store.snapshot().node("new").is_some());
+    assert!(store.txn(30).is_err());
+    assert_eq!(store.txn(31).unwrap().index(), 31);
+}
+
+// req: STS-3, SNAP-001
+#[test]
+fn restore_wakes_every_watch() {
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    let mut ws = WatchSet::new();
+    ws.key(&WatchKey::Node("n1".into()));
+    let mut before = reader.watch(&ws, 0);
+    let mut table = reader.watch(WatchSet::new().table(Table::Evals), 0);
+
+    let s = store.restore(10, &[0x80]).unwrap();
+    assert!(ready(&mut before));
+    assert!(ready(&mut table));
+
+    // A query that ran before the restore and starts waiting after it sees
+    // the restore as a change, even for keys the snapshot does not hold.
+    let mut late = reader.watch(&ws, 4);
+    assert!(ready(&mut late));
+    let mut current = reader.watch(&ws, s.index());
+    assert!(!ready(&mut current));
+}
+
+struct FailingWriter;
+
+impl std::io::Write for FailingWriter {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("disk full"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// req: SNAP-002
+#[test]
+fn write_errors_are_reported() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_node(node("n1"));
+    let s = txn.commit();
+    let err = s.write_snapshot(&mut FailingWriter).unwrap_err();
+    assert!(matches!(err, SnapshotError::Io(_)));
+    assert_eq!(err.to_string(), "writing the snapshot: disk full");
+}

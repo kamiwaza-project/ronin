@@ -7,8 +7,10 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use rsmad_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
+    SnapshotIndexEntry,
 };
 
+use crate::snapshot::{Record, Records, SnapshotError};
 use crate::state::{Index, NsKey, State};
 use crate::table::Table;
 use crate::watch::{Hub, Slot, Watch, WatchKey, WatchSet};
@@ -122,6 +124,51 @@ impl StateStore {
         }
     }
 
+    /// Replaces the whole state with the `state.bin` of a snapshot taken at
+    /// Raft index `index` (SNAP-001), and wakes every watch.
+    ///
+    /// Record types the store does not model are kept and written back by
+    /// [`State::write_snapshot`]. Table indexes come from the snapshot's index
+    /// records; a table with data but no index record gets `index`. On error
+    /// the store is unchanged.
+    ///
+    /// # Errors
+    /// [`SnapshotError::ZeroIndex`] for index 0; [`SnapshotError::Header`] or
+    /// [`SnapshotError::Record`] for malformed input.
+    pub fn restore(&mut self, index: u64, state_bin: &[u8]) -> Result<Snapshot, SnapshotError> {
+        if index == 0 {
+            return Err(SnapshotError::ZeroIndex);
+        }
+        let mut scratch = StateStore::new();
+        let mut txn = Txn {
+            store: &mut scratch,
+            state: State::default(),
+            index,
+            touched: BTreeSet::new(),
+        };
+        let mut table_index = Vec::new();
+        for rec in Records::new(state_bin)? {
+            txn.apply(rec?, &mut table_index);
+        }
+        for e in table_index {
+            match Table::from_name(&e.key) {
+                Some(t) => {
+                    txn.state.table_index.insert(t, e.value);
+                }
+                None => {
+                    txn.state.other_table_index.insert(e.key, e.value);
+                }
+            }
+        }
+        let mut state = txn.state;
+        state.index = index;
+        state.restored_at = index;
+        let state = Arc::new(state);
+        self.shared.root.store(Arc::clone(&state));
+        self.shared.hub.fire_all();
+        Ok(Snapshot(state))
+    }
+
     /// Opens a write transaction for the Raft entry at `index`.
     ///
     /// Nothing is visible to readers until [`Txn::commit`]; dropping the
@@ -205,6 +252,24 @@ impl Txn<'_> {
     pub fn set_table_index(&mut self, table: Table, index: u64) {
         self.state.table_index.insert(table, index);
         self.touched.insert(Slot::Table(table));
+    }
+
+    /// Applies one restored record. Index records are collected into
+    /// `table_index`: they apply after all data, which sets indexes too.
+    fn apply(&mut self, rec: Record, table_index: &mut Vec<SnapshotIndexEntry>) {
+        match rec {
+            Record::Node(v) => self.upsert_node(v),
+            Record::Job(v) => self.upsert_job(v),
+            Record::Eval(v) => self.upsert_eval(v),
+            Record::Alloc(v) => self.upsert_alloc(v),
+            Record::JobSummary(v) => self.upsert_job_summary(v),
+            Record::JobVersion(v) => self.upsert_job_version(v),
+            Record::Deployment(v) => self.upsert_deployment(v),
+            Record::NodePool(v) => self.upsert_node_pool(v),
+            Record::Namespace(v) => self.upsert_namespace(v),
+            Record::Opaque(kind, raw) => self.state.opaque.push_back((kind, raw)),
+            Record::Index(e) => table_index.push(e),
+        }
     }
 
     fn touch(&mut self, table: Table, keys: &[WatchKey]) {

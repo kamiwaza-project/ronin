@@ -11,6 +11,8 @@
 //!   deployment, evaluations and deployments by job, nodes by pool (STS-2).
 //! - Every [`Table`] tracks the Raft index of its last change, which blocking
 //!   queries report and snapshots store.
+//! - [`StateStore::restore`] loads a Nomad snapshot's `state.bin` and
+//!   [`State::write_snapshot`] writes one (SNAP-001, SNAP-002).
 //! - Blocking queries collect what they read in a [`WatchSet`] and wait for a
 //!   change with [`StateReader::watch`] (STS-3).
 //!
@@ -18,11 +20,13 @@
 //! does not set `CreateIndex`/`ModifyIndex` or apply any other Nomad rule.
 //! That is the FSM's job.
 
+mod snapshot;
 mod state;
 mod store;
 mod table;
 mod watch;
 
+pub use snapshot::SnapshotError;
 pub use state::State;
 pub use store::{Error, Snapshot, StateReader, StateStore, Txn};
 pub use table::Table;

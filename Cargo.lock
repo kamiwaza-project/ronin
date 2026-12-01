@@ -1937,6 +1937,7 @@ dependencies = [
  "rsmad-codec",
  "rsmad-structs",
  "rsmad-testkit",
+ "serde",
  "thiserror 2.0.21",
 ]
 

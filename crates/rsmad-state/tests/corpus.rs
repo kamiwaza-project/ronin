@@ -1,5 +1,5 @@
-//! Loads the records of the recorded Nomad 2.0.7 snapshot into the store and
-//! checks that the indexes agree with the data (SNAP-001 groundwork).
+//! Restores the recorded Nomad 2.0.7 snapshot, checks the indexes against the
+//! data, and saves it back record for record (SNAP-001, SNAP-002).
 
 #![allow(
     clippy::unwrap_used,
@@ -8,60 +8,50 @@
     clippy::indexing_slicing
 )] // test-only
 
+use std::collections::BTreeMap;
+
 use rsmad_state::{StateStore, Table};
-use rsmad_structs::{
-    Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
-    SnapshotIndexEntry,
-};
+
+fn captured_state_bin() -> Vec<u8> {
+    let path = rsmad_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");
+    rsmad_testkit::wire::snapshot_state_bin(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// `(record type, bytes)` of every record after the header.
+fn split(state_bin: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let (_, mut at) = rsmad_codec::from_slice_partial::<rsmad_codec::Value>(state_bin).unwrap();
+    let mut out = Vec::new();
+    while at < state_bin.len() {
+        let kind = state_bin[at];
+        let (_, used) =
+            rsmad_codec::from_slice_partial::<rsmad_codec::Value>(&state_bin[at + 1..]).unwrap();
+        out.push((kind, state_bin[at + 1..at + 1 + used].to_vec()));
+        at += 1 + used;
+    }
+    out
+}
 
 // req: SNAP-001, STS-2
 #[test]
-fn recorded_snapshot_loads_with_consistent_indexes() {
-    let path = rsmad_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");
-    let archive = std::fs::read(&path).unwrap();
-    let records = rsmad_testkit::wire::snapshot_records(&archive, "snapshot.snap").unwrap();
-
+fn recorded_snapshot_restores_with_consistent_indexes() {
     let mut store = StateStore::new();
-    let mut txn = store.txn(21).unwrap();
-    let mut table_indexes = Vec::new();
-    for r in &records {
-        let b = r.bytes.as_slice();
-        match r.label.trim_start_matches("snapshot ") {
-            "0" => txn.upsert_node(rsmad_codec::from_slice::<Node>(b).unwrap()),
-            "1" => txn.upsert_job(rsmad_codec::from_slice::<Job>(b).unwrap()),
-            "2" => table_indexes.push(rsmad_codec::from_slice::<SnapshotIndexEntry>(b).unwrap()),
-            "3" => txn.upsert_eval(rsmad_codec::from_slice::<Evaluation>(b).unwrap()),
-            "4" => txn.upsert_alloc(rsmad_codec::from_slice::<Allocation>(b).unwrap()),
-            "7" => txn.upsert_job_summary(rsmad_codec::from_slice::<JobSummary>(b).unwrap()),
-            "9" => txn.upsert_job_version(rsmad_codec::from_slice::<Job>(b).unwrap()),
-            "10" => txn.upsert_deployment(rsmad_codec::from_slice::<Deployment>(b).unwrap()),
-            "28" => txn.upsert_node_pool(rsmad_codec::from_slice::<NodePool>(b).unwrap()),
-            "64" => txn.upsert_namespace(rsmad_codec::from_slice::<Namespace>(b).unwrap()),
-            _ => {}
-        }
-    }
-    let mut restored = 0;
-    for e in &table_indexes {
-        if let Some(t) = Table::from_name(&e.key) {
-            txn.set_table_index(t, e.value);
-            restored += 1;
-        }
-    }
-    let s = txn.commit();
+    let s = store.restore(21, &captured_state_bin()).unwrap();
 
-    // Every table the store has appears in the capture's index records.
-    assert_eq!(restored, Table::ALL.len(), "{table_indexes:?}");
-    for e in &table_indexes {
-        if let Some(t) = Table::from_name(&e.key) {
-            assert_eq!(s.table_index(t), e.value);
-        }
-    }
+    assert_eq!(s.index(), 21);
+    // Table indexes come from the snapshot's index records.
+    assert_eq!(s.table_index(Table::Allocs), 46);
+    assert_eq!(s.table_index(Table::Deployment), 41);
+    assert_eq!(s.table_index(Table::Namespaces), 1);
 
-    assert!(s.nodes().count() > 0);
-    assert!(s.allocs().count() > 0);
-    assert!(s.jobs().count() > 0);
+    assert_eq!(s.nodes().count(), 1);
+    assert_eq!(s.jobs().count(), 3);
+    assert_eq!(s.evals().count(), 8);
+    assert_eq!(s.allocs().count(), 3);
+    assert_eq!(s.deployments().count(), 2);
     assert!(s.namespace("default").is_some());
-    assert!(s.node_pool("default").is_some());
+    assert_eq!(s.node_pools().count(), 2);
+    let opaque: Vec<u8> = s.opaque_records().map(|(k, _)| k).collect();
+    assert_eq!(opaque, [13, 14, 22, 22, 23, 30, 29, 29, 29, 29, 29]);
 
     for n in s.nodes() {
         assert!(s.nodes_by_pool(&n.node_pool).any(|m| m.id == n.id));
@@ -78,11 +68,7 @@ fn recorded_snapshot_loads_with_consistent_indexes() {
                 .any(|x| x.id == a.id)
         );
         assert!(s.allocs_by_eval(&a.eval_id).any(|x| x.id == a.id));
-        assert!(
-            s.job_versions(&a.namespace, &a.job_id).count() > 0,
-            "alloc {} of a job without versions",
-            a.id
-        );
+        assert!(s.job_versions(&a.namespace, &a.job_id).count() > 0);
     }
     for j in s.jobs() {
         assert!(s.job_version(&j.namespace, &j.id, j.version).is_some());
@@ -100,4 +86,37 @@ fn recorded_snapshot_loads_with_consistent_indexes() {
                 .any(|x| x.id == d.id)
         );
     }
+}
+
+// req: SNAP-002, SNAP-004
+#[test]
+fn saving_a_restored_snapshot_writes_the_same_records() {
+    let captured = captured_state_bin();
+    let mut store = StateStore::new();
+    let s = store.restore(21, &captured).unwrap();
+    let mut saved = Vec::new();
+    s.write_snapshot(&mut saved).unwrap();
+
+    // Same header, same length, same record types in the same order.
+    assert_eq!(saved[0], captured[0]);
+    assert_eq!(saved.len(), captured.len());
+    let (ours, go) = (split(&saved), split(&captured));
+    let kinds = |r: &[(u8, Vec<u8>)]| r.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+    assert_eq!(kinds(&ours), kinds(&go));
+
+    // Every record byte-identical; within a type the order may differ.
+    let bag = |r: Vec<(u8, Vec<u8>)>| {
+        let mut m: BTreeMap<(u8, Vec<u8>), usize> = BTreeMap::new();
+        for x in r {
+            *m.entry(x).or_default() += 1;
+        }
+        m
+    };
+    assert_eq!(bag(ours), bag(go));
+
+    // Restoring our own output and saving again is a fixed point.
+    let s2 = StateStore::new().restore(21, &saved).unwrap();
+    let mut again = Vec::new();
+    s2.write_snapshot(&mut again).unwrap();
+    assert_eq!(again, saved);
 }
