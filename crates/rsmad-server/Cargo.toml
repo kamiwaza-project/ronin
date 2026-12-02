@@ -11,8 +11,11 @@ publish.workspace = true
 [dependencies]
 jiff.workspace = true
 rsmad-core.workspace = true
+rsmad-state.workspace = true
 rsmad-structs.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 indexmap.workspace = true
