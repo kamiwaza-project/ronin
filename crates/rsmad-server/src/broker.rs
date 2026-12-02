@@ -221,11 +221,19 @@ impl Broker {
     /// if set, else for `Wait`.
     fn delay(&self, eval: &Evaluation) -> Option<Duration> {
         if !eval.wait_until.is_go_zero() {
-            let until = jiff::Timestamp::new(
-                eval.wait_until.unix_secs(),
-                i32::try_from(eval.wait_until.nsec).unwrap_or(0),
-            )
-            .unwrap_or(jiff::Timestamp::MAX);
+            let secs = eval.wait_until.unix_secs();
+            // An out-of-range nanosecond field is malformed; ignore it.
+            let nanos = i32::try_from(eval.wait_until.nsec)
+                .ok()
+                .filter(|&n| n < 1_000_000_000)
+                .unwrap_or(0);
+            // Outside the calendar's range: long past means no wait, far
+            // future means wait forever.
+            let until = jiff::Timestamp::new(secs, nanos).unwrap_or(if secs < 0 {
+                jiff::Timestamp::MIN
+            } else {
+                jiff::Timestamp::MAX
+            });
             let left = self.clock.now().duration_until(until);
             return Duration::try_from(left).ok().filter(|d| !d.is_zero());
         }
@@ -332,11 +340,13 @@ impl Broker {
     }
 
     /// Completes a delivery: the evaluation leaves the broker, and the next
-    /// pending evaluation of its job becomes ready.
+    /// pending evaluation of its job becomes ready. Due timers run first, so
+    /// a delivery past its nack timeout cannot be acked.
     ///
     /// # Errors
     /// [`AckError`] if `id` is not outstanding under `token`.
     pub fn ack(&mut self, id: &str, token: &str) -> Result<(), AckError> {
+        self.tick();
         self.settle(id, token)?;
         self.remove(id);
         Ok(())
@@ -344,10 +354,12 @@ impl Broker {
 
     /// Gives a delivery back: the evaluation is delivered again after a
     /// delay, or goes to the failed list once it reached the delivery limit.
+    /// Due timers run first, as for [`Broker::ack`].
     ///
     /// # Errors
     /// [`AckError`] if `id` is not outstanding under `token`.
     pub fn nack(&mut self, id: &str, token: &str) -> Result<(), AckError> {
+        self.tick();
         self.settle(id, token)?;
         self.redeliver(id);
         Ok(())

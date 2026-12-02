@@ -148,6 +148,57 @@ fn one_blocked_evaluation_per_job() {
     assert_eq!(b.get("other", "web").unwrap().id, "other");
 }
 
+// req: spec 05 §3 (dedupe per job); review: replayed block
+#[test]
+fn blocking_the_same_evaluation_again_is_not_a_duplicate() {
+    let mut b = tracker();
+    let e = blocked("e", "web", 5, &[("a", true)]);
+    assert!(b.block(e.clone()).is_none());
+    assert!(b.block(e.clone()).is_none());
+    assert_eq!(b.take_duplicates(), []);
+    assert_eq!(b.get("default", "web").unwrap().id, "e");
+
+    // Released, then replayed: handed back again, nothing to cancel.
+    assert_eq!(ids(&b.unblock("a", 9)), ["e"]);
+    assert!(b.block(e).is_some());
+    assert_eq!(b.take_duplicates(), []);
+    assert_eq!(b.stats().total_blocked, 0);
+}
+
+// req: spec 05 §3 (dedupe per job)
+#[test]
+fn a_released_evaluation_supersedes_an_older_blocked_one() {
+    let mut b = tracker();
+    b.block(blocked("old", "web", 2, &[("a", false)]));
+    b.unblock("a", 5);
+    // `old` ignores class a; `new` wants it and missed the change.
+    assert!(b.get("default", "web").is_some());
+    let released = b.block(blocked("new", "web", 4, &[("a", true)])).unwrap();
+    assert_eq!(released.id, "new");
+    assert!(b.get("default", "web").is_none());
+    assert_eq!(ids(&b.take_duplicates()), ["old"]);
+
+    // A newer blocked one is kept.
+    b.block(blocked("newest", "web", 9, &[("a", false)]));
+    assert!(
+        b.block(blocked("older", "web", 4, &[("a", true)]))
+            .is_some()
+    );
+    assert_eq!(b.get("default", "web").unwrap().id, "newest");
+    assert_eq!(b.take_duplicates(), []);
+}
+
+// req: spec 05 §3 (blocked evals); review: late unblock
+#[test]
+fn a_change_the_evaluation_already_saw_does_not_release_it() {
+    let mut b = tracker();
+    b.block(blocked("e", "web", 100, &[("a", true)]));
+    b.block(escaped("x", "esc", 100));
+    assert_eq!(b.unblock("a", 50), []);
+    assert_eq!(b.unblock("a", 100), []);
+    assert_eq!(ids(&b.unblock("a", 101)), ["e", "x"]);
+}
+
 // req: spec 05 §3 (blocked evals)
 #[test]
 fn disabling_drops_everything() {

@@ -151,20 +151,21 @@ impl GoZero for GoTime {
 }
 
 impl GoTime {
-    /// From Unix seconds and nanoseconds, in UTC.
+    /// From Unix seconds and nanoseconds, in UTC (saturating at the ends
+    /// of Go's range).
     #[must_use]
     pub fn from_unix(secs: i64, nsec: u32) -> Self {
         GoTime {
-            sec: secs + UNIX_TO_GO,
+            sec: secs.saturating_add(UNIX_TO_GO),
             nsec,
             offset_min: -1,
         }
     }
 
-    /// Unix seconds.
+    /// Unix seconds (saturating for times outside `i64` Unix seconds).
     #[must_use]
     pub fn unix_secs(&self) -> i64 {
-        self.sec - UNIX_TO_GO
+        self.sec.saturating_sub(UNIX_TO_GO)
     }
 
     /// Go's binary form (version 1).
@@ -470,6 +471,16 @@ mod tests {
         v2[0] = 2;
         assert!(GoTime::from_binary(&v2).unwrap_err().contains("version 2"));
         assert_eq!(t.unix_secs(), 1_792_085_194);
+    }
+
+    #[test]
+    fn unix_conversions_saturate_at_the_ends() {
+        let low = GoTime {
+            sec: i64::MIN,
+            ..GoTime::default()
+        };
+        assert_eq!(low.unix_secs(), i64::MIN);
+        assert_eq!(GoTime::from_unix(i64::MAX, 0).sec, i64::MAX);
     }
 
     #[test]

@@ -93,15 +93,15 @@
       "branch": null
     },
     "rsmad-server": {
-      "line": 97.87,
-      "branch": 89.39
+      "line": 97.97,
+      "branch": 89.47
     },
     "rsmad-state": {
       "line": 100.0,
       "branch": 100.0
     },
     "rsmad-structs": {
-      "line": 97.7,
+      "line": 97.74,
       "branch": 80.56
     },
     "rsmad-sys": {

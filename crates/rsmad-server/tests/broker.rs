@@ -409,3 +409,77 @@ proptest! {
         prop_assert_eq!(b.stats(), BrokerStats::default());
     }
 }
+
+// req: spec 05 §3 (delayed evals); review: malformed WaitUntil
+#[test]
+fn wait_until_outside_the_calendar_or_malformed_does_not_hang() {
+    let (mut b, clock) = broker();
+    let now = clock.now().as_second();
+    let at = |id: &str, job: &str, sec: i64, nsec: u32| Evaluation {
+        wait_until: GoTime {
+            sec,
+            nsec,
+            offset_min: -1,
+        },
+        ..eval(id, "service", job, 50)
+    };
+    // Long before the calendar's range: no wait (and no overflow).
+    b.enqueue(at("ancient", "j1", i64::MIN, 0));
+    // A bad nanosecond field on a past time: no wait.
+    b.enqueue(at(
+        "bad-nsec",
+        "j2",
+        GoTime::from_unix(now - 5, 0).sec,
+        2_000_000_000,
+    ));
+    // A bad nanosecond field on a future time: waits for the seconds.
+    b.enqueue(at(
+        "bad-nsec-later",
+        "j3",
+        GoTime::from_unix(now + 30, 0).sec,
+        u32::MAX,
+    ));
+    // Beyond the calendar: waits (for good).
+    b.enqueue(at("far", "j4", i64::MAX, 0));
+    // A negative Wait is no wait.
+    b.enqueue(Evaluation {
+        wait: -5,
+        ..eval("negative", "service", "j5", 50)
+    });
+
+    assert_eq!(ids(&mut b, ALL), ["ancient", "bad-nsec", "negative"]);
+    clock.advance(secs(30));
+    assert_eq!(ids(&mut b, ALL), ["bad-nsec-later"]);
+    assert_eq!(b.stats().total_waiting, 1);
+}
+
+// req: spec 05 §3 (nack timeouts); review: ack racing the timer
+#[test]
+fn a_delivery_past_its_nack_timeout_cannot_be_settled() {
+    let (mut b, clock) = broker();
+    b.enqueue(eval("a", "service", "j", 50));
+    b.enqueue(eval("b", "service", "k", 50));
+    let da = b.dequeue(ALL).unwrap();
+    let db = b.dequeue(ALL).unwrap();
+    clock.advance(secs(60));
+    // No tick in between: ack and nack still see the timeout.
+    assert_eq!(
+        b.ack("a", &da.token),
+        Err(AckError::NotOutstanding("a".into()))
+    );
+    assert_eq!(
+        b.nack("b", &db.token),
+        Err(AckError::NotOutstanding("b".into()))
+    );
+    assert_eq!(b.stats().total_waiting, 2);
+}
+
+// req: spec 05 §3 (eval broker ordering)
+#[test]
+fn extreme_priorities_order_correctly() {
+    let (mut b, _) = broker();
+    b.enqueue(eval("min", "service", "j1", i64::MIN));
+    b.enqueue(eval("max", "batch", "j2", i64::MAX));
+    b.enqueue(eval("zero", "service", "j3", 0));
+    assert_eq!(ids(&mut b, ALL), ["max", "zero", "min"]);
+}

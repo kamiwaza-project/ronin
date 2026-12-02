@@ -85,9 +85,11 @@ impl BlockedEvals {
     }
 
     /// Blocks `eval`. Returns it right away, to go back to the broker, if a
-    /// class it can use changed after its snapshot. Returns `None` when it
-    /// is tracked, replaced by a newer evaluation of its job, or the
-    /// tracker is disabled.
+    /// class it can use changed after its snapshot; an older blocked
+    /// evaluation of its job then goes to the duplicates list. Returns
+    /// `None` when it is tracked, replaced by a newer evaluation of its job,
+    /// or dropped because the tracker is disabled (the leader blocks it
+    /// again from its state when it enables the tracker).
     pub fn block(&mut self, eval: impl Into<Arc<Evaluation>>) -> Option<Arc<Evaluation>> {
         self.block_arc(eval.into())
     }
@@ -96,21 +98,35 @@ impl BlockedEvals {
         if !self.enabled {
             return None;
         }
+        let key = job_key(&eval);
+        let newer_or_same = |old: &Evaluation| old.snapshot_index <= eval.snapshot_index;
         if self.missed_change(&eval) {
+            // It runs now; an older blocked evaluation of its job is stale.
+            if self.blocked.get(&key).is_some_and(|old| newer_or_same(old))
+                && let Some(old) = self.blocked.remove(&key)
+            {
+                self.push_duplicate(old, &eval.id);
+            }
             return Some(eval);
         }
-        let key = job_key(&eval);
         match self.blocked.get(&key) {
-            Some(old) if old.snapshot_index > eval.snapshot_index => {
-                self.duplicates.push(eval);
-            }
+            Some(old) if !newer_or_same(old) => self.duplicates.push(eval),
             _ => {
+                let id = eval.id.clone();
                 if let Some(old) = self.blocked.insert(key, eval) {
-                    self.duplicates.push(old);
+                    self.push_duplicate(old, &id);
                 }
             }
         }
         None
+    }
+
+    /// Records `old` as replaced, unless it is the replacing evaluation itself
+    /// (the same evaluation blocked again).
+    fn push_duplicate(&mut self, old: Arc<Evaluation>, by: &str) {
+        if old.id != by {
+            self.duplicates.push(old);
+        }
     }
 
     /// Whether something `eval` could use changed after its snapshot.
@@ -126,7 +142,8 @@ impl BlockedEvals {
 
     /// A node of `class` changed at Raft `index` (registered, became ready
     /// or eligible, or freed capacity). Returns the evaluations to put back
-    /// in the broker.
+    /// in the broker: those that can use the class and were computed before
+    /// `index`.
     pub fn unblock(&mut self, class: &str, index: u64) -> Vec<Arc<Evaluation>> {
         if !self.enabled {
             return Vec::new();
@@ -138,7 +155,7 @@ impl BlockedEvals {
         let keys: Vec<JobKey> = self
             .blocked
             .iter()
-            .filter(|(_, e)| wants(e, class))
+            .filter(|(_, e)| index > e.snapshot_index && wants(e, class))
             .map(|(k, _)| k.clone())
             .collect();
         keys.iter().filter_map(|k| self.blocked.remove(k)).collect()
