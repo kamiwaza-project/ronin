@@ -1941,6 +1941,7 @@ version = "0.1.0"
 name = "rsmad-server"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "jiff",
  "proptest",
  "rsmad-core",

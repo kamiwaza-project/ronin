@@ -15,6 +15,7 @@ rsmad-structs.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+indexmap.workspace = true
 proptest.workspace = true
 rsmad-testkit.workspace = true
 
