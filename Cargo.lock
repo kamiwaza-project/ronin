@@ -1865,6 +1865,20 @@ version = "0.1.0"
 [[package]]
 name = "rsmad-fsm"
 version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "proptest",
+ "rsmad-codec",
+ "rsmad-state",
+ "rsmad-structs",
+ "rsmad-testkit",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "rsmad-gossip"

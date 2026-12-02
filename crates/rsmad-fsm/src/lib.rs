@@ -1,5 +1,16 @@
-//! Replicated state machine: log apply and snapshot encoding.
+//! Replicated state machine: log apply and snapshot encoding (spec 05 §2).
 //!
-//! Skeleton crate (spec Phase 0). Its contents are specified in
-//! `docs/spec/05-server.md#2-fsm` and are implemented once the clean-room protocol
-//! documents for this area exist (`docs/spec/02-clean-room.md`).
+//! - [`apply`]: committed Raft entries → state store transactions, by
+//!   message type (FSM-1, FSM-2).
+//! - [`archive`]: the Nomad-compatible snapshot archive (SNAP-001, D-04).
+
+pub mod apply;
+pub mod archive;
+
+pub use apply::{
+    Applied, ApplyError, ArchiveStateError, Fsm, Handler, Message, Registry, Response, decode,
+};
+pub use archive::{
+    Archive, ArchiveError, Configuration, Server, SnapshotMeta, read_archive, snapshot_id,
+    write_archive,
+};
