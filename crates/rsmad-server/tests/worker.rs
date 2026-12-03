@@ -15,16 +15,16 @@ use std::time::Duration;
 use rsmad_core::{Clock, Supervisor};
 use rsmad_server::worker::BoxFuture;
 use rsmad_server::{
-    BrokerConfig, Leader, LeaderHandle, ProcessError, Processor, WorkerConfig, WorkerDeps,
-    WorkerPool, WorkerState, run,
+    BrokerConfig, BrokerStats, Leader, LeaderHandle, ProcessError, Processor, WorkerConfig,
+    WorkerDeps, WorkerPool, WorkerState, run,
 };
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::Evaluation;
 use rsmad_testkit::{FakeClock, SeqIdGen};
 use tokio::sync::watch;
 
-/// Records evaluations; fails some a number of times; holds `hold-*` ones
-/// until released.
+/// Records evaluations; fails some a number of times (`panic-*` ones by
+/// panicking); holds `hold-*` ones until released.
 #[derive(Debug)]
 struct Fake {
     seen: Mutex<Vec<String>>,
@@ -67,6 +67,7 @@ impl Processor for Fake {
                 *n = n.saturating_sub(1);
                 left
             });
+        assert!(!(fail && eval.id.starts_with("panic")), "processor bug");
         let mut release = self.release.subscribe();
         let hold = eval.id.starts_with("hold");
         Box::pin(async move {
@@ -81,6 +82,9 @@ impl Processor for Fake {
         })
     }
 }
+
+/// Long, so idle dequeues never time out unless a test means them to.
+const DEQUEUE_TIMEOUT: Duration = Duration::from_secs(3600);
 
 fn eval(id: &str, kind: &str) -> Evaluation {
     Evaluation {
@@ -135,6 +139,7 @@ impl Setup {
             &WorkerConfig {
                 num_schedulers: num,
                 enabled_schedulers: enabled.iter().map(|s| (*s).to_owned()).collect(),
+                dequeue_timeout: DEQUEUE_TIMEOUT,
                 ..WorkerConfig::default()
             },
             WorkerDeps {
@@ -161,6 +166,25 @@ impl Setup {
         self.index += 1;
         let index = self.index;
         self.leader.with(|l| l.eval_committed(e, index));
+    }
+
+    /// Replaces the pool with one built from `config`.
+    fn restart(&mut self, config: &WorkerConfig) {
+        self.pool = WorkerPool::start(
+            config,
+            WorkerDeps {
+                source: Arc::new(self.leader.clone()),
+                processor: Arc::clone(&self.fake) as Arc<dyn Processor>,
+                reader: StateStore::new().reader(),
+                clock: Arc::new(self.clock.clone()),
+                ids: Arc::new(SeqIdGen::default()),
+            },
+            self.pool_sup.clone(),
+        );
+    }
+
+    fn stats(&self) -> BrokerStats {
+        self.leader.read(|l| l.broker().stats())
     }
 
     fn states(&self) -> Vec<WorkerState> {
@@ -211,7 +235,7 @@ async fn workers_process_and_ack() {
     assert_eq!(s.pool.statuses().len(), 2);
     // Idle dequeues time out and start over.
     until("waiting", || s.clock.pending_sleepers() == 2).await;
-    s.clock.advance(WorkerConfig::default().dequeue_timeout);
+    s.clock.advance(DEQUEUE_TIMEOUT);
     until("waiting again", || s.clock.pending_sleepers() == 2).await;
     for (id, kind) in [("a", "service"), ("b", "batch"), ("c", "service")] {
         s.commit(eval(id, kind));
@@ -337,19 +361,9 @@ async fn backoff_is_capped() {
         enabled_schedulers: vec!["service".into()],
         backoff_base: Duration::from_millis(500),
         backoff_max: Duration::from_secs(1),
-        ..WorkerConfig::default()
+        dequeue_timeout: DEQUEUE_TIMEOUT,
     };
-    s.pool = WorkerPool::start(
-        &config,
-        WorkerDeps {
-            source: Arc::new(s.leader.clone()),
-            processor: Arc::clone(&s.fake) as Arc<dyn Processor>,
-            reader: StateStore::new().reader(),
-            clock: Arc::new(s.clock.clone()),
-            ids: Arc::new(SeqIdGen::default()),
-        },
-        s.pool_sup.clone(),
-    );
+    s.restart(&config);
     s.fake.fail("f", 3);
     s.commit(eval("f", "service"));
     let redeliver = BrokerConfig::default().subsequent_redelivery_delay;
@@ -371,6 +385,9 @@ async fn backoff_is_capped() {
             s.clock.advance(redeliver);
         }
     }
+    // The third failure was the last delivery.
+    let out = s.leader.with(Leader::take_outbox);
+    assert_eq!(out.failed.len(), 1);
     s.shutdown().await;
 }
 
@@ -437,6 +454,171 @@ async fn dropping_a_paused_pool_stops_its_workers() {
         ..
     } = s;
     drop(pool);
+    until("stopped", || pool_sup.running() == 0).await;
+    leader_sup
+        .shutdown(&clock, Duration::from_secs(1))
+        .await
+        .unwrap();
+}
+
+// req: spec 05 §3 (scheduler workers: backoff); review: processor panic
+#[tokio::test]
+async fn a_panicking_processor_is_a_failure() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.fake.fail("panic", 1);
+    s.commit(eval("panic", "service"));
+    until("backoff", || s.states() == [WorkerState::Backoff]).await;
+    assert_eq!(s.stats().total_waiting, 1);
+    // The worker carries on: the redelivery succeeds.
+    s.clock
+        .advance(BrokerConfig::default().initial_redelivery_delay);
+    until("processed", || s.fake.seen().len() == 2).await;
+    until("acked", || s.settled()).await;
+    assert_eq!(s.states(), [WorkerState::Dequeuing]);
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (worker pool lifecycle); review: shrink while scheduling
+#[tokio::test]
+async fn a_removed_worker_nacks_the_evaluation_in_hand() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.commit(eval("hold", "service"));
+    until("scheduling", || s.states() == [WorkerState::Scheduling]).await;
+    s.pool.reconfigure(0, vec!["service".into()]).await;
+    assert_eq!(s.pool.statuses(), [] as [rsmad_server::WorkerStatus; 0]);
+    let stats = s.stats();
+    assert_eq!((stats.total_unacked, stats.total_waiting), (0, 1));
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (scheduler workers: pause); review: pause during backoff
+#[tokio::test]
+async fn a_worker_backing_off_pauses_at_once() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.fake.fail("f", 1);
+    s.commit(eval("f", "service"));
+    until("backoff", || s.states() == [WorkerState::Backoff]).await;
+    // A change that is not a pause keeps it backing off.
+    s.pool.set_paused(false);
+    settle().await;
+    assert_eq!(s.states(), [WorkerState::Backoff]);
+
+    s.pool.set_paused(true);
+    until("paused", || s.states() == [WorkerState::Paused]).await;
+    s.pool.set_paused(false);
+    until("dequeuing", || s.states() == [WorkerState::Dequeuing]).await;
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (scheduler workers: pause, num_schedulers)
+#[tokio::test]
+async fn workers_added_while_paused_start_paused() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.pool.set_paused(true);
+    s.pool.reconfigure(2, vec!["service".into()]).await;
+    until("paused", || s.states() == [WorkerState::Paused; 2]).await;
+    s.commit(eval("a", "service"));
+    settle().await;
+    assert_eq!(s.fake.seen(), [] as [std::string::String; 0]);
+    s.pool.set_paused(false);
+    until("processed", || s.fake.seen() == ["a"]).await;
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (worker pool lifecycle); review: drop while scheduling
+#[tokio::test]
+async fn dropping_the_pool_lets_the_evaluation_in_hand_finish() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.commit(eval("hold", "service"));
+    until("scheduling", || s.states() == [WorkerState::Scheduling]).await;
+    let Setup {
+        pool,
+        pool_sup,
+        clock,
+        leader_sup,
+        leader,
+        fake,
+        ..
+    } = s;
+    drop(pool);
+    settle().await;
+    assert_eq!(pool_sup.running(), 1);
+    fake.release.send_replace(true);
+    until("stopped", || pool_sup.running() == 0).await;
+    // Acked, not nacked.
+    let stats = leader.read(|l| l.broker().stats());
+    assert_eq!((stats.total_unacked, stats.total_waiting), (0, 0));
+    leader_sup
+        .shutdown(&clock, Duration::from_secs(1))
+        .await
+        .unwrap();
+}
+
+// req: spec 05 §3 (worker pool lifecycle); review: start after shutdown
+#[tokio::test]
+async fn no_workers_start_after_shutdown() {
+    let mut s = Setup::new(0, &["service"]).await;
+    s.pool_sup
+        .shutdown(&s.clock, Duration::from_secs(1))
+        .await
+        .unwrap();
+    s.commit(eval("a", "service"));
+    s.pool.reconfigure(2, vec!["service".into()]).await;
+    assert_eq!(s.pool.statuses(), [] as [rsmad_server::WorkerStatus; 0]);
+    settle().await;
+    assert_eq!(s.stats().total_ready, 1);
+    s.leader_sup
+        .shutdown(&s.clock, Duration::from_secs(1))
+        .await
+        .unwrap();
+}
+
+// req: spec 05 §3 (scheduler workers: backoff); review: idle reset
+#[tokio::test]
+async fn an_idle_dequeue_resets_the_backoff() {
+    let mut s = Setup::new(0, &["service"]).await;
+    let base = Duration::from_millis(100);
+    s.restart(&WorkerConfig {
+        num_schedulers: 1,
+        enabled_schedulers: vec!["service".into()],
+        dequeue_timeout: Duration::from_millis(500),
+        backoff_base: base,
+        ..WorkerConfig::default()
+    });
+    s.fake.fail("f", 2);
+    s.commit(eval("f", "service"));
+    // t=0: first failure, 100ms backoff.
+    until("backoff", || s.states() == [WorkerState::Backoff]).await;
+    s.clock.advance(base);
+    until("dequeuing", || s.states() == [WorkerState::Dequeuing]).await;
+    // t=0.6s: the dequeue found nothing.
+    s.clock.advance(Duration::from_millis(500));
+    settle().await;
+    // t=1s: redelivered, second failure: the base backoff again, not 200ms.
+    s.clock.advance(Duration::from_millis(400));
+    until("failed again", || s.fake.seen().len() == 2).await;
+    until("backoff", || s.states() == [WorkerState::Backoff]).await;
+    s.clock.advance(base);
+    until("dequeuing", || s.states() == [WorkerState::Dequeuing]).await;
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (worker pool lifecycle); review: drop during backoff
+#[tokio::test]
+async fn dropping_the_pool_ends_a_backoff_at_once() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.fake.fail("f", 1);
+    s.commit(eval("f", "service"));
+    until("backoff", || s.states() == [WorkerState::Backoff]).await;
+    let Setup {
+        pool,
+        pool_sup,
+        clock,
+        leader_sup,
+        ..
+    } = s;
+    drop(pool);
+    // No clock advance: the backoff is not waited out.
     until("stopped", || pool_sup.running() == 0).await;
     leader_sup
         .shutdown(&clock, Duration::from_secs(1))

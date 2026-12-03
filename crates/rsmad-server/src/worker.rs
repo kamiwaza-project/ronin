@@ -10,9 +10,18 @@
 //!    dequeue.
 //!
 //! The pool can be paused (workers finish the evaluation in hand, then
-//! wait), resumed, and resized or given other scheduler types at runtime.
-//! On shutdown a worker nacks the evaluation in hand, so it is redelivered
-//! without waiting for the nack timeout.
+//! wait; a worker backing off pauses at once), resumed, and resized or given
+//! other scheduler types at runtime.
+//!
+//! A worker removed by [`WorkerPool::reconfigure`], or stopped by its
+//! supervisor shutting down, nacks the evaluation in hand, so it is
+//! redelivered without waiting for the nack timeout. Dropping the pool
+//! instead lets each worker finish and ack the evaluation in hand, then
+//! stop.
+//!
+//! A processor that panics counts as a failure: the evaluation is nacked and
+//! the worker backs off and carries on. The backoff is per worker; it resets
+//! after a success or a dequeue that found nothing.
 //!
 //! The source must only deliver evaluations already applied to the state
 //! the worker reads: the leader's broker does (the FSM reports commits after
@@ -44,6 +53,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait EvalSource: Send + Sync + Debug + 'static {
     /// Waits up to `timeout` for an evaluation of one of the `schedulers`
     /// types. `None` on timeout.
+    ///
+    /// Must be cancellation safe: a worker drops this future when it is
+    /// paused, reconfigured or stopped, and a delivery taken by a dropped
+    /// future would stay unacked until the nack timeout.
     fn dequeue<'a>(
         &'a self,
         schedulers: &'a [String],
@@ -233,6 +246,10 @@ impl WorkerPool {
     }
 
     fn grow(&mut self, to: usize) {
+        // A worker started after shutdown would only waste a delivery.
+        if self.stop.is_cancelled() {
+            return;
+        }
         while self.workers.len() < to {
             let id = self.ids.generate().to_string();
             let state = Arc::new(Mutex::new(WorkerState::Dequeuing));
@@ -263,7 +280,7 @@ impl WorkerPool {
 
     /// Changes the number of workers and the scheduler types they dequeue.
     /// Removed workers (the newest first) stop like on shutdown; this waits
-    /// for them.
+    /// for them. After shutdown, no workers are started.
     pub async fn reconfigure(&mut self, num_schedulers: usize, enabled_schedulers: Vec<String>) {
         self.control
             .send_modify(|c| c.enabled = enabled_schedulers.into());
@@ -327,7 +344,7 @@ async fn work(
 ) {
     let set = |s| *lock(&state) = s;
     let mut backoff = Duration::ZERO;
-    loop {
+    'work: loop {
         let c = control.borrow_and_update().clone();
         if c.paused {
             set(WorkerState::Paused);
@@ -337,37 +354,63 @@ async fn work(
             }
         }
         set(WorkerState::Dequeuing);
-        // A delivery is taken within one poll of the dequeue, so dropping
-        // it for a control change loses nothing.
+        // The source's dequeue is cancellation safe (see `EvalSource`).
         let delivery = tokio::select! {
+            biased;
             () = stop.cancelled() => break,
             changed = control.changed() => if changed.is_err() { break } else { continue },
             d = ctx.source.dequeue(&c.enabled, ctx.dequeue_timeout) => d,
         };
-        let Some(d) = delivery else { continue };
+        let Some(d) = delivery else {
+            // Idle: the failures before are history.
+            backoff = Duration::ZERO;
+            continue;
+        };
 
         set(WorkerState::Scheduling);
-        let snapshot = ctx.reader.snapshot();
+        // On its own task, so a panic is a failure rather than the end of
+        // this worker.
+        let mut task = tokio::spawn({
+            let (processor, eval, snapshot) = (
+                Arc::clone(&ctx.processor),
+                Arc::clone(&d.eval),
+                ctx.reader.snapshot(),
+            );
+            async move { processor.process(eval, snapshot).await }
+        });
         let result = tokio::select! {
             () = stop.cancelled() => {
+                task.abort();
                 // Redelivered at once rather than after the nack timeout.
                 drop(ctx.source.nack(&d.eval.id, &d.token).await);
                 break;
             }
-            r = ctx.processor.process(Arc::clone(&d.eval), snapshot) => r,
+            joined = &mut task => joined.unwrap_or_else(|e| {
+                Err(ProcessError(format!("processor panicked: {e}")))
+            }),
         };
         // A refused ack or nack means the delivery timed out or the leader
         // changed; the evaluation is redelivered either way.
         if result.is_ok() {
             backoff = Duration::ZERO;
             drop(ctx.source.ack(&d.eval.id, &d.token).await);
-        } else {
-            drop(ctx.source.nack(&d.eval.id, &d.token).await);
-            backoff = next_backoff(&ctx, backoff);
-            set(WorkerState::Backoff);
+            continue;
+        }
+        drop(ctx.source.nack(&d.eval.id, &d.token).await);
+        backoff = next_backoff(&ctx, backoff);
+        set(WorkerState::Backoff);
+        let until = ctx.clock.monotonic().saturating_add(backoff);
+        loop {
+            let left = until.saturating_sub(ctx.clock.monotonic());
             tokio::select! {
-                () = stop.cancelled() => break,
-                () = ctx.clock.sleep(backoff) => {}
+                () = stop.cancelled() => break 'work,
+                // Pausing or dropping the pool does not wait for the backoff.
+                changed = control.changed() => match changed {
+                    Err(_) => break 'work,
+                    Ok(()) if control.borrow().paused => continue 'work,
+                    Ok(()) => {}
+                },
+                () = ctx.clock.sleep(left) => break,
             }
         }
     }
