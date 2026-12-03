@@ -9,26 +9,27 @@
 )] // test-only
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rsmad_core::{Clock, Supervisor};
-use rsmad_server::{BrokerConfig, Leader, LeaderHandle, run};
-use rsmad_state::StateStore;
+use rsmad_core::{Clock, Sleep, Supervisor};
+use rsmad_server::{BrokerConfig, Leader, LeaderHandle, Leadership, run};
+use rsmad_state::{StateReader, StateStore};
 use rsmad_structs::Evaluation;
 use rsmad_testkit::{FakeClock, SeqIdGen};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 const ALL: &[&str] = &["service"];
 
+fn handle_on(config: BrokerConfig, clock: Arc<dyn Clock>) -> LeaderHandle {
+    let leader = Leader::new(config, Arc::clone(&clock), Arc::new(SeqIdGen::default()));
+    LeaderHandle::new(leader, clock)
+}
+
 fn handle(config: BrokerConfig) -> (LeaderHandle, FakeClock) {
     let clock = FakeClock::default();
-    let clock_dyn: Arc<dyn Clock> = Arc::new(clock.clone());
-    let leader = Leader::new(
-        config,
-        Arc::clone(&clock_dyn),
-        Arc::new(SeqIdGen::default()),
-    );
-    (LeaderHandle::new(leader, clock_dyn), clock)
+    (handle_on(config, Arc::new(clock.clone())), clock)
 }
 
 fn pending(id: &str) -> Evaluation {
@@ -43,15 +44,58 @@ fn pending(id: &str) -> Evaluation {
     }
 }
 
-/// Lets every spawned task run until it waits.
+fn delayed(id: &str, secs: i64) -> Evaluation {
+    Evaluation {
+        wait: secs * 1_000_000_000,
+        ..pending(id)
+    }
+}
+
+/// Lets every spawned task run until it waits. For checking that nothing
+/// happens; to wait for something, use [`until`].
 async fn settle() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
 }
 
+/// Yields until `cond` holds, failing after a bound.
+async fn until(what: &str, cond: impl Fn() -> bool) {
+    for _ in 0..10_000 {
+        if cond() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("never happened: {what}");
+}
+
+fn leading(h: &LeaderHandle) -> bool {
+    h.read(Leader::is_leader)
+}
+
 fn ready(h: &LeaderHandle) -> usize {
     h.read(|l| l.broker().stats().total_ready)
+}
+
+fn commit(store: &mut StateStore, index: u64, eval: Evaluation) {
+    let mut txn = store.txn(index).unwrap();
+    txn.upsert_eval(eval);
+    txn.commit();
+}
+
+fn start(
+    h: &LeaderHandle,
+    reader: StateReader,
+    signal: Leadership,
+) -> (watch::Sender<Leadership>, Supervisor, JoinHandle<()>) {
+    let (tx, rx) = watch::channel(signal);
+    let sup = Supervisor::new("leader");
+    let task = sup.spawn({
+        let (h, sup) = (h.clone(), sup.clone());
+        move |_| run(h, reader, rx, sup)
+    });
+    (tx, sup, task)
 }
 
 // req: spec 03 §3 (one test per leadership transition)
@@ -59,46 +103,51 @@ fn ready(h: &LeaderHandle) -> usize {
 async fn follows_leadership_transitions() {
     let (h, clock) = handle(BrokerConfig::default());
     let mut store = StateStore::new();
-    let mut txn = store.txn(1).unwrap();
-    txn.upsert_eval(pending("p1"));
-    txn.commit();
-
-    let (tx, rx) = watch::channel(false);
-    let sup = Supervisor::new("leader");
-    let task = sup.spawn({
-        let (h, reader, sup) = (h.clone(), store.reader(), sup.clone());
-        move |_| run(h, reader, rx, sup)
-    });
+    commit(&mut store, 1, pending("p1"));
+    let (tx, sup, task) = start(&h, store.reader(), None);
     settle().await;
     // Follower: nothing.
-    assert!(!h.read(Leader::is_leader));
+    assert!(!leading(&h));
 
     // Follower → leader: established from the latest state.
-    tx.send(true).unwrap();
-    settle().await;
-    assert!(h.read(Leader::is_leader));
+    tx.send(Some(1)).unwrap();
+    until("established", || leading(&h)).await;
     assert_eq!(ready(&h), 1);
-    // The broker's timers run while leading.
-    assert_eq!(clock.pending_sleepers(), 0);
 
     // Leader → follower: revoked.
-    tx.send(false).unwrap();
-    settle().await;
-    assert!(!h.read(Leader::is_leader));
+    tx.send(None).unwrap();
+    until("revoked", || !leading(&h)).await;
     assert_eq!(ready(&h), 0);
 
     // Follower → leader again, with a newer state.
-    let mut txn = store.txn(2).unwrap();
-    txn.upsert_eval(pending("p2"));
-    txn.commit();
-    tx.send(true).unwrap();
-    settle().await;
-    assert_eq!(ready(&h), 2);
+    commit(&mut store, 2, pending("p2"));
+    tx.send(Some(3)).unwrap();
+    until("established again", || ready(&h) == 2).await;
 
     // Shutdown while leading: revoked, and the loop ends.
     sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
     task.await.unwrap();
-    assert!(!h.read(Leader::is_leader));
+    assert!(!leading(&h));
+}
+
+// req: spec 03 §3 (leadership transitions); review: coalesced flap
+#[tokio::test]
+async fn a_lost_and_regained_leadership_starts_a_new_term() {
+    let (h, clock) = handle(BrokerConfig::default());
+    let mut store = StateStore::new();
+    commit(&mut store, 1, pending("p"));
+    let (tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || ready(&h) == 1).await;
+    let d = h.with(|l| l.broker_mut().dequeue(ALL)).unwrap();
+
+    // Lost and regained before the loop looks: the watch only shows term 2.
+    tx.send(None).unwrap();
+    tx.send(Some(2)).unwrap();
+    until("re-established", || ready(&h) == 1).await;
+    // The old term's delivery is gone.
+    assert!(h.with(|l| l.ack("p", &d.token)).is_err());
+
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }
 
 // req: spec 03 §3 (leadership signal gone)
@@ -106,14 +155,106 @@ async fn follows_leadership_transitions() {
 async fn ends_when_the_leadership_signal_is_gone() {
     let (h, _) = handle(BrokerConfig::default());
     let store = StateStore::new();
-    let (tx, rx) = watch::channel(true);
-    let sup = Supervisor::new("leader");
-    let task = tokio::spawn(run(h.clone(), store.reader(), rx, sup));
-    settle().await;
-    assert!(h.read(Leader::is_leader));
+    let (tx, _sup, task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
     drop(tx);
     task.await.unwrap();
-    assert!(!h.read(Leader::is_leader));
+    assert!(!leading(&h));
+}
+
+// req: spec 03 §3 (ordered shutdown); review: shutdown before establish
+#[tokio::test]
+async fn a_supervisor_already_shut_down_ends_at_once_without_a_leader() {
+    let (h, clock) = handle(BrokerConfig::default());
+    let store = StateStore::new();
+    let sup = Supervisor::new("leader");
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
+    let (_tx, rx) = watch::channel(Some(1));
+    run(h.clone(), store.reader(), rx, sup).await;
+    assert!(!leading(&h));
+}
+
+/// A fake clock whose sleeps panic on demand, to kill the timer task.
+#[derive(Debug)]
+struct FailingClock {
+    inner: FakeClock,
+    fail: AtomicBool,
+}
+
+impl Clock for FailingClock {
+    fn now(&self) -> jiff::Timestamp {
+        self.inner.now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.inner.monotonic()
+    }
+
+    fn sleep(&self, duration: Duration) -> Sleep {
+        assert!(!self.fail.load(Ordering::SeqCst), "sleep failed");
+        self.inner.sleep(duration)
+    }
+}
+
+// req: spec 03 §3 (supervision); review: timer task dies
+#[tokio::test]
+async fn a_dead_timer_task_restarts_the_term() {
+    let clock = Arc::new(FailingClock {
+        inner: FakeClock::default(),
+        fail: AtomicBool::new(false),
+    });
+    let h = handle_on(BrokerConfig::default(), clock.clone());
+    let mut store = StateStore::new();
+    commit(&mut store, 1, pending("p"));
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || ready(&h) == 1).await;
+
+    // The timer task dies arming a timer for this evaluation.
+    clock.fail.store(true, Ordering::SeqCst);
+    h.with(|l| l.eval_committed(delayed("d", 5), 2));
+    // The term starts over from the state, which does not have `d`.
+    until("restarted", || {
+        h.read(|l| l.broker().stats().total_waiting) == 0
+    })
+    .await;
+    assert!(leading(&h));
+    assert_eq!(ready(&h), 1);
+
+    // Its timers run again.
+    clock.fail.store(false, Ordering::SeqCst);
+    h.with(|l| l.eval_committed(delayed("d2", 5), 3));
+    until("armed", || clock.inner.pending_sleepers() == 1).await;
+    clock.inner.advance(Duration::from_secs(5));
+    until("ready", || ready(&h) == 2).await;
+
+    sup.shutdown(&clock.inner, Duration::from_secs(1))
+        .await
+        .unwrap();
+}
+
+// req: spec 05 §3 (delayed evals, nack timeouts on a fake clock)
+#[tokio::test]
+async fn timers_rearm_when_an_earlier_deadline_appears() {
+    let (h, clock) = handle(BrokerConfig {
+        nack_timeout: Duration::from_secs(10),
+        ..BrokerConfig::default()
+    });
+    let store = StateStore::new();
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
+
+    // The timer sleeps until the nack timeout, 10s out.
+    h.with(|l| l.eval_committed(pending("p"), 1));
+    let _d = h.with(|l| l.broker_mut().dequeue(ALL)).unwrap();
+    until("nack timer", || clock.pending_sleepers() == 1).await;
+    // A 5s delay comes in: the timer must wake for it, not at 10s.
+    h.with(|l| l.eval_committed(delayed("d", 5), 2));
+    until("rearmed", || clock.pending_sleepers() == 2).await;
+    clock.advance(Duration::from_secs(5));
+    until("delayed ready", || ready(&h) == 1).await;
+    assert_eq!(h.read(|l| l.broker().stats().total_unacked), 1);
+
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }
 
 // req: spec 05 §3 (workers wait for evaluations)
@@ -128,10 +269,10 @@ async fn dequeue_waits_for_an_evaluation() {
     settle().await;
     assert!(!worker.is_finished());
 
-    h.with(|l| l.eval_committed(pending("p")));
+    h.with(|l| l.eval_committed(pending("p"), 1));
     let d = worker.await.unwrap().unwrap();
     assert_eq!(d.eval.id, "p");
-    assert!(h.with(|l| l.broker_mut().ack("p", &d.token)).is_ok());
+    assert!(h.with(|l| l.ack("p", &d.token)).is_ok());
 }
 
 // req: spec 05 §3 (workers wait for evaluations)
@@ -146,15 +287,27 @@ async fn dequeue_times_out() {
             tokio::spawn(async move { h.dequeue(ALL, Duration::from_secs(5)).await })
         })
         .collect();
-    settle().await;
-    // Two idle workers wait on the clock, not on each other.
-    assert_eq!(clock.pending_sleepers(), 2);
+    until("both waiting", || clock.pending_sleepers() == 2).await;
     clock.advance(Duration::from_secs(5));
     for w in workers {
         assert!(w.await.unwrap().is_none());
     }
     // A zero timeout returns at once.
     assert!(h.dequeue(ALL, Duration::ZERO).await.is_none());
+}
+
+// req: spec 03 §3 (leadership-scoped subsystems)
+#[tokio::test]
+async fn a_follower_delivers_nothing() {
+    let (h, clock) = handle(BrokerConfig::default());
+    let worker = tokio::spawn({
+        let h = h.clone();
+        async move { h.dequeue(ALL, Duration::from_secs(5)).await }
+    });
+    until("waiting", || clock.pending_sleepers() == 1).await;
+    h.with(|l| l.eval_committed(pending("p"), 1));
+    clock.advance(Duration::from_secs(5));
+    assert!(worker.await.unwrap().is_none());
 }
 
 // req: spec 05 §3 (delayed evals, nack timeouts on a fake clock)
@@ -166,26 +319,15 @@ async fn timers_run_while_leading_and_failures_reach_the_outbox() {
         ..BrokerConfig::default()
     });
     let store = StateStore::new();
-    let (_tx, rx) = watch::channel(true);
-    let sup = Supervisor::new("leader");
-    sup.spawn({
-        let (h, reader, sup) = (h.clone(), store.reader(), sup.clone());
-        move |_| run(h, reader, rx, sup)
-    });
-    settle().await;
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
 
     // A delayed evaluation becomes ready without anyone asking.
-    h.with(|l| {
-        l.eval_committed(Evaluation {
-            wait: 5_000_000_000,
-            ..pending("delayed")
-        });
-    });
-    settle().await;
+    h.with(|l| l.eval_committed(delayed("delayed", 5), 1));
+    until("armed", || clock.pending_sleepers() == 1).await;
     assert_eq!(h.read(|l| l.broker().stats().total_waiting), 1);
     clock.advance(Duration::from_secs(5));
-    settle().await;
-    assert_eq!(ready(&h), 1);
+    until("ready", || ready(&h) == 1).await;
 
     // A delivery never acked fails at the delivery limit.
     let outbox = tokio::spawn({

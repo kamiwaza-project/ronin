@@ -2,9 +2,11 @@
 //!
 //! A [`LeaderHandle`] shares one [`Leader`] between the tasks that use it:
 //!
-//! - the FSM hook reports commits with [`LeaderHandle::with`];
+//! - the FSM hook reports commits with [`LeaderHandle::with`], after they
+//!   are applied to the state store;
 //! - scheduler workers wait for work with [`LeaderHandle::dequeue`], then
-//!   ack or nack through [`LeaderHandle::with`];
+//!   ack or nack with [`Leader::ack`] and [`Leader::nack`] through
+//!   [`LeaderHandle::with`];
 //! - the Raft writer waits for writes with [`LeaderHandle::next_outbox`];
 //! - [`run`] follows leadership changes and, while leading, runs the
 //!   broker's timers.
@@ -19,6 +21,7 @@ use std::time::Duration;
 use rsmad_core::{Clock, Sleep, Supervisor};
 use rsmad_state::StateReader;
 use tokio::sync::{Notify, watch};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Delivery, Leader, Outbox};
@@ -139,35 +142,71 @@ impl LeaderHandle {
     }
 }
 
-/// Follows `leadership` until `supervisor` shuts down.
+/// The leadership signal: `Some(term)` while this server leads in Raft
+/// term `term`, `None` otherwise. A term number rather than a flag, because
+/// a watch only keeps the latest value: losing and regaining leadership
+/// between two looks shows up as a new term, not as no change.
+pub type Leadership = Option<u64>;
+
+#[derive(Debug)]
+struct Term {
+    number: u64,
+    token: CancellationToken,
+    timers: JoinHandle<()>,
+}
+
+/// Follows `leadership` until `supervisor` shuts down or the signal's
+/// sender is dropped.
 ///
-/// On gaining leadership, the leader is established from the latest state in
-/// `reader` and the broker's timers start. The snapshot is taken under the
-/// leader's lock: a commit reported before that is in the snapshot, and one
-/// reported after it is routed; one in both is routed once more, which the
-/// broker and the tracker ignore. On losing leadership, or on shutdown, the
-/// timers stop and the leader is revoked.
+/// On a new term, the leader is established from the latest state in
+/// `reader` and the broker's timers start. Commits reported with an index
+/// up to that state's are ignored (see [`Leader::eval_committed`]). When the
+/// term ends, and on shutdown, the timers stop and the leader is revoked. If
+/// the timer task dies during a term, the term starts over.
 pub async fn run(
     handle: LeaderHandle,
     reader: StateReader,
-    mut leadership: watch::Receiver<bool>,
+    mut leadership: watch::Receiver<Leadership>,
     supervisor: Supervisor,
 ) {
     let stop = supervisor.token();
-    let mut term: Option<(CancellationToken, tokio::task::JoinHandle<()>)> = None;
+    let mut term: Option<Term> = None;
     loop {
-        let leading = *leadership.borrow_and_update();
-        if leading && term.is_none() {
-            handle.with(|l| l.establish(&reader.snapshot()));
-            let token = stop.child_token();
-            let timers = supervisor.spawn(|_| handle.clone().run_timers(token.clone()));
-            term = Some((token, timers));
-        } else if !leading && let Some(t) = term.take() {
-            end_term(&handle, t).await;
+        if stop.is_cancelled() {
+            break;
         }
+        let want = *leadership.borrow_and_update();
+        if want != term.as_ref().map(|t| t.number) {
+            if let Some(t) = term.take() {
+                end_term(&handle, t).await;
+            }
+            if let Some(number) = want {
+                handle.with(|l| l.establish(&reader.snapshot()));
+                let token = stop.child_token();
+                let timers = supervisor.spawn(|_| handle.clone().run_timers(token.clone()));
+                term = Some(Term {
+                    number,
+                    token,
+                    timers,
+                });
+            }
+        }
+        let timers_died = async {
+            match term.as_mut() {
+                Some(t) => drop((&mut t.timers).await),
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             changed = leadership.changed() => if changed.is_err() { break },
             () = stop.cancelled() => break,
+            () = timers_died => {
+                // Already finished: end the term without awaiting it again.
+                if let Some(t) = term.take() {
+                    t.token.cancel();
+                    handle.with(Leader::revoke);
+                }
+            }
         }
     }
     if let Some(t) = term.take() {
@@ -175,13 +214,9 @@ pub async fn run(
     }
 }
 
-async fn end_term(
-    handle: &LeaderHandle,
-    (token, timers): (CancellationToken, tokio::task::JoinHandle<()>),
-) {
-    token.cancel();
-    // The timer task only ends by cancellation; a panic in it is already
-    // reported by the runtime.
-    let _ = timers.await;
+async fn end_term(handle: &LeaderHandle, t: Term) {
+    t.token.cancel();
+    // The timer task ends on cancellation; its result says nothing more.
+    drop(t.timers.await);
     handle.with(Leader::revoke);
 }

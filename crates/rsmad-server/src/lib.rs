@@ -13,4 +13,4 @@ pub mod runtime;
 pub use blocked::{BlockedEvals, BlockedStats};
 pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
 pub use leader::{Leader, Outbox};
-pub use runtime::{LeaderHandle, run};
+pub use runtime::{LeaderHandle, Leadership, run};
