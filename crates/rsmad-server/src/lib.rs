@@ -23,7 +23,7 @@ pub mod worker;
 pub use blocked::{BlockedEvals, BlockedStats};
 pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
 pub use drainer::{DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
-pub use gc::{CoreGc, GcConfig, GcPlan};
+pub use gc::{CoreGc, GcConfig, GcPlan, JobTarget, Target};
 pub use heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 pub use leader::{Leader, LeaderConfig, Outbox};
 pub use periodic::{ForceError, Launch, PeriodicDispatcher, Schedule, ScheduleError};

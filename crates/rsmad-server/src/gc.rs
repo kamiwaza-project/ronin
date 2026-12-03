@@ -28,28 +28,40 @@
 //!   `StatusUpdatedAt` (seconds) for nodes, and for a job the latest of its
 //!   `SubmitTime` and the changes of its evaluations, allocations and
 //!   deployments. An object is collected when that is at least the
-//!   threshold ago;
+//!   threshold ago. A time that is not set (zero or negative) is unknown:
+//!   only a forced collection takes such an object;
 //! - a job is terminal when its status is `dead` and all its evaluations
 //!   and allocations are terminal;
-//! - an allocation is terminal when it is desired to stop (`stop`, `evict`)
-//!   or the client reports it `complete`, `failed` or `lost`; it must also
-//!   have been unchanged for the evaluation's threshold;
+//! - an allocation is terminal when the client reports it `complete`,
+//!   `failed` or `lost`: one told to stop may still run, and stays until
+//!   the client says it stopped. It must also have been unchanged for the
+//!   evaluation's threshold;
 //! - the allocations of a batch job that still exists are kept when their
 //!   evaluation is collected: they record work that is done, and without
-//!   them the scheduler would run it again;
-//! - the latest deployment of a job that still exists is kept;
+//!   them the scheduler would run it again. Once the job is gone, they are
+//!   collected on their own after the batch threshold, like any terminal
+//!   allocation left without evaluation and job;
+//! - a deployment stays while it is the latest of a job that still exists,
+//!   or while a non-terminal allocation or evaluation refers to it;
 //! - a down node is collected only when no allocation on it is
-//!   non-terminal.
+//!   non-terminal;
+//! - other references to a collected object (a follow-up evaluation, a
+//!   previous allocation) are left as they are.
 //!
 //! ACL tokens, CSI volumes and plugins, root keys and variables are not in
 //! the state yet, so they are not collected yet.
 //!
 //! Like the other leader subsystems, the collector is synchronous and does
-//! no I/O: it collects a [`GcPlan`] for the writer, which deletes. Deletes
-//! are idempotent, so a plan asked for again before the last one is
-//! applied does no harm.
+//! no I/O: it collects a [`GcPlan`] for the writer, which deletes. Each
+//! object in the plan carries the `ModifyIndex` it was judged at; the
+//! writer deletes it only if it is still at that index, so an object that
+//! changed in between (a job registered again, a node back up) stays.
+//! Deletes are idempotent, so a plan asked for again does no harm.
+//!
+//! Intervals shorter than [`MIN_INTERVAL`] are raised to it, so a zero
+//! interval does not scan the state in a busy loop.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,8 +70,10 @@ use rsmad_core::Clock;
 use rsmad_state::State;
 use rsmad_structs::{Allocation, Deployment, Evaluation, Job};
 
+/// The shortest collection interval.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
 const EVAL_TERMINAL: [&str; 3] = ["complete", "failed", "canceled"];
-const ALLOC_DESIRED_TERMINAL: [&str; 2] = ["stop", "evict"];
 const ALLOC_CLIENT_TERMINAL: [&str; 3] = ["complete", "failed", "lost"];
 const DEPLOYMENT_TERMINAL: [&str; 3] = ["successful", "failed", "cancelled"];
 const JOB_DEAD: &str = "dead";
@@ -103,19 +117,40 @@ impl Default for GcConfig {
     }
 }
 
-/// What to delete. Every list is sorted and free of duplicates.
+/// An object to delete if it is still at `modify_index`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Target {
+    /// The object's ID.
+    pub id: String,
+    /// Its `ModifyIndex` when it was judged.
+    pub modify_index: u64,
+}
+
+/// A job to delete, with its versions and summary, if it is still at
+/// `modify_index`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JobTarget {
+    /// The job's namespace.
+    pub namespace: String,
+    /// The job's ID.
+    pub id: String,
+    /// Its `ModifyIndex` when it was judged.
+    pub modify_index: u64,
+}
+
+/// What to delete. Every list is sorted by ID, one entry per object.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GcPlan {
-    /// Jobs (namespace, ID), with their versions and summary.
-    pub jobs: Vec<(String, String)>,
+    /// Jobs.
+    pub jobs: Vec<JobTarget>,
     /// Evaluations.
-    pub evals: Vec<String>,
+    pub evals: Vec<Target>,
     /// Allocations.
-    pub allocs: Vec<String>,
+    pub allocs: Vec<Target>,
     /// Deployments.
-    pub deployments: Vec<String>,
+    pub deployments: Vec<Target>,
     /// Nodes.
-    pub nodes: Vec<String>,
+    pub nodes: Vec<Target>,
 }
 
 impl GcPlan {
@@ -143,9 +178,13 @@ struct Pass<'a> {
 
 impl Pass<'_> {
     /// Whether `changed` (Unix nanoseconds) is at least `threshold` ago.
+    /// An unset time is never old enough, unless forced.
     fn old(&self, changed_nanos: i64, threshold: Duration) -> bool {
         if self.force {
             return true;
+        }
+        if changed_nanos <= 0 {
+            return false;
         }
         let threshold = i128::try_from(threshold.as_nanos()).unwrap_or(i128::MAX);
         self.now.as_nanosecond() - i128::from(changed_nanos) >= threshold
@@ -177,29 +216,72 @@ pub fn plan(
     }
     if pass.rest {
         collect_evals(state, &pass, &mut out);
+        collect_orphan_allocs(state, &pass, &mut out);
         collect_deployments(state, &pass, &mut out);
         collect_nodes(state, &pass, &mut out);
     }
     out.into_plan()
 }
 
+/// Object → `ModifyIndex`; a later insert of the same object wins.
 #[derive(Debug, Default)]
 struct Sets {
-    jobs: BTreeSet<(String, String)>,
-    evals: BTreeSet<String>,
-    allocs: BTreeSet<String>,
-    deployments: BTreeSet<String>,
-    nodes: BTreeSet<String>,
+    jobs: BTreeMap<(String, String), u64>,
+    evals: BTreeMap<String, u64>,
+    allocs: BTreeMap<String, u64>,
+    deployments: BTreeMap<String, u64>,
+    nodes: BTreeMap<String, u64>,
+}
+
+fn targets(map: BTreeMap<String, u64>) -> Vec<Target> {
+    map.into_iter()
+        .map(|(id, modify_index)| Target { id, modify_index })
+        .collect()
+}
+
+fn entries(list: Vec<Target>) -> impl Iterator<Item = (String, u64)> {
+    list.into_iter().map(|t| (t.id, t.modify_index))
 }
 
 impl Sets {
+    fn from_plan(plan: GcPlan) -> Self {
+        Self {
+            jobs: plan
+                .jobs
+                .into_iter()
+                .map(|j| ((j.namespace, j.id), j.modify_index))
+                .collect(),
+            evals: entries(plan.evals).collect(),
+            allocs: entries(plan.allocs).collect(),
+            deployments: entries(plan.deployments).collect(),
+            nodes: entries(plan.nodes).collect(),
+        }
+    }
+
+    fn extend(&mut self, plan: GcPlan) {
+        let more = Self::from_plan(plan);
+        self.jobs.extend(more.jobs);
+        self.evals.extend(more.evals);
+        self.allocs.extend(more.allocs);
+        self.deployments.extend(more.deployments);
+        self.nodes.extend(more.nodes);
+    }
+
     fn into_plan(self) -> GcPlan {
         GcPlan {
-            jobs: self.jobs.into_iter().collect(),
-            evals: self.evals.into_iter().collect(),
-            allocs: self.allocs.into_iter().collect(),
-            deployments: self.deployments.into_iter().collect(),
-            nodes: self.nodes.into_iter().collect(),
+            jobs: self
+                .jobs
+                .into_iter()
+                .map(|((namespace, id), modify_index)| JobTarget {
+                    namespace,
+                    id,
+                    modify_index,
+                })
+                .collect(),
+            evals: targets(self.evals),
+            allocs: targets(self.allocs),
+            deployments: targets(self.deployments),
+            nodes: targets(self.nodes),
         }
     }
 }
@@ -209,8 +291,7 @@ fn eval_terminal(eval: &Evaluation) -> bool {
 }
 
 fn alloc_terminal(alloc: &Allocation) -> bool {
-    ALLOC_DESIRED_TERMINAL.contains(&alloc.desired_status.as_str())
-        || ALLOC_CLIENT_TERMINAL.contains(&alloc.client_status.as_str())
+    ALLOC_CLIENT_TERMINAL.contains(&alloc.client_status.as_str())
 }
 
 fn deployment_terminal(deployment: &Deployment) -> bool {
@@ -238,11 +319,14 @@ fn collect_jobs(state: &State, pass: &Pass<'_>, out: &mut Sets) {
         if !pass.old(changed, pass.config.job_threshold) {
             continue;
         }
-        out.jobs.insert((job.namespace.clone(), job.id.clone()));
-        out.evals.extend(evals.iter().map(|e| e.id.clone()));
-        out.allocs.extend(allocs.iter().map(|a| a.id.clone()));
+        out.jobs
+            .insert((job.namespace.clone(), job.id.clone()), job.modify_index);
+        out.evals
+            .extend(evals.iter().map(|e| (e.id.clone(), e.modify_index)));
+        out.allocs
+            .extend(allocs.iter().map(|a| (a.id.clone(), a.modify_index)));
         out.deployments
-            .extend(deployments.iter().map(|d| d.id.clone()));
+            .extend(deployments.iter().map(|d| (d.id.clone(), d.modify_index)));
     }
 }
 
@@ -285,9 +369,32 @@ fn collect_evals(state: &State, pass: &Pass<'_>, out: &mut Sets) {
         {
             continue;
         }
-        out.evals.insert(eval.id.clone());
+        out.evals.insert(eval.id.clone(), eval.modify_index);
         if live_batch_job(state, eval).is_none() {
-            out.allocs.extend(allocs.iter().map(|a| a.id.clone()));
+            out.allocs
+                .extend(allocs.iter().map(|a| (a.id.clone(), a.modify_index)));
+        }
+    }
+}
+
+/// Terminal allocations left without evaluation and job (a live batch
+/// job's, once the job is purged), unchanged for their evaluation
+/// threshold.
+fn collect_orphan_allocs(state: &State, pass: &Pass<'_>, out: &mut Sets) {
+    for alloc in state.allocs().filter(|a| alloc_terminal(a)) {
+        if state.eval(&alloc.eval_id).is_some()
+            || state.job(&alloc.namespace, &alloc.job_id).is_some()
+        {
+            continue;
+        }
+        let batch = alloc.job.as_deref().is_some_and(|j| j.r#type == JOB_BATCH);
+        let threshold = if batch {
+            pass.config.batch_eval_threshold
+        } else {
+            pass.config.eval_threshold
+        };
+        if pass.old(alloc.modify_time, threshold) {
+            out.allocs.insert(alloc.id.clone(), alloc.modify_index);
         }
     }
 }
@@ -304,8 +411,14 @@ fn collect_deployments(state: &State, pass: &Pass<'_>, out: &mut Sets) {
                 .deployments_by_job(&d.namespace, &d.job_id)
                 .max_by_key(|x| (x.create_index, &x.id))
                 .is_some_and(|x| x.id == d.id);
-        if !latest {
-            out.deployments.insert(d.id.clone());
+        let in_use = state
+            .allocs_by_deployment(&d.id)
+            .any(|a| !alloc_terminal(a))
+            || state
+                .evals_by_job(&d.namespace, &d.job_id)
+                .any(|e| e.deployment_id == d.id && !eval_terminal(e));
+        if !latest && !in_use {
+            out.deployments.insert(d.id.clone(), d.modify_index);
         }
     }
 }
@@ -318,7 +431,7 @@ fn collect_nodes(state: &State, pass: &Pass<'_>, out: &mut Sets) {
         if pass.old(changed, pass.config.node_threshold)
             && state.allocs_by_node(&node.id).all(|a| alloc_terminal(a))
         {
-            out.nodes.insert(node.id.clone());
+            out.nodes.insert(node.id.clone(), node.modify_index);
         }
     }
 }
@@ -358,8 +471,8 @@ impl CoreGc {
         self.plan = GcPlan::default();
         if enabled {
             let now = self.clock.monotonic();
-            self.next_jobs = Some(now.saturating_add(self.config.job_interval));
-            self.next_rest = Some(now.saturating_add(self.config.interval));
+            self.next_jobs = Some(now.saturating_add(self.job_interval()));
+            self.next_rest = Some(now.saturating_add(self.interval()));
         } else {
             self.next_jobs = None;
             self.next_rest = None;
@@ -384,10 +497,10 @@ impl CoreGc {
         let jobs = self.next_jobs.is_some_and(|d| d <= now);
         let rest = self.next_rest.is_some_and(|d| d <= now);
         if jobs {
-            self.next_jobs = Some(now.saturating_add(self.config.job_interval));
+            self.next_jobs = Some(now.saturating_add(self.job_interval()));
         }
         if rest {
-            self.next_rest = Some(now.saturating_add(self.config.interval));
+            self.next_rest = Some(now.saturating_add(self.interval()));
         }
         if jobs || rest {
             let found = plan(state, &self.config, self.clock.now(), jobs, rest, false);
@@ -406,20 +519,20 @@ impl CoreGc {
         true
     }
 
+    fn job_interval(&self) -> Duration {
+        self.config.job_interval.max(MIN_INTERVAL)
+    }
+
+    fn interval(&self) -> Duration {
+        self.config.interval.max(MIN_INTERVAL)
+    }
+
+    /// Adds `found` to the plan not taken yet; for an object in both, the
+    /// later judgement (its index) wins.
     fn merge(&mut self, found: GcPlan) {
-        let merged = Sets {
-            jobs: self.plan.jobs.drain(..).chain(found.jobs).collect(),
-            evals: self.plan.evals.drain(..).chain(found.evals).collect(),
-            allocs: self.plan.allocs.drain(..).chain(found.allocs).collect(),
-            deployments: self
-                .plan
-                .deployments
-                .drain(..)
-                .chain(found.deployments)
-                .collect(),
-            nodes: self.plan.nodes.drain(..).chain(found.nodes).collect(),
-        };
-        self.plan = merged.into_plan();
+        let mut sets = Sets::from_plan(std::mem::take(&mut self.plan));
+        sets.extend(found);
+        self.plan = sets.into_plan();
     }
 
     /// Takes the deletes collected so far.

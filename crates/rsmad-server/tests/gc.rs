@@ -14,7 +14,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rsmad_core::{Clock, Env};
 use rsmad_server::gc::plan;
-use rsmad_server::{CoreGc, GcConfig, GcPlan, Leader, LeaderConfig};
+use rsmad_server::{CoreGc, GcConfig, GcPlan, JobTarget, Leader, LeaderConfig, Target};
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::{Allocation, Deployment, Evaluation, Job, Node};
 use rsmad_testkit::{FakeClock, SeededRng, SeqIdGen};
@@ -38,6 +38,7 @@ fn job(id: &str, kind: &str, status: &str) -> Job {
         r#type: kind.into(),
         status: status.into(),
         submit_time: ago(100 * HOUR),
+        modify_index: 7,
         ..Default::default()
     }
 }
@@ -150,6 +151,14 @@ fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(ToString::to_string).collect()
 }
 
+fn ids(targets: &[Target]) -> Vec<String> {
+    targets.iter().map(|t| t.id.clone()).collect()
+}
+
+fn job_ids(targets: &[JobTarget]) -> Vec<String> {
+    targets.iter().map(|t| t.id.clone()).collect()
+}
+
 // req: spec 05 §3 (core GC: eval_gc_threshold ±1)
 #[test]
 fn terminal_evaluations_go_exactly_at_eval_gc_threshold() {
@@ -164,7 +173,7 @@ fn terminal_evaluations_go_exactly_at_eval_gc_threshold() {
         ],
         ..World::default()
     });
-    assert_eq!(p.evals, strings(&["at", "canceled", "failed"]));
+    assert_eq!(ids(&p.evals), strings(&["at", "canceled", "failed"]));
 }
 
 // req: spec 05 §3 (core GC: batch_eval_gc_threshold ±1)
@@ -183,7 +192,7 @@ fn batch_evaluations_wait_for_batch_eval_gc_threshold_and_the_latest_stays() {
         ],
         ..World::default()
     });
-    assert_eq!(p.evals, strings(&["at"]));
+    assert_eq!(ids(&p.evals), strings(&["at"]));
 }
 
 // req: spec 05 §3 (core GC: allocations go with their evaluation)
@@ -194,27 +203,30 @@ fn an_evaluation_waits_for_its_allocations_and_takes_them_along() {
         evals: vec![
             eval("done", "j", "service", "complete", old),
             eval("running", "j", "service", "complete", old),
+            eval("stopping", "j", "service", "complete", old),
+            eval("evicting", "j", "service", "complete", old),
             eval("recent", "j", "service", "complete", old),
         ],
         allocs: vec![
             alloc("d1", "done", "j", "complete", old),
             alloc("d2", "done", "j", "failed", old),
             alloc("d3", "done", "j", "lost", old),
+            alloc("r1", "running", "j", "running", old),
+            // Told to stop, but the client has not said it stopped.
             Allocation {
                 desired_status: "stop".into(),
-                ..alloc("d4", "done", "j", "running", old)
+                ..alloc("s1", "stopping", "j", "running", old)
             },
             Allocation {
                 desired_status: "evict".into(),
-                ..alloc("d5", "done", "j", "pending", old)
+                ..alloc("v1", "evicting", "j", "pending", old)
             },
-            alloc("r1", "running", "j", "running", old),
             alloc("n1", "recent", "j", "complete", ago(HOUR - 1)),
         ],
         ..World::default()
     });
-    assert_eq!(p.evals, strings(&["done"]));
-    assert_eq!(p.allocs, strings(&["d1", "d2", "d3", "d4", "d5"]));
+    assert_eq!(ids(&p.evals), strings(&["done"]));
+    assert_eq!(ids(&p.allocs), strings(&["d1", "d2", "d3"]));
 }
 
 // req: spec 05 §3 (core GC: batch work is not lost)
@@ -231,17 +243,17 @@ fn a_live_batch_job_keeps_the_allocations_of_its_collected_evaluations() {
         ..World::default()
     };
     let p = rest(world("running"));
-    assert_eq!(p.evals, strings(&["e1"]));
-    assert_eq!(p.allocs, [] as [std::string::String; 0]);
+    assert_eq!(ids(&p.evals), strings(&["e1"]));
+    assert_eq!(ids(&p.allocs), [] as [&str; 0]);
 
     // Dead, or gone: nothing left to protect.
     let p = rest(world("dead"));
-    assert_eq!(p.allocs, strings(&["a1"]));
+    assert_eq!(ids(&p.allocs), strings(&["a1"]));
     let gone = World {
         jobs: vec![],
         ..world("dead")
     };
-    assert_eq!(rest(gone).allocs, strings(&["a1"]));
+    assert_eq!(ids(&rest(gone).allocs), strings(&["a1"]));
 }
 
 // req: spec 05 §3 (core GC: job_gc_threshold ±1)
@@ -256,15 +268,17 @@ fn dead_jobs_go_at_job_gc_threshold_after_their_last_change_with_everything() {
     };
     let p = jobs(world(ago(4 * HOUR)));
     assert_eq!(
-        p,
-        GcPlan {
-            jobs: vec![("default".into(), "j".into())],
-            evals: strings(&["e"]),
-            allocs: strings(&["a"]),
-            deployments: strings(&["d"]),
-            nodes: vec![],
-        }
+        p.jobs,
+        [JobTarget {
+            namespace: "default".into(),
+            id: "j".into(),
+            modify_index: 7,
+        }]
     );
+    assert_eq!(ids(&p.evals), ["e"]);
+    assert_eq!(ids(&p.allocs), ["a"]);
+    assert_eq!(ids(&p.deployments), ["d"]);
+    assert_eq!(ids(&p.nodes), [] as [&str; 0]);
     // An allocation changed later keeps the job a little longer.
     assert!(jobs(world(ago(4 * HOUR - 1))).is_empty());
 }
@@ -294,13 +308,7 @@ fn a_job_goes_only_when_dead_and_all_its_work_is_terminal() {
         deployments: vec![deployment("d1", "deploying", "running", 1, ago(HOUR))],
         ..World::default()
     });
-    assert_eq!(
-        p.jobs,
-        [
-            ("default".to_string(), "empty".to_string()),
-            ("default".to_string(), "submitted".to_string())
-        ]
-    );
+    assert_eq!(job_ids(&p.jobs), ["empty", "submitted"]);
 }
 
 // req: spec 05 §3 (core GC: deployment_gc_threshold ±1)
@@ -321,7 +329,7 @@ fn terminal_deployments_go_at_deployment_gc_threshold_but_a_jobs_latest_stays() 
         ..World::default()
     });
     assert_eq!(
-        p.deployments,
+        ids(&p.deployments),
         strings(&["at", "cancelled", "failed", "orphan"])
     );
 }
@@ -335,8 +343,8 @@ fn down_nodes_go_at_node_gc_threshold_without_live_allocations() {
             node("at", "down", secs(ago(24 * HOUR))),
             node("before", "down", secs(ago(24 * HOUR)) + 1),
             node("ready", "ready", 0),
-            node("busy", "down", 0),
-            node("done", "down", 0),
+            node("busy", "down", secs(ago(30 * HOUR))),
+            node("done", "down", secs(ago(30 * HOUR))),
         ],
         allocs: vec![
             Allocation {
@@ -352,7 +360,7 @@ fn down_nodes_go_at_node_gc_threshold_without_live_allocations() {
         evals: vec![eval("e", "j", "service", "complete", 0)],
         ..World::default()
     });
-    assert_eq!(p.nodes, strings(&["at", "done"]));
+    assert_eq!(ids(&p.nodes), strings(&["at", "done"]));
 }
 
 // req: spec 05 §3 (core GC: forced collection)
@@ -375,9 +383,9 @@ fn a_forced_collection_ignores_thresholds_but_not_the_rules() {
     }
     .state();
     let p = plan(&s, &GcConfig::default(), now(), true, true, true);
-    assert_eq!(p.jobs, [("default".to_string(), "dead".to_string())]);
-    assert_eq!(p.evals, strings(&["fresh"]));
-    assert_eq!(p.nodes, strings(&["down"]));
+    assert_eq!(job_ids(&p.jobs), ["dead"]);
+    assert_eq!(ids(&p.evals), strings(&["fresh"]));
+    assert_eq!(ids(&p.nodes), strings(&["down"]));
     // Without force, nothing is old enough.
     assert!(plan(&s, &GcConfig::default(), now(), true, true, false).is_empty());
 }
@@ -428,11 +436,8 @@ fn collections_run_on_their_intervals() {
     clock.advance(Duration::from_secs(1));
     gc.tick(&s);
     let p = gc.take();
-    assert_eq!(p.evals, strings(&["old"]));
-    assert_eq!(
-        p.jobs,
-        [] as [(std::string::String, std::string::String); 0]
-    );
+    assert_eq!(ids(&p.evals), strings(&["old"]));
+    assert_eq!(job_ids(&p.jobs), [] as [&str; 0]);
     assert_eq!(
         gc.next_deadline(),
         Some(clock.monotonic() + Duration::from_secs(300))
@@ -442,8 +447,8 @@ fn collections_run_on_their_intervals() {
     clock.advance(Duration::from_secs(300));
     gc.tick(&s);
     let p = gc.take();
-    assert_eq!(p.jobs, [("default".to_string(), "dead".to_string())]);
-    assert_eq!(p.evals, strings(&["old"]));
+    assert_eq!(job_ids(&p.jobs), ["dead"]);
+    assert_eq!(ids(&p.evals), strings(&["old"]));
 }
 
 // req: spec 05 §3 (core GC: intervals)
@@ -455,7 +460,7 @@ fn plans_not_yet_taken_merge_without_duplicates() {
     gc.tick(&s);
     assert!(gc.force(&s));
     let p = gc.take();
-    assert_eq!(p.evals, strings(&["old"]));
+    assert_eq!(ids(&p.evals), strings(&["old"]));
     assert_eq!(p.jobs.len(), 1);
 }
 
@@ -501,11 +506,11 @@ fn the_leader_collects_while_it_leads() {
     l.tick_with(&s);
     let out = l.take_outbox();
     assert!(!out.is_empty());
-    assert_eq!(out.gc.evals, strings(&["old"]));
+    assert_eq!(ids(&out.gc.evals), strings(&["old"]));
     assert_eq!(out.gc.jobs.len(), 1);
 
     assert!(l.force_gc(&s));
-    assert_eq!(l.take_outbox().gc.evals, strings(&["old"]));
+    assert_eq!(ids(&l.take_outbox().gc.evals), strings(&["old"]));
 
     l.revoke();
     assert!(!l.gc().enabled());
@@ -515,10 +520,19 @@ fn the_leader_collects_while_it_leads() {
 #[test]
 fn any_delete_makes_the_plan_not_empty() {
     assert!(GcPlan::default().is_empty());
-    let one = || vec!["x".to_string()];
+    let one = || {
+        vec![Target {
+            id: "x".into(),
+            modify_index: 1,
+        }]
+    };
     for p in [
         GcPlan {
-            jobs: vec![("default".into(), "j".into())],
+            jobs: vec![JobTarget {
+                namespace: "default".into(),
+                id: "j".into(),
+                modify_index: 1,
+            }],
             ..GcPlan::default()
         },
         GcPlan {
@@ -540,4 +554,152 @@ fn any_delete_makes_the_plan_not_empty() {
     ] {
         assert!(!p.is_empty(), "{p:?}");
     }
+}
+
+// req: spec 05 §3 (core GC: allocations go with their evaluation)
+#[test]
+fn allocations_left_without_evaluation_and_job_are_collected_on_their_own() {
+    let batch = Job {
+        r#type: "batch".into(),
+        ..Job::default()
+    };
+    let orphan = |id: &str, changed: i64| Allocation {
+        job: Some(Box::new(batch.clone())),
+        ..alloc(id, "gone-eval", "gone-job", "complete", changed)
+    };
+    let p = rest(World {
+        jobs: vec![job("live", "batch", "running")],
+        allocs: vec![
+            orphan("at", ago(24 * HOUR)),
+            orphan("before", ago(24 * HOUR - 1)),
+            Allocation {
+                client_status: "running".into(),
+                ..orphan("running", ago(100 * HOUR))
+            },
+            // A live batch job's: kept as the record of work done.
+            alloc("kept", "gone-eval", "live", "complete", ago(100 * HOUR)),
+            // Not batch: the evaluation threshold.
+            alloc("service", "gone-eval", "gone-job", "complete", ago(HOUR)),
+            // Its evaluation is still there: it goes with it.
+            Allocation {
+                eval_id: "recent".into(),
+                ..orphan("with-eval", ago(100 * HOUR))
+            },
+        ],
+        evals: vec![eval("recent", "gone-job", "batch", "complete", ago(0))],
+        ..World::default()
+    });
+    assert_eq!(ids(&p.allocs), ["at", "service"]);
+}
+
+// req: spec 05 §3 (core GC: deployment_gc_threshold ±1)
+#[test]
+fn a_deployment_still_referred_to_stays() {
+    let old = ago(10 * HOUR);
+    let p = rest(World {
+        jobs: vec![job("j", "service", "running")],
+        deployments: vec![
+            deployment("used-by-alloc", "j", "successful", 1, old),
+            deployment("used-by-eval", "j", "successful", 2, old),
+            deployment("free", "j", "successful", 3, old),
+            deployment("latest", "j", "failed", 4, old),
+        ],
+        evals: vec![
+            Evaluation {
+                deployment_id: "used-by-eval".into(),
+                ..eval("e1", "j", "service", "pending", old)
+            },
+            Evaluation {
+                deployment_id: "free".into(),
+                ..eval("e2", "j", "service", "complete", ago(0))
+            },
+        ],
+        allocs: vec![
+            Allocation {
+                deployment_id: "used-by-alloc".into(),
+                ..alloc("a1", "e2", "j", "running", old)
+            },
+            Allocation {
+                deployment_id: "free".into(),
+                ..alloc("a2", "e2", "j", "complete", old)
+            },
+        ],
+        ..World::default()
+    });
+    assert_eq!(ids(&p.deployments), ["free"]);
+}
+
+// req: spec 05 §3 (core GC: thresholds)
+#[test]
+fn an_unset_time_is_never_old_enough_unless_forced() {
+    let world = || World {
+        jobs: vec![Job {
+            submit_time: 0,
+            ..job("dead", "service", "dead")
+        }],
+        evals: vec![eval("e", "live", "service", "complete", 0)],
+        deployments: vec![deployment("d", "gone", "successful", 1, -5)],
+        nodes: vec![node("n", "down", 0)],
+        ..World::default()
+    };
+    let s = world().state();
+    assert!(plan(&s, &GcConfig::default(), now(), true, true, false).is_empty());
+    let forced = plan(&s, &GcConfig::default(), now(), true, true, true);
+    assert_eq!(job_ids(&forced.jobs), ["dead"]);
+    assert_eq!(ids(&forced.evals), ["e"]);
+    assert_eq!(ids(&forced.deployments), ["d"]);
+    assert_eq!(ids(&forced.nodes), ["n"]);
+}
+
+// req: spec 05 §3 (core GC: stale deletes)
+#[test]
+fn every_delete_carries_the_index_it_was_judged_at_and_the_latest_wins() {
+    let (mut gc, clock) = collector(GcConfig::default());
+    let at = |index: u64| {
+        World {
+            evals: vec![Evaluation {
+                modify_index: index,
+                ..eval("e", "j", "service", "complete", ago(10 * HOUR))
+            }],
+            nodes: vec![Node {
+                modify_index: index,
+                ..node("n", "down", 1)
+            }],
+            ..World::default()
+        }
+        .state()
+    };
+    clock.advance(Duration::from_secs(300));
+    gc.tick(&at(3));
+    // Not taken yet; judged again after a change.
+    assert!(gc.force(&at(4)));
+    let p = gc.take();
+    assert_eq!(
+        p.evals,
+        [Target {
+            id: "e".into(),
+            modify_index: 4,
+        }]
+    );
+    assert_eq!(p.nodes[0].modify_index, 4);
+}
+
+// req: spec 05 §3 (core GC: intervals)
+#[test]
+fn a_zero_interval_waits_at_least_a_second() {
+    let (mut gc, clock) = collector(GcConfig {
+        job_interval: Duration::ZERO,
+        interval: Duration::ZERO,
+        ..GcConfig::default()
+    });
+    assert_eq!(
+        gc.next_deadline(),
+        Some(clock.monotonic() + rsmad_server::gc::MIN_INTERVAL)
+    );
+    clock.advance(Duration::from_secs(1));
+    gc.tick(&garbage());
+    assert_eq!(
+        gc.next_deadline(),
+        Some(clock.monotonic() + rsmad_server::gc::MIN_INTERVAL)
+    );
 }
