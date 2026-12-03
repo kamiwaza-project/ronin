@@ -3,6 +3,7 @@
 //! - [`broker`]: the evaluation broker.
 //! - [`blocked`]: blocked evaluations waiting for capacity.
 //! - [`drainer`]: node drains.
+//! - [`gc`]: core garbage collection.
 //! - [`heartbeat`]: client heartbeat timers.
 //! - [`periodic`]: the periodic dispatcher.
 //! - [`leader`]: the broker and tracker while this server leads.
@@ -12,6 +13,7 @@
 pub mod blocked;
 pub mod broker;
 pub mod drainer;
+pub mod gc;
 pub mod heartbeat;
 pub mod leader;
 pub mod periodic;
@@ -21,6 +23,7 @@ pub mod worker;
 pub use blocked::{BlockedEvals, BlockedStats};
 pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
 pub use drainer::{DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
+pub use gc::{CoreGc, GcConfig, GcPlan};
 pub use heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 pub use leader::{Leader, LeaderConfig, Outbox};
 pub use periodic::{ForceError, Launch, PeriodicDispatcher, Schedule, ScheduleError};

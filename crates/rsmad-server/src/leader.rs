@@ -49,8 +49,11 @@
 //! force a launch with [`Leader::force_periodic`]. Its launches go to the
 //! outbox too.
 //!
+//! Terminal objects are garbage collected by [`CoreGc`]; force a
+//! collection with [`Leader::force_gc`]. Its deletes go to the outbox too.
+//!
 //! The timers that need the committed state (drain deadlines, periodic
-//! launches) run in [`Leader::tick_with`].
+//! launches, garbage collection) run in [`Leader::tick_with`].
 //!
 //! The leader is synchronous and does no I/O; [`crate::runtime`] runs it.
 
@@ -64,6 +67,7 @@ use rsmad_state::State;
 use rsmad_structs::{Evaluation, Job, Node};
 
 use crate::drainer::{DrainWrites, Drainer};
+use crate::gc::{CoreGc, GcConfig, GcPlan};
 use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 use crate::periodic::{ForceError, Launch, PeriodicDispatcher};
 use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
@@ -106,6 +110,8 @@ pub struct LeaderConfig {
     pub broker: BrokerConfig,
     /// Client heartbeats.
     pub heartbeat: HeartbeatConfig,
+    /// Garbage collection.
+    pub gc: GcConfig,
 }
 
 /// Raft writes the leader wants applied.
@@ -126,6 +132,8 @@ pub struct Outbox {
     pub drain: DrainWrites,
     /// Periodic child jobs to register (see [`crate::periodic`]).
     pub launches: Vec<Launch>,
+    /// Objects to delete (see [`crate::gc`]).
+    pub gc: GcPlan,
 }
 
 impl Outbox {
@@ -137,6 +145,7 @@ impl Outbox {
             && self.expired.is_empty()
             && self.drain.is_empty()
             && self.launches.is_empty()
+            && self.gc.is_empty()
     }
 }
 
@@ -149,6 +158,7 @@ pub struct Leader {
     heartbeats: Heartbeats,
     drainer: Drainer,
     periodic: PeriodicDispatcher,
+    gc: CoreGc,
     clock: Arc<dyn Clock>,
     expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
@@ -175,6 +185,7 @@ impl Leader {
             ),
             drainer: Drainer::new(Arc::clone(env.clock()), Arc::clone(env.ids())),
             periodic: PeriodicDispatcher::new(Arc::clone(env.clock())),
+            gc: CoreGc::new(config.gc, Arc::clone(env.clock())),
             clock: Arc::clone(env.clock()),
             expired: Vec::new(),
             deferred: BTreeMap::new(),
@@ -199,6 +210,7 @@ impl Leader {
         self.heartbeats.set_enabled(true);
         self.drainer.set_enabled(true);
         self.periodic.set_enabled(true);
+        self.gc.set_enabled(true);
         self.established_at = state.index();
         for node in state.nodes() {
             match node.status.as_str() {
@@ -236,6 +248,7 @@ impl Leader {
         self.heartbeats.set_enabled(false);
         self.drainer.set_enabled(false);
         self.periodic.set_enabled(false);
+        self.gc.set_enabled(false);
         self.expired.clear();
         self.deferred.clear();
         self.established_at = 0;
@@ -374,8 +387,8 @@ impl Leader {
     }
 
     /// Runs [`Leader::tick`], then the timers that need the committed
-    /// `state`: a drain deadline that passed recomputes the drains, and due
-    /// periodic jobs launch.
+    /// `state`: a drain deadline that passed recomputes the drains, due
+    /// periodic jobs launch, and due garbage collections run.
     pub fn tick_with(&mut self, state: &State) {
         self.tick();
         let now = self.clock.monotonic();
@@ -383,6 +396,7 @@ impl Leader {
             self.drainer.update(state);
         }
         self.periodic.tick(state);
+        self.gc.tick(state);
     }
 
     /// When [`Leader::tick_with`] next has work, in monotonic clock time.
@@ -393,6 +407,7 @@ impl Leader {
             self.heartbeats.next_deadline(),
             self.drainer.next_deadline(),
             self.periodic.next_deadline(),
+            self.gc.next_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -445,6 +460,7 @@ impl Leader {
             expired: std::mem::take(&mut self.expired),
             drain: self.drainer.take(),
             launches: self.periodic.take(),
+            gc: self.gc.take(),
         }
     }
 
@@ -481,5 +497,18 @@ impl Leader {
     #[must_use]
     pub fn periodic(&self) -> &PeriodicDispatcher {
         &self.periodic
+    }
+
+    /// The garbage collector.
+    #[must_use]
+    pub fn gc(&self) -> &CoreGc {
+        &self.gc
+    }
+
+    /// Collects everything terminal now, ignoring the thresholds
+    /// (`nomad system gc`); the deletes go to the outbox. Returns `false`
+    /// when not leading.
+    pub fn force_gc(&mut self, state: &State) -> bool {
+        self.gc.force(state)
     }
 }

@@ -231,10 +231,18 @@ async fn a_dead_timer_task_restarts_the_term() {
     assert!(leading(&h));
     assert_eq!(ready(&h), 1);
 
-    // Its timers run again.
+    // Its timers run again: once a timer task sleeps (until garbage
+    // collection), the term stays.
     clock.fail.store(false, Ordering::SeqCst);
+    until("sleeping", || clock.inner.pending_sleepers() == 1).await;
+    settle().await;
     h.with(|l| l.eval_committed(delayed("d2", 5), 3));
-    until("armed", || clock.inner.pending_sleepers() == 1).await;
+    // The timer task, sleeping until garbage collection, rearms for d2.
+    until("due", || {
+        h.read(Leader::next_deadline) == Some(Duration::from_secs(5))
+    })
+    .await;
+    settle().await;
     clock.inner.advance(Duration::from_secs(5));
     until("ready", || ready(&h) == 2).await;
 
@@ -428,9 +436,10 @@ async fn a_drain_deadline_reaches_the_outbox() {
     clock.advance(Duration::from_secs(60));
     let out = outbox.await.unwrap();
     assert_eq!(out.drain.migrate, ["b1"]);
-    // A passed deadline is not waited for again.
+    // A passed deadline is not waited for again (garbage collection keeps
+    // one timer).
     until("idle", || {
-        h.read(|l| l.next_deadline().is_none()) && clock.pending_sleepers() == 0
+        h.read(|l| l.drainer().next_deadline().is_none()) && clock.pending_sleepers() == 1
     })
     .await;
 

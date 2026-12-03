@@ -236,10 +236,11 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 async fn workers_process_and_ack() {
     let mut s = Setup::new(2, &["service", "batch"]).await;
     assert_eq!(s.pool.statuses().len(), 2);
-    // Idle dequeues time out and start over.
-    until("waiting", || s.clock.pending_sleepers() == 2).await;
+    // Idle dequeues time out and start over (the third sleeper is the
+    // leader's garbage collection timer).
+    until("waiting", || s.clock.pending_sleepers() == 3).await;
     s.clock.advance(DEQUEUE_TIMEOUT);
-    until("waiting again", || s.clock.pending_sleepers() == 2).await;
+    until("waiting again", || s.clock.pending_sleepers() == 3).await;
     for (id, kind) in [("a", "service"), ("b", "batch"), ("c", "service")] {
         s.commit(eval(id, kind));
     }
