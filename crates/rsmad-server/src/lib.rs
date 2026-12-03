@@ -4,6 +4,7 @@
 //! - [`blocked`]: blocked evaluations waiting for capacity.
 //! - [`drainer`]: node drains.
 //! - [`heartbeat`]: client heartbeat timers.
+//! - [`periodic`]: the periodic dispatcher.
 //! - [`leader`]: the broker and tracker while this server leads.
 //! - [`runtime`]: runs the leader on tokio.
 //! - [`worker`]: the scheduler workers.
@@ -13,6 +14,7 @@ pub mod broker;
 pub mod drainer;
 pub mod heartbeat;
 pub mod leader;
+pub mod periodic;
 pub mod runtime;
 pub mod worker;
 
@@ -21,6 +23,7 @@ pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
 pub use drainer::{DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
 pub use heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 pub use leader::{Leader, LeaderConfig, Outbox};
+pub use periodic::{ForceError, Launch, PeriodicDispatcher, Schedule, ScheduleError};
 pub use runtime::{LeaderHandle, Leadership, run};
 pub use worker::{
     EvalSource, ProcessError, Processor, WorkerConfig, WorkerDeps, WorkerPool, WorkerState,

@@ -26,6 +26,7 @@ rsmad-state = { path = "crates/rsmad-state" }
 anyhow = "1.0.104"
 arc-swap = "1.9.2"
 base64 = "0.22.1"
+croner = { version = "4.0.1", default-features = false, features = ["jiff"] }
 clap = { version = "4.6.7", features = ["derive"] }
 flate2 = "1.1.10"
 getrandom = "0.4.3"

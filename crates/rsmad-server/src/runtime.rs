@@ -121,8 +121,8 @@ impl LeaderHandle {
         self.lock().take_outbox()
     }
 
-    /// Runs the leader's timers (broker, heartbeats and drain deadlines,
-    /// which recompute the drains from `reader`) until `term` is cancelled.
+    /// Runs the leader's timers ([`Leader::tick_with`] on the latest state
+    /// in `reader`) until `term` is cancelled.
     async fn run_timers(self, reader: StateReader, term: CancellationToken) {
         let clock = Arc::clone(&self.inner.clock);
         loop {
@@ -137,12 +137,7 @@ impl LeaderHandle {
                 () = term.cancelled() => return,
                 // A change may have moved the next deadline.
                 () = notified => {}
-                () = sleep => self.with(|l| {
-                    l.tick();
-                    if l.drainer().next_deadline().is_some_and(|d| d <= clock.monotonic()) {
-                        l.drain(&reader.snapshot());
-                    }
-                }),
+                () = sleep => self.with(|l| l.tick_with(&reader.snapshot())),
             }
         }
     }

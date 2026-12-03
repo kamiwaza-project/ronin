@@ -436,3 +436,41 @@ async fn a_drain_deadline_reaches_the_outbox() {
 
     sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }
+
+// req: spec 05 §3 (periodic: launches)
+#[tokio::test]
+async fn a_periodic_launch_reaches_the_outbox() {
+    use rsmad_structs::{Job, PeriodicConfig};
+
+    let (h, clock) = handle(BrokerConfig::default());
+    let mut store = StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_job(Job {
+        id: "report".into(),
+        namespace: "default".into(),
+        r#type: "batch".into(),
+        periodic: Some(Box::new(PeriodicConfig {
+            enabled: true,
+            spec: "*/10 * * * *".into(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    });
+    txn.commit();
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
+
+    let outbox = tokio::spawn({
+        let h = h.clone();
+        async move { h.next_outbox().await }
+    });
+    until("armed", || clock.pending_sleepers() == 1).await;
+    clock.advance(Duration::from_secs(600));
+    let out = outbox.await.unwrap();
+    assert_eq!(out.launches.len(), 1);
+    assert_eq!(out.launches[0].child.parent_id, "report");
+    // The next launch is armed.
+    until("rearmed", || clock.pending_sleepers() == 1).await;
+
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
+}

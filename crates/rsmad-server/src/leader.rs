@@ -1,7 +1,8 @@
 //! The leader's evaluation pipeline (spec 05 §3, spec 03 §3).
 //!
 //! [`Leader`] owns the [`Broker`], the [`BlockedEvals`] tracker, the
-//! client [`Heartbeats`] and the node [`Drainer`]. They exist only while this server leads:
+//! client [`Heartbeats`], the node [`Drainer`] and the
+//! [`PeriodicDispatcher`]. They exist only while this server leads:
 //!
 //! - [`Leader::establish`] enables them and fills them from the committed
 //!   state. Pending evaluations go to the broker; blocked evaluations go to
@@ -43,6 +44,14 @@
 //! Node drains run in the [`Drainer`]: report state changes with
 //! [`Leader::drain`]; its writes go to the outbox too.
 //!
+//! Periodic jobs launch from the [`PeriodicDispatcher`]: report job
+//! changes with [`Leader::job_committed`] and [`Leader::job_removed`];
+//! force a launch with [`Leader::force_periodic`]. Its launches go to the
+//! outbox too.
+//!
+//! The timers that need the committed state (drain deadlines, periodic
+//! launches) run in [`Leader::tick_with`].
+//!
 //! The leader is synchronous and does no I/O; [`crate::runtime`] runs it.
 
 use std::collections::BTreeMap;
@@ -50,12 +59,13 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
-use rsmad_core::Env;
+use rsmad_core::{Clock, Env};
 use rsmad_state::State;
-use rsmad_structs::{Evaluation, Node};
+use rsmad_structs::{Evaluation, Job, Node};
 
 use crate::drainer::{DrainWrites, Drainer};
 use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
+use crate::periodic::{ForceError, Launch, PeriodicDispatcher};
 use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
 
 /// Evaluation status: waiting for a scheduler.
@@ -98,6 +108,8 @@ pub struct Outbox {
     pub expired: Vec<Expired>,
     /// Drain migrations and completed drains (see [`crate::drainer`]).
     pub drain: DrainWrites,
+    /// Periodic child jobs to register (see [`crate::periodic`]).
+    pub launches: Vec<Launch>,
 }
 
 impl Outbox {
@@ -108,6 +120,7 @@ impl Outbox {
             && self.failed.is_empty()
             && self.expired.is_empty()
             && self.drain.is_empty()
+            && self.launches.is_empty()
     }
 }
 
@@ -119,6 +132,8 @@ pub struct Leader {
     blocked: BlockedEvals,
     heartbeats: Heartbeats,
     drainer: Drainer,
+    periodic: PeriodicDispatcher,
+    clock: Arc<dyn Clock>,
     expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
     deferred: BTreeMap<String, Arc<Evaluation>>,
@@ -143,6 +158,8 @@ impl Leader {
                 Arc::clone(env.rng()),
             ),
             drainer: Drainer::new(Arc::clone(env.clock()), Arc::clone(env.ids())),
+            periodic: PeriodicDispatcher::new(Arc::clone(env.clock())),
+            clock: Arc::clone(env.clock()),
             expired: Vec::new(),
             deferred: BTreeMap::new(),
             established_at: 0,
@@ -165,6 +182,7 @@ impl Leader {
         self.blocked.set_enabled(true);
         self.heartbeats.set_enabled(true);
         self.drainer.set_enabled(true);
+        self.periodic.set_enabled(true);
         self.established_at = state.index();
         for node in state.nodes() {
             match node.status.as_str() {
@@ -189,6 +207,9 @@ impl Leader {
             self.route(Arc::clone(eval));
         }
         self.drainer.update(state);
+        for job in state.jobs() {
+            self.periodic.upsert(Arc::clone(job));
+        }
     }
 
     /// Stops leading: disables the broker, the tracker and the heartbeats,
@@ -198,6 +219,7 @@ impl Leader {
         self.blocked.set_enabled(false);
         self.heartbeats.set_enabled(false);
         self.drainer.set_enabled(false);
+        self.periodic.set_enabled(false);
         self.expired.clear();
         self.deferred.clear();
         self.established_at = 0;
@@ -335,24 +357,60 @@ impl Leader {
         self.drainer.update(state);
     }
 
-    /// When [`Leader::tick`] or, for a drain deadline, [`Leader::drain`]
-    /// next has work, in monotonic clock time.
+    /// Runs [`Leader::tick`], then the timers that need the committed
+    /// `state`: a drain deadline that passed recomputes the drains, and due
+    /// periodic jobs launch.
+    pub fn tick_with(&mut self, state: &State) {
+        self.tick();
+        let now = self.clock.monotonic();
+        if self.drainer.next_deadline().is_some_and(|d| d <= now) {
+            self.drainer.update(state);
+        }
+        self.periodic.tick(state);
+    }
+
+    /// When [`Leader::tick_with`] next has work, in monotonic clock time.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         [
             self.broker.next_deadline(),
             self.heartbeats.next_deadline(),
             self.drainer.next_deadline(),
+            self.periodic.next_deadline(),
         ]
         .into_iter()
         .flatten()
         .min()
     }
 
+    /// Reports a job committed at Raft `index`: a periodic one is
+    /// (re)scheduled, any other is no longer launched. Ignored when not
+    /// leading or when the state the leader was established from has it.
+    pub fn job_committed(&mut self, job: impl Into<Arc<Job>>, index: u64) {
+        if self.is_leader() && index > self.established_at {
+            self.periodic.upsert(job.into());
+        }
+    }
+
     /// The job was deregistered: its blocked evaluation, if any, is no
-    /// longer tracked.
+    /// longer tracked, and it no longer launches.
     pub fn job_removed(&mut self, namespace: &str, job_id: &str) {
         self.blocked.untrack(namespace, job_id);
+        self.periodic.remove(namespace, job_id);
+    }
+
+    /// Launches the periodic job now (`job periodic force`); see
+    /// [`PeriodicDispatcher::force`]. The launch goes to the outbox.
+    ///
+    /// # Errors
+    /// See [`ForceError`].
+    pub fn force_periodic(
+        &mut self,
+        state: &State,
+        namespace: &str,
+        job_id: &str,
+    ) -> Result<Arc<Job>, ForceError> {
+        self.periodic.force(state, namespace, job_id)
     }
 
     /// Takes the Raft writes collected so far.
@@ -366,6 +424,7 @@ impl Leader {
             failed,
             expired: std::mem::take(&mut self.expired),
             drain: self.drainer.take(),
+            launches: self.periodic.take(),
         }
     }
 
@@ -396,5 +455,11 @@ impl Leader {
     #[must_use]
     pub fn drainer(&self) -> &Drainer {
         &self.drainer
+    }
+
+    /// The periodic dispatcher.
+    #[must_use]
+    pub fn periodic(&self) -> &PeriodicDispatcher {
+        &self.periodic
     }
 }
