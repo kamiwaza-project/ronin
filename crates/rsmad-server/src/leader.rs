@@ -83,6 +83,22 @@ pub const NODE_DISCONNECTED: &str = "disconnected";
 /// Node status: gone.
 pub const NODE_DOWN: &str = "down";
 
+/// The longest a timer set from the wall clock sleeps before the wall
+/// clock is read again. A monotonic sleep does not see the wall clock step
+/// or the host suspend; a launch or drain deadline is then late by at most
+/// this much.
+pub const WALL_CLOCK_RECHECK: Duration = Duration::from_secs(60);
+
+/// When to look at wall-clock time `at` again, in monotonic time: when it
+/// is due, or after [`WALL_CLOCK_RECHECK`], whichever is sooner. Now if it
+/// has passed.
+pub(crate) fn wall_deadline(clock: &dyn Clock, at: jiff::Timestamp) -> Duration {
+    let left = Duration::try_from(clock.now().duration_until(at)).unwrap_or(Duration::ZERO);
+    clock
+        .monotonic()
+        .saturating_add(left.min(WALL_CLOCK_RECHECK))
+}
+
 /// The leader's settings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeaderConfig {
@@ -392,11 +408,15 @@ impl Leader {
         }
     }
 
-    /// The job was deregistered: its blocked evaluation, if any, is no
-    /// longer tracked, and it no longer launches.
-    pub fn job_removed(&mut self, namespace: &str, job_id: &str) {
-        self.blocked.untrack(namespace, job_id);
-        self.periodic.remove(namespace, job_id);
+    /// The job was deregistered at Raft `index`: its blocked evaluation,
+    /// if any, is no longer tracked, and it no longer launches. Ignored when
+    /// not leading or when the state the leader was established from has
+    /// it (a later re-registration may be tracked).
+    pub fn job_removed(&mut self, namespace: &str, job_id: &str, index: u64) {
+        if self.is_leader() && index > self.established_at {
+            self.blocked.untrack(namespace, job_id);
+            self.periodic.remove(namespace, job_id);
+        }
     }
 
     /// Launches the periodic job now (`job periodic force`); see

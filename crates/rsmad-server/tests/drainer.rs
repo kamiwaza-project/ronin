@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rsmad_core::{Clock, Env};
+use rsmad_server::leader::WALL_CLOCK_RECHECK;
 use rsmad_server::{DrainWrites, Drainer, Leader, LeaderConfig, TRIGGER_NODE_DRAIN};
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::go::GoTime;
@@ -353,13 +354,19 @@ fn batch_allocations_finish_unless_the_deadline_passes() {
     };
     d.update(&s());
     assert!(d.take().is_empty());
-    let due = clock.monotonic() + Duration::from_secs(3600);
-    assert_eq!(d.next_deadline(), Some(due));
+    // The wall clock is read again after a minute at the latest.
+    assert_eq!(
+        d.next_deadline(),
+        Some(clock.monotonic() + WALL_CLOCK_RECHECK)
+    );
 
     clock.advance(Duration::from_secs(3599));
     d.update(&s());
     assert!(d.take().is_empty());
-    assert_eq!(d.next_deadline(), Some(due));
+    assert_eq!(
+        d.next_deadline(),
+        Some(clock.monotonic() + Duration::from_secs(1))
+    );
 
     clock.advance(Duration::from_secs(1));
     d.update(&s());
@@ -401,11 +408,11 @@ fn the_deadline_is_force_deadline_when_set_and_the_earliest_wins() {
     let (mut d, clock) = drainer();
     let report = job("report", "batch", None);
     let later = DrainStrategy {
-        force_deadline: go_time(clock.now() + Duration::from_secs(600)),
+        force_deadline: go_time(clock.now() + Duration::from_secs(50)),
         ..strategy(HOUR)
     };
     let sooner = DrainStrategy {
-        force_deadline: go_time(clock.now() + Duration::from_secs(60)),
+        force_deadline: go_time(clock.now() + Duration::from_secs(30)),
         ..strategy(HOUR)
     };
     d.update(&state(
@@ -416,7 +423,7 @@ fn the_deadline_is_force_deadline_when_set_and_the_earliest_wins() {
     assert!(d.take().is_empty());
     assert_eq!(
         d.next_deadline(),
-        Some(clock.monotonic() + Duration::from_secs(60))
+        Some(clock.monotonic() + Duration::from_secs(30))
     );
 }
 
@@ -625,7 +632,7 @@ fn the_leader_picks_up_drains_on_establish_and_drops_them_on_revoke() {
     assert_eq!(l.take_outbox().drain.migrate, ["a1"]);
     assert_eq!(
         l.drainer().next_deadline(),
-        Some(clock.monotonic() + Duration::from_secs(3600))
+        Some(clock.monotonic() + WALL_CLOCK_RECHECK)
     );
 
     l.drain(&s);
@@ -655,7 +662,7 @@ fn the_leaders_next_deadline_includes_the_drain_deadline() {
     l.establish(&s);
     assert_eq!(
         l.next_deadline(),
-        Some(clock.monotonic() + Duration::from_secs(3600))
+        Some(clock.monotonic() + WALL_CLOCK_RECHECK)
     );
 }
 
@@ -892,4 +899,26 @@ fn establishing_again_asks_for_unconfirmed_writes_again() {
     assert_eq!(l.take_outbox().drain.migrate, ["a1"]);
     l.establish(&s);
     assert_eq!(l.take_outbox().drain.migrate, ["a1"]);
+}
+
+// req: spec 05 §3 (drainer: completion)
+#[test]
+fn any_write_makes_the_writes_not_empty() {
+    assert!(DrainWrites::default().is_empty());
+    for w in [
+        DrainWrites {
+            migrate: vec!["a".into()],
+            ..DrainWrites::default()
+        },
+        DrainWrites {
+            evals: vec![Arc::new(rsmad_structs::Evaluation::default())],
+            ..DrainWrites::default()
+        },
+        DrainWrites {
+            complete: vec!["n".into()],
+            ..DrainWrites::default()
+        },
+    ] {
+        assert!(!w.is_empty(), "{w:?}");
+    }
 }

@@ -188,7 +188,7 @@ fn a_ready_eligible_node_releases_its_class() {
     assert_eq!(drain(&mut l), ["b1"]);
     assert_eq!(l.blocked().get("default", "j2").unwrap().id, "b2");
 
-    l.job_removed("default", "j2");
+    l.job_removed("default", "j2", u64::MAX);
     assert_eq!(l.blocked().stats().total_blocked, 0);
 }
 

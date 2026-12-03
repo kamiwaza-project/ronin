@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rsmad_core::{Clock, Env};
+use rsmad_server::leader::WALL_CLOCK_RECHECK;
 use rsmad_server::{ForceError, Leader, LeaderConfig, PeriodicDispatcher, Schedule, ScheduleError};
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::{Job, ParameterizedJobConfig, PeriodicConfig};
@@ -351,16 +352,24 @@ fn a_due_job_launches_a_child_derived_from_it() {
     let (mut d, clock) = dispatcher();
     let parent = hourly("report");
     d.upsert(Arc::new(parent.clone()));
+    // The wall clock is read again after a minute at the latest.
     assert_eq!(
         d.next_deadline(),
-        Some(clock.monotonic() + Duration::from_secs(3600))
+        Some(clock.monotonic() + WALL_CLOCK_RECHECK)
+    );
+    clock.advance(Duration::from_secs(3570));
+    assert_eq!(
+        d.next_deadline(),
+        Some(clock.monotonic() + Duration::from_secs(30))
     );
 
-    clock.advance(Duration::from_secs(3599));
+    clock.advance(Duration::from_secs(29));
     d.tick(&state(vec![]));
     assert_eq!(d.take(), [] as [rsmad_server::Launch; 0]);
 
     clock.advance(Duration::from_secs(1));
+    // Due: now.
+    assert_eq!(d.next_deadline(), Some(clock.monotonic()));
     d.tick(&state(vec![]));
     let launched = d.take();
     assert_eq!(launched.len(), 1);
@@ -592,14 +601,17 @@ fn the_leader_launches_periodic_jobs_while_it_leads() {
     assert_eq!(l.periodic().tracked(), 1);
     assert_eq!(
         l.next_deadline(),
-        Some(clock.monotonic() + Duration::from_secs(3600))
+        Some(clock.monotonic() + WALL_CLOCK_RECHECK)
     );
 
     // Already in the established state: ignored. Later commits count.
     l.job_committed(hourly("old"), 10);
     l.job_committed(hourly("b"), 11);
     assert_eq!(l.periodic().tracked(), 2);
-    l.job_removed("default", "a");
+    // A removal already in the established state is ignored too.
+    l.job_removed("default", "a", 10);
+    assert_eq!(l.periodic().tracked(), 2);
+    l.job_removed("default", "a", 12);
     assert_eq!(l.periodic().tracked(), 1);
 
     clock.advance(Duration::from_secs(3600));
@@ -622,12 +634,13 @@ fn the_leader_launches_periodic_jobs_while_it_leads() {
 
 // --- property: the search agrees with brute force across DST ---
 
-const ZONES: [&str; 5] = [
+const ZONES: [&str; 6] = [
     "UTC",
     "America/New_York",
     "Europe/Berlin",
     "Australia/Lord_Howe", // 30-minute DST shift
     "Asia/Kathmandu",      // +05:45, no DST
+    "Antarctica/Troll",    // two-hour DST shift
 ];
 const SPECS: [&str; 6] = [
     "*/30 * * * *",
@@ -687,4 +700,183 @@ proptest::proptest! {
             after = next;
         }
     }
+}
+
+// req: spec 05 §3 (periodic: cron)
+#[test]
+fn a_sub_second_start_never_returns_a_time_at_or_before_it() {
+    for zone in ["UTC", "America/New_York"] {
+        let every_second = schedule(&PeriodicConfig {
+            time_zone: zone.into(),
+            ..cron("* * * * * *")
+        });
+        assert_eq!(
+            every_second.next_after(ts("2026-01-01T09:59:59.5Z")),
+            Some(ts("2026-01-01T10:00:00Z")),
+            "{zone}"
+        );
+        let hourly = schedule(&PeriodicConfig {
+            time_zone: zone.into(),
+            ..cron("0 * * * *")
+        });
+        assert_eq!(
+            hourly.next_after(ts("2026-01-01T10:00:00.5Z")),
+            Some(ts("2026-01-01T11:00:00Z")),
+            "{zone}"
+        );
+    }
+}
+
+// req: spec 05 §3 (periodic: launches)
+#[test]
+fn an_unchanged_schedule_keeps_a_launch_that_is_due() {
+    let (mut d, clock) = dispatcher();
+    d.upsert(Arc::new(hourly("report")));
+    clock.advance(Duration::from_secs(3600));
+    // Updated (not its schedule) just before the timer fired.
+    d.upsert(Arc::new(Job {
+        priority: 90,
+        ..hourly("report")
+    }));
+    d.tick(&state(vec![]));
+    let launched = d.take();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].child.priority, 90);
+}
+
+// req: spec 05 §3 (periodic: prohibit_overlap)
+#[test]
+fn a_launch_on_its_way_counts_as_running() {
+    let (mut d, clock) = dispatcher();
+    let parent = job(
+        "report",
+        Some(PeriodicConfig {
+            prohibit_overlap: true,
+            ..cron("* * * * *")
+        }),
+    );
+    d.upsert(Arc::new(parent.clone()));
+    clock.advance(Duration::from_secs(60));
+    d.tick(&state(vec![parent.clone()]));
+    let first = d.take();
+    assert_eq!(first.len(), 1);
+
+    // Not committed yet: the next minute is skipped.
+    clock.advance(Duration::from_secs(60));
+    d.tick(&state(vec![parent.clone()]));
+    assert_eq!(d.take().len(), 0);
+
+    // Committed and dead: the next minute launches.
+    let done = Job {
+        status: "dead".into(),
+        ..(*first[0].child).clone()
+    };
+    clock.advance(Duration::from_secs(60));
+    d.tick(&state(vec![parent.clone(), done]));
+    assert_eq!(d.take().len(), 1);
+
+    // A forced launch on its way counts too.
+    let (mut d, clock) = dispatcher();
+    d.upsert(Arc::new(parent.clone()));
+    d.force(&state(vec![parent.clone()]), "default", "report")
+        .unwrap();
+    clock.advance(Duration::from_secs(60));
+    d.tick(&state(vec![parent]));
+    assert_eq!(d.take().len(), 1);
+}
+
+// req: spec 05 §3 (periodic: force launch)
+#[test]
+fn a_launch_forced_in_the_same_second_is_not_launched_again() {
+    let (mut d, clock) = dispatcher();
+    let parent = hourly("report");
+    d.upsert(Arc::new(parent.clone()));
+    clock.advance(Duration::from_secs(3600));
+    d.force(&state(vec![parent.clone()]), "default", "report")
+        .unwrap();
+    d.tick(&state(vec![parent.clone()]));
+    assert_eq!(d.take().len(), 1);
+
+    // Already committed: still not launched again.
+    let (mut d, clock) = dispatcher();
+    d.upsert(Arc::new(parent.clone()));
+    clock.advance(Duration::from_secs(3600));
+    let forced = child("report", "2026-01-01T01:00:00Z", "running");
+    d.tick(&state(vec![parent, forced]));
+    assert_eq!(d.take().len(), 0);
+}
+
+// req: spec 05 §3 (periodic: force launch)
+#[test]
+fn force_refuses_jobs_that_cannot_be_periodic_parents() {
+    let (mut d, _) = dispatcher();
+    let s = state(vec![
+        Job {
+            r#type: "service".into(),
+            ..hourly("service")
+        },
+        Job {
+            parameterized_job: Some(Box::new(ParameterizedJobConfig::default())),
+            ..hourly("parameterized")
+        },
+        Job {
+            parent_id: "p".into(),
+            ..hourly("p/periodic-1")
+        },
+    ]);
+    for id in ["service", "parameterized", "p/periodic-1"] {
+        assert_eq!(
+            d.force(&s, "default", id),
+            Err(ForceError::NotPeriodic),
+            "{id}"
+        );
+    }
+}
+
+// req: spec 05 §3 (periodic: leader failover)
+#[test]
+fn a_new_leader_does_not_catch_up_launches_missed_before_it() {
+    let (mut l, clock) = leader();
+    let s = state(vec![hourly("report")]);
+    clock.advance(Duration::from_mins(190));
+    l.establish(&s);
+    l.tick_with(&s);
+    assert_eq!(l.take_outbox().launches.len(), 0);
+    assert_eq!(
+        l.periodic().next_launch("default", "report"),
+        Some(ts("2026-01-01T04:00:00Z"))
+    );
+}
+
+// req: spec 05 §3 (periodic: prohibit_overlap)
+#[test]
+fn a_launch_on_its_way_in_another_namespace_does_not_count() {
+    let (mut d, clock) = dispatcher();
+    let parent = job(
+        "report",
+        Some(PeriodicConfig {
+            prohibit_overlap: true,
+            ..cron("0 * * * *")
+        }),
+    );
+    let other = Job {
+        namespace: "other".into(),
+        ..parent.clone()
+    };
+    d.upsert(Arc::new(parent.clone()));
+    d.force(&state(vec![other]), "other", "report").unwrap();
+    clock.advance(Duration::from_secs(3600));
+    d.tick(&state(vec![parent]));
+    let launched = d.take();
+    assert_eq!(launched.len(), 2);
+    assert_eq!(launched[1].child.namespace, "default");
+}
+
+// req: spec 05 §3 (periodic: leader failover)
+#[test]
+fn a_follower_ignores_job_removals() {
+    let (mut l, _) = leader();
+    l.job_removed("default", "a", 99);
+    l.establish(&state(vec![hourly("a")]));
+    assert_eq!(l.periodic().tracked(), 1);
 }

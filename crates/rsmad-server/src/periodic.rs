@@ -23,11 +23,23 @@
 //!   seconds>`, as in the docs' example, carries the parent's ID in
 //!   `ParentID` and is not periodic itself;
 //! - an earlier instance is running while a child job of the parent is not
-//!   `dead`. A launch that would overlap is skipped, not delayed;
+//!   `dead`, or while a launch is on its way to the state. A launch that
+//!   would overlap is skipped, not delayed. The docs say the job "should
+//!   wait"; they also suggest `max_run_duration` so that the previous run
+//!   ends "before the next scheduled run is allowed to start", which reads
+//!   as skipping. rsmad skips;
 //! - launches missed while there was no leader, or while the leader was
-//!   late, are not caught up: the next launch is the next time after now;
+//!   late, are not caught up: the next launch is the next time after now.
+//!   A launch the leader was late for still runs once, named for the time
+//!   it was due;
+//! - a job update keeps the next launch unless the `periodic` block
+//!   changed;
 //! - a stopped parent, a parameterized parent and a job whose expressions
-//!   do not parse are not launched.
+//!   do not parse are not launched (validation at registration should
+//!   reject the last). The docs' `crons` example uses four fields, which
+//!   does not parse; it reads as a typo;
+//! - launch times are wall-clock times; the timer reads the wall clock
+//!   again at least every [`crate::leader::WALL_CLOCK_RECHECK`].
 //!
 //! The launch history (the last launch of each job) is not kept in the
 //! state yet; the protocol docs do not describe it.
@@ -48,6 +60,8 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 use rsmad_core::Clock;
 use rsmad_state::State;
 use rsmad_structs::{Job, PeriodicConfig};
+
+use crate::leader::wall_deadline;
 
 /// Job status: all of the job's allocations and evaluations are terminal.
 pub const JOB_DEAD: &str = "dead";
@@ -136,17 +150,23 @@ impl Schedule {
 
     /// Matches `cron` on the local wall clock, then finds the instants of
     /// each matching wall-clock time: none in a gap (skipped), two in a
-    /// fold (both run). In a fold, a later wall-clock time can be an
-    /// earlier instant (01:30 EDT comes before 01:00 EST), so the search
-    /// goes on until no later match can be earlier. A fixed offset has no
-    /// folds: the first match is the next launch.
+    /// fold (both run). Matches come in wall-clock order, which is time
+    /// order except when `after` lies in the first pass of a fold: then a
+    /// wall-clock time at or before `after`'s comes again in the second
+    /// pass (01:30 EST follows 01:30 EDT), and a later one comes sooner
+    /// (01:30 EDT before 01:00 EST). Only then does the search start
+    /// before `after` and go on past the first match.
     fn next_for(&self, cron: &Cron, after: Timestamp) -> Option<Timestamp> {
-        let fixed = self.tz.to_fixed_offset().is_ok();
         let local = self.tz.to_datetime(after);
-        let start = if fixed {
-            local
-        } else {
+        let near = self
+            .tz
+            .following(after)
+            .next()
+            .is_some_and(|t| t.timestamp().duration_since(after) < FOLD_REACH);
+        let start = if near {
             local.checked_sub(FOLD_REACH).unwrap_or(local)
+        } else {
+            local
         };
         // Wall-clock arithmetic: UTC has no gaps or folds.
         let mut cursor: Zoned = start.to_zoned(TimeZone::UTC).ok()?;
@@ -179,8 +199,7 @@ impl Schedule {
             for t in instants.into_iter().filter(|t| *t > after) {
                 best = Some(best.map_or(t, |b| b.min(t)));
             }
-            // Without folds or gaps, the first match is past `after`.
-            if fixed {
+            if !near && best.is_some() {
                 break;
             }
         }
@@ -239,6 +258,8 @@ pub struct PeriodicDispatcher {
     tracked: HashMap<Key, Tracked>,
     queue: BTreeSet<(Timestamp, Key)>,
     launches: Vec<Launch>,
+    /// Launched children not in the state yet: child key → parent ID.
+    pending: HashMap<Key, String>,
 }
 
 impl PeriodicDispatcher {
@@ -251,6 +272,7 @@ impl PeriodicDispatcher {
             tracked: HashMap::new(),
             queue: BTreeSet::new(),
             launches: Vec::new(),
+            pending: HashMap::new(),
         }
     }
 
@@ -261,6 +283,7 @@ impl PeriodicDispatcher {
             self.tracked.clear();
             self.queue.clear();
             self.launches.clear();
+            self.pending.clear();
         }
     }
 
@@ -277,6 +300,14 @@ impl PeriodicDispatcher {
             return;
         }
         let key = (job.namespace.clone(), job.id.clone());
+        // Same schedule: keep the next launch, even one that is due now.
+        if let Some(tracked) = self.tracked.get_mut(&key)
+            && tracked.job.periodic == job.periodic
+            && schedule_of(&job).is_some()
+        {
+            tracked.job = job;
+            return;
+        }
         self.remove(&key.0, &key.1);
         let Some(schedule) = schedule_of(&job) else {
             return;
@@ -315,14 +346,12 @@ impl PeriodicDispatcher {
             .and_then(|t| t.next)
     }
 
-    /// When [`PeriodicDispatcher::tick`] next has work, in monotonic clock
-    /// time (converted from the wall clock now).
+    /// When to call [`PeriodicDispatcher::tick`] next, in monotonic clock
+    /// time (see the module docs).
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         let (at, _) = self.queue.first()?;
-        let left = self.clock.now().duration_until(*at);
-        let left = Duration::try_from(left).unwrap_or(Duration::ZERO);
-        Some(self.clock.monotonic().saturating_add(left))
+        Some(wall_deadline(self.clock.as_ref(), *at))
     }
 
     /// Launches the jobs that are due, unless an earlier instance still
@@ -332,6 +361,7 @@ impl PeriodicDispatcher {
         if !self.enabled {
             return;
         }
+        self.prune(state);
         let now = self.clock.now();
         while let Some((at, key)) = self.queue.pop_first() {
             if at > now {
@@ -347,8 +377,9 @@ impl PeriodicDispatcher {
             if let Some((job, next)) = due {
                 self.queue.extend(next.map(|n| (n, key.clone())));
                 let overlap = job.periodic.as_deref().is_some_and(|p| p.prohibit_overlap)
-                    && running_child(state, &job);
-                if !overlap {
+                    && self.running_child(state, &job);
+                // Forced in the same second: that launch is this one.
+                if !overlap && !self.exists(state, &job.namespace, &child_id(&job, at)) {
                     self.launch(&job, at, false);
                 }
             }
@@ -369,8 +400,13 @@ impl PeriodicDispatcher {
         if !self.enabled {
             return Err(ForceError::NotLeader);
         }
+        self.prune(state);
         let job = state.job(namespace, job_id).ok_or(ForceError::NotFound)?;
-        let periodic = job.periodic.as_deref().ok_or(ForceError::NotPeriodic)?;
+        let periodic = job
+            .periodic
+            .as_deref()
+            .filter(|_| launchable(job))
+            .ok_or(ForceError::NotPeriodic)?;
         if !periodic.enabled {
             return Err(ForceError::Disabled);
         }
@@ -379,12 +415,7 @@ impl PeriodicDispatcher {
         }
         let now = self.clock.now();
         let id = child_id(job, now);
-        if state.job(namespace, &id).is_some()
-            || self
-                .launches
-                .iter()
-                .any(|l| l.child.namespace == namespace && l.child.id == id)
-        {
+        if self.exists(state, namespace, &id) {
             return Err(ForceError::Exists(id));
         }
         Ok(self.launch(&Arc::clone(job), now, true))
@@ -405,6 +436,10 @@ impl PeriodicDispatcher {
             version: 0,
             ..parent.clone()
         });
+        self.pending.insert(
+            (child.namespace.clone(), child.id.clone()),
+            parent.id.clone(),
+        );
         self.launches.push(Launch {
             child: Arc::clone(&child),
             launch_time: at,
@@ -417,17 +452,45 @@ impl PeriodicDispatcher {
     pub fn take(&mut self) -> Vec<Launch> {
         std::mem::take(&mut self.launches)
     }
+
+    /// Forgets pending launches that reached the state.
+    fn prune(&mut self, state: &State) {
+        self.pending
+            .retain(|(ns, id), _| state.job(ns, id).is_none());
+    }
+
+    /// Whether the child job exists or is on its way.
+    fn exists(&self, state: &State, namespace: &str, id: &str) -> bool {
+        state.job(namespace, id).is_some()
+            || self
+                .pending
+                .contains_key(&(namespace.to_owned(), id.to_owned()))
+    }
+
+    /// Whether a child of `parent` is on its way or not dead yet.
+    fn running_child(&self, state: &State, parent: &Job) -> bool {
+        let prefix = format!("{}/periodic-", parent.id);
+        self.pending
+            .iter()
+            .any(|((ns, _), p)| *ns == parent.namespace && *p == parent.id)
+            || state
+                .jobs_by_prefix(&parent.namespace, &prefix)
+                .any(|j| j.parent_id == parent.id && j.status != JOB_DEAD)
+    }
+}
+
+/// Whether the job is a periodic parent at all: a `batch` or `sysbatch`
+/// job, not a child, not parameterized.
+fn launchable(job: &Job) -> bool {
+    job.parent_id.is_empty()
+        && job.parameterized_job.is_none()
+        && PERIODIC_TYPES.contains(&job.r#type.as_str())
 }
 
 /// The job's schedule, if it launches periodically (see the module docs).
 fn schedule_of(job: &Job) -> Option<Schedule> {
     let periodic = job.periodic.as_deref()?;
-    if !periodic.enabled
-        || job.stop
-        || !job.parent_id.is_empty()
-        || job.parameterized_job.is_some()
-        || !PERIODIC_TYPES.contains(&job.r#type.as_str())
-    {
+    if !periodic.enabled || job.stop || !launchable(job) {
         return None;
     }
     Schedule::parse(periodic).ok()
@@ -435,12 +498,4 @@ fn schedule_of(job: &Job) -> Option<Schedule> {
 
 fn child_id(parent: &Job, at: Timestamp) -> String {
     format!("{}/periodic-{}", parent.id, at.as_second())
-}
-
-/// Whether a child job of `parent` is not dead yet.
-fn running_child(state: &State, parent: &Job) -> bool {
-    let prefix = format!("{}/periodic-", parent.id);
-    state
-        .jobs_by_prefix(&parent.namespace, &prefix)
-        .any(|j| j.parent_id == parent.id && j.status != JOB_DEAD)
 }

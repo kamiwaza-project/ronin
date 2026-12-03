@@ -38,15 +38,18 @@
 //! write and has not seen committed yet, so it does not ask twice. Each
 //! write is asked for once; the writer retries a failed write.
 //!
-//! A deadline is turned into monotonic time when [`Drainer::update`] runs.
-//! If the wall clock jumps before it passes, the timer fires early (the
-//! update then waits again for the rest) or late.
+//! Deadlines are wall-clock times. The timer for the next one wakes at the
+//! latest after [`crate::leader::WALL_CLOCK_RECHECK`] to read the wall
+//! clock again, so a clock step or a suspended host delays it by at most
+//! that much.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rsmad_core::{Clock, IdGen};
+
+use crate::leader::wall_deadline;
 use rsmad_state::State;
 use rsmad_structs::go::GoTime;
 use rsmad_structs::{Allocation, DrainStrategy, Evaluation, Job, Node};
@@ -90,8 +93,8 @@ pub struct Drainer {
     /// Nodes asked to be completed, still draining in the state.
     completing: HashSet<String>,
     writes: DrainWrites,
-    /// The next drain deadline still ahead, in monotonic clock time.
-    deadline: Option<Duration>,
+    /// The next drain deadline still ahead.
+    deadline: Option<jiff::Timestamp>,
 }
 
 /// What the drainer does with a live allocation on a draining node.
@@ -134,11 +137,12 @@ impl Drainer {
         self.enabled
     }
 
-    /// When a drain deadline next passes, in monotonic clock time. Call
-    /// [`Drainer::update`] then.
+    /// When to call [`Drainer::update`] for the next drain deadline, in
+    /// monotonic clock time (see the module docs).
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         self.deadline
+            .map(|at| wall_deadline(self.clock.as_ref(), at))
     }
 
     /// Takes the writes collected so far.
@@ -234,10 +238,7 @@ impl Drainer {
         }
 
         self.mark(state, &mark);
-        self.deadline = deadline.map(|at| {
-            let left = now.duration_until(at).unsigned_abs();
-            self.clock.monotonic().saturating_add(left)
-        });
+        self.deadline = deadline;
     }
 
     fn is_marked(&self, alloc: &Allocation) -> bool {
