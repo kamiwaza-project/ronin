@@ -6,8 +6,9 @@
 //! - [`Leader::establish`] enables them and fills them from the committed
 //!   state. Pending evaluations go to the broker; blocked evaluations go to
 //!   the tracker. Ready and initializing nodes get `failover_heartbeat_ttl`
-//!   to heartbeat; disconnected nodes get their `lost_after` again (the
-//!   new leader does not know when they disconnected, so it errs late).
+//!   to heartbeat; disconnected nodes get the longer of that and their
+//!   `lost_after` (the new leader does not know when they disconnected, so
+//!   it errs late).
 //! - [`Leader::revoke`] disables them and drops everything. The next leader
 //!   fills its own from its state.
 //!
@@ -161,7 +162,8 @@ impl Leader {
                         MissedHeartbeat::Disconnected { lost_after } => lost_after,
                         MissedHeartbeat::Down => Duration::ZERO,
                     };
-                    self.heartbeats.disconnected(&node.id, lost_after);
+                    self.heartbeats
+                        .await_failover_disconnected(&node.id, lost_after);
                 }
                 _ => {}
             }
@@ -225,11 +227,12 @@ impl Leader {
     }
 
     /// Reports a committed node at Raft `index`. A down node is no longer
-    /// watched for heartbeats. A ready, eligible node may have room, so the
+    /// watched for heartbeats (unless the report is already in the state
+    /// the leader was established from). A ready, eligible node may have room, so the
     /// evaluations blocked on its computed class are released to the
     /// broker. Returns how many.
     pub fn node_committed(&mut self, node: &Node, index: u64) -> usize {
-        if node.status == NODE_DOWN {
+        if node.status == NODE_DOWN && index > self.established_at {
             self.heartbeats.forget(&node.id);
         }
         if node.status == NODE_READY && node.scheduling_eligibility == NODE_ELIGIBLE {
@@ -292,10 +295,11 @@ impl Leader {
         self.heartbeats.heartbeat(node_id)
     }
 
-    /// The node was written as disconnected: it is down after `lost_after`
-    /// without a heartbeat.
-    pub fn node_disconnected(&mut self, node_id: &str, lost_after: Duration) {
-        self.heartbeats.disconnected(node_id, lost_after);
+    /// The node that missed its heartbeat was written as disconnected: it
+    /// is down after `lost_after` without a heartbeat. Returns whether the
+    /// timer started (see [`Heartbeats::disconnected`]).
+    pub fn node_disconnected(&mut self, node_id: &str, lost_after: Duration) -> bool {
+        self.heartbeats.disconnected(node_id, lost_after)
     }
 
     /// The node was deregistered: it is no longer watched.

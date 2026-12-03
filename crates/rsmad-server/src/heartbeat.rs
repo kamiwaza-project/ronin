@@ -5,11 +5,14 @@
 //! configuration docs ("Client Heartbeats"):
 //!
 //! - the base TTL is the number of clients divided by
-//!   `max_heartbeats_per_second`, and at least `min_heartbeat_ttl`;
+//!   `max_heartbeats_per_second`, and at least `min_heartbeat_ttl`. rsmad
+//!   counts the clients it expects heartbeats from: disconnected clients
+//!   and clients whose expiry is being written do not add to the rate;
 //! - a random factor of up to 2× is added to spread heartbeats out, so the
 //!   TTL is in `[base, 2 × base)`;
 //! - after a leader election every client gets `failover_heartbeat_ttl` to
-//!   heartbeat.
+//!   heartbeat. A disconnected client gets the longer of that and its
+//!   `lost_after` (the new leader does not know when it disconnected).
 //!
 //! A client that misses its heartbeat is marked `down`, or `disconnected`
 //! if it runs allocations whose group sets `disconnect.lost_after`
@@ -19,9 +22,13 @@
 //! that decision from the state.
 //!
 //! [`Heartbeats`] only keeps the timers. It is synchronous and does no I/O;
-//! the [`Leader`](crate::Leader) owns it and reports what expired.
+//! the [`Leader`](crate::Leader) owns it and reports what expired. Each
+//! expiry is reported once; the writer retries a failed write. A node that
+//! missed its heartbeat waits for the writer's decision: only then does
+//! [`Heartbeats::disconnected`] start its `lost_after`, and a heartbeat,
+//! a `down` or a deregistration in between cancels that.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,9 +98,12 @@ pub fn missed_heartbeat(state: &State, node_id: &str) -> MissedHeartbeat {
             a.desired_status == "run" && !CLIENT_TERMINAL.contains(&a.client_status.as_str())
         })
         .filter_map(|a| {
-            let group = a
+            // The allocation's own copy of its job, else the job in the state.
+            let job = a
                 .job
-                .as_ref()?
+                .as_deref()
+                .or_else(|| state.job(&a.namespace, &a.job_id).map(AsRef::as_ref))?;
+            let group = job
                 .task_groups
                 .as_ref()?
                 .iter()
@@ -133,6 +143,8 @@ pub struct Heartbeats {
     queue: BTreeSet<(Duration, String)>,
     /// Nodes with a heartbeat timer (not a `lost_after` one).
     heartbeating: usize,
+    /// Nodes that missed their heartbeat, waiting for the writer.
+    missed: HashSet<String>,
 }
 
 impl Heartbeats {
@@ -147,6 +159,7 @@ impl Heartbeats {
             timers: HashMap::new(),
             queue: BTreeSet::new(),
             heartbeating: 0,
+            missed: HashSet::new(),
         }
     }
 
@@ -157,6 +170,7 @@ impl Heartbeats {
             self.timers.clear();
             self.queue.clear();
             self.heartbeating = 0;
+            self.missed.clear();
         }
     }
 
@@ -192,16 +206,32 @@ impl Heartbeats {
         }
     }
 
-    /// The node was marked disconnected: it is down after `lost_after`
-    /// unless it heartbeats first.
-    pub fn disconnected(&mut self, node_id: &str, lost_after: Duration) {
-        if self.enabled {
+    /// The node that missed its heartbeat was written as disconnected: it
+    /// is down after `lost_after` unless it heartbeats first. Returns
+    /// whether the timer started: not if the node heartbeated, went down or
+    /// was deregistered since it missed.
+    pub fn disconnected(&mut self, node_id: &str, lost_after: Duration) -> bool {
+        if self.enabled && self.missed.remove(node_id) {
             self.arm(node_id, lost_after, Kind::LostAfter);
+            true
+        } else {
+            false
         }
     }
 
-    /// Stops watching the node (it is down or deregistered).
+    /// After an election: the disconnected node is down after the longer of
+    /// `lost_after` and `failover_heartbeat_ttl` unless it heartbeats first.
+    pub fn await_failover_disconnected(&mut self, node_id: &str, lost_after: Duration) {
+        if self.enabled {
+            let after = lost_after.max(self.config.failover_ttl);
+            self.arm(node_id, after, Kind::LostAfter);
+        }
+    }
+
+    /// Stops watching the node (it is down or deregistered), including a
+    /// missed heartbeat waiting for the writer.
     pub fn forget(&mut self, node_id: &str) {
+        self.missed.remove(node_id);
         if let Some((due, kind)) = self.timers.remove(node_id) {
             self.queue.remove(&(due, node_id.to_owned()));
             if kind == Kind::Heartbeat {
@@ -250,6 +280,7 @@ impl Heartbeats {
             match self.timers.remove(&node) {
                 Some((_, Kind::Heartbeat)) => {
                     self.heartbeating = self.heartbeating.saturating_sub(1);
+                    self.missed.insert(node.clone());
                     out.push(Expired::Missed(node));
                 }
                 Some((_, Kind::LostAfter)) => out.push(Expired::LostAfter(node)),
