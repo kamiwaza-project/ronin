@@ -1,7 +1,7 @@
 //! The leader's evaluation pipeline (spec 05 §3, spec 03 §3).
 //!
-//! [`Leader`] owns the [`Broker`], the [`BlockedEvals`] tracker and the
-//! client [`Heartbeats`]. They exist only while this server leads:
+//! [`Leader`] owns the [`Broker`], the [`BlockedEvals`] tracker, the
+//! client [`Heartbeats`] and the node [`Drainer`]. They exist only while this server leads:
 //!
 //! - [`Leader::establish`] enables them and fills them from the committed
 //!   state. Pending evaluations go to the broker; blocked evaluations go to
@@ -40,6 +40,9 @@
 //! marked down or disconnected (see [`crate::heartbeat`]). The leader does not write; it collects them in
 //! an [`Outbox`] for the caller to apply.
 //!
+//! Node drains run in the [`Drainer`]: report state changes with
+//! [`Leader::drain`]; its writes go to the outbox too.
+//!
 //! The leader is synchronous and does no I/O; [`crate::runtime`] runs it.
 
 use std::collections::BTreeMap;
@@ -51,6 +54,7 @@ use rsmad_core::Env;
 use rsmad_state::State;
 use rsmad_structs::{Evaluation, Node};
 
+use crate::drainer::{DrainWrites, Drainer};
 use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
 
@@ -92,13 +96,18 @@ pub struct Outbox {
     /// `disconnected`, report it with [`Leader::node_disconnected`]. An
     /// expired `lost_after` is written as `down`.
     pub expired: Vec<Expired>,
+    /// Drain migrations and completed drains (see [`crate::drainer`]).
+    pub drain: DrainWrites,
 }
 
 impl Outbox {
     /// Whether there is nothing to write.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cancel.is_empty() && self.failed.is_empty() && self.expired.is_empty()
+        self.cancel.is_empty()
+            && self.failed.is_empty()
+            && self.expired.is_empty()
+            && self.drain.is_empty()
     }
 }
 
@@ -109,6 +118,7 @@ pub struct Leader {
     broker: Broker,
     blocked: BlockedEvals,
     heartbeats: Heartbeats,
+    drainer: Drainer,
     expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
     deferred: BTreeMap<String, Arc<Evaluation>>,
@@ -132,6 +142,7 @@ impl Leader {
                 Arc::clone(env.clock()),
                 Arc::clone(env.rng()),
             ),
+            drainer: Drainer::new(Arc::clone(env.clock()), Arc::clone(env.ids())),
             expired: Vec::new(),
             deferred: BTreeMap::new(),
             established_at: 0,
@@ -153,6 +164,7 @@ impl Leader {
         self.broker.set_enabled(true);
         self.blocked.set_enabled(true);
         self.heartbeats.set_enabled(true);
+        self.drainer.set_enabled(true);
         self.established_at = state.index();
         for node in state.nodes() {
             match node.status.as_str() {
@@ -176,6 +188,7 @@ impl Leader {
         for eval in evals {
             self.route(Arc::clone(eval));
         }
+        self.drainer.update(state);
     }
 
     /// Stops leading: disables the broker, the tracker and the heartbeats,
@@ -184,6 +197,7 @@ impl Leader {
         self.broker.set_enabled(false);
         self.blocked.set_enabled(false);
         self.heartbeats.set_enabled(false);
+        self.drainer.set_enabled(false);
         self.expired.clear();
         self.deferred.clear();
         self.established_at = 0;
@@ -314,13 +328,25 @@ impl Leader {
         self.expired.extend(expired);
     }
 
-    /// When [`Leader::tick`] next has work, in monotonic clock time.
+    /// Recomputes the node drains from the committed `state` (see
+    /// [`Drainer::update`]). Call it after commits that change nodes or
+    /// allocations; [`crate::runtime`] calls it at drain deadlines.
+    pub fn drain(&mut self, state: &State) {
+        self.drainer.update(state);
+    }
+
+    /// When [`Leader::tick`] or, for a drain deadline, [`Leader::drain`]
+    /// next has work, in monotonic clock time.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
-        match (self.broker.next_deadline(), self.heartbeats.next_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [
+            self.broker.next_deadline(),
+            self.heartbeats.next_deadline(),
+            self.drainer.next_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The job was deregistered: its blocked evaluation, if any, is no
@@ -339,6 +365,7 @@ impl Leader {
             cancel: self.blocked.take_duplicates(),
             failed,
             expired: std::mem::take(&mut self.expired),
+            drain: self.drainer.take(),
         }
     }
 
@@ -363,5 +390,11 @@ impl Leader {
     #[must_use]
     pub fn heartbeats(&self) -> &Heartbeats {
         &self.heartbeats
+    }
+
+    /// The node drainer.
+    #[must_use]
+    pub fn drainer(&self) -> &Drainer {
+        &self.drainer
     }
 }

@@ -121,9 +121,9 @@ impl LeaderHandle {
         self.lock().take_outbox()
     }
 
-    /// Runs the leader's timers (broker and heartbeats) until `term` is
-    /// cancelled.
-    async fn run_timers(self, term: CancellationToken) {
+    /// Runs the leader's timers (broker, heartbeats and drain deadlines,
+    /// which recompute the drains from `reader`) until `term` is cancelled.
+    async fn run_timers(self, reader: StateReader, term: CancellationToken) {
         let clock = Arc::clone(&self.inner.clock);
         loop {
             let notified = self.inner.changed.notified();
@@ -137,7 +137,12 @@ impl LeaderHandle {
                 () = term.cancelled() => return,
                 // A change may have moved the next deadline.
                 () = notified => {}
-                () = sleep => self.with(Leader::tick),
+                () = sleep => self.with(|l| {
+                    l.tick();
+                    if l.drainer().next_deadline().is_some_and(|d| d <= clock.monotonic()) {
+                        l.drain(&reader.snapshot());
+                    }
+                }),
             }
         }
     }
@@ -184,7 +189,8 @@ pub async fn run(
             if let Some(number) = want {
                 handle.with(|l| l.establish(&reader.snapshot()));
                 let token = stop.child_token();
-                let timers = supervisor.spawn(|_| handle.clone().run_timers(token.clone()));
+                let timers =
+                    supervisor.spawn(|_| handle.clone().run_timers(reader.clone(), token.clone()));
                 term = Some(Term {
                     number,
                     token,

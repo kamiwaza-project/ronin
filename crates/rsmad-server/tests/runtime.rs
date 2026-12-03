@@ -378,3 +378,53 @@ async fn missed_heartbeats_reach_the_outbox() {
 
     sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }
+
+// req: spec 05 §3 (drainer: deadline)
+#[tokio::test]
+async fn a_drain_deadline_reaches_the_outbox() {
+    use rsmad_structs::go::GoTime;
+    use rsmad_structs::{Allocation, DrainStrategy, Job, Node};
+
+    let (h, clock) = handle(BrokerConfig::default());
+    let mut store = StateStore::new();
+    let now = clock.now();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_node(Node {
+        id: "n1".into(),
+        status: "down".into(),
+        drain_strategy: Some(Box::new(DrainStrategy {
+            deadline: 60_000_000_000,
+            started_at: GoTime::from_unix(now.as_second(), 0),
+            ..Default::default()
+        })),
+        ..Default::default()
+    });
+    txn.upsert_alloc(Allocation {
+        id: "b1".into(),
+        node_id: "n1".into(),
+        namespace: "default".into(),
+        job_id: "report".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        job: Some(Box::new(Job {
+            id: "report".into(),
+            r#type: "batch".into(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    });
+    txn.commit();
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
+
+    let outbox = tokio::spawn({
+        let h = h.clone();
+        async move { h.next_outbox().await }
+    });
+    until("armed", || clock.pending_sleepers() == 1).await;
+    clock.advance(Duration::from_secs(60));
+    let out = outbox.await.unwrap();
+    assert_eq!(out.drain.migrate, ["b1"]);
+
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
+}
