@@ -9,7 +9,7 @@
 //!   [`LeaderHandle::with`];
 //! - the Raft writer waits for writes with [`LeaderHandle::next_outbox`];
 //! - [`run`] follows leadership changes and, while leading, runs the
-//!   broker's timers.
+//!   leader's timers.
 //!
 //! The leader sits behind a plain mutex that is never held across an
 //! `.await`. Every change through [`LeaderHandle::with`] wakes the tasks
@@ -121,14 +121,15 @@ impl LeaderHandle {
         self.lock().take_outbox()
     }
 
-    /// Runs the broker's timers until `term` is cancelled.
+    /// Runs the leader's timers (broker and heartbeats) until `term` is
+    /// cancelled.
     async fn run_timers(self, term: CancellationToken) {
         let clock = Arc::clone(&self.inner.clock);
         loop {
             let notified = self.inner.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let sleep: Sleep = match self.read(|l| l.broker().next_deadline()) {
+            let sleep: Sleep = match self.read(Leader::next_deadline) {
                 Some(due) => clock.sleep(due.saturating_sub(clock.monotonic())),
                 None => Box::pin(std::future::pending()),
             };
@@ -136,7 +137,7 @@ impl LeaderHandle {
                 () = term.cancelled() => return,
                 // A change may have moved the next deadline.
                 () = notified => {}
-                () = sleep => self.with(|l| l.broker_mut().tick()),
+                () = sleep => self.with(Leader::tick),
             }
         }
     }
@@ -159,7 +160,7 @@ struct Term {
 /// sender is dropped.
 ///
 /// On a new term, the leader is established from the latest state in
-/// `reader` and the broker's timers start. Commits reported with an index
+/// `reader` and the leader's timers start. Commits reported with an index
 /// up to that state's are ignored (see [`Leader::eval_committed`]). When the
 /// term ends, and on shutdown, the timers stop and the leader is revoked. If
 /// the timer task dies during a term, the term starts over.

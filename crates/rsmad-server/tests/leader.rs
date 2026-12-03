@@ -12,20 +12,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use rsmad_server::{BrokerConfig, Leader, Outbox};
+use rsmad_core::{Clock, Env};
+use rsmad_server::{BrokerConfig, Leader, LeaderConfig, Outbox};
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::{Evaluation, Node};
-use rsmad_testkit::{FakeClock, SeqIdGen};
+use rsmad_testkit::{FakeClock, SeededRng, SeqIdGen};
 
 const ALL: &[&str] = &["service", "batch"];
 
+fn env(clock: Arc<dyn Clock>) -> Env {
+    Env::new(
+        clock,
+        Arc::new(SeededRng::new(1)),
+        Arc::new(SeqIdGen::default()),
+    )
+}
+
 fn leader() -> (Leader, FakeClock) {
     let clock = FakeClock::default();
-    let l = Leader::new(
-        BrokerConfig::default(),
-        Arc::new(clock.clone()),
-        Arc::new(SeqIdGen::default()),
-    );
+    let l = Leader::new(LeaderConfig::default(), &env(Arc::new(clock.clone())));
     (l, clock)
 }
 
@@ -258,12 +263,14 @@ fn a_release_while_a_worker_holds_the_evaluation_runs_after_the_ack() {
 fn a_failed_evaluation_drops_its_deferred_release() {
     let clock = FakeClock::default();
     let mut l = Leader::new(
-        BrokerConfig {
-            delivery_limit: 1,
-            ..BrokerConfig::default()
+        LeaderConfig {
+            broker: BrokerConfig {
+                delivery_limit: 1,
+                ..BrokerConfig::default()
+            },
+            ..LeaderConfig::default()
         },
-        Arc::new(clock.clone()),
-        Arc::new(SeqIdGen::default()),
+        &env(Arc::new(clock.clone())),
     );
     l.establish(&state(vec![blocked("x", "web", 1, "a")]));
     l.unblock("a", 11);

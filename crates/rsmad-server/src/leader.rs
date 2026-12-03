@@ -1,11 +1,13 @@
 //! The leader's evaluation pipeline (spec 05 §3, spec 03 §3).
 //!
-//! [`Leader`] owns the [`Broker`] and the [`BlockedEvals`] tracker. Both
-//! exist only while this server leads:
+//! [`Leader`] owns the [`Broker`], the [`BlockedEvals`] tracker and the
+//! client [`Heartbeats`]. They exist only while this server leads:
 //!
 //! - [`Leader::establish`] enables them and fills them from the committed
 //!   state. Pending evaluations go to the broker; blocked evaluations go to
-//!   the tracker.
+//!   the tracker. Ready and initializing nodes get `failover_heartbeat_ttl`
+//!   to heartbeat; disconnected nodes get their `lost_after` again (the
+//!   new leader does not know when they disconnected, so it errs late).
 //! - [`Leader::revoke`] disables them and drops everything. The next leader
 //!   fills its own from its state.
 //!
@@ -20,6 +22,9 @@
 //! - [`Leader::unblock`] does the same for any capacity change of a class;
 //! - [`Leader::job_removed`] stops tracking a deregistered job.
 //!
+//! Clients heartbeat through [`Leader::node_heartbeat`], which returns their
+//! TTL. Timers run in [`Leader::tick`], due by [`Leader::next_deadline`].
+//!
 //! Workers ack through [`Leader::ack`] and nack through [`Leader::nack`].
 //! A blocked evaluation released while a worker still holds it (the worker's
 //! own re-block was committed before its ack) is enqueued again after the
@@ -29,8 +34,9 @@
 //! scheduler sees its status when it runs and does nothing.
 //!
 //! Some outcomes need a Raft write: blocked evaluations replaced by a newer
-//! one of their job are cancelled, and evaluations past the broker's
-//! delivery limit are failed. The leader does not write; it collects them in
+//! one of their job are cancelled, evaluations past the broker's delivery
+//! limit are failed, and nodes whose heartbeat or `lost_after` ran out are
+//! marked down or disconnected (see [`crate::heartbeat`]). The leader does not write; it collects them in
 //! an [`Outbox`] for the caller to apply.
 //!
 //! The leader is synchronous and does no I/O; [`crate::runtime`] runs it.
@@ -38,10 +44,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rsmad_core::{Clock, IdGen};
+use std::time::Duration;
+
+use rsmad_core::Env;
 use rsmad_state::State;
 use rsmad_structs::{Evaluation, Node};
 
+use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
 
 /// Evaluation status: waiting for a scheduler.
@@ -52,6 +61,21 @@ pub const EVAL_BLOCKED: &str = "blocked";
 pub const NODE_READY: &str = "ready";
 /// Node scheduling eligibility: accepts new placements.
 pub const NODE_ELIGIBLE: &str = "eligible";
+/// Node status: registered, not ready yet.
+pub const NODE_INITIALIZING: &str = "initializing";
+/// Node status: missed heartbeats, allocations kept for `lost_after`.
+pub const NODE_DISCONNECTED: &str = "disconnected";
+/// Node status: gone.
+pub const NODE_DOWN: &str = "down";
+
+/// The leader's settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LeaderConfig {
+    /// The evaluation broker.
+    pub broker: BrokerConfig,
+    /// Client heartbeats.
+    pub heartbeat: HeartbeatConfig,
+}
 
 /// Raft writes the leader wants applied.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,21 +86,29 @@ pub struct Outbox {
     /// Evaluations that reached the broker's delivery limit. They are
     /// written back as failed.
     pub failed: Vec<Arc<Evaluation>>,
+    /// Nodes whose heartbeat or `lost_after` ran out. A missed heartbeat
+    /// is written as decided by [`missed_heartbeat`]; after writing
+    /// `disconnected`, report it with [`Leader::node_disconnected`]. An
+    /// expired `lost_after` is written as `down`.
+    pub expired: Vec<Expired>,
 }
 
 impl Outbox {
     /// Whether there is nothing to write.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cancel.is_empty() && self.failed.is_empty()
+        self.cancel.is_empty() && self.failed.is_empty() && self.expired.is_empty()
     }
 }
 
-/// The leader's broker and blocked-evaluation tracker. See the module docs.
+/// The leader's broker, blocked-evaluation tracker and heartbeats. See the
+/// module docs.
 #[derive(Debug)]
 pub struct Leader {
     broker: Broker,
     blocked: BlockedEvals,
+    heartbeats: Heartbeats,
+    expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
     deferred: BTreeMap<String, Arc<Evaluation>>,
     /// Raft index of the state the leader was established from.
@@ -86,10 +118,20 @@ pub struct Leader {
 impl Leader {
     /// A leader that does not lead yet.
     #[must_use]
-    pub fn new(config: BrokerConfig, clock: Arc<dyn Clock>, ids: Arc<dyn IdGen>) -> Self {
+    pub fn new(config: LeaderConfig, env: &Env) -> Self {
         Self {
-            broker: Broker::new(config, clock, ids),
+            broker: Broker::new(
+                config.broker,
+                Arc::clone(env.clock()),
+                Arc::clone(env.ids()),
+            ),
             blocked: BlockedEvals::new(),
+            heartbeats: Heartbeats::new(
+                config.heartbeat,
+                Arc::clone(env.clock()),
+                Arc::clone(env.rng()),
+            ),
+            expired: Vec::new(),
             deferred: BTreeMap::new(),
             established_at: 0,
         }
@@ -109,7 +151,21 @@ impl Leader {
         self.revoke();
         self.broker.set_enabled(true);
         self.blocked.set_enabled(true);
+        self.heartbeats.set_enabled(true);
         self.established_at = state.index();
+        for node in state.nodes() {
+            match node.status.as_str() {
+                NODE_READY | NODE_INITIALIZING => self.heartbeats.await_failover(&node.id),
+                NODE_DISCONNECTED => {
+                    let lost_after = match missed_heartbeat(state, &node.id) {
+                        MissedHeartbeat::Disconnected { lost_after } => lost_after,
+                        MissedHeartbeat::Down => Duration::ZERO,
+                    };
+                    self.heartbeats.disconnected(&node.id, lost_after);
+                }
+                _ => {}
+            }
+        }
         let mut evals: Vec<&Arc<Evaluation>> = state
             .evals()
             .filter(|e| e.status == EVAL_PENDING || e.status == EVAL_BLOCKED)
@@ -120,11 +176,13 @@ impl Leader {
         }
     }
 
-    /// Stops leading: disables the broker and the tracker, which drops
-    /// everything in them, including the outbox.
+    /// Stops leading: disables the broker, the tracker and the heartbeats,
+    /// which drops everything in them, including the outbox.
     pub fn revoke(&mut self) {
         self.broker.set_enabled(false);
         self.blocked.set_enabled(false);
+        self.heartbeats.set_enabled(false);
+        self.expired.clear();
         self.deferred.clear();
         self.established_at = 0;
     }
@@ -166,10 +224,14 @@ impl Leader {
         }
     }
 
-    /// Reports a committed node at Raft `index`. A ready, eligible node may
-    /// have room, so the evaluations blocked on its computed class are
-    /// released to the broker. Returns how many.
+    /// Reports a committed node at Raft `index`. A down node is no longer
+    /// watched for heartbeats. A ready, eligible node may have room, so the
+    /// evaluations blocked on its computed class are released to the
+    /// broker. Returns how many.
     pub fn node_committed(&mut self, node: &Node, index: u64) -> usize {
+        if node.status == NODE_DOWN {
+            self.heartbeats.forget(&node.id);
+        }
         if node.status == NODE_READY && node.scheduling_eligibility == NODE_ELIGIBLE {
             self.unblock(&node.computed_class, index)
         } else {
@@ -224,6 +286,39 @@ impl Leader {
         Ok(())
     }
 
+    /// The node heartbeated or registered. Returns its TTL (`HeartbeatTTL`),
+    /// or `None` when not leading.
+    pub fn node_heartbeat(&mut self, node_id: &str) -> Option<Duration> {
+        self.heartbeats.heartbeat(node_id)
+    }
+
+    /// The node was written as disconnected: it is down after `lost_after`
+    /// without a heartbeat.
+    pub fn node_disconnected(&mut self, node_id: &str, lost_after: Duration) {
+        self.heartbeats.disconnected(node_id, lost_after);
+    }
+
+    /// The node was deregistered: it is no longer watched.
+    pub fn node_removed(&mut self, node_id: &str) {
+        self.heartbeats.forget(node_id);
+    }
+
+    /// Runs the broker's and the heartbeats' timers that are due.
+    pub fn tick(&mut self) {
+        self.broker.tick();
+        let expired = self.heartbeats.tick();
+        self.expired.extend(expired);
+    }
+
+    /// When [`Leader::tick`] next has work, in monotonic clock time.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Duration> {
+        match (self.broker.next_deadline(), self.heartbeats.next_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// The job was deregistered: its blocked evaluation, if any, is no
     /// longer tracked.
     pub fn job_removed(&mut self, namespace: &str, job_id: &str) {
@@ -239,6 +334,7 @@ impl Leader {
         Outbox {
             cancel: self.blocked.take_duplicates(),
             failed,
+            expired: std::mem::take(&mut self.expired),
         }
     }
 
@@ -257,5 +353,11 @@ impl Leader {
     #[must_use]
     pub fn blocked(&self) -> &BlockedEvals {
         &self.blocked
+    }
+
+    /// The heartbeat timers.
+    #[must_use]
+    pub fn heartbeats(&self) -> &Heartbeats {
+        &self.heartbeats
     }
 }

@@ -12,18 +12,29 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rsmad_core::{Clock, Sleep, Supervisor};
-use rsmad_server::{BrokerConfig, Leader, LeaderHandle, Leadership, run};
+use rsmad_core::{Clock, Env, Sleep, Supervisor};
+use rsmad_server::{BrokerConfig, Leader, LeaderConfig, LeaderHandle, Leadership, run};
 use rsmad_state::{StateReader, StateStore};
 use rsmad_structs::Evaluation;
-use rsmad_testkit::{FakeClock, SeqIdGen};
+use rsmad_testkit::{FakeClock, SeededRng, SeqIdGen};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 const ALL: &[&str] = &["service"];
 
 fn handle_on(config: BrokerConfig, clock: Arc<dyn Clock>) -> LeaderHandle {
-    let leader = Leader::new(config, Arc::clone(&clock), Arc::new(SeqIdGen::default()));
+    let env = Env::new(
+        Arc::clone(&clock),
+        Arc::new(SeededRng::new(1)),
+        Arc::new(SeqIdGen::default()),
+    );
+    let leader = Leader::new(
+        LeaderConfig {
+            broker: config,
+            ..LeaderConfig::default()
+        },
+        &env,
+    );
     LeaderHandle::new(leader, clock)
 }
 
@@ -343,6 +354,27 @@ async fn timers_run_while_leading_and_failures_reach_the_outbox() {
     assert_eq!(out.failed.len(), 1);
     assert_eq!(out.failed[0].id, "delayed");
     assert_eq!(out.cancel, Vec::<Arc<Evaluation>>::new());
+
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
+}
+
+// req: spec 05 §3 (heartbeats on a fake clock)
+#[tokio::test]
+async fn missed_heartbeats_reach_the_outbox() {
+    let (h, clock) = handle(BrokerConfig::default());
+    let store = StateStore::new();
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
+
+    let ttl = h.with(|l| l.node_heartbeat("n")).unwrap();
+    let outbox = tokio::spawn({
+        let h = h.clone();
+        async move { h.next_outbox().await }
+    });
+    until("armed", || clock.pending_sleepers() == 1).await;
+    clock.advance(ttl + Duration::from_secs(10));
+    let out = outbox.await.unwrap();
+    assert_eq!(out.expired, [rsmad_server::Expired::Missed("n".into())]);
 
     sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }

@@ -12,15 +12,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rsmad_core::{Clock, Supervisor};
+use rsmad_core::{Clock, Env, Supervisor};
 use rsmad_server::worker::BoxFuture;
 use rsmad_server::{
-    BrokerConfig, BrokerStats, Leader, LeaderHandle, ProcessError, Processor, WorkerConfig,
-    WorkerDeps, WorkerPool, WorkerState, run,
+    BrokerConfig, BrokerStats, Leader, LeaderConfig, LeaderHandle, ProcessError, Processor,
+    WorkerConfig, WorkerDeps, WorkerPool, WorkerState, run,
 };
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::Evaluation;
-use rsmad_testkit::{FakeClock, SeqIdGen};
+use rsmad_testkit::{FakeClock, SeededRng, SeqIdGen};
 use tokio::sync::watch;
 
 /// Records evaluations; fails some a number of times (`panic-*` ones by
@@ -114,9 +114,12 @@ impl Setup {
         let clock_dyn: Arc<dyn Clock> = Arc::new(clock.clone());
         let leader = LeaderHandle::new(
             Leader::new(
-                BrokerConfig::default(),
-                Arc::clone(&clock_dyn),
-                Arc::new(SeqIdGen::default()),
+                LeaderConfig::default(),
+                &Env::new(
+                    Arc::clone(&clock_dyn),
+                    Arc::new(SeededRng::new(1)),
+                    Arc::new(SeqIdGen::default()),
+                ),
             ),
             Arc::clone(&clock_dyn),
         );
