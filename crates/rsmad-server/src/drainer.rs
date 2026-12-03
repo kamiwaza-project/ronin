@@ -16,6 +16,16 @@
 //! - the drain is complete when no allocation is left to drain. The node
 //!   stays ineligible.
 //!
+//! An allocation has stopped when its client status is terminal. One the
+//! scheduler told to stop is still on the node while its tasks shut down;
+//! it is not marked again, but it holds up system allocations and the
+//! drain's completion, and a marked one stays in flight.
+//!
+//! The evaluation for a marked allocation uses the job as it is now in the
+//! state (its priority and `migrate` block), else the allocation's own
+//! copy. An allocation without either is marked but gets no evaluation:
+//! its job is gone and the schedulers stop such allocations anyway.
+//!
 //! The docs do not define the API's `Deadline` encoding beyond "how long to
 //! wait". rsmad reads it as the CLI's three modes: negative is `-force`
 //! (the deadline has passed), zero is `-no-deadline`, positive is a
@@ -27,6 +37,10 @@
 //! a drain where the old one left it. It only remembers what it asked to
 //! write and has not seen committed yet, so it does not ask twice. Each
 //! write is asked for once; the writer retries a failed write.
+//!
+//! A deadline is turned into monotonic time when [`Drainer::update`] runs.
+//! If the wall clock jumps before it passes, the timer fires early (the
+//! update then waits again for the rest) or late.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -181,7 +195,7 @@ impl Drainer {
 
             let mut others_left = false;
             let mut system = Vec::new();
-            for alloc in state.allocs_by_node(&node.id).filter(|a| live(a)) {
+            for alloc in state.allocs_by_node(&node.id).filter(|a| on_node(a)) {
                 let class = class_of(state, alloc);
                 if class == Class::System {
                     if !ignore_system {
@@ -190,7 +204,7 @@ impl Drainer {
                     continue;
                 }
                 others_left = true;
-                if self.is_marked(alloc) {
+                if !live(alloc) || self.is_marked(alloc) {
                     continue;
                 }
                 match class {
@@ -203,16 +217,18 @@ impl Drainer {
                 }
             }
             if forced || !others_left {
-                mark.extend(system.iter().filter(|a| !self.is_marked(a)));
+                mark.extend(system.iter().filter(|a| live(a) && !self.is_marked(a)));
             }
             if !others_left && system.is_empty() && self.completing.insert(node.id.clone()) {
                 self.writes.complete.push(node.id.clone());
             }
         }
 
+        // Forced marks of this pass count against max_parallel too.
+        let forced: HashSet<String> = mark.iter().map(|a| a.id.clone()).collect();
         for ((namespace, job_id, group), mut allocs) in waiting {
             let free = max_parallel(state, allocs.first().copied())
-                .saturating_sub(self.in_flight(state, namespace, job_id, group));
+                .saturating_sub(self.in_flight(state, &forced, namespace, job_id, group));
             allocs.sort_by(|a, b| (a.create_index, &a.id).cmp(&(b.create_index, &b.id)));
             mark.extend(allocs.into_iter().take(free));
         }
@@ -228,20 +244,29 @@ impl Drainer {
         marked_in_state(alloc) || self.marking.contains(&alloc.id)
     }
 
-    /// Migrations of `group` in flight: marked allocations still live, and
-    /// live replacements of marked allocations not yet reported healthy or
+    /// Migrations of `group` in flight: marked allocations (including
+    /// `forced` ones of this pass) still on their node, and live
+    /// replacements of marked allocations not yet reported healthy or
     /// unhealthy.
-    fn in_flight(&self, state: &State, namespace: &str, job_id: &str, group: &str) -> usize {
+    fn in_flight(
+        &self,
+        state: &State,
+        forced: &HashSet<String>,
+        namespace: &str,
+        job_id: &str,
+        group: &str,
+    ) -> usize {
         state
             .allocs_by_job(namespace, job_id)
-            .filter(|a| a.task_group == group && live(a))
+            .filter(|a| a.task_group == group && on_node(a))
             .filter(|a| {
                 self.is_marked(a)
-                    || (a
-                        .deployment_status
-                        .as_deref()
-                        .and_then(|d| d.healthy)
-                        .is_none()
+                    || forced.contains(&a.id)
+                    || (live(a)
+                        && a.deployment_status
+                            .as_deref()
+                            .and_then(|d| d.healthy)
+                            .is_none()
                         && state
                             .alloc(&a.previous_allocation)
                             .is_some_and(|p| self.is_marked(p)))
@@ -310,22 +335,26 @@ fn timestamp(t: &GoTime) -> jiff::Timestamp {
     )
 }
 
+/// Not stopped on the client yet.
+fn on_node(alloc: &Allocation) -> bool {
+    !CLIENT_TERMINAL.contains(&alloc.client_status.as_str())
+}
+
 /// Desired to run and not stopped on the client.
 fn live(alloc: &Allocation) -> bool {
-    alloc.desired_status == "run" && !CLIENT_TERMINAL.contains(&alloc.client_status.as_str())
+    alloc.desired_status == "run" && on_node(alloc)
 }
 
 fn marked_in_state(alloc: &Allocation) -> bool {
     alloc.desired_transition.migrate == Some(true)
 }
 
-/// The allocation's own copy of its job, else the job in the state.
+/// The job as it is now in the state, else the allocation's own copy.
 fn job_of<'a>(state: &'a State, alloc: &'a Allocation) -> Option<&'a Job> {
-    alloc.job.as_deref().or_else(|| {
-        state
-            .job(&alloc.namespace, &alloc.job_id)
-            .map(AsRef::as_ref)
-    })
+    state
+        .job(&alloc.namespace, &alloc.job_id)
+        .map(AsRef::as_ref)
+        .or(alloc.job.as_deref())
 }
 
 /// Unknown job types (and allocations without a job) drain like services.

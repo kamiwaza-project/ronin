@@ -394,7 +394,10 @@ async fn a_drain_deadline_reaches_the_outbox() {
         status: "down".into(),
         drain_strategy: Some(Box::new(DrainStrategy {
             deadline: 60_000_000_000,
-            started_at: GoTime::from_unix(now.as_second(), 0),
+            started_at: GoTime::from_unix(
+                now.as_second(),
+                u32::try_from(now.subsec_nanosecond()).unwrap(),
+            ),
             ..Default::default()
         })),
         ..Default::default()
@@ -425,6 +428,11 @@ async fn a_drain_deadline_reaches_the_outbox() {
     clock.advance(Duration::from_secs(60));
     let out = outbox.await.unwrap();
     assert_eq!(out.drain.migrate, ["b1"]);
+    // A passed deadline is not waited for again.
+    until("idle", || {
+        h.read(|l| l.next_deadline().is_none()) && clock.pending_sleepers() == 0
+    })
+    .await;
 
     sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }

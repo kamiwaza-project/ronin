@@ -239,6 +239,10 @@ fn an_unhealthy_or_lost_replacement_lets_the_drain_go_on() {
             }],
         ),
         ("never placed", vec![]),
+        (
+            "replacement stopping",
+            vec![stopping(replacement("r1", "a1", "n2", &web, None))],
+        ),
     ] {
         let (mut d, _) = drainer();
         let mut allocs = vec![stopped(marked(a("a1"))), a("a2")];
@@ -718,4 +722,174 @@ fn a_committed_mark_is_forgotten_so_a_cleared_one_is_marked_again() {
     // The mark was cleared (say, the drain was cancelled and started again).
     d.update(&state(vec![n1()], vec![alloc("a1", "n1", &web)], vec![]));
     assert_eq!(d.take().migrate, ["a1"]);
+}
+
+/// Told to stop, tasks still shutting down.
+fn stopping(a: Allocation) -> Allocation {
+    Allocation {
+        desired_status: "stop".into(),
+        ..a
+    }
+}
+
+// req: spec 05 §3 (drainer: completion)
+#[test]
+fn allocations_still_shutting_down_hold_up_system_jobs_and_completion() {
+    let (mut d, _) = drainer();
+    let web = job("web", "service", None);
+    let sys = job("agent", "system", None);
+    let n1 = || node("n1", Some(strategy(0)));
+
+    d.update(&state(
+        vec![n1()],
+        vec![
+            stopping(marked(alloc("a1", "n1", &web))),
+            alloc("s1", "n1", &sys),
+        ],
+        vec![],
+    ));
+    assert!(d.take().is_empty());
+
+    d.update(&state(
+        vec![n1()],
+        vec![
+            stopped(marked(alloc("a1", "n1", &web))),
+            alloc("s1", "n1", &sys),
+        ],
+        vec![],
+    ));
+    assert_eq!(d.take().migrate, ["s1"]);
+
+    d.update(&state(
+        vec![n1()],
+        vec![
+            stopping(marked(alloc("s1", "n1", &sys))),
+            stopping(alloc("s2", "n1", &sys)),
+        ],
+        vec![],
+    ));
+    assert!(d.take().is_empty());
+
+    d.update(&state(
+        vec![n1()],
+        vec![stopped(marked(alloc("s1", "n1", &sys)))],
+        vec![],
+    ));
+    assert_eq!(d.take().complete, ["n1"]);
+}
+
+// req: spec 05 §3 (drainer: migrate stanza pacing)
+#[test]
+fn a_marked_allocation_shutting_down_is_still_in_flight() {
+    let (mut d, _) = drainer();
+    let web = job("web", "service", None);
+    let n1 = || node("n1", Some(strategy(0)));
+    // a0 was stopped by the scheduler for another reason: not marked,
+    // though it comes first.
+    let allocs = |a1: Allocation| {
+        vec![
+            a1,
+            alloc("a2", "n1", &web),
+            stopping(alloc("a0", "n1", &web)),
+        ]
+    };
+    d.update(&state(
+        vec![n1()],
+        allocs(stopping(marked(alloc("a1", "n1", &web)))),
+        vec![],
+    ));
+    assert!(d.take().is_empty());
+    d.update(&state(
+        vec![n1()],
+        allocs(stopped(marked(alloc("a1", "n1", &web)))),
+        vec![],
+    ));
+    assert_eq!(d.take().migrate, ["a2"]);
+}
+
+// req: spec 05 §3 (drainer: migrate stanza pacing)
+#[test]
+fn the_current_job_sets_the_evaluation_and_max_parallel() {
+    let (mut d, _) = drainer();
+    let old = job("web", "service", Some(1));
+    let current = Job {
+        priority: 80,
+        modify_index: 9,
+        ..job("web", "service", Some(2))
+    };
+    d.update(&state(
+        vec![node("n1", Some(strategy(0)))],
+        vec![alloc("a1", "n1", &old), alloc("a2", "n1", &old)],
+        vec![current],
+    ));
+    let w = d.take();
+    assert_eq!(sorted(w.migrate), ["a1", "a2"]);
+    assert_eq!((w.evals[0].priority, w.evals[0].job_modify_index), (80, 9));
+}
+
+// req: spec 05 §3 (drainer: migrate stanza pacing)
+#[test]
+fn forced_marks_count_against_max_parallel_in_the_same_pass() {
+    let (mut d, _) = drainer();
+    let web = job("web", "service", None);
+    d.update(&state(
+        vec![
+            node("n1", Some(strategy(-1))),
+            node("n2", Some(strategy(0))),
+        ],
+        vec![alloc("w1", "n1", &web), alloc("w2", "n2", &web)],
+        vec![],
+    ));
+    assert_eq!(d.take().migrate, ["w1"]);
+}
+
+// req: spec 05 §3 (drainer: deadline)
+#[test]
+fn force_and_no_deadline_ignore_force_deadline() {
+    let report = job("report", "batch", None);
+    let (mut d, clock) = drainer();
+    let at = |secs: i64| {
+        go_time(
+            clock
+                .now()
+                .checked_add(jiff::SignedDuration::from_secs(secs))
+                .unwrap(),
+        )
+    };
+    let s = |strategy| {
+        state(
+            vec![node("n1", Some(strategy))],
+            vec![alloc("b1", "n1", &report)],
+            vec![],
+        )
+    };
+    d.update(&s(DrainStrategy {
+        force_deadline: at(3600),
+        ..strategy(-1)
+    }));
+    assert_eq!(d.take().migrate, ["b1"]);
+
+    let (mut d, _) = drainer();
+    d.update(&s(DrainStrategy {
+        force_deadline: at(-3600),
+        ..strategy(0)
+    }));
+    assert!(d.take().is_empty());
+    assert_eq!(d.next_deadline(), None);
+}
+
+// req: spec 05 §3 (drainer: leader failover)
+#[test]
+fn establishing_again_asks_for_unconfirmed_writes_again() {
+    let (mut l, _) = leader();
+    let web = job("web", "service", None);
+    let s = state(
+        vec![node("n1", Some(strategy(0)))],
+        vec![alloc("a1", "n1", &web)],
+        vec![],
+    );
+    l.establish(&s);
+    assert_eq!(l.take_outbox().drain.migrate, ["a1"]);
+    l.establish(&s);
+    assert_eq!(l.take_outbox().drain.migrate, ["a1"]);
 }
