@@ -21,6 +21,7 @@
 //! - [`ports`]: port assignment.
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
+//! - [`reconnect`]: which allocation of a reconnect pair stays.
 //! - [`reschedule`]: the reschedule policy.
 //! - [`score`]: placement scores.
 //! - [`select`]: picking a node for an allocation.
@@ -41,6 +42,7 @@ pub mod interp;
 pub mod names;
 pub mod ports;
 pub mod random;
+pub mod reconnect;
 pub mod reschedule;
 pub mod score;
 pub mod select;
