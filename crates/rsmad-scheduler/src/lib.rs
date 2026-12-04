@@ -15,6 +15,7 @@
 //! - [`alloc`]: allocation helpers.
 //! - [`capacity`]: node capacity and usage.
 //! - [`ask`]: a task group's demand.
+//! - [`fit`]: whether the demand fits.
 
 pub mod alloc;
 pub mod ask;
@@ -23,6 +24,7 @@ pub mod constraint;
 pub mod distinct;
 pub mod feasible;
 pub mod filters;
+pub mod fit;
 pub mod interp;
 pub mod version;
 pub mod view;
