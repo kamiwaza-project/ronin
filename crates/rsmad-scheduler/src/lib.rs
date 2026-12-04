@@ -23,6 +23,7 @@
 //! - [`random`]: injected randomness.
 //! - [`reconnect`]: which allocation of a reconnect pair stays.
 //! - [`reschedule`]: the reschedule policy.
+//! - [`rollout`]: rollout pacing.
 //! - [`score`]: placement scores.
 //! - [`select`]: picking a node for an allocation.
 //! - [`units`]: quantities with units.
@@ -44,6 +45,7 @@ pub mod ports;
 pub mod random;
 pub mod reconnect;
 pub mod reschedule;
+pub mod rollout;
 pub mod score;
 pub mod select;
 pub mod units;
