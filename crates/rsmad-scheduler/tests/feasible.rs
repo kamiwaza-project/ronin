@@ -204,14 +204,11 @@ fn each_filter_reports_its_reason() {
 #[test]
 fn class_cache_skips_repeated_class_checks() {
     let v = MemView::new("global");
-    let (j, g) = (job(vec![]), group());
+    let (j, g) = (job(vec![c("${attr.kernel.name}", "=", "windows")]), group());
     let mut f = Feasibility::new(&v, &j, &g, &[]);
+    let windows = Filtered::Constraint("${attr.kernel.name} = windows".into());
     for i in 0..100 {
-        let n = Node {
-            drivers: None,
-            ..node(&format!("n{i}"))
-        };
-        assert_eq!(f.check(&n), Err(Filtered::Driver("docker".into())));
+        assert_eq!(f.check(&node(&format!("n{i}"))), Err(windows.clone()));
     }
     assert_eq!(f.class_checks(), 1);
     // Another class is checked on its own; no class is never cached.
@@ -219,13 +216,13 @@ fn class_cache_skips_repeated_class_checks() {
         computed_class: "v1:small".into(),
         ..node("o1")
     };
-    assert_eq!(f.check(&other), Ok(()));
+    assert_eq!(f.check(&other), Err(windows.clone()));
     for i in 0..3 {
         let classless = Node {
             computed_class: String::new(),
             ..node(&format!("c{i}"))
         };
-        assert_eq!(f.check(&classless), Ok(()));
+        assert_eq!(f.check(&classless), Err(windows.clone()));
     }
     assert_eq!(f.class_checks(), 5);
 }
@@ -309,5 +306,45 @@ fn metrics_count_evaluated_filtered_and_reasons() {
             "${attr.kernel.name} = linux".to_string(),
             2
         )]))
+    );
+}
+
+// req: SCH-002 (node class caching)
+#[test]
+fn driver_health_is_checked_per_node() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![]), group());
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert_eq!(f.check(&node("n1")), Ok(()));
+    // Same computed class, but its driver turned unhealthy.
+    let sick = Node {
+        drivers: Some(IndexMap::from([(
+            "docker".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: false,
+                ..Default::default()
+            }),
+        )])),
+        ..node("n2")
+    };
+    assert_eq!(f.check(&sick), Err(Filtered::Driver("docker".into())));
+}
+
+// req: SCH-002 (node class caching)
+#[test]
+fn the_datacenter_is_part_of_the_class_key() {
+    let v = MemView::new("global");
+    let j = job(vec![c("${node.datacenter}", "=", "dc1")]);
+    let g = group();
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert_eq!(f.check(&node("n1")), Ok(()));
+    let elsewhere = Node {
+        datacenter: "dc2".into(),
+        ..node("n2")
+    };
+    assert_eq!(
+        f.check(&elsewhere),
+        Err(Filtered::Constraint("${node.datacenter} = dc1".into()))
     );
 }

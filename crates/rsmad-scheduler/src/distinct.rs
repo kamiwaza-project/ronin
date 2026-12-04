@@ -2,7 +2,8 @@
 //! docs).
 //!
 //! - `distinct_hosts` keeps allocations off nodes that already run one:
-//!   at job level any of the job's, at group level the group's.
+//!   at job level any of the job's, at group level the group's. A value of
+//!   `false` turns it off (`distinct_hosts = false`).
 //! - `distinct_property` allows at most `value` (default 1) allocations
 //!   per value of the property `attribute`, counted over the job at job
 //!   level and over the group at group level. A value that is not an
@@ -88,7 +89,7 @@ impl Distinct {
         };
 
         let taken = constraints()
-            .filter(|(_, c)| c.operand == DISTINCT_HOSTS)
+            .filter(|(_, c)| c.operand == DISTINCT_HOSTS && c.r_target != "false")
             .map(|(job_level, _)| job_level)
             .max()
             .map(|job_level| counted(job_level).map(str::to_owned).collect());

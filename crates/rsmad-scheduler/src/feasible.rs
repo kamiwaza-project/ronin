@@ -3,11 +3,18 @@
 //! pools not used by the job, unhealthy nodes, those missing necessary
 //! drivers, and those failing the specified constraints").
 //!
-//! Checks run in this order: readiness, node pool, datacenter; then the
-//! checks every node of a computed class answers alike (drivers, and the
-//! job, group and task constraints that name no unique node value),
-//! cached per computed class; then host volumes, constraints on unique
-//! values, and the distinct constraints.
+//! Checks run in this order: readiness, node pool, datacenter, drivers;
+//! then the job, group and task constraints that name no unique node
+//! value, cached per computed class and datacenter; then host volumes,
+//! constraints on unique values, and the distinct constraints.
+//!
+//! The cache assumes a client's computed class covers its attributes,
+//! meta, node class and pool; which node fields it covers is not in the
+//! protocol docs yet. Driver health changes at runtime and is checked per
+//! node; the datacenter is part of the cache key.
+//!
+//! Task-level `distinct_*` constraints are not allowed (constraint docs)
+//! and are ignored here; job validation rejects them.
 //!
 //! [`Feasibility::metric`] reports what was filtered in an
 //! [`AllocMetric`]: nodes evaluated and filtered, nodes in the pool,
@@ -57,8 +64,8 @@ pub struct Feasibility<'a> {
     unique_constraints: Vec<&'a Constraint>,
     distinct: Distinct,
     matcher: Matcher,
-    /// Computed class → result of the class checks.
-    classes: HashMap<String, Result<(), Filtered>>,
+    /// (computed class, datacenter) → result of the class checks.
+    classes: HashMap<(String, String), Result<(), Filtered>>,
     class_checks: usize,
     metric: AllocMetric,
 }
@@ -132,15 +139,19 @@ impl<'a> Feasibility<'a> {
             return Err(Filtered::Datacenter);
         }
         bump(&mut self.metric.nodes_available, &node.datacenter);
+        if let Some(driver) = missing_driver(self.group, node) {
+            bump(&mut self.metric.class_filtered, &node.node_class);
+            return Err(Filtered::Driver(driver));
+        }
 
+        let key = (node.computed_class.clone(), node.datacenter.clone());
         let class = if node.computed_class.is_empty() {
             self.class_check(node)
-        } else if let Some(cached) = self.classes.get(&node.computed_class) {
+        } else if let Some(cached) = self.classes.get(&key) {
             cached.clone()
         } else {
             let result = self.class_check(node);
-            self.classes
-                .insert(node.computed_class.clone(), result.clone());
+            self.classes.insert(key, result.clone());
             result
         };
         if class.is_err() {
@@ -163,9 +174,6 @@ impl<'a> Feasibility<'a> {
     /// The checks every node of the class answers alike.
     fn class_check(&mut self, node: &Node) -> Result<(), Filtered> {
         self.class_checks += 1;
-        if let Some(driver) = missing_driver(self.group, node) {
-            return Err(Filtered::Driver(driver));
-        }
         self.constraints(true, node)
     }
 

@@ -49,6 +49,8 @@ Shared interfaces fixed now (later milestones build on them):
 - **Q4:** the docs do not say what a plain operator does on a missing attribute. M1 decides: `!=` and `is_not_set` match, every other operator fails (from the `!=` note on the constraint page).
 - **Q5:** the docs do not say whether `set_contains*` trims whitespace around list items, or how `version` handles the pessimistic operator in detail. M1 trims items and reads `~> X.Y` as `>= X.Y, < (X+1).0` and `~> X.Y.Z` as `>= X.Y.Z, < X.(Y+1).0`; confirm with the protocol team.
 
+- **Q6:** which node fields does a client's `ComputedClass` cover? Real Nomad clients send it (wire interop), and the feasibility cache relies on it covering attributes, meta, node class and pool. M1 keeps driver health out of the cache and keys it by computed class and datacenter; confirm with the protocol team.
+
 ## Review Focus
 
 - A constraint whose attribute the node does not have: `!=` and `is_not_set` match, every other operator filters the node (Task 3, test `missing_attributes_match_only_not_equal_and_is_not_set`).

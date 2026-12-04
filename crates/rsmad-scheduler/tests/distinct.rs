@@ -194,3 +194,22 @@ fn nodes_without_the_property_are_refused() {
     assert!(allows(&d, &v, "bare").is_err());
     assert_eq!(allows(&d, &v, "n1"), Ok(()));
 }
+
+// req: SCH-002 (feasibility: distinct_hosts)
+#[test]
+fn distinct_hosts_false_does_nothing() {
+    let v = view(vec![alloc("a1", "n1", "web")]);
+    let off = Constraint {
+        r_target: "false".into(),
+        ..hosts()
+    };
+    let d = Distinct::new(&v, &job(vec![]), &group("web", vec![off]), &[]);
+    assert_eq!(allows(&d, &v, "n1"), Ok(()));
+    // Set without a value: on.
+    let bare = Constraint {
+        r_target: String::new(),
+        ..hosts()
+    };
+    let d = Distinct::new(&v, &job(vec![]), &group("web", vec![bare]), &[]);
+    assert_eq!(allows(&d, &v, "n1"), Err(DistinctViolation::Hosts));
+}
