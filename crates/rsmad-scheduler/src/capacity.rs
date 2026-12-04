@@ -23,6 +23,9 @@ pub struct Capacity {
     pub disk_mb: i64,
     /// Cores that can be reserved by a task, by ID.
     pub cores: Vec<u16>,
+    /// The MHz one core stands for (`cpu_shares` over the node's cores; 0
+    /// when the core count is unknown).
+    pub mhz_per_core: i64,
 }
 
 impl Capacity {
@@ -41,14 +44,23 @@ impl Capacity {
             cpu_mhz: (res.cpu.cpu_shares - held(|r| r.cpu.cpu_shares)).max(0),
             memory_mb: (res.memory.memory_mb - held(|r| r.memory.memory_mb)).max(0),
             disk_mb: (res.disk.disk_mb - held(|r| r.disk.disk_mb)).max(0),
-            cores: res
-                .cpu
-                .reservable_cpu_cores
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|c| !reserved_cores.contains(c))
-                .collect(),
+            cores: {
+                let mut cores: Vec<u16> = res
+                    .cpu
+                    .reservable_cpu_cores
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|c| !reserved_cores.contains(c))
+                    .collect();
+                cores.sort_unstable();
+                cores
+            },
+            mhz_per_core: if res.cpu.total_cpu_cores == 0 {
+                0
+            } else {
+                res.cpu.cpu_shares / i64::from(res.cpu.total_cpu_cores)
+            },
         }
     }
 }
@@ -97,6 +109,16 @@ impl Usage {
             }
         }
         u
+    }
+
+    /// Adds `other`, for example placements already in the plan.
+    pub fn add(&mut self, other: &Usage) {
+        self.cpu_mhz += other.cpu_mhz;
+        self.memory_mb += other.memory_mb;
+        self.disk_mb += other.disk_mb;
+        self.cores.extend(other.cores.iter().copied());
+        self.ports.extend(other.ports.iter().cloned());
+        self.device_ids.extend(other.device_ids.iter().cloned());
     }
 
     fn add_networks<'a>(&mut self, networks: impl Iterator<Item = &'a NetworkResource>) {

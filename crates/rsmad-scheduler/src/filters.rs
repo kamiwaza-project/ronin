@@ -39,9 +39,8 @@ pub fn in_datacenters(patterns: &[String], datacenter: &str) -> bool {
 /// `*`-only glob match.
 fn glob(pattern: &str, text: &str) -> bool {
     let mut parts = pattern.split('*');
-    let Some(first) = parts.next() else {
-        return false;
-    };
+    // `split` yields at least one part.
+    let first = parts.next().unwrap_or_default();
     let Some(mut rest) = text.strip_prefix(first) else {
         return false;
     };

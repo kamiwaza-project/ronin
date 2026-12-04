@@ -20,6 +20,7 @@ fn cap() -> Capacity {
         memory_mb: 1000,
         disk_mb: 1000,
         cores: vec![2, 3, 4, 5],
+        mhz_per_core: 0,
     }
 }
 
@@ -114,4 +115,26 @@ fn nothing_asked_of_nothing_fits_full() {
     )
     .unwrap();
     assert!((f.cpu_after - 1.0).abs() < 1e-9 && (f.memory_after - 1.0).abs() < 1e-9);
+}
+
+// req: SCH-005 (resources: cores take their MHz)
+#[test]
+fn cores_count_their_mhz() {
+    let c = Capacity {
+        mhz_per_core: 100,
+        ..cap()
+    };
+    // 400 used + 2 cores of 100 MHz = 600.
+    let f = fit(&c, &used(), &ask(0, 2, 0, 0), false).unwrap();
+    assert_eq!(f.cpu_mhz, 200);
+    assert_eq!(
+        fit(&c, &used(), &ask(450, 2, 0, 0), false).err().as_deref(),
+        Some("cpu")
+    );
+    assert_eq!(
+        fit(&cap(), &used(), &ask(100, 0, 0, 0), false)
+            .unwrap()
+            .cpu_mhz,
+        100
+    );
 }

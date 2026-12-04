@@ -28,6 +28,7 @@ fn node() -> Node {
 
 fn fit(cpu: f64, memory: f64) -> Fit {
     Fit {
+        cpu_mhz: 0,
         cores: vec![],
         memory_max_mb: 0,
         cpu_after: cpu,
@@ -75,6 +76,7 @@ fn run(case: &Case) -> Scores {
             affinities: &affinities,
             spreads: &spreads,
             spread_counts: &case.spread_counts,
+            spread_totals: &vec![case.group_count; case.spreads.len()],
             region: "global",
         },
         &mut Matcher::default(),
@@ -107,6 +109,7 @@ fn binpack_is_the_utilisation_and_spread_its_inverse() {
         affinities: &[],
         spreads: &[],
         spread_counts: &[],
+        spread_totals: &[],
         region: "global",
     };
     let pack = score(&input(Algorithm::Binpack), &mut Matcher::default());

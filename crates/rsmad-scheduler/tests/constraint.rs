@@ -167,3 +167,26 @@ fn not_a_number_compares_lexically() {
     assert!(holds("NaN", ">", "1"));
     assert!(!holds("NaN", "<", "1.5"));
 }
+
+// req: SCH-005 (devices: units)
+#[test]
+fn quantities_compare_within_their_base_unit() {
+    let mut m = Matcher::default();
+    let cmp = |m: &mut Matcher, l: &str, op: &str, r: &str| m.compare(op, Some(l), Some(r));
+    assert!(cmp(&mut m, "11264 MiB", ">=", "2 GiB"));
+    assert!(cmp(&mut m, "1500 MiB", "<", "2 GiB"));
+    assert!(cmp(&mut m, "2048 MiB", "=", "2 GiB"));
+    assert!(cmp(&mut m, "1 GB", ">", "999 MB"));
+    assert!(cmp(&mut m, "1.5 GHz", ">", "1400 MHz"));
+    assert!(cmp(&mut m, "2 kW", ">=", "2000 W"));
+    assert!(cmp(&mut m, "10 MiB/s", ">", "1 MiB/s"));
+    assert!(cmp(&mut m, "1 GiB", "!=", "1 GB"));
+    assert!(cmp(&mut m, "1 GiB", ">=", "1024 MiB"));
+    assert!(cmp(&mut m, "1 GB", "<=", "1 GiB"));
+    assert!(!cmp(&mut m, "1 GiB", "<=", "1 GB"));
+    // Different base units do not compare.
+    assert!(!cmp(&mut m, "2 GHz", ">=", "1 GiB"));
+    assert!(!cmp(&mut m, "2 GHz", "=", "2 GiB"));
+    // Plain numbers still compare as numbers.
+    assert!(cmp(&mut m, "10", ">", "9"));
+}

@@ -126,10 +126,24 @@ fn cluster(n: usize) -> MemView {
     v
 }
 
+fn planned() -> std::collections::HashMap<String, rsmad_scheduler::capacity::Usage> {
+    std::collections::HashMap::new()
+}
+
 fn run(v: &MemView, j: &Job, p: &SchedulerParams, seed: u64) -> (Option<String>, AllocMetric) {
     let g = &j.task_groups.as_ref().unwrap()[0];
     let mut m = AllocMetric::default();
-    let placed = select(v, j, g, &[], None, p, &Seeded::new(seed), &mut m);
+    let placed = select(
+        v,
+        j,
+        g,
+        &[],
+        &planned(),
+        None,
+        p,
+        &Seeded::new(seed),
+        &mut m,
+    );
     (placed.map(|p| p.node_id), m)
 }
 
@@ -199,19 +213,26 @@ fn service_scores_log2_nodes() {
 // req: SCH-003 (NodeLimitForFeasibilityChecks)
 #[test]
 fn affinity_scores_up_to_the_group_count_and_the_limit() {
-    let mut j = job("service", 3);
+    let mut j = job("service", 6);
     j.affinities = Some(vec![Affinity {
         l_target: "${node.datacenter}".into(),
         operand: "=".into(),
         r_target: "dc1".into(),
         weight: 50,
     }]);
-    assert_eq!(scored(&run(&cluster(10), &j, &params(), 1).1), 3);
+    // The group count, above log2(10) rounded up (4).
+    assert_eq!(scored(&run(&cluster(10), &j, &params(), 1).1), 6);
     let tight = SchedulerParams {
+        node_limit: 5,
+        ..params()
+    };
+    assert_eq!(scored(&run(&cluster(10), &j, &tight, 1).1), 5);
+    // Never below the limit without preferences.
+    let tighter = SchedulerParams {
         node_limit: 2,
         ..params()
     };
-    assert_eq!(scored(&run(&cluster(10), &j, &tight, 1).1), 2);
+    assert_eq!(scored(&run(&cluster(10), &j, &tighter, 1).1), 4);
     let m = run(&cluster(10), &j, &params(), 1).1;
     let first = &m.score_meta_data.unwrap()[0];
     assert_eq!(first.scores.as_ref().unwrap()["node-affinity"], 1.0);
@@ -376,6 +397,7 @@ fn proposed_placements_and_previous_nodes_count_against_a_node() {
         &j,
         g,
         &planned,
+        &std::collections::HashMap::new(),
         None,
         &params(),
         &Seeded::new(1),
@@ -399,6 +421,7 @@ fn proposed_placements_and_previous_nodes_count_against_a_node() {
         &j,
         g,
         &[],
+        &std::collections::HashMap::new(),
         Some(&previous),
         &params(),
         &Seeded::new(1),
@@ -499,45 +522,261 @@ fn placements_in_the_plan_use_up_the_node() {
     let all = tight_cluster();
     let j = disk_job();
     let g = &j.task_groups.as_ref().unwrap()[0];
-    let on = |n: &'static str, k: usize| {
-        vec![
-            Proposed {
-                node_id: n,
-                task_group: "g"
-            };
-            k
-        ]
-    };
     for node in ["cpu", "memory", "disk"] {
         // Only that node, so the node limit does not stop before it.
         let only = all.nodes.iter().find(|n| n.id == node).unwrap();
         let v = MemView::new("global").with_node((**only).clone());
-        // One planned: room for one more.
+        let mut plan = planned();
+        let mut proposed = vec![];
+        let mut placed = 0;
+        for _ in 0..3 {
+            let mut m = AllocMetric::default();
+            match select(
+                &v,
+                &j,
+                g,
+                &proposed,
+                &plan,
+                None,
+                &params(),
+                &Seeded::new(1),
+                &mut m,
+            ) {
+                Some(p) => {
+                    plan.entry(p.node_id.clone()).or_default().add(&p.usage());
+                    proposed.push(Proposed {
+                        node_id: node,
+                        task_group: "g",
+                    });
+                    placed += 1;
+                }
+                None => assert_eq!(m.dimension_exhausted.unwrap()[node], 1, "{node}"),
+            }
+        }
+        assert_eq!(placed, 2, "{node}");
+    }
+}
+
+/// A group of `count` with a static port, two cores and a GPU.
+fn exclusive_job(count: i64) -> Job {
+    let mut j = job("service", count);
+    let g = &mut j.task_groups.as_mut().unwrap()[0];
+    g.networks = Some(vec![NetworkResource {
+        reserved_ports: Some(vec![Port {
+            label: "http".into(),
+            value: 80,
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }]);
+    let res = g.tasks.as_mut().unwrap()[0].resources.as_mut().unwrap();
+    res.cpu = 0;
+    res.cores = 2;
+    res.devices = Some(vec![rsmad_structs::RequestedDevice {
+        name: "gpu".into(),
+        count: 1,
+        ..Default::default()
+    }]);
+    j
+}
+
+/// A node with a network, four cores and two GPUs.
+fn rich_node(cores: u16, gpus: usize) -> Node {
+    let mut n = node("rich", 8192);
+    let res = n.node_resources.as_mut().unwrap();
+    res.cpu.total_cpu_cores = cores;
+    res.cpu.reservable_cpu_cores = Some((0..cores).collect());
+    res.node_networks = Some(vec![rsmad_structs::NodeNetworkResource {
+        addresses: Some(vec![rsmad_structs::NodeNetworkAddress {
+            alias: "default".into(),
+            address: "10.0.0.1".into(),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }]);
+    res.devices = Some(vec![rsmad_structs::NodeDeviceResource {
+        vendor: "nvidia".into(),
+        r#type: "gpu".into(),
+        name: "a100".into(),
+        instances: Some(
+            (0..gpus)
+                .map(|i| rsmad_structs::NodeDevice {
+                    id: format!("g{i}"),
+                    healthy: true,
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    }]);
+    n
+}
+
+// req: SCH-005 (network, cores, devices: placements in the plan)
+#[test]
+fn a_planned_placement_holds_its_port_cores_and_devices() {
+    use rsmad_scheduler::distinct::Proposed;
+    for (n, dimension) in [
+        (rich_node(8, 4), "network: port http"),
+        (rich_node(2, 4), "cores"),
+        (rich_node(8, 1), "devices: gpu"),
+    ] {
+        let mut free = n.clone();
+        if dimension != "network: port http" {
+            // Without the static port, so another resource runs out.
+            free.id = "rich".into();
+        }
+        let mut j = exclusive_job(2);
+        if dimension != "network: port http" {
+            j.task_groups.as_mut().unwrap()[0].networks = None;
+        }
+        let g = &j.task_groups.as_ref().unwrap()[0];
+        let v = MemView::new("global").with_node(free);
         let mut m = AllocMetric::default();
-        let one = on(node, 1);
-        select(&v, &j, g, &one, None, &params(), &Seeded::new(1), &mut m);
+        let first = select(
+            &v,
+            &j,
+            g,
+            &[],
+            &planned(),
+            None,
+            &params(),
+            &Seeded::new(1),
+            &mut m,
+        )
+        .unwrap();
+        let mut plan = planned();
+        plan.insert(first.node_id.clone(), first.usage());
+        let proposed = [Proposed {
+            node_id: "rich",
+            task_group: "g",
+        }];
+        let mut m = AllocMetric::default();
         assert!(
-            m.dimension_exhausted
-                .as_ref()
-                .is_none_or(|d| !d.contains_key(node)),
-            "{node}"
+            select(
+                &v,
+                &j,
+                g,
+                &proposed,
+                &plan,
+                None,
+                &params(),
+                &Seeded::new(2),
+                &mut m
+            )
+            .is_none(),
+            "{dimension}"
         );
-        // Two planned: full.
-        let mut m = AllocMetric::default();
-        let two = on(node, 2);
-        select(&v, &j, g, &two, None, &params(), &Seeded::new(1), &mut m);
-        assert_eq!(m.dimension_exhausted.as_ref().unwrap()[node], 1, "{node}");
-        // Another group's placements are not this group's demand.
-        let mut m = AllocMetric::default();
-        let other = vec![
-            Proposed {
-                node_id: node,
-                task_group: "other"
-            };
-            2
-        ];
-        select(&v, &j, g, &other, None, &params(), &Seeded::new(1), &mut m);
-        assert!(m.dimension_exhausted.is_none(), "{node}");
+        assert_eq!(m.dimension_exhausted.unwrap()[dimension], 1);
+    }
+}
+
+// req: SCH-005 (resources: cores take their MHz)
+#[test]
+fn reserved_cores_take_their_share_of_the_cpu() {
+    let mut n = rich_node(4, 0);
+    n.node_resources.as_mut().unwrap().cpu.cpu_shares = 4000;
+    let mut j = exclusive_job(1);
+    {
+        let g = &mut j.task_groups.as_mut().unwrap()[0];
+        g.networks = None;
+        g.tasks.as_mut().unwrap()[0]
+            .resources
+            .as_mut()
+            .unwrap()
+            .devices = None;
+    }
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let v = MemView::new("global").with_node(n);
+    let mut m = AllocMetric::default();
+    let p = select(
+        &v,
+        &j,
+        g,
+        &[],
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(1),
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(p.cpu_mhz, 2000);
+    assert_eq!(p.usage().cpu_mhz, 2000);
+}
+
+// req: SCH-005 (resources: old clients)
+#[test]
+fn a_node_without_resources_is_never_chosen() {
+    let mut j = job("service", 1);
+    j.task_groups.as_mut().unwrap()[0].tasks.as_mut().unwrap()[0].resources = None;
+    let v = MemView::new("global").with_node(Node {
+        node_resources: None,
+        ..node("old", 8192)
+    });
+    let (placed, m) = run(&v, &j, &params(), 1);
+    assert_eq!(placed, None);
+    assert_eq!(m.dimension_exhausted.unwrap()["resources"], 1);
+}
+
+// req: SCH-003 (NodeLimitForFeasibilityChecks)
+#[test]
+fn an_affinity_never_lowers_the_node_limit() {
+    let mut v = MemView::new("global");
+    for i in 0..8 {
+        v = v.with_node(node(&format!("n{i}"), 8192));
+    }
+    v = v.with_node(Node {
+        datacenter: "dc2".into(),
+        ..node("wanted", 8192)
+    });
+    let mut j = job("service", 1);
+    j.affinities = Some(vec![Affinity {
+        l_target: "${node.datacenter}".into(),
+        operand: "=".into(),
+        r_target: "dc2".into(),
+        weight: 100,
+    }]);
+    // log2(9) rounded up: four nodes scored, not one.
+    assert_eq!(scored(&run(&v, &j, &params(), 1).1), 4);
+}
+
+// req: SCH-003 (ranking: spread per group)
+#[test]
+fn a_group_spread_counts_only_its_group() {
+    let mut v = MemView::new("global")
+        .with_node(node("a1", 8192))
+        .with_node(Node {
+            datacenter: "dc2".into(),
+            ..node("b1", 8192)
+        })
+        .with_alloc(Allocation {
+            job_id: "web".into(),
+            task_group: "other".into(),
+            ..busy("a1", 4096)
+        });
+    for i in 0..3 {
+        v = v.with_alloc(Allocation {
+            id: format!("o{i}"),
+            job_id: "web".into(),
+            task_group: "other".into(),
+            ..busy("a1", 0)
+        });
+    }
+    let mut j = job("service", 2);
+    j.task_groups.as_mut().unwrap()[0].spreads = Some(vec![rsmad_structs::Spread {
+        attribute: "${node.datacenter}".into(),
+        weight: 100,
+        spread_target: None,
+    }]);
+    // The other group's allocations do not make dc1 over-target for this
+    // group: the busier node wins on bin packing.
+    for seed in 0..4 {
+        assert_eq!(
+            run(&v, &j, &params(), seed).0.as_deref(),
+            Some("a1"),
+            "seed {seed}"
+        );
     }
 }
 
@@ -589,7 +828,7 @@ fn any_affinity_or_spread_switches_to_the_group_count_limit() {
             spread_target: None,
         }])
     };
-    let base = job("service", 3);
+    let base = job("service", 6);
     let variants: Vec<(&str, Job)> = vec![
         (
             "job spread",
@@ -615,7 +854,7 @@ fn any_affinity_or_spread_switches_to_the_group_count_limit() {
         }),
     ];
     for (name, j) in variants {
-        assert_eq!(scored(&run(&cluster(10), &j, &params(), 1).1), 3, "{name}");
+        assert_eq!(scored(&run(&cluster(10), &j, &params(), 1).1), 6, "{name}");
     }
     // Empty lists are no preferences: log2(10) rounded up.
     let mut empty = Job {
@@ -665,15 +904,169 @@ fn spread_counts_the_jobs_allocations_per_value() {
 
 // req: SCH-002 (placement metrics across placements)
 #[test]
-fn metrics_add_up_over_placements() {
+fn metrics_add_up_work_and_keep_the_latest_cluster_view() {
     let v = cluster(3);
     let j = job("service", 2);
     let g = &j.task_groups.as_ref().unwrap()[0];
     let mut m = AllocMetric::default();
-    select(&v, &j, g, &[], None, &params(), &Seeded::new(1), &mut m);
+    select(
+        &v,
+        &j,
+        g,
+        &[],
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(1),
+        &mut m,
+    );
     let once = m.nodes_evaluated;
-    select(&v, &j, g, &[], None, &params(), &Seeded::new(2), &mut m);
+    let in_pool = m.nodes_in_pool;
+    let scored_once = scored(&m);
+    select(
+        &v,
+        &j,
+        g,
+        &[],
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(2),
+        &mut m,
+    );
+    // Work adds up.
     assert_eq!(m.nodes_evaluated, 2 * once);
-    assert_eq!(m.nodes_in_pool, 2 * once);
-    assert_eq!(m.nodes_available.as_ref().unwrap()["dc1"], 2 * once);
+    // The pool, the datacenters and the scores describe the last placement.
+    assert_eq!(m.nodes_in_pool, in_pool);
+    assert_eq!(m.nodes_available.as_ref().unwrap()["dc1"], in_pool);
+    assert_eq!(scored(&m), scored_once);
+}
+
+// req: SCH-003 (ranking: spread per group)
+#[test]
+fn a_group_spread_counts_planned_placements_and_skips_nodes_without_the_value() {
+    use rsmad_scheduler::distinct::Proposed;
+    let v = MemView::new("global")
+        // Stopped: not counted.
+        .with_alloc(Allocation {
+            id: "stopped".into(),
+            job_id: "web".into(),
+            task_group: "g".into(),
+            desired_status: "stop".into(),
+            ..busy("b1", 0)
+        })
+        .with_node(node("a1", 8192))
+        .with_node(Node {
+            datacenter: "dc2".into(),
+            ..node("b1", 8192)
+        })
+        .with_alloc(Allocation {
+            job_id: "web".into(),
+            task_group: "g".into(),
+            ..busy("a1", 0)
+        });
+    let mut j = job("service", 2);
+    j.task_groups.as_mut().unwrap()[0].spreads = Some(vec![rsmad_structs::Spread {
+        attribute: "${node.datacenter}".into(),
+        weight: 100,
+        spread_target: None,
+    }]);
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    // dc1 has one live; dc2 one planned of this group, one of another.
+    let proposed = [
+        Proposed {
+            node_id: "b1",
+            task_group: "g",
+        },
+        Proposed {
+            node_id: "b1",
+            task_group: "other",
+        },
+    ];
+    let mut m = AllocMetric::default();
+    select(
+        &v,
+        &j,
+        g,
+        &proposed,
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(1),
+        &mut m,
+    )
+    .unwrap();
+    for s in m.score_meta_data.unwrap() {
+        // desired 1 per value, one counted on each: 0 everywhere.
+        assert_eq!(s.scores.unwrap()["allocation-spread"], 0.0, "{}", s.node_id);
+    }
+    // A spread on an attribute no node has: every node scores -1.
+    let mut rack = j.clone();
+    rack.task_groups.as_mut().unwrap()[0]
+        .spreads
+        .as_mut()
+        .unwrap()[0]
+        .attribute = "${meta.rack}".into();
+    let g = &rack.task_groups.as_ref().unwrap()[0];
+    let mut m = AllocMetric::default();
+    select(
+        &v,
+        &rack,
+        g,
+        &[],
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(1),
+        &mut m,
+    )
+    .unwrap();
+    for s in m.score_meta_data.unwrap() {
+        assert_eq!(
+            s.scores.unwrap()["allocation-spread"],
+            -1.0,
+            "{}",
+            s.node_id
+        );
+    }
+}
+
+// req: SCH-002 (placement metrics across placements)
+#[test]
+fn filtered_reasons_add_up_over_placements() {
+    let v = cluster(2).with_node(Node {
+        node_class: "win".into(),
+        computed_class: "v1:win".into(),
+        attributes: Some(IndexMap::from([(
+            "kernel.name".to_string(),
+            "windows".to_string(),
+        )])),
+        ..node("w1", 8192)
+    });
+    let mut j = job("service", 1);
+    j.constraints = Some(vec![rsmad_structs::Constraint {
+        l_target: "${attr.kernel.name}".into(),
+        operand: "!=".into(),
+        r_target: "windows".into(),
+    }]);
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let mut m = AllocMetric::default();
+    for seed in 0..12 {
+        select(
+            &v,
+            &j,
+            g,
+            &[],
+            &planned(),
+            None,
+            &params(),
+            &Seeded::new(seed),
+            &mut m,
+        );
+    }
+    // w1 was checked in some placements and filtered each time.
+    let key = "${attr.kernel.name} != windows";
+    let filtered = m.constraint_filtered.as_ref().unwrap()[key];
+    assert!(filtered >= 2, "{filtered}");
+    assert_eq!(m.class_filtered.as_ref().unwrap()["win"], filtered);
 }

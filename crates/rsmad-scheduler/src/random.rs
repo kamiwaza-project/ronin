@@ -29,8 +29,10 @@ pub fn below(rng: &dyn Random, bound: u64) -> Option<u64> {
 pub fn shuffle<T>(rng: &dyn Random, items: &mut [T]) {
     for i in (1..items.len()).rev() {
         let bound = u64::try_from(i + 1).unwrap_or(u64::MAX);
-        if let Some(j) = below(rng, bound).and_then(|j| usize::try_from(j).ok()) {
-            items.swap(i, j);
-        }
+        // `bound` is at least 2, so `below` always has a value.
+        let j = below(rng, bound)
+            .and_then(|j| usize::try_from(j).ok())
+            .unwrap_or(i);
+        items.swap(i, j);
     }
 }

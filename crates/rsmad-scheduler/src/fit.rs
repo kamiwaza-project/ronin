@@ -1,12 +1,14 @@
 //! Whether a group's demand fits the rest of a node's capacity (public
 //! `resources` docs).
 //!
-//! Checked in order: CPU, exclusive cores (the lowest free reservable
-//! IDs), memory, disk. Memory counts the reservation; `memory_max` never
+//! Checked in order: exclusive cores (the lowest free reservable IDs),
+//! CPU, memory, disk. Memory counts the reservation; `memory_max` never
 //! counts against capacity, and is the task's limit only when the
 //! scheduler allows memory oversubscription. Ports and devices are
 //! assigned separately ([`crate::ports`], [`crate::devices`]). Exclusive
-//! cores do not add to the CPU in MHz (not documented).
+//! cores take their share of the CPU: each counts as the node's MHz per
+//! core (the CPU concepts docs: no task runs on a core reserved for
+//! another, and `cpu` tasks share what remains).
 //!
 //! A failure names the exhausted dimension: `cpu`, `cores`, `memory` or
 //! `disk` (the exact strings Nomad reports are not documented, plan Q7).
@@ -28,6 +30,8 @@ pub const DIM_DISK: &str = "disk";
 pub struct Fit {
     /// The cores it gets.
     pub cores: Vec<u16>,
+    /// The CPU it takes in MHz, cores included.
+    pub cpu_mhz: i64,
     /// The memory limit in MB.
     pub memory_max_mb: i64,
     /// CPU in use after placing, as a fraction of capacity.
@@ -41,10 +45,6 @@ pub struct Fit {
 /// # Errors
 /// The first exhausted dimension.
 pub fn fit(cap: &Capacity, used: &Usage, ask: &Ask, oversubscription: bool) -> Result<Fit, String> {
-    let cpu = used.cpu_mhz + ask.cpu_mhz;
-    if cpu > cap.cpu_mhz {
-        return Err(DIM_CPU.to_owned());
-    }
     let cores: Vec<u16> = cap
         .cores
         .iter()
@@ -55,6 +55,14 @@ pub fn fit(cap: &Capacity, used: &Usage, ask: &Ask, oversubscription: bool) -> R
     if cores.len() < ask.cores {
         return Err(DIM_CORES.to_owned());
     }
+    let cores_mhz = i64::try_from(ask.cores)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(cap.mhz_per_core);
+    let ask_cpu = ask.cpu_mhz.saturating_add(cores_mhz);
+    let cpu = used.cpu_mhz.saturating_add(ask_cpu);
+    if cpu > cap.cpu_mhz {
+        return Err(DIM_CPU.to_owned());
+    }
     let memory = used.memory_mb + ask.memory_mb;
     if memory > cap.memory_mb {
         return Err(DIM_MEMORY.to_owned());
@@ -63,6 +71,7 @@ pub fn fit(cap: &Capacity, used: &Usage, ask: &Ask, oversubscription: bool) -> R
         return Err(DIM_DISK.to_owned());
     }
     Ok(Fit {
+        cpu_mhz: ask_cpu,
         cores,
         memory_max_mb: if oversubscription {
             ask.memory_max_mb

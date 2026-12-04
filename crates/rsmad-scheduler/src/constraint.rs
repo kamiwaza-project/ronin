@@ -6,7 +6,9 @@
 //! `set_contains_any`, `version` and `semver` (see [`crate::version`]),
 //! `is_set` and `is_not_set`. Ordering is numeric when
 //! both sides are integers or both are floats, lexical otherwise. Sets are
-//! comma-separated; items are trimmed.
+//! comma-separated; items are trimmed. Values with units (`2 GiB`,
+//! `1500 MHz`) compare within their base unit (see [`crate::units`]);
+//! across base units they never match.
 //!
 //! A node without the left value matches only `!=` and `is_not_set` (the
 //! docs: "The default behavior for `!=` is to include nodes that don't
@@ -22,6 +24,7 @@ use regex::Regex;
 use rsmad_structs::{Constraint, Node};
 
 use crate::interp::resolve;
+use crate::units::quantity;
 use crate::version::VersionReq;
 
 /// Checks constraints against nodes, compiling each pattern once.
@@ -57,6 +60,20 @@ impl Matcher {
         let Some(right) = right else {
             return false;
         };
+        // Quantities with units compare within their base unit.
+        if let (Some((l, lb)), Some((r, rb))) = (quantity(left), quantity(right))
+            && matches!(op, "" | "=" | "!=" | ">" | ">=" | "<" | "<=")
+        {
+            return lb == rb
+                && l.partial_cmp(&r).is_some_and(|o| match op {
+                    "" | "=" => o.is_eq(),
+                    "!=" => o.is_ne(),
+                    ">" => o.is_gt(),
+                    ">=" => o.is_ge(),
+                    "<" => o.is_lt(),
+                    _ => o.is_le(),
+                });
+        }
         match op {
             "" | "=" => left == right,
             "!=" => left != right,

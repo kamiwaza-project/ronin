@@ -221,8 +221,8 @@ fn device_variables_resolve() {
     assert_eq!(r("${device.ids}").as_deref(), Some("a0"));
     assert_eq!(r("${device.attr.memory}").as_deref(), Some("40"));
     assert_eq!(r("${device.attr.arch}").as_deref(), Some("ampere"));
-    // A unit-annotated value: the number, without the unit (plan Q9).
-    assert_eq!(r("${device.attr.clock}").as_deref(), Some("1500"));
+    // A value with a unit: the number and the unit.
+    assert_eq!(r("${device.attr.clock}").as_deref(), Some("1500 MHz"));
     assert_eq!(r("${device.attr.nope}"), None);
     assert_eq!(r("${device.nope}"), None);
     assert_eq!(r("literal").as_deref(), Some("literal"));
@@ -242,6 +242,13 @@ fn attribute_encodings_resolve_to_text() {
             "text",
             Value::Map(vec![(Value::str("String"), Value::str("x"))]),
         ),
+        (
+            "count",
+            Value::Map(vec![
+                (Value::str("Int"), Value::Int(3)),
+                (Value::str("Unit"), Value::str("")),
+            ]),
+        ),
         ("nil", Value::Nil),
         ("list", Value::Array(vec![])),
     ] {
@@ -254,6 +261,7 @@ fn attribute_encodings_resolve_to_text() {
     assert_eq!(r("${device.attr.f32}").as_deref(), Some("1.5"));
     assert_eq!(r("${device.attr.f64}").as_deref(), Some("2.5"));
     assert_eq!(r("${device.attr.text}").as_deref(), Some("x"));
+    assert_eq!(r("${device.attr.count}").as_deref(), Some("3"));
     assert_eq!(r("${device.attr.nil}"), None);
     assert_eq!(r("${device.attr.list}"), None);
     assert_eq!(r("${device.attr.none}"), None);
@@ -266,4 +274,29 @@ fn malformed_or_mismatched_names_match_nothing() {
     assert!(ids("intel/gpu", 1, vec![], &[]).is_err());
     assert!(ids("nvidia/fpga/a100", 1, vec![], &[]).is_err());
     assert!(ids("nvidia/gpu/v100", 1, vec![], &[]).is_err());
+}
+
+// req: SCH-005 (devices: units, the docs' example)
+#[test]
+fn constraints_with_units_compare_in_the_same_base_unit() {
+    let mut n = node();
+    for g in n.node_resources.as_mut().unwrap().devices.as_mut().unwrap() {
+        let mib = if g.name == "a100" { 40960 } else { 1024 };
+        g.attributes.as_mut().unwrap().insert(
+            "memory".into(),
+            Some(Value::Map(vec![
+                (Value::str("Unit"), Value::str("MiB")),
+                (Value::str("Int"), Value::Int(mib)),
+            ])),
+        );
+    }
+    let constraint = c("${device.attr.memory}", ">=", "2 GiB");
+    let got = assign(
+        &n,
+        &Usage::default(),
+        &[ask("gpu", 1, vec![constraint])],
+        &mut Matcher::default(),
+    )
+    .unwrap();
+    assert_eq!(got[0].1.name, "a100");
 }

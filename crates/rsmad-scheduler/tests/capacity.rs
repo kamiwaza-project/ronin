@@ -25,7 +25,7 @@ fn node() -> Node {
             cpu: NodeCpuResources {
                 cpu_shares: 8000,
                 reservable_cpu_cores: Some((0..8).collect()),
-                ..Default::default()
+                total_cpu_cores: 8,
             },
             memory: NodeMemoryResources { memory_mb: 16384 },
             disk: NodeDiskResources { disk_mb: 100_000 },
@@ -54,6 +54,7 @@ fn capacity_subtracts_reservations() {
             memory_mb: 15360,
             disk_mb: 95000,
             cores: (2..8).collect(),
+            mhz_per_core: 1000,
         }
     );
     // Never below zero.
@@ -178,4 +179,20 @@ fn usage_collects_ports_cores_and_device_ids() {
         u.device_ids,
         BTreeSet::from(["gpu-0".to_string(), "gpu-1".to_string()])
     );
+}
+
+// req: SCH-005 (resources: usage of the plan)
+#[test]
+fn usages_add_up() {
+    let mut a = Usage {
+        cpu_mhz: 1,
+        memory_mb: 2,
+        disk_mb: 3,
+        cores: BTreeSet::from([1]),
+        ports: BTreeSet::from([("ip".to_string(), 80)]),
+        device_ids: BTreeSet::from(["g0".to_string()]),
+    };
+    a.add(&a.clone());
+    assert_eq!((a.cpu_mhz, a.memory_mb, a.disk_mb), (2, 4, 6));
+    assert_eq!(a.cores.len() + a.ports.len() + a.device_ids.len(), 3);
 }

@@ -74,9 +74,12 @@ pub struct ScoreInput<'a> {
     pub affinities: &'a [&'a Affinity],
     /// Job and group spreads.
     pub spreads: &'a [&'a Spread],
-    /// Per spread: attribute value → the job's live and proposed
-    /// allocations with it.
+    /// Per spread: attribute value → the live and proposed allocations it
+    /// counts (the group's for a group spread, the job's for a job spread).
     pub spread_counts: &'a [HashMap<String, usize>],
+    /// Per spread: the count it spreads (the group's count, or the sum of
+    /// the job's group counts).
+    pub spread_totals: &'a [i64],
     /// The region.
     pub region: &'a str,
 }
@@ -169,18 +172,24 @@ fn spread(input: &ScoreInput<'_>) -> f64 {
         .enumerate()
         .map(|(i, s)| {
             let counts = input.spread_counts.get(i).unwrap_or(&empty);
-            f64::from(s.weight) * one_spread(input, s, counts)
+            let total = input.spread_totals.get(i).copied().unwrap_or(0);
+            f64::from(s.weight) * one_spread(input, s, counts, total)
         })
         .sum();
     (weighted / total).clamp(-1.0, 1.0)
 }
 
-fn one_spread(input: &ScoreInput<'_>, s: &Spread, counts: &HashMap<String, usize>) -> f64 {
+fn one_spread(
+    input: &ScoreInput<'_>,
+    s: &Spread,
+    counts: &HashMap<String, usize>,
+    total: i64,
+) -> f64 {
     let Some(value) = resolve(&s.attribute, input.node, input.region) else {
         return -1.0;
     };
     let value = value.as_ref();
-    let group = count_i64(input.group_count.max(0));
+    let group = count_i64(total.max(0));
     let mut seen: BTreeSet<&str> = counts.keys().map(String::as_str).collect();
     seen.insert(value);
     let desired = match s.spread_target.as_deref().filter(|t| !t.is_empty()) {

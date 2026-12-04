@@ -21,6 +21,7 @@
 //! - [`random`]: injected randomness.
 //! - [`score`]: placement scores.
 //! - [`select`]: picking a node for an allocation.
+//! - [`units`]: quantities with units.
 
 pub mod alloc;
 pub mod ask;
@@ -36,6 +37,7 @@ pub mod ports;
 pub mod random;
 pub mod score;
 pub mod select;
+pub mod units;
 pub mod version;
 pub mod view;
 

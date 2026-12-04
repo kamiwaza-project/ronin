@@ -17,11 +17,23 @@
 //! The best final score wins; a tie keeps the node checked first.
 //! `ScoreMetaData` lists every scored node, best first.
 //!
-//! Placements already in the plan count against the node: the group's own
-//! demand for each placement of the same group there (other groups'
-//! demands are not known here).
+//! A node without fingerprinted resources (`NodeResources`) is exhausted
+//! (`resources`), whatever the group asks.
+//!
+//! Placements already in the plan hold resources: the caller passes, per
+//! node, the [`Usage`] of what it has placed there
+//! ([`Placement::usage`]), and they count with the node's allocations.
+//!
+//! The node limit with affinities or spreads is the group's count, at most
+//! `NodeLimitForFeasibilityChecks`, but never less than the limit without
+//! them.
+//!
+//! Metrics: the work (nodes evaluated, filtered and exhausted, and why)
+//! adds up over calls; the pool and datacenter counts and `ScoreMetaData`
+//! describe the latest call.
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -45,6 +57,8 @@ use crate::view::ClusterView;
 use crate::{devices, ports};
 
 const DEFAULT_NODE_LIMIT: usize = 100;
+/// Dimension name: a node without fingerprinted resources.
+pub const DIM_RESOURCES: &str = "resources";
 const ALGORITHM_SPREAD: &str = "spread";
 const BATCH_TYPES: [&str; 2] = ["batch", "sysbatch"];
 
@@ -90,6 +104,12 @@ impl SchedulerParams {
 pub struct Placement {
     /// The node.
     pub node_id: String,
+    /// CPU in MHz, exclusive cores included.
+    pub cpu_mhz: i64,
+    /// Memory in MB.
+    pub memory_mb: i64,
+    /// Disk in MB.
+    pub disk_mb: i64,
     /// Exclusive cores.
     pub cores: Vec<u16>,
     /// The memory limit in MB.
@@ -102,15 +122,41 @@ pub struct Placement {
     pub scores: Scores,
 }
 
+impl Placement {
+    /// What the placement holds on its node, for later placements in the
+    /// same plan.
+    #[must_use]
+    pub fn usage(&self) -> Usage {
+        Usage {
+            cpu_mhz: self.cpu_mhz,
+            memory_mb: self.memory_mb,
+            disk_mb: self.disk_mb,
+            cores: self.cores.iter().copied().collect(),
+            ports: self
+                .ports
+                .iter()
+                .filter_map(|p| Some((p.host_ip.clone(), u16::try_from(p.value).ok()?)))
+                .collect(),
+            device_ids: self
+                .devices
+                .iter()
+                .flat_map(|(_, d)| d.device_i_ds.iter().flatten().cloned())
+                .collect(),
+        }
+    }
+}
+
 /// Picks a node for one allocation of `group`, or `None`. `proposed` are
-/// the job's placements already in the plan; `previous` is the allocation
-/// being rescheduled, if any. Adds to `metric`.
+/// the job's placements already in the plan, and `planned` what they hold
+/// per node; `previous` is the allocation being rescheduled, if any. Adds
+/// to `metric` (see the module docs).
 #[allow(clippy::too_many_arguments)]
-pub fn select<V: ClusterView>(
+pub fn select<V: ClusterView, H: BuildHasher>(
     view: &V,
     job: &Job,
     group: &TaskGroup,
     proposed: &[Proposed<'_>],
+    planned: &HashMap<String, Usage, H>,
     previous: Option<&Allocation>,
     params: &SchedulerParams,
     rng: &dyn Random,
@@ -121,39 +167,40 @@ pub fn select<V: ClusterView>(
     let limit = node_limit(job, group, params, &nodes);
     let ask = Ask::of(group);
     let affinities = affinities(job, group);
-    let spreads: Vec<_> = job
-        .spreads
-        .iter()
-        .flatten()
-        .chain(group.spreads.iter().flatten())
-        .collect();
-    let spread_counts = spread_counts(view, job, proposed, &spreads);
+    let Spreads {
+        list: spreads,
+        counts: spread_counts,
+        totals: spread_totals,
+    } = Spreads::of(view, job, group, proposed);
     let previous_nodes = previous_nodes(previous);
 
     let mut feasible = Feasibility::new(view, job, group, proposed);
     let mut matcher = Matcher::default();
-    let mut scored: Vec<(Placement, f64)> = Vec::new();
+    let mut ranked: Vec<(Placement, f64)> = Vec::new();
     for node in nodes {
-        if scored.len() >= limit {
+        if ranked.len() >= limit {
             break;
         }
         if feasible.check(node).is_err() {
             continue;
         }
-        let planned = proposed
+        let planned_here = proposed
             .iter()
             .filter(|p| p.node_id == node.id && p.task_group == group.name)
             .count();
         let mut used = Usage::of(view.allocs_by_node(&node.id).map(AsRef::as_ref));
-        let times = i64::try_from(planned).unwrap_or(i64::MAX);
-        used.cpu_mhz += ask.cpu_mhz * times;
-        used.memory_mb += ask.memory_mb * times;
-        used.disk_mb += ask.disk_mb * times;
-        let placed = fit(&Capacity::of(node), &used, &ask, params.oversubscription).and_then(|f| {
-            let ports = ports::assign(node, &used, &ask.ports, rng)?;
-            let devices = devices::assign(node, &used, &ask.devices, &mut matcher)?;
-            Ok((f, ports, devices))
-        });
+        if let Some(held) = planned.get(&node.id) {
+            used.add(held);
+        }
+        let placed = if node.node_resources.is_none() {
+            Err(DIM_RESOURCES.to_owned())
+        } else {
+            fit(&Capacity::of(node), &used, &ask, params.oversubscription).and_then(|f| {
+                let ports = ports::assign(node, &used, &ask.ports, rng)?;
+                let devices = devices::assign(node, &used, &ask.devices, &mut matcher)?;
+                Ok((f, ports, devices))
+            })
+        };
         let (f, ports, devices) = match placed {
             Ok(p) => p,
             Err(dimension) => {
@@ -167,7 +214,7 @@ pub fn select<V: ClusterView>(
             .allocs_by_job(&job.namespace, &job.id)
             .filter(|a| is_live(a) && a.node_id == node.id && a.task_group == group.name)
             .count()
-            + planned;
+            + planned_here;
         let node_scores = score(
             &ScoreInput {
                 node,
@@ -179,14 +226,18 @@ pub fn select<V: ClusterView>(
                 affinities: &affinities,
                 spreads: &spreads,
                 spread_counts: &spread_counts,
+                spread_totals: &spread_totals,
                 region: view.region(),
             },
             &mut matcher,
         );
         let total = node_scores.final_score();
-        scored.push((
+        ranked.push((
             Placement {
                 node_id: node.id.clone(),
+                cpu_mhz: f.cpu_mhz,
+                memory_mb: ask.memory_mb,
+                disk_mb: ask.disk_mb,
                 cores: f.cores,
                 memory_max_mb: f.memory_max_mb,
                 ports,
@@ -198,24 +249,75 @@ pub fn select<V: ClusterView>(
     }
     merge(metric, feasible.metric());
     // Stable: a tie keeps the node checked first.
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    metric
-        .score_meta_data
-        .get_or_insert_with(Vec::new)
-        .extend(scored.iter().map(|(p, total)| {
-            NodeScoreMeta {
-                node_id: p.node_id.clone(),
-                scores: Some(
-                    p.scores
-                        .0
-                        .iter()
-                        .map(|(k, v)| ((*k).to_owned(), *v))
-                        .collect(),
-                ),
-                norm_score: *total,
-            }
-        }));
-    scored.into_iter().next().map(|(p, _)| p)
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    metric.score_meta_data = Some(
+        ranked
+            .iter()
+            .map(|(p, total)| score_meta(p, *total))
+            .collect(),
+    );
+    ranked.into_iter().next().map(|(p, _)| p)
+}
+
+/// A scored node, as placement metrics show it.
+fn score_meta(p: &Placement, total: f64) -> NodeScoreMeta {
+    NodeScoreMeta {
+        node_id: p.node_id.clone(),
+        scores: Some(
+            p.scores
+                .0
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), *v))
+                .collect(),
+        ),
+        norm_score: total,
+    }
+}
+
+/// The job's and the group's spreads, with what each counts.
+struct Spreads<'a> {
+    list: Vec<&'a rsmad_structs::Spread>,
+    /// Per spread: attribute value → allocations counted.
+    counts: Vec<HashMap<String, usize>>,
+    /// Per spread: the count it spreads.
+    totals: Vec<i64>,
+}
+
+impl<'a> Spreads<'a> {
+    /// Job spreads count the job's allocations over the sum of its group
+    /// counts; group spreads count the group's over its count.
+    fn of<V: ClusterView>(
+        view: &V,
+        job: &'a Job,
+        group: &'a TaskGroup,
+        proposed: &[Proposed<'_>],
+    ) -> Self {
+        let job_spreads = job.spreads.iter().flatten().map(|s| (s, None));
+        let group_spreads = group
+            .spreads
+            .iter()
+            .flatten()
+            .map(|s| (s, Some(group.name.as_str())));
+        let scoped: Vec<_> = job_spreads.chain(group_spreads).collect();
+        let job_total: i64 = job.task_groups.iter().flatten().map(|g| g.count).sum();
+        Self {
+            list: scoped.iter().map(|(s, _)| *s).collect(),
+            counts: scoped
+                .iter()
+                .map(|(s, scope)| spread_counts(view, job, proposed, s, *scope))
+                .collect(),
+            totals: scoped
+                .iter()
+                .map(|(_, scope)| {
+                    if scope.is_some() {
+                        group.count
+                    } else {
+                        job_total
+                    }
+                })
+                .collect(),
+        }
+    }
 }
 
 /// How many fitting nodes to score (see the module docs).
@@ -234,23 +336,26 @@ fn node_limit(
             .iter()
             .flatten()
             .any(|t| t.affinities.as_ref().is_some_and(|a| !a.is_empty()));
+    let base = if BATCH_TYPES.contains(&job.r#type.as_str()) {
+        2
+    } else {
+        let datacenters = job.datacenters.as_deref().unwrap_or(&[]);
+        let in_scope = nodes
+            .iter()
+            .filter(|n| in_pool(job, n) && in_datacenters(datacenters, &n.datacenter))
+            .count();
+        // ceil(log2(n)) for n >= 2; at least two.
+        let log2 = usize::try_from(in_scope.saturating_sub(1).bit_width()).unwrap_or(usize::MAX);
+        log2.max(2)
+    };
     if preferences {
-        return usize::try_from(group.count)
+        let wanted = usize::try_from(group.count)
             .unwrap_or(0)
-            .max(1)
             .min(params.node_limit);
+        base.max(wanted)
+    } else {
+        base
     }
-    if BATCH_TYPES.contains(&job.r#type.as_str()) {
-        return 2;
-    }
-    let datacenters = job.datacenters.as_deref().unwrap_or(&[]);
-    let in_scope = nodes
-        .iter()
-        .filter(|n| in_pool(job, n) && in_datacenters(datacenters, &n.datacenter))
-        .count();
-    // ceil(log2(n)) for n >= 2; at least two.
-    let log2 = usize::try_from(in_scope.saturating_sub(1).bit_width()).unwrap_or(usize::MAX);
-    log2.max(2)
 }
 
 /// Job, group and task affinities.
@@ -286,40 +391,43 @@ fn previous_nodes(previous: Option<&Allocation>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Per spread: attribute value → the job's live and proposed allocations.
+/// Attribute value → the live and proposed allocations of the job, or of
+/// its group `scope`, with that value.
 fn spread_counts<V: ClusterView>(
     view: &V,
     job: &Job,
     proposed: &[Proposed<'_>],
-    spreads: &[&rsmad_structs::Spread],
-) -> Vec<HashMap<String, usize>> {
-    let nodes: Vec<&str> = view
+    spread: &rsmad_structs::Spread,
+    scope: Option<&str>,
+) -> HashMap<String, usize> {
+    let in_scope = |group: &str| scope.is_none_or(|g| g == group);
+    let nodes = view
         .allocs_by_job(&job.namespace, &job.id)
-        .filter(|a| is_live(a))
+        .filter(|a| is_live(a) && in_scope(&a.task_group))
         .map(|a| a.node_id.as_str())
-        .chain(proposed.iter().map(|p| p.node_id))
-        .collect();
-    spreads
-        .iter()
-        .map(|s| {
-            let mut counts = HashMap::new();
-            for node in nodes.iter().filter_map(|id| view.node(id)) {
-                if let Some(v) = resolve(&s.attribute, node, view.region()) {
-                    *counts.entry(v.into_owned()).or_insert(0) += 1;
-                }
-            }
-            counts
-        })
-        .collect()
+        .chain(
+            proposed
+                .iter()
+                .filter(|p| in_scope(p.task_group))
+                .map(|p| p.node_id),
+        );
+    let mut counts = HashMap::new();
+    for node in nodes.filter_map(|id| view.node(id)) {
+        if let Some(v) = resolve(&spread.attribute, node, view.region()) {
+            *counts.entry(v.into_owned()).or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
-/// Adds the feasibility metrics of one selection to `into`.
+/// Adds the feasibility work of one selection to `into`; the pool and
+/// datacenter counts are this selection's.
 fn merge(into: &mut AllocMetric, from: &AllocMetric) {
     into.nodes_evaluated += from.nodes_evaluated;
     into.nodes_filtered += from.nodes_filtered;
-    into.nodes_in_pool += from.nodes_in_pool;
+    into.nodes_in_pool = from.nodes_in_pool;
+    into.nodes_available.clone_from(&from.nodes_available);
     for (field, from) in [
-        (&mut into.nodes_available, &from.nodes_available),
         (&mut into.class_filtered, &from.class_filtered),
         (&mut into.constraint_filtered, &from.constraint_filtered),
     ] {

@@ -249,3 +249,39 @@ fn unnamed_and_legacy_networks_are_default() {
     assert_eq!(got[0].host_ip, "10.0.0.5");
     assert!(assign(&legacy, &used(&[]), &[want("a", None, "public")], &rng).is_err());
 }
+
+// req: SCH-005 (network: static ports first)
+#[test]
+fn static_ports_are_assigned_before_dynamic_ones() {
+    let n = node(20000, 20001);
+    let asks = [
+        want("dyn", None, "default"),
+        want("fixed", Some(20000), "default"),
+    ];
+    for seed in 0..8 {
+        let got = assign(&n, &used(&[]), &asks, &SeededRng::new(seed)).unwrap();
+        // In the order asked.
+        assert_eq!((got[0].label.as_str(), got[0].value), ("dyn", 20001));
+        assert_eq!((got[1].label.as_str(), got[1].value), ("fixed", 20000));
+    }
+}
+
+// req: SCH-005 (network: dynamic ports)
+#[test]
+fn a_nearly_full_range_still_finds_its_last_port() {
+    let n = node(20000, 20199);
+    let taken: Vec<(&str, u16)> = (20000..20200)
+        .filter(|p| *p != 20123)
+        .map(|p| ("10.0.0.1", p))
+        .collect();
+    for seed in 0..4 {
+        let got = assign(
+            &n,
+            &used(&taken),
+            &[want("a", None, "default")],
+            &SeededRng::new(seed),
+        )
+        .unwrap();
+        assert_eq!(got[0].value, 20123);
+    }
+}

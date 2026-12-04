@@ -10,9 +10,9 @@
 //! docs): `${device.type}`, `${device.vendor}`, `${device.model}`,
 //! `${device.ids}` (the healthy instances, comma-separated) and
 //! `${device.attr.<key>}`. How attribute values are encoded is not in the
-//! protocol docs (plan Q9): a scalar is used as it is; for a structured
-//! value, its first number or boolean, else its first string, without a
-//! unit.
+//! protocol docs (plan Q9): a scalar is used as it is; a structured value
+//! gives its first number or boolean followed by its first string as the
+//! unit (`1500 MHz`), or else its first string.
 
 use std::borrow::Cow;
 
@@ -100,7 +100,7 @@ fn scalar(value: &Value) -> Option<String> {
         Value::Raw(_) => value.as_str().map(str::to_owned),
         Value::Map(entries) => {
             let values = || entries.iter().map(|(_, v)| v);
-            values()
+            let number = values()
                 .find(|v| {
                     matches!(
                         v,
@@ -111,8 +111,13 @@ fn scalar(value: &Value) -> Option<String> {
                             | Value::F64(_)
                     )
                 })
-                .or_else(|| values().find(|v| matches!(v, Value::Raw(_))))
-                .and_then(scalar)
+                .and_then(scalar);
+            let text = values().filter_map(Value::as_str).find(|t| !t.is_empty());
+            match (number, text) {
+                (Some(n), Some(unit)) => Some(format!("{n} {unit}")),
+                (Some(n), None) => Some(n),
+                (None, text) => text.map(str::to_owned),
+            }
         }
         Value::Nil | Value::Array(_) => None,
     }
