@@ -7,6 +7,7 @@
 //!
 //! - [`view`]: the read-only view of the cluster.
 //! - [`interp`]: node variables in constraint targets.
+//! - [`names`]: allocation names and indexes.
 //! - [`constraint`]: constraint operators.
 //! - [`version`]: `version` and `semver` requirements.
 //! - [`filters`]: readiness, pool, datacenter, driver and host volume checks.
@@ -33,6 +34,7 @@ pub mod feasible;
 pub mod filters;
 pub mod fit;
 pub mod interp;
+pub mod names;
 pub mod ports;
 pub mod random;
 pub mod score;
