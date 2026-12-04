@@ -10,8 +10,10 @@
 //! - [`constraint`]: constraint operators.
 //! - [`version`]: `version` and `semver` requirements.
 //! - [`filters`]: readiness, pool, datacenter, driver and host volume checks.
+//! - [`distinct`]: `distinct_hosts` and `distinct_property`.
 
 pub mod constraint;
+pub mod distinct;
 pub mod filters;
 pub mod interp;
 pub mod version;
