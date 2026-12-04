@@ -19,6 +19,7 @@
 //! - [`ports`]: port assignment.
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
+//! - [`score`]: placement scores.
 
 pub mod alloc;
 pub mod ask;
@@ -32,6 +33,7 @@ pub mod fit;
 pub mod interp;
 pub mod ports;
 pub mod random;
+pub mod score;
 pub mod version;
 pub mod view;
 
