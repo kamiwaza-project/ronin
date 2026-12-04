@@ -1,0 +1,206 @@
+//! Port assignment (public `network` block and client docs: dynamic ports
+//! from 20000 to 32000 by default, `reserved_ports` with ranges, host
+//! networks by name).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::collections::BTreeSet;
+
+use rsmad_scheduler::ask::PortAsk;
+use rsmad_scheduler::capacity::Usage;
+use rsmad_scheduler::ports::assign;
+use rsmad_scheduler::testing::Seeded as SeededRng;
+use rsmad_structs::{
+    Node, NodeNetworkAddress, NodeNetworkResource, NodeReservedNetworkResources,
+    NodeReservedResources, NodeResources,
+};
+
+fn node(min: i64, max: i64) -> Node {
+    Node {
+        node_resources: Some(Box::new(NodeResources {
+            min_dynamic_port: min,
+            max_dynamic_port: max,
+            node_networks: Some(vec![NodeNetworkResource {
+                addresses: Some(vec![
+                    NodeNetworkAddress {
+                        alias: "default".into(),
+                        address: "10.0.0.1".into(),
+                        reserved_ports: "9000".into(),
+                        ..Default::default()
+                    },
+                    NodeNetworkAddress {
+                        alias: "public".into(),
+                        address: "203.0.113.1".into(),
+                        ..Default::default()
+                    },
+                ]),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        })),
+        reserved_resources: Some(Box::new(NodeReservedResources {
+            networks: NodeReservedNetworkResources {
+                reserved_host_ports: "22,80-82".into(),
+            },
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+fn want(label: &str, value: Option<u16>, net: &str) -> PortAsk {
+    PortAsk {
+        label: label.into(),
+        value,
+        to: 0,
+        host_network: net.into(),
+    }
+}
+
+fn used(ports: &[(&str, u16)]) -> Usage {
+    Usage {
+        ports: ports.iter().map(|(ip, p)| ((*ip).to_owned(), *p)).collect(),
+        ..Default::default()
+    }
+}
+
+// req: SCH-005 (network: static ports)
+#[test]
+fn static_ports_collide_with_used_and_reserved() {
+    let n = node(0, 0);
+    let rng = SeededRng::new(1);
+    let ok = assign(&n, &used(&[]), &[want("http", Some(8080), "default")], &rng).unwrap();
+    assert_eq!(
+        (ok[0].host_ip.as_str(), ok[0].value, ok[0].to),
+        ("10.0.0.1", 8080, 8080)
+    );
+    for (ask, u) in [
+        (Some(8080), used(&[("10.0.0.1", 8080)])),
+        (Some(81), used(&[])),
+        (Some(9000), used(&[])),
+    ] {
+        assert_eq!(
+            assign(&n, &u, &[want("http", ask, "default")], &rng),
+            Err("network: port http".into())
+        );
+    }
+    // The same port on another address is free.
+    assert!(
+        assign(
+            &n,
+            &used(&[("10.0.0.1", 8080)]),
+            &[want("http", Some(8080), "public")],
+            &rng
+        )
+        .is_ok()
+    );
+    // Two asks for one static port collide with each other.
+    assert!(
+        assign(
+            &n,
+            &used(&[]),
+            &[
+                want("a", Some(7000), "default"),
+                want("b", Some(7000), "default")
+            ],
+            &rng
+        )
+        .is_err()
+    );
+}
+
+// req: SCH-005 (network: dynamic ports)
+#[test]
+fn dynamic_ports_avoid_used_reserved_and_each_other() {
+    let n = node(20000, 20004);
+    let u = used(&[("10.0.0.1", 20000), ("10.0.0.1", 20002)]);
+    let asks = [want("a", None, "default"), want("b", None, "default")];
+    let got = assign(&n, &u, &asks, &SeededRng::new(3)).unwrap();
+    let values: BTreeSet<i64> = got.iter().map(|p| p.value).collect();
+    assert_eq!(values.len(), 2);
+    assert!(
+        values.iter().all(|v| [20001, 20003, 20004].contains(v)),
+        "{values:?}"
+    );
+    // The same seed, the same ports.
+    assert_eq!(got, assign(&n, &u, &asks, &SeededRng::new(3)).unwrap());
+    // `to` defaults to the allocated port.
+    assert!(got.iter().all(|p| p.to == p.value));
+}
+
+// req: SCH-005 (network: default dynamic range)
+#[test]
+fn the_default_range_is_20000_to_32000() {
+    let n = node(0, 0);
+    for seed in 0..20 {
+        let got = assign(
+            &n,
+            &used(&[]),
+            &[want("a", None, "default")],
+            &SeededRng::new(seed),
+        )
+        .unwrap();
+        assert!((20000..=32000).contains(&got[0].value), "{}", got[0].value);
+    }
+}
+
+// req: SCH-005 (client reserved_ports)
+#[test]
+fn ranges_in_reserved_ports_parse() {
+    let n = node(80, 83);
+    // 80–82 reserved: only 83 is left.
+    let got = assign(
+        &n,
+        &used(&[]),
+        &[want("a", None, "default")],
+        &SeededRng::new(1),
+    )
+    .unwrap();
+    assert_eq!(got[0].value, 83);
+}
+
+// req: SCH-005 (network: host_network)
+#[test]
+fn host_networks_are_matched_by_alias() {
+    let n = node(0, 0);
+    let rng = SeededRng::new(1);
+    let got = assign(&n, &used(&[]), &[want("a", Some(443), "public")], &rng).unwrap();
+    assert_eq!(got[0].host_ip, "203.0.113.1");
+    assert_eq!(
+        assign(&n, &used(&[]), &[want("a", None, "private")], &rng),
+        Err("network: host network private".into())
+    );
+    assert_eq!(
+        assign(
+            &Node::default(),
+            &used(&[]),
+            &[want("a", None, "default")],
+            &rng
+        ),
+        Err("network: host network default".into())
+    );
+    // Nothing to assign: fine anywhere.
+    assert_eq!(assign(&Node::default(), &used(&[]), &[], &rng), Ok(vec![]));
+}
+
+// req: SCH-005 (network: dynamic ports)
+#[test]
+fn an_exhausted_range_fails() {
+    let n = node(30000, 30001);
+    let asks = [
+        want("a", None, "default"),
+        want("b", None, "default"),
+        want("c", None, "default"),
+    ];
+    assert_eq!(
+        assign(&n, &used(&[]), &asks, &SeededRng::new(1)),
+        Err("network: port c".into())
+    );
+    // An inverted range has no ports.
+    assert!(assign(&node(5, 1), &used(&[]), &asks[..1], &SeededRng::new(1)).is_err());
+}

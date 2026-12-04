@@ -16,6 +16,8 @@
 //! - [`capacity`]: node capacity and usage.
 //! - [`ask`]: a task group's demand.
 //! - [`fit`]: whether the demand fits.
+//! - [`ports`]: port assignment.
+//! - [`random`]: injected randomness.
 
 pub mod alloc;
 pub mod ask;
@@ -26,6 +28,8 @@ pub mod feasible;
 pub mod filters;
 pub mod fit;
 pub mod interp;
+pub mod ports;
+pub mod random;
 pub mod version;
 pub mod view;
 

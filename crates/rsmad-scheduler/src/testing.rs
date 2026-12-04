@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use rsmad_structs::{Allocation, Job, Node};
 
+use std::cell::Cell;
+
+use crate::random::Random;
 use crate::view::ClusterView;
 
 /// A [`ClusterView`] over plain lists, in insertion order.
@@ -84,5 +87,28 @@ impl ClusterView for MemView {
 
     fn region(&self) -> &str {
         &self.region
+    }
+}
+
+/// A seeded generator (splitmix64) for tests.
+#[derive(Debug, Clone)]
+pub struct Seeded(Cell<u64>);
+
+impl Seeded {
+    /// A generator starting from `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self(Cell::new(seed))
+    }
+}
+
+impl Random for Seeded {
+    fn next_u64(&self) -> u64 {
+        let s = self.0.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0.set(s);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
 }
