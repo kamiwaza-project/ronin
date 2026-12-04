@@ -1,8 +1,8 @@
 //! The leader's evaluation pipeline (spec 05 §3, spec 03 §3).
 //!
 //! [`Leader`] owns the [`Broker`], the [`BlockedEvals`] tracker, the
-//! client [`Heartbeats`], the node [`Drainer`] and the
-//! [`PeriodicDispatcher`]. They exist only while this server leads:
+//! client [`Heartbeats`], the node [`Drainer`], the
+//! [`PeriodicDispatcher`], the [`CoreGc`] and the [`DeploymentWatcher`]. They exist only while this server leads:
 //!
 //! - [`Leader::establish`] enables them and fills them from the committed
 //!   state. Pending evaluations go to the broker; blocked evaluations go to
@@ -49,11 +49,16 @@
 //! force a launch with [`Leader::force_periodic`]. Its launches go to the
 //! outbox too.
 //!
+//! Deployments are followed by the [`DeploymentWatcher`]: report state
+//! changes with [`Leader::watch_deployments`]; promote, fail and set
+//! allocation health through the leader. Its writes go to the outbox too.
+//!
 //! Terminal objects are garbage collected by [`CoreGc`]; force a
 //! collection with [`Leader::force_gc`]. Its deletes go to the outbox too.
 //!
-//! The timers that need the committed state (drain deadlines, periodic
-//! launches, garbage collection) run in [`Leader::tick_with`].
+//! The timers that need the committed state (drain and progress
+//! deadlines, periodic launches, garbage collection) run in
+//! [`Leader::tick_with`].
 //!
 //! The leader is synchronous and does no I/O; [`crate::runtime`] runs it.
 
@@ -66,6 +71,7 @@ use rsmad_core::{Clock, Env};
 use rsmad_state::State;
 use rsmad_structs::{Evaluation, Job, Node};
 
+use crate::deployments::{DeploymentError, DeploymentUpdate, DeploymentWatcher, DeploymentWrites};
 use crate::drainer::{DrainWrites, Drainer};
 use crate::gc::{CoreGc, GcConfig, GcPlan};
 use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
@@ -134,6 +140,8 @@ pub struct Outbox {
     pub launches: Vec<Launch>,
     /// Objects to delete (see [`crate::gc`]).
     pub gc: GcPlan,
+    /// Deployment changes (see [`crate::deployments`]).
+    pub deployments: DeploymentWrites,
 }
 
 impl Outbox {
@@ -146,6 +154,7 @@ impl Outbox {
             && self.drain.is_empty()
             && self.launches.is_empty()
             && self.gc.is_empty()
+            && self.deployments.is_empty()
     }
 }
 
@@ -159,6 +168,7 @@ pub struct Leader {
     drainer: Drainer,
     periodic: PeriodicDispatcher,
     gc: CoreGc,
+    deployments: DeploymentWatcher,
     clock: Arc<dyn Clock>,
     expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
@@ -186,6 +196,7 @@ impl Leader {
             drainer: Drainer::new(Arc::clone(env.clock()), Arc::clone(env.ids())),
             periodic: PeriodicDispatcher::new(Arc::clone(env.clock())),
             gc: CoreGc::new(config.gc, Arc::clone(env.clock())),
+            deployments: DeploymentWatcher::new(Arc::clone(env.clock()), Arc::clone(env.ids())),
             clock: Arc::clone(env.clock()),
             expired: Vec::new(),
             deferred: BTreeMap::new(),
@@ -211,6 +222,7 @@ impl Leader {
         self.drainer.set_enabled(true);
         self.periodic.set_enabled(true);
         self.gc.set_enabled(true);
+        self.deployments.set_enabled(true);
         self.established_at = state.index();
         for node in state.nodes() {
             match node.status.as_str() {
@@ -238,6 +250,7 @@ impl Leader {
         for job in state.jobs() {
             self.periodic.upsert(Arc::clone(job));
         }
+        self.deployments.update(state);
     }
 
     /// Stops leading: disables the broker, the tracker and the heartbeats,
@@ -249,6 +262,7 @@ impl Leader {
         self.drainer.set_enabled(false);
         self.periodic.set_enabled(false);
         self.gc.set_enabled(false);
+        self.deployments.set_enabled(false);
         self.expired.clear();
         self.deferred.clear();
         self.established_at = 0;
@@ -387,13 +401,17 @@ impl Leader {
     }
 
     /// Runs [`Leader::tick`], then the timers that need the committed
-    /// `state`: a drain deadline that passed recomputes the drains, due
-    /// periodic jobs launch, and due garbage collections run.
+    /// `state`: a drain or progress deadline that passed recomputes the
+    /// drains or deployments, due periodic jobs launch, and due garbage
+    /// collections run.
     pub fn tick_with(&mut self, state: &State) {
         self.tick();
         let now = self.clock.monotonic();
         if self.drainer.next_deadline().is_some_and(|d| d <= now) {
             self.drainer.update(state);
+        }
+        if self.deployments.next_deadline().is_some_and(|d| d <= now) {
+            self.deployments.update(state);
         }
         self.periodic.tick(state);
         self.gc.tick(state);
@@ -408,6 +426,7 @@ impl Leader {
             self.drainer.next_deadline(),
             self.periodic.next_deadline(),
             self.gc.next_deadline(),
+            self.deployments.next_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -461,6 +480,7 @@ impl Leader {
             drain: self.drainer.take(),
             launches: self.periodic.take(),
             gc: self.gc.take(),
+            deployments: self.deployments.take(),
         }
     }
 
@@ -503,6 +523,62 @@ impl Leader {
     #[must_use]
     pub fn gc(&self) -> &CoreGc {
         &self.gc
+    }
+
+    /// The deployment watcher.
+    #[must_use]
+    pub fn deployments(&self) -> &DeploymentWatcher {
+        &self.deployments
+    }
+
+    /// Recomputes the running deployments from the committed `state` (see
+    /// [`DeploymentWatcher::update`]). Call it after commits that change
+    /// deployments or allocations.
+    pub fn watch_deployments(&mut self, state: &State) {
+        self.deployments.update(state);
+    }
+
+    /// Promotes a deployment's canaries (`deployment promote`); see
+    /// [`DeploymentWatcher::promote`].
+    ///
+    /// # Errors
+    /// See [`DeploymentError`].
+    pub fn promote_deployment(
+        &mut self,
+        state: &State,
+        id: &str,
+        groups: Option<&[String]>,
+    ) -> Result<DeploymentUpdate, DeploymentError> {
+        self.deployments.promote(state, id, groups)
+    }
+
+    /// Fails a deployment (`deployment fail`); see
+    /// [`DeploymentWatcher::fail`].
+    ///
+    /// # Errors
+    /// See [`DeploymentError`].
+    pub fn fail_deployment(
+        &mut self,
+        state: &State,
+        id: &str,
+    ) -> Result<DeploymentUpdate, DeploymentError> {
+        self.deployments.fail(state, id)
+    }
+
+    /// Sets the health of a deployment's allocations by hand; see
+    /// [`DeploymentWatcher::set_alloc_health`].
+    ///
+    /// # Errors
+    /// See [`DeploymentError`].
+    pub fn set_alloc_health(
+        &mut self,
+        state: &State,
+        id: &str,
+        healthy: &[String],
+        unhealthy: &[String],
+    ) -> Result<(), DeploymentError> {
+        self.deployments
+            .set_alloc_health(state, id, healthy, unhealthy)
     }
 
     /// Collects everything terminal now, ignoring the thresholds

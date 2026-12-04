@@ -2,6 +2,7 @@
 //!
 //! - [`broker`]: the evaluation broker.
 //! - [`blocked`]: blocked evaluations waiting for capacity.
+//! - [`deployments`]: the deployment watcher.
 //! - [`drainer`]: node drains.
 //! - [`gc`]: core garbage collection.
 //! - [`heartbeat`]: client heartbeat timers.
@@ -12,6 +13,7 @@
 
 pub mod blocked;
 pub mod broker;
+pub mod deployments;
 pub mod drainer;
 pub mod gc;
 pub mod heartbeat;
@@ -22,6 +24,10 @@ pub mod worker;
 
 pub use blocked::{BlockedEvals, BlockedStats};
 pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
+pub use deployments::{
+    AllocHealth, DeploymentError, DeploymentUpdate, DeploymentWatcher, DeploymentWrites,
+    StableVersion,
+};
 pub use drainer::{DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
 pub use gc::{CoreGc, GcConfig, GcPlan, JobTarget, Target};
 pub use heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
