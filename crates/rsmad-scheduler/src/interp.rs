@@ -5,10 +5,19 @@
 //! `${node.unique.name}`, `${node.datacenter}`, `${node.class}`,
 //! `${node.pool}`, `${node.region}`, `${attr.<key>}` and `${meta.<key>}`.
 //! Any other string is a literal.
+//!
+//! Device constraints use device variables instead (public `device` block
+//! docs): `${device.type}`, `${device.vendor}`, `${device.model}`,
+//! `${device.ids}` (the healthy instances, comma-separated) and
+//! `${device.attr.<key>}`. How attribute values are encoded is not in the
+//! protocol docs (plan Q9): a scalar is used as it is; for a structured
+//! value, its first number or boolean, else its first string, without a
+//! unit.
 
 use std::borrow::Cow;
 
-use rsmad_structs::Node;
+use rsmad_codec::Value;
+use rsmad_structs::{Node, NodeDeviceResource};
 
 /// The value of `target` on `node`, in `region`: the variable's value, or
 /// the literal itself. `None` when the node does not have the variable.
@@ -50,4 +59,61 @@ pub fn is_unique(target: &str) -> bool {
 /// The variable name of a `${...}` target.
 fn variable(target: &str) -> Option<&str> {
     target.strip_prefix("${")?.strip_suffix('}')
+}
+
+/// The value of `target` for a device group: the variable's value, or the
+/// literal itself. `None` when the device does not have the variable.
+#[must_use]
+pub fn resolve_device(target: &str, device: &NodeDeviceResource) -> Option<String> {
+    let Some(name) = variable(target) else {
+        return Some(target.to_owned());
+    };
+    match name {
+        "device.type" => Some(device.r#type.clone()),
+        "device.vendor" => Some(device.vendor.clone()),
+        "device.model" => Some(device.name.clone()),
+        "device.ids" => Some(
+            device
+                .instances
+                .iter()
+                .flatten()
+                .filter(|i| i.healthy)
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        _ => {
+            let key = name.strip_prefix("device.attr.")?;
+            scalar(device.attributes.as_ref()?.get(key)?.as_ref()?)
+        }
+    }
+}
+
+/// A device attribute as text (see the module docs).
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Uint(n) => Some(n.to_string()),
+        Value::Int(n) => Some(n.to_string()),
+        Value::F32(f) => Some(f.to_string()),
+        Value::F64(f) => Some(f.to_string()),
+        Value::Raw(_) => value.as_str().map(str::to_owned),
+        Value::Map(entries) => {
+            let values = || entries.iter().map(|(_, v)| v);
+            values()
+                .find(|v| {
+                    matches!(
+                        v,
+                        Value::Bool(_)
+                            | Value::Uint(_)
+                            | Value::Int(_)
+                            | Value::F32(_)
+                            | Value::F64(_)
+                    )
+                })
+                .or_else(|| values().find(|v| matches!(v, Value::Raw(_))))
+                .and_then(scalar)
+        }
+        Value::Nil | Value::Array(_) => None,
+    }
 }

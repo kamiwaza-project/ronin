@@ -17,12 +17,14 @@
 //! - [`ask`]: a task group's demand.
 //! - [`fit`]: whether the demand fits.
 //! - [`ports`]: port assignment.
+//! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
 
 pub mod alloc;
 pub mod ask;
 pub mod capacity;
 pub mod constraint;
+pub mod devices;
 pub mod distinct;
 pub mod feasible;
 pub mod filters;

@@ -2023,6 +2023,7 @@ dependencies = [
  "indexmap",
  "proptest",
  "regex",
+ "rsmad-codec",
  "rsmad-scheduler",
  "rsmad-structs",
  "semver",

@@ -37,8 +37,14 @@ pub struct Matcher {
 impl Matcher {
     /// Whether `node` (in `region`) satisfies `c`.
     pub fn matches(&mut self, c: &Constraint, node: &Node, region: &str) -> bool {
-        let op = c.operand.as_str();
         let left = resolve(&c.l_target, node, region);
+        let right = resolve(&c.r_target, node, region);
+        self.compare(&c.operand, left.as_deref(), right.as_deref())
+    }
+
+    /// Whether `left <op> right` holds, for values already resolved
+    /// (`None`: the variable is missing). See the module docs.
+    pub fn compare(&mut self, op: &str, left: Option<&str>, right: Option<&str>) -> bool {
         match op {
             "distinct_hosts" | "distinct_property" => return true,
             "is_set" => return left.is_some(),
@@ -48,30 +54,30 @@ impl Matcher {
         let Some(left) = left else {
             return op == "!=";
         };
-        let Some(right) = resolve(&c.r_target, node, region) else {
+        let Some(right) = right else {
             return false;
         };
         match op {
             "" | "=" => left == right,
             "!=" => left != right,
-            ">" => order(&left, &right).is_gt(),
-            ">=" => order(&left, &right).is_ge(),
-            "<" => order(&left, &right).is_lt(),
-            "<=" => order(&left, &right).is_le(),
-            "regexp" => self.regex(&right).is_some_and(|re| re.is_match(&left)),
+            ">" => order(left, right).is_gt(),
+            ">=" => order(left, right).is_ge(),
+            "<" => order(left, right).is_lt(),
+            "<=" => order(left, right).is_le(),
+            "regexp" => self.regex(right).is_some_and(|re| re.is_match(left)),
             "version" => self
-                .version(false, &right)
-                .is_some_and(|req| req.matches(&left)),
+                .version(false, right)
+                .is_some_and(|req| req.matches(left)),
             "semver" => self
-                .version(true, &right)
-                .is_some_and(|req| req.matches(&left)),
+                .version(true, right)
+                .is_some_and(|req| req.matches(left)),
             "set_contains" | "set_contains_all" => {
-                let have = items(&left);
-                items(&right).all(|want| have.clone().any(|h| h == want))
+                let have = items(left);
+                items(right).all(|want| have.clone().any(|h| h == want))
             }
             "set_contains_any" => {
-                let have = items(&left);
-                items(&right).any(|want| have.clone().any(|h| h == want))
+                let have = items(left);
+                items(right).any(|want| have.clone().any(|h| h == want))
             }
             _ => false,
         }

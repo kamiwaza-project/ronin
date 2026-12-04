@@ -1,0 +1,229 @@
+//! Device assignment (public `device` block docs).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::collections::BTreeSet;
+
+use indexmap::IndexMap;
+use rsmad_codec::Value;
+use rsmad_scheduler::ask::DeviceAsk;
+use rsmad_scheduler::capacity::Usage;
+use rsmad_scheduler::constraint::Matcher;
+use rsmad_scheduler::devices::assign;
+use rsmad_scheduler::interp::resolve_device;
+use rsmad_structs::{Constraint, Node, NodeDevice, NodeDeviceResource, NodeResources};
+
+fn group(
+    vendor: &str,
+    kind: &str,
+    model: &str,
+    ids: &[(&str, bool)],
+    memory: i64,
+) -> NodeDeviceResource {
+    NodeDeviceResource {
+        vendor: vendor.into(),
+        r#type: kind.into(),
+        name: model.into(),
+        instances: Some(
+            ids.iter()
+                .map(|(id, healthy)| NodeDevice {
+                    id: (*id).into(),
+                    healthy: *healthy,
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        attributes: Some(IndexMap::from([
+            ("memory".to_string(), Some(Value::Int(memory))),
+            ("arch".to_string(), Some(Value::str("ampere"))),
+            (
+                "clock".to_string(),
+                Some(Value::Map(vec![
+                    (Value::str("Unit"), Value::str("MHz")),
+                    (Value::str("Int"), Value::Int(1500)),
+                ])),
+            ),
+        ])),
+    }
+}
+
+fn node() -> Node {
+    Node {
+        node_resources: Some(Box::new(NodeResources {
+            devices: Some(vec![
+                group(
+                    "nvidia",
+                    "gpu",
+                    "1080ti",
+                    &[("g0", true), ("g1", true), ("g2", false)],
+                    11,
+                ),
+                group("nvidia", "gpu", "a100", &[("a0", true), ("a1", true)], 40),
+                group("intel", "fpga", "arria", &[("f0", true)], 0),
+            ]),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+fn ask(name: &str, count: u64, constraints: Vec<Constraint>) -> DeviceAsk {
+    DeviceAsk {
+        task: "t".into(),
+        name: name.into(),
+        count,
+        constraints,
+        affinities: vec![],
+    }
+}
+
+fn ids(
+    name: &str,
+    count: u64,
+    constraints: Vec<Constraint>,
+    used: &[&str],
+) -> Result<Vec<String>, String> {
+    let u = Usage {
+        device_ids: used
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
+        ..Default::default()
+    };
+    assign(
+        &node(),
+        &u,
+        &[ask(name, count, constraints)],
+        &mut Matcher::default(),
+    )
+    .map(|v| {
+        v.into_iter()
+            .flat_map(|(_, d)| d.device_i_ds.unwrap_or_default())
+            .collect()
+    })
+}
+
+// req: SCH-005 (devices: names)
+#[test]
+fn names_match_type_vendor_and_model() {
+    assert_eq!(ids("gpu", 1, vec![], &[]), Ok(vec!["g0".into()]));
+    assert_eq!(ids("nvidia/gpu", 1, vec![], &[]), Ok(vec!["g0".into()]));
+    assert_eq!(
+        ids("nvidia/gpu/a100", 1, vec![], &[]),
+        Ok(vec!["a0".into()])
+    );
+    assert_eq!(ids("fpga", 1, vec![], &[]), Ok(vec!["f0".into()]));
+    assert_eq!(
+        ids("amd/gpu", 1, vec![], &[]),
+        Err("devices: amd/gpu".into())
+    );
+    let got = assign(
+        &node(),
+        &Usage::default(),
+        &[ask("nvidia/gpu/a100", 1, vec![])],
+        &mut Matcher::default(),
+    )
+    .unwrap();
+    assert_eq!(got[0].0, "t");
+    assert_eq!(
+        (
+            got[0].1.vendor.as_str(),
+            got[0].1.r#type.as_str(),
+            got[0].1.name.as_str()
+        ),
+        ("nvidia", "gpu", "a100")
+    );
+}
+
+// req: SCH-005 (devices: instances)
+#[test]
+fn only_healthy_unused_instances_count() {
+    // g2 is unhealthy: two 1080ti at most.
+    assert_eq!(
+        ids("nvidia/gpu/1080ti", 2, vec![], &[]),
+        Ok(vec!["g0".into(), "g1".into()])
+    );
+    assert!(ids("nvidia/gpu/1080ti", 3, vec![], &[]).is_err());
+    assert_eq!(
+        ids("nvidia/gpu/1080ti", 1, vec![], &["g0"]),
+        Ok(vec!["g1".into()])
+    );
+    // Not enough 1080ti left: the next matching group serves.
+    assert_eq!(
+        ids("gpu", 2, vec![], &["g0"]),
+        Ok(vec!["a0".into(), "a1".into()])
+    );
+}
+
+fn c(l: &str, op: &str, r: &str) -> Constraint {
+    Constraint {
+        l_target: l.into(),
+        operand: op.into(),
+        r_target: r.into(),
+    }
+}
+
+// req: SCH-005 (devices: constraints)
+#[test]
+fn device_constraints_filter_groups() {
+    assert_eq!(
+        ids("gpu", 1, vec![c("${device.attr.memory}", ">=", "16")], &[]),
+        Ok(vec!["a0".into()])
+    );
+    assert_eq!(
+        ids("gpu", 1, vec![c("${device.model}", "=", "1080ti")], &[]),
+        Ok(vec!["g0".into()])
+    );
+    assert!(ids("gpu", 1, vec![c("${device.attr.nope}", "is_set", "")], &[]).is_err());
+    assert!(ids("gpu", 1, vec![c("${device.vendor}", "!=", "nvidia")], &[]).is_err());
+}
+
+// req: SCH-005 (devices: count)
+#[test]
+fn count_defaults_to_one_and_must_fit() {
+    assert_eq!(ids("fpga", 0, vec![], &[]), Ok(vec!["f0".into()]));
+    assert_eq!(ids("fpga", 2, vec![], &[]), Err("devices: fpga".into()));
+    // Two asks share the instances.
+    let asks = [
+        ask("nvidia/gpu/a100", 1, vec![]),
+        ask("nvidia/gpu/a100", 1, vec![]),
+    ];
+    let got = assign(&node(), &Usage::default(), &asks, &mut Matcher::default()).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_ne!(got[0].1.device_i_ds, got[1].1.device_i_ds);
+    assert!(
+        assign(
+            &node(),
+            &Usage::default(),
+            &[
+                ask("nvidia/gpu/a100", 2, vec![]),
+                ask("nvidia/gpu/a100", 1, vec![])
+            ],
+            &mut Matcher::default()
+        )
+        .is_err()
+    );
+}
+
+// req: SCH-005 (devices: attributes)
+#[test]
+fn device_variables_resolve() {
+    let g = group("nvidia", "gpu", "a100", &[("a0", true), ("a1", false)], 40);
+    let r = |t: &str| resolve_device(t, &g);
+    assert_eq!(r("${device.type}").as_deref(), Some("gpu"));
+    assert_eq!(r("${device.vendor}").as_deref(), Some("nvidia"));
+    assert_eq!(r("${device.model}").as_deref(), Some("a100"));
+    assert_eq!(r("${device.ids}").as_deref(), Some("a0"));
+    assert_eq!(r("${device.attr.memory}").as_deref(), Some("40"));
+    assert_eq!(r("${device.attr.arch}").as_deref(), Some("ampere"));
+    // A unit-annotated value: the number, without the unit (plan Q9).
+    assert_eq!(r("${device.attr.clock}").as_deref(), Some("1500"));
+    assert_eq!(r("${device.attr.nope}"), None);
+    assert_eq!(r("${device.nope}"), None);
+    assert_eq!(r("literal").as_deref(), Some("literal"));
+}
