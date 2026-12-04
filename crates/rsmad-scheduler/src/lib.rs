@@ -6,7 +6,9 @@
 //! state store (spec 03 §2).
 //!
 //! - [`view`]: the read-only view of the cluster.
+//! - [`interp`]: node variables in constraint targets.
 
+pub mod interp;
 pub mod view;
 
 #[cfg(any(test, feature = "testing"))]
