@@ -1,0 +1,112 @@
+//! Sorting a group's allocations into the reconciler's sets.
+//!
+//! The rules follow the public `disconnect`, `reschedule` and `migrate`
+//! docs; the order in which they apply is the plan's (Task 16).
+
+use rsmad_structs::{Allocation, TaskGroup};
+
+use crate::view::ClusterView;
+
+/// A group's allocations, each in exactly one set, in input order.
+#[derive(Debug, Clone, Default)]
+pub struct Sets<'a> {
+    /// Running as wanted; nothing to do.
+    pub untainted: Vec<&'a Allocation>,
+    /// Marked for migration (a draining node).
+    pub migrate: Vec<&'a Allocation>,
+    /// On a node that is down or gone, or lost on its client.
+    pub lost: Vec<&'a Allocation>,
+    /// Running on a node that missed its heartbeat, within `lost_after`.
+    pub disconnecting: Vec<&'a Allocation>,
+    /// Status `unknown` on a node that is back.
+    pub reconnecting: Vec<&'a Allocation>,
+    /// Failed, or marked for rescheduling.
+    pub failed: Vec<&'a Allocation>,
+    /// Finished successfully.
+    pub complete: Vec<&'a Allocation>,
+    /// Stopped, or already replaced.
+    pub ignore: Vec<&'a Allocation>,
+}
+
+/// Whether the group keeps allocations on a disconnected node: a positive
+/// `disconnect.lost_after`, else a positive `max_client_disconnect` (Q17).
+#[must_use]
+pub fn keeps_disconnected(group: &TaskGroup) -> bool {
+    group
+        .disconnect
+        .as_ref()
+        .map(|d| d.lost_after)
+        .filter(|n| *n > 0)
+        .or(group.max_client_disconnect)
+        .is_some_and(|n| n > 0)
+}
+
+/// Sorts `allocs` (all of `group`) into their sets.
+pub fn classify<'a, V: ClusterView>(
+    view: &V,
+    group: &TaskGroup,
+    allocs: &[&'a Allocation],
+) -> Sets<'a> {
+    let mut sets = Sets::default();
+    let keeps = keeps_disconnected(group);
+    for &alloc in allocs {
+        let set = match kind(view, keeps, alloc) {
+            Kind::Untainted => &mut sets.untainted,
+            Kind::Migrate => &mut sets.migrate,
+            Kind::Lost => &mut sets.lost,
+            Kind::Disconnecting => &mut sets.disconnecting,
+            Kind::Reconnecting => &mut sets.reconnecting,
+            Kind::Failed => &mut sets.failed,
+            Kind::Complete => &mut sets.complete,
+            Kind::Ignore => &mut sets.ignore,
+        };
+        set.push(alloc);
+    }
+    sets
+}
+
+enum Kind {
+    Untainted,
+    Migrate,
+    Lost,
+    Disconnecting,
+    Reconnecting,
+    Failed,
+    Complete,
+    Ignore,
+}
+
+fn kind<V: ClusterView>(view: &V, keeps: bool, alloc: &Allocation) -> Kind {
+    if alloc.desired_status != "run" {
+        return Kind::Ignore;
+    }
+    let client = alloc.client_status.as_str();
+    if client == "complete" {
+        return Kind::Complete;
+    }
+    let replaced = !alloc.next_allocation.is_empty();
+    let t = &alloc.desired_transition;
+    if client == "failed" || t.reschedule == Some(true) || t.force_reschedule == Some(true) {
+        return if replaced { Kind::Ignore } else { Kind::Failed };
+    }
+    let node = view.node(&alloc.node_id).map(|n| n.status.as_str());
+    let lost = match node {
+        None | Some("down") => true,
+        _ => client == "lost",
+    };
+    if lost {
+        return if replaced { Kind::Ignore } else { Kind::Lost };
+    }
+    match (node, client) {
+        (Some("ready"), "unknown") => return Kind::Reconnecting,
+        (Some("disconnected"), _) if !keeps => return Kind::Lost,
+        (Some("disconnected"), "running" | "pending") => return Kind::Disconnecting,
+        (Some("disconnected"), _) => return Kind::Untainted,
+        _ => {}
+    }
+    if t.migrate == Some(true) {
+        Kind::Migrate
+    } else {
+        Kind::Untainted
+    }
+}

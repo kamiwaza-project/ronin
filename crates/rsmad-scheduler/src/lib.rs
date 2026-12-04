@@ -15,6 +15,7 @@
 //! - [`feasible`]: the feasibility phase and its metrics.
 //! - [`alloc`]: allocation helpers.
 //! - [`capacity`]: node capacity and usage.
+//! - [`classify`]: sorting a group's allocations.
 //! - [`ask`]: a task group's demand.
 //! - [`fit`]: whether the demand fits.
 //! - [`ports`]: port assignment.
@@ -27,6 +28,7 @@
 pub mod alloc;
 pub mod ask;
 pub mod capacity;
+pub mod classify;
 pub mod constraint;
 pub mod devices;
 pub mod distinct;
