@@ -7,7 +7,9 @@
 //!
 //! - [`view`]: the read-only view of the cluster.
 //! - [`interp`]: node variables in constraint targets.
+//! - [`constraint`]: constraint operators.
 
+pub mod constraint;
 pub mod interp;
 pub mod view;
 

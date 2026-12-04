@@ -1,0 +1,143 @@
+//! Constraint operators (public `constraint` block docs).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use indexmap::IndexMap;
+use rsmad_scheduler::constraint::{Matcher, constraint_key};
+use rsmad_structs::{Constraint, Node};
+
+fn node(attrs: &[(&str, &str)]) -> Node {
+    Node {
+        id: "n1".into(),
+        attributes: Some(
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<IndexMap<_, _>>(),
+        ),
+        ..Default::default()
+    }
+}
+
+fn c(l: &str, op: &str, r: &str) -> Constraint {
+    Constraint {
+        l_target: l.into(),
+        operand: op.into(),
+        r_target: r.into(),
+    }
+}
+
+/// Whether `${attr.x} <op> <value>` holds on a node whose `x` is `attr`.
+fn holds(attr: &str, op: &str, value: &str) -> bool {
+    Matcher::default().matches(&c("${attr.x}", op, value), &node(&[("x", attr)]), "global")
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn equality_and_default_operator() {
+    assert!(holds("linux", "=", "linux"));
+    assert!(holds("linux", "", "linux"));
+    assert!(!holds("linux", "=", "windows"));
+    assert!(holds("linux", "!=", "windows"));
+    assert!(!holds("linux", "!=", "linux"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn ordering_is_numeric_for_numbers_and_lexical_otherwise() {
+    assert!(holds("10", ">", "9"));
+    assert!(!holds("9", ">", "10"));
+    assert!(holds("b", ">", "a10"));
+    assert!(holds("1.5", "<", "10"));
+    assert!(holds("2", ">=", "2"));
+    assert!(holds("2", "<=", "2"));
+    assert!(!holds("3", "<=", "2"));
+    assert!(holds("-1", "<", "0"));
+    // Mixed: lexical.
+    assert!(holds("10", "<", "9a"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn regexp_matches_and_invalid_patterns_fail() {
+    let mut m = Matcher::default();
+    let n = node(&[("x", "linux")]);
+    assert!(m.matches(&c("${attr.x}", "regexp", "^linux$"), &n, "global"));
+    assert!(m.matches(&c("${attr.x}", "regexp", "^linux$"), &n, "global"));
+    assert_eq!(m.cached_patterns(), 1);
+    assert!(!m.matches(&c("${attr.x}", "regexp", "^win"), &n, "global"));
+    assert!(!m.matches(&c("${attr.x}", "regexp", "("), &n, "global"));
+    assert!(!m.matches(&c("${attr.x}", "regexp", "("), &n, "global"));
+    assert_eq!(m.cached_patterns(), 3);
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn sets_contain_all_or_any() {
+    assert!(holds("a,b,c", "set_contains", "a, c"));
+    assert!(holds("a, b ,c", "set_contains_all", "c,a"));
+    assert!(!holds("a,b,c", "set_contains", "a,x"));
+    assert!(holds("a,b,c", "set_contains_any", "a,x"));
+    assert!(!holds("a,b,c", "set_contains_any", "x,y"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn is_set_and_is_not_set() {
+    let mut m = Matcher::default();
+    let n = node(&[("x", "1")]);
+    assert!(m.matches(&c("${attr.x}", "is_set", ""), &n, "global"));
+    assert!(!m.matches(&c("${attr.y}", "is_set", ""), &n, "global"));
+    assert!(m.matches(&c("${attr.y}", "is_not_set", ""), &n, "global"));
+    assert!(!m.matches(&c("${attr.x}", "is_not_set", ""), &n, "global"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn missing_attributes_match_only_not_equal_and_is_not_set() {
+    let mut m = Matcher::default();
+    let n = node(&[]);
+    for op in ["!=", "is_not_set"] {
+        assert!(m.matches(&c("${attr.x}", op, "v"), &n, "global"), "{op}");
+    }
+    for op in [
+        "=",
+        "",
+        ">",
+        ">=",
+        "<",
+        "<=",
+        "regexp",
+        "set_contains",
+        "set_contains_any",
+        "is_set",
+    ] {
+        assert!(!m.matches(&c("${attr.x}", op, "v"), &n, "global"), "{op}");
+    }
+    // A value that names a missing variable fails too.
+    let n = node(&[("x", "1")]);
+    assert!(!m.matches(&c("${attr.x}", "=", "${meta.y}"), &n, "global"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn unknown_operators_fail_and_distinct_ones_are_left_to_their_check() {
+    assert!(!holds("a", "==", "a"));
+    assert!(!holds("a", "nope", "a"));
+    assert!(holds("a", "distinct_hosts", "true"));
+    assert!(holds("a", "distinct_property", "1"));
+}
+
+// req: SCH-002 (constraint metrics)
+#[test]
+fn constraint_keys_join_the_three_fields() {
+    assert_eq!(
+        constraint_key(&c("${attr.kernel.name}", "=", "linux")),
+        "${attr.kernel.name} = linux"
+    );
+}

@@ -1,0 +1,104 @@
+//! Constraint operators (public `constraint` block docs).
+//!
+//! The left target names a node value (see [`crate::interp`]), the right
+//! one the value to compare with. Operators: `=` (the default), `!=`,
+//! `>`, `>=`, `<`, `<=`, `regexp`, `set_contains` / `set_contains_all`,
+//! `set_contains_any`, `is_set` and `is_not_set`. Ordering is numeric when
+//! both sides are integers or both are floats, lexical otherwise. Sets are
+//! comma-separated; items are trimmed.
+//!
+//! A node without the left value matches only `!=` and `is_not_set` (the
+//! docs: "The default behavior for `!=` is to include nodes that don't
+//! have that attribute set"). A right value naming a missing variable
+//! fails. Unknown operators fail. `distinct_hosts` and
+//! `distinct_property` depend on other allocations and are checked
+//! elsewhere; they pass here.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use regex::Regex;
+use rsmad_structs::{Constraint, Node};
+
+use crate::interp::resolve;
+
+/// Checks constraints against nodes, compiling each pattern once.
+#[derive(Debug, Default)]
+pub struct Matcher {
+    /// Pattern → compiled regex (`None` when it does not compile).
+    patterns: HashMap<String, Option<Regex>>,
+}
+
+impl Matcher {
+    /// Whether `node` (in `region`) satisfies `c`.
+    pub fn matches(&mut self, c: &Constraint, node: &Node, region: &str) -> bool {
+        let op = c.operand.as_str();
+        let left = resolve(&c.l_target, node, region);
+        match op {
+            "distinct_hosts" | "distinct_property" => return true,
+            "is_set" => return left.is_some(),
+            "is_not_set" => return left.is_none(),
+            _ => {}
+        }
+        let Some(left) = left else {
+            return op == "!=";
+        };
+        let Some(right) = resolve(&c.r_target, node, region) else {
+            return false;
+        };
+        match op {
+            "" | "=" => left == right,
+            "!=" => left != right,
+            ">" => order(&left, &right).is_gt(),
+            ">=" => order(&left, &right).is_ge(),
+            "<" => order(&left, &right).is_lt(),
+            "<=" => order(&left, &right).is_le(),
+            "regexp" => self.regex(&right).is_some_and(|re| re.is_match(&left)),
+            "set_contains" | "set_contains_all" => {
+                let have = items(&left);
+                items(&right).all(|want| have.clone().any(|h| h == want))
+            }
+            "set_contains_any" => {
+                let have = items(&left);
+                items(&right).any(|want| have.clone().any(|h| h == want))
+            }
+            _ => false,
+        }
+    }
+
+    /// The number of distinct patterns compiled so far.
+    #[must_use]
+    pub fn cached_patterns(&self) -> usize {
+        self.patterns.len()
+    }
+
+    fn regex(&mut self, pattern: &str) -> Option<&Regex> {
+        self.patterns
+            .entry(pattern.to_owned())
+            .or_insert_with(|| Regex::new(pattern).ok())
+            .as_ref()
+    }
+}
+
+/// The key of a constraint in `AllocMetric.ConstraintFiltered`.
+#[must_use]
+pub fn constraint_key(c: &Constraint) -> String {
+    format!("{} {} {}", c.l_target, c.operand, c.r_target)
+}
+
+/// Numeric when both are integers or both floats, lexical otherwise.
+fn order(left: &str, right: &str) -> Ordering {
+    if let (Ok(l), Ok(r)) = (left.parse::<i64>(), right.parse::<i64>()) {
+        return l.cmp(&r);
+    }
+    if let (Ok(l), Ok(r)) = (left.parse::<f64>(), right.parse::<f64>())
+        && let Some(o) = l.partial_cmp(&r)
+    {
+        return o;
+    }
+    left.cmp(right)
+}
+
+fn items(list: &str) -> impl Iterator<Item = &str> + Clone {
+    list.split(',').map(str::trim)
+}
