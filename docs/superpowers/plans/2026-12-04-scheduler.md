@@ -416,3 +416,100 @@ Shared interfaces fixed now (later milestones build on them):
 - An allocation whose node no longer exists (garbage-collected): lost and replaced, not kept forever (Task 16, `allocations_on_missing_nodes_are_lost`).
 - A failed allocation already replaced (`next_allocation` set) is not rescheduled again on the next evaluation (Task 16, `replaced_failures_are_not_failed_again`).
 - Two live allocations with the same name (index collision after a reconnect or a canary): count is still met by live allocations, not by distinct names; the extra one is stopped as `Shrink` (Task 21).
+
+---
+
+## M4: Generic scheduler (`service`, `batch`)
+
+**Goal:** One function that runs an evaluation for a `service` or `batch` job end to end: reconcile (M3), place every new allocation with `select` (M2), and return rsmad's own `Plan` plus the evaluation's outcome (status, `FailedTGAllocs`, `QueuedAllocations`, blocked-evaluation data, delayed follow-ups, `job plan` annotations). Still pure (SCH-007): no IDs, no clock, no writes; the server (M7) turns the plan into allocations and Raft writes.
+
+**Behaviour sources (public docs):** `nomad eval status` / `eval list` (statuses `pending`, `complete`, `failed`, `blocked`, `canceled`; "Failed Placements" per task group with the placement metrics; queued allocations), `nomad job plan` (`DesiredTGUpdates` annotations), job `all_at_once`, group `ephemeral_disk.sticky` ("best-effort attempt to place the updated allocation on the same machine"), scheduling concepts page (blocked evaluations are re-run when cluster capacity changes; evaluations reference the plan).
+
+### M4 Open Questions
+
+- **Q19:** the `DesiredDescription` strings of stopped allocations are not in any fixture. M4 keeps them in one function, `stop_description(StopReason) -> &'static str`, with provisional English text; the protocol team supplies the real strings.
+- **Q20:** how many placements a group attempts after its first failure is not documented. M4 stops placing that group after the first failure and counts the rest as `CoalescedFailures` of that group's one `AllocMetric` (the docs show one metric block per group with "failed to place N allocations").
+- **Q21:** how delayed reschedules are batched into follow-up evaluations is not documented. M4 makes one follow-up per distinct `at`, listing its allocations.
+- **Q22:** `QueuedAllocations` counts, per group of the job, the placements the reconciler asked for that were not placed (canaries included); groups with nothing queued are present with 0.
+- **Q23:** `ClassEligibility` semantics: M4 maps each computed class the feasibility phase checked for a failed group to whether any node of that class passed the class checks; `EscapedComputedClass` is true when a failed group has a constraint on a unique attribute (Task 1's `is_unique`).
+- **Q24:** `AllocMetric.AllocationTime` is a duration Nomad measures with a clock; SCH-007 forbids clocks, so M4 leaves it 0 and M7 fills it.
+
+### Task 22: Plan overlay view
+
+**Files:** Create `crates/rsmad-scheduler/src/overlay.rs`; Test `tests/overlay.rs`.
+
+**Interfaces:**
+- Consumes: `ClusterView`.
+- Produces: `pub struct Overlay<'v, V> { … }` implementing `ClusterView`; `Overlay::new(inner: &'v V) -> Self`; `stop(&mut self, alloc_id: &str)` (the allocation disappears from `allocs_by_node` and `allocs_by_job`, so its resources, ports and `distinct_*` count are free for later placements in the same plan); `only(&self, node_id: &str) -> Overlay<'v, V>` (a copy whose `nodes()` yields just that node, for sticky placement; `node()` still finds every node). Everything else delegates.
+
+- [ ] Step 1: tests `stopped_allocations_vanish_from_both_indexes`, `only_restricts_the_node_list`, `everything_else_delegates`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): plan overlay view`.
+
+### Task 23: Class eligibility from selection
+
+**Files:** Modify `crates/rsmad-scheduler/src/feasible.rs`, `crates/rsmad-scheduler/src/select.rs`; Test `tests/feasible.rs`, `tests/select.rs`.
+
+**Interfaces:**
+- Produces: `Feasibility::class_eligibility(&self) -> IndexMap<String, bool>` (per computed class checked: `true` when any datacenter's class result was `Ok`; classes in first-seen order); `pub fn escapes(job: &Job, group: &TaskGroup) -> bool` in `feasible.rs` (a job, group or task constraint uses a unique target); `pub fn select_tracked<…>(same parameters as select, eligibility: &mut IndexMap<String, bool>) -> Option<Placement>` merging each class's eligibility with OR; `select` keeps its signature and delegates.
+
+- [ ] Step 1: tests `class_eligibility_is_true_when_any_node_of_the_class_passes`, `classes_failing_everywhere_are_ineligible`, `unique_constraints_escape_the_class`, `select_tracked_reports_the_classes_it_saw` (two classes, one filtered by a constraint → `{a: true, b: false}`). Run → FAIL.
+- [ ] Step 2: implement; run → PASS (existing `select` tests unchanged). Commit `feat(scheduler): class eligibility`.
+
+### Task 24: Plan and outcome types
+
+**Files:** Create `crates/rsmad-scheduler/src/plan.rs`; Test `tests/plan.rs`.
+
+**Interfaces:**
+- Consumes: `reconcile::{Place, StopReason, NewDeployment}`, `select::Placement`.
+- Produces:
+  ```rust
+  pub struct PlannedAlloc { pub place: Place, pub placement: Placement, pub metric: AllocMetric, pub in_deployment: bool }
+  pub struct PlannedStop { pub alloc_id: String, pub node_id: String, pub reason: StopReason, pub lost: bool, pub description: &'static str }
+  pub struct FollowUp { pub at: i64, pub alloc_ids: Vec<String> }
+  pub struct Plan { pub eval_id: String, pub priority: i64, pub job_version: Option<u64>, pub all_at_once: bool, pub stop: Vec<PlannedStop>, pub place: Vec<PlannedAlloc>, pub in_place: Vec<String>, pub disconnect: Vec<String>, pub reconnect: Vec<String>, pub deployment: Option<NewDeployment>, pub cancel_deployment: Option<String>, pub annotations: Option<PlanAnnotations> }
+  pub enum EvalStatus { Complete, Failed }   // wire strings via as_str(): "complete", "failed"
+  pub struct Blocked { pub class_eligibility: IndexMap<String, bool>, pub escaped_computed_class: bool }
+  pub struct Outcome { pub status: EvalStatus, pub status_description: String, pub failed_tg_allocs: IndexMap<String, AllocMetric>, pub queued: IndexMap<String, i64>, pub blocked: Option<Blocked>, pub followups: Vec<FollowUp> }
+  pub fn stop_description(reason: StopReason) -> &'static str   // Q19, provisional
+  impl Plan { pub fn is_empty(&self) -> bool }                 // nothing to write
+  ```
+- [ ] Step 1: tests `eval_statuses_have_their_wire_strings`, `every_stop_reason_has_a_description` (non-empty, distinct), `an_empty_plan_is_empty` (any one list non-empty → not empty; annotations alone keep it empty). Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): plan and outcome types`.
+
+### Task 25: Placing the reconciler's allocations
+
+**Files:** Create `crates/rsmad-scheduler/src/place.rs`; Test `tests/place.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 22–24, `select::{select_tracked, SchedulerParams, Placement}`, `distinct::Proposed`, `capacity::Usage`, `random::Random`.
+- Produces: `pub struct Placed { pub allocs: Vec<PlannedAlloc>, pub failed: IndexMap<String, AllocMetric>, pub queued: IndexMap<String, i64>, pub eligibility: IndexMap<String, bool>, pub escaped: bool }`; `pub fn place_all<V: ClusterView>(view: &Overlay<'_, V>, job: &Job, places: &[Place], tracked: &dyn Fn(&str) -> bool /* group is in a deployment */, params: &SchedulerParams, rng: &dyn Random) -> Placed`.
+- Rules: in order of `places`; each call gets a fresh `AllocMetric` (it becomes the allocation's `Metrics`); placed allocations add to the planned `Usage` of their node and to `Proposed`; `previous` is looked up in the view and passed to `select_tracked` (reschedule penalty); with `ephemeral_disk.sticky` and a previous allocation, first try `select_tracked` on `view.only(previous.node_id)` and fall back to all nodes (the fallback's metric is the one kept); a group's first failure records its metric in `failed`, later places of that group are not tried and add 1 to its `coalesced_failures` (Q20); `queued[group]` counts unplaced (Q22, every job group present); `eligibility`/`escaped` only from failed groups (Q23).
+
+- [ ] Step 1: tests `placements_take_capacity_from_later_ones` (two nodes of 1000 MHz, three asks of 600 MHz → two placed on different nodes, one failed), `failures_coalesce_per_group` (count 4, no node fits → `failed["g"].coalesced_failures == 3`, `queued["g"] == 4`), `distinct_hosts_sees_planned_placements`, `sticky_disks_prefer_the_previous_node`, `sticky_falls_back_when_the_previous_node_is_full`, `rescheduled_allocations_avoid_their_previous_node` (penalty: equal nodes → the other one), `eligibility_comes_only_from_failed_groups`, `canaries_are_tracked_by_the_deployment` (`in_deployment` from `tracked`). Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): place reconciled allocations`.
+
+### Task 26: The generic scheduler
+
+**Files:** Create `crates/rsmad-scheduler/src/generic.rs`; Test `tests/generic.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 22–25, `reconcile::reconcile`.
+- Produces:
+  ```rust
+  pub struct EvalInput<'a> { pub eval: &'a Evaluation, pub job: Option<&'a Job>, pub deployment: Option<&'a Deployment>, pub params: SchedulerParams, pub now: i64 }
+  pub enum Unsupported { JobType(String) }      // system / sysbatch / unknown: M5
+  pub fn process<V: ClusterView>(view: &V, input: &EvalInput<'_>, rng: &dyn Random) -> Result<(Plan, Outcome), Unsupported>
+  ```
+- Rules: job type from the job, else the evaluation (`service`, `batch`; `""` is `service`); reconcile with `eval.namespace`/`eval.job_id`; every stop goes into an `Overlay` before placing and into `plan.stop` with the allocation's node and `stop_description`; a group is tracked by a deployment when the plan creates one for it or the running deployment of the job's version has it; delayed reschedules become `followups` (Q21) in time order; `annotations` only when `eval.annotate_plan` (`desired_tg_updates` from the reconciler); `status` is `Complete` even with failed placements (they go to `failed_tg_allocs` and `blocked`), `Failed` only for an unsupported type (returned as `Err`, the caller writes the status); `blocked` is `Some` exactly when some group failed.
+
+- [ ] Step 1: tests `a_new_service_job_is_placed_and_complete`, `a_stopped_job_plans_only_stops`, `failed_placements_block_with_class_eligibility`, `destructive_updates_reuse_freed_capacity` (a node full with the old version: the replacement lands on the same node), `delayed_reschedules_become_followups`, `plan_annotations_only_when_asked`, `system_jobs_are_unsupported`, `same_seed_same_plan` (SCH-004 hook: two runs with `Seeded::new(7)` give equal plans; seed 8 may differ), `batch_jobs_do_not_replace_completed_allocations`. Run → FAIL.
+- [ ] Step 2: implement; run the crate's tests and all gates, the mutation run (≥ 85 %) and update `coverage-baseline.json`.
+- [ ] Step 3: commit `feat(scheduler): generic scheduler`.
+
+### M4 Review Focus
+
+- A destructive update on a full cluster: the old allocation's resources are free for its replacement in the same plan, so the update does not fail for lack of capacity (Task 26, `destructive_updates_reuse_freed_capacity`).
+- Several placements in one plan on one node: ports, cores, devices and memory are not handed out twice (Task 25, `placements_take_capacity_from_later_ones`; ports/devices go through the planned `Usage`).
+- A group that cannot be placed while another can: the other group's allocations are still planned, the evaluation is `complete`, and only the failing group appears in `FailedTGAllocs`, `QueuedAllocations` and the blocked data (Tasks 25, 26).
+- A purged job (`job: None`) with a running deployment: the plan stops everything, cancels the deployment and places nothing; no panic on the missing job (Task 26).
+- The same seed gives the same plan (SCH-004 test hook); nothing in placement iterates a `HashMap` in a way that leaks into the plan's order (Task 26, `same_seed_same_plan`).
