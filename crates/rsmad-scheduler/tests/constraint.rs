@@ -160,3 +160,10 @@ fn version_operators_use_version_req() {
     assert!(!m.matches(&c("${attr.x}", "semver", "~> 1.1"), &n, "global"));
     assert_eq!(m.cached_versions(), 2);
 }
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn not_a_number_compares_lexically() {
+    assert!(holds("NaN", ">", "1"));
+    assert!(!holds("NaN", "<", "1.5"));
+}

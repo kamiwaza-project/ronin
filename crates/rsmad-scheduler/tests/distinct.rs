@@ -213,3 +213,11 @@ fn distinct_hosts_false_does_nothing() {
     let d = Distinct::new(&v, &job(vec![]), &group("web", vec![bare]), &[]);
     assert_eq!(allows(&d, &v, "n1"), Err(DistinctViolation::Hosts));
 }
+
+// req: SCH-002 (feasibility: distinct_property)
+#[test]
+fn allocations_on_unknown_or_propertyless_nodes_count_nothing() {
+    let v = view(vec![alloc("a1", "bare", "web"), alloc("a2", "gone", "web")]);
+    let d = Distinct::new(&v, &job(vec![]), &group("web", vec![property("1")]), &[]);
+    assert_eq!(allows(&d, &v, "n1"), Ok(()));
+}

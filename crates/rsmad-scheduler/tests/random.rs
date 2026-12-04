@@ -48,3 +48,35 @@ fn shuffle_permutes_and_repeats_with_the_seed() {
     shuffle(&Seeded::new(2), &mut c);
     assert_ne!(a, c);
 }
+
+/// Yields the given values in turn.
+struct Sequence(std::cell::Cell<usize>, Vec<u64>);
+
+impl Random for Sequence {
+    fn next_u64(&self) -> u64 {
+        let i = self.0.get();
+        self.0.set(i + 1);
+        self.1[i]
+    }
+}
+
+// req: SCH-007 (seeded randomness)
+#[test]
+fn values_in_the_biased_tail_are_drawn_again() {
+    // u64::MAX % 10 = 5: values from u64::MAX - 5 on are rejected.
+    let rng = Sequence(std::cell::Cell::new(0), vec![u64::MAX, u64::MAX - 1, 13]);
+    assert_eq!(below(&rng, 10), Some(3));
+}
+
+// req: SCH-007 (seeded randomness)
+#[test]
+fn two_items_are_sometimes_swapped_and_sometimes_not() {
+    let outcomes: std::collections::BTreeSet<Vec<u8>> = (0..32)
+        .map(|seed| {
+            let mut v = vec![0, 1];
+            shuffle(&Seeded::new(seed), &mut v);
+            v
+        })
+        .collect();
+    assert_eq!(outcomes.len(), 2);
+}

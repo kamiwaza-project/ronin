@@ -20,6 +20,7 @@
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
 //! - [`score`]: placement scores.
+//! - [`select`]: picking a node for an allocation.
 
 pub mod alloc;
 pub mod ask;
@@ -34,6 +35,7 @@ pub mod interp;
 pub mod ports;
 pub mod random;
 pub mod score;
+pub mod select;
 pub mod version;
 pub mod view;
 

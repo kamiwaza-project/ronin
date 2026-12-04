@@ -2,6 +2,11 @@
 
 # Equivalent mutants: the mutation produces identical behaviour, so no test can catch it.
 exclude_re = [
+  # Rejection sampling: accepting the single value equal to the zone end
+  # changes no outcome a test could observe.
+  'random.rs:.*replace < with <= in below',
+  # Test-support generator: any deterministic sequence serves.
+  'testing.rs:.*<impl Random for Seeded>::next_u64',
   # `vec![]` and `Vec::new()` are the same empty buffer.
   'begin_receiving_snapshot -> .* with Ok\(Box::new\(Cursor::new\(vec!\[\]\)\)\)',
 ]

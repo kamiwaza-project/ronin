@@ -227,3 +227,43 @@ fn device_variables_resolve() {
     assert_eq!(r("${device.nope}"), None);
     assert_eq!(r("literal").as_deref(), Some("literal"));
 }
+
+// req: SCH-005 (devices: attributes)
+#[test]
+fn attribute_encodings_resolve_to_text() {
+    let mut g = group("nvidia", "gpu", "a100", &[("a0", true)], 40);
+    let attrs = g.attributes.as_mut().unwrap();
+    for (k, v) in [
+        ("bool", Value::Bool(true)),
+        ("uint", Value::Uint(7)),
+        ("f32", Value::F32(1.5)),
+        ("f64", Value::F64(2.5)),
+        (
+            "text",
+            Value::Map(vec![(Value::str("String"), Value::str("x"))]),
+        ),
+        ("nil", Value::Nil),
+        ("list", Value::Array(vec![])),
+    ] {
+        attrs.insert(k.into(), Some(v));
+    }
+    attrs.insert("none".into(), None);
+    let r = |t: &str| resolve_device(t, &g);
+    assert_eq!(r("${device.attr.bool}").as_deref(), Some("true"));
+    assert_eq!(r("${device.attr.uint}").as_deref(), Some("7"));
+    assert_eq!(r("${device.attr.f32}").as_deref(), Some("1.5"));
+    assert_eq!(r("${device.attr.f64}").as_deref(), Some("2.5"));
+    assert_eq!(r("${device.attr.text}").as_deref(), Some("x"));
+    assert_eq!(r("${device.attr.nil}"), None);
+    assert_eq!(r("${device.attr.list}"), None);
+    assert_eq!(r("${device.attr.none}"), None);
+}
+
+// req: SCH-005 (devices: names)
+#[test]
+fn malformed_or_mismatched_names_match_nothing() {
+    assert!(ids("a/b/c/d", 1, vec![], &[]).is_err());
+    assert!(ids("intel/gpu", 1, vec![], &[]).is_err());
+    assert!(ids("nvidia/fpga/a100", 1, vec![], &[]).is_err());
+    assert!(ids("nvidia/gpu/v100", 1, vec![], &[]).is_err());
+}

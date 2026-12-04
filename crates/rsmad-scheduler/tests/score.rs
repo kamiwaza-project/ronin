@@ -254,3 +254,56 @@ fn final_score_matches_the_documented_example() {
     );
     assert_eq!(Scores(IndexMap::new()).final_score(), 0.0);
 }
+
+// req: SCH-003 (ranking: affinities)
+#[test]
+fn every_affinity_ordering_operator_is_lexical() {
+    for (l, op, r, want) in [
+        ("9", ">=", "10", 1.0),
+        ("9", "<", "10", 0.0),
+        ("9", "<=", "10", 0.0),
+        ("9", ">", "10", 1.0),
+        ("5", "<", "5", 0.0),
+        ("5", "<=", "5", 1.0),
+    ] {
+        let s = run(&Case {
+            affinities: vec![affinity(l, op, r, 100)],
+            ..Case::default()
+        });
+        assert_eq!(get(&s, "node-affinity"), want, "{l} {op} {r}");
+    }
+}
+
+// req: SCH-003 (ranking: spread targets)
+#[test]
+fn values_outside_the_targets_share_the_rest() {
+    // 60 % listed for dc2: dc1 shares the other 40 % of 4 with dc3.
+    let s = run(&Case {
+        spreads: vec![spread("${node.datacenter}", 100, &[("dc2", 60)])],
+        spread_counts: vec![counts(&[("dc3", 0)])],
+        ..Case::default()
+    });
+    // desired = 4 * 0.4 / 2 = 0.8, current 0: 1.0.
+    assert_eq!(get(&s, "allocation-spread"), 1.0);
+    // With one there already: (0.8 - 1) / 0.8.
+    let s = run(&Case {
+        spreads: vec![spread("${node.datacenter}", 100, &[("dc2", 60)])],
+        spread_counts: vec![counts(&[("dc1", 1), ("dc3", 0)])],
+        ..Case::default()
+    });
+    assert!((get(&s, "allocation-spread") + 0.25).abs() < 1e-9);
+    // Everything listed elsewhere: nothing desired here.
+    let s = run(&Case {
+        spreads: vec![spread("${node.datacenter}", 100, &[("dc2", 100)])],
+        spread_counts: vec![counts(&[])],
+        ..Case::default()
+    });
+    assert_eq!(get(&s, "allocation-spread"), -1.0);
+    // No weight: no score.
+    let s = run(&Case {
+        spreads: vec![spread("${node.datacenter}", 0, &[])],
+        spread_counts: vec![counts(&[])],
+        ..Case::default()
+    });
+    assert_eq!(get(&s, "allocation-spread"), 0.0);
+}

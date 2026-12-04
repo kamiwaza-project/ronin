@@ -97,3 +97,10 @@ proptest! {
         }
     }
 }
+
+// req: SCH-002 (constraint operators: version)
+#[test]
+fn a_release_is_above_its_prereleases() {
+    assert!(version(">= 1.0.0-beta", "1.0.0"));
+    assert!(!version("< 1.0.0-beta", "1.0.0"));
+}

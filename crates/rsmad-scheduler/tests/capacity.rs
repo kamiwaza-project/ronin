@@ -122,12 +122,20 @@ fn usage_sums_live_allocations_only() {
 fn usage_collects_ports_cores_and_device_ids() {
     let mut a = alloc(0, &[2, 3], 0, 0);
     let res = a.allocated_resources.as_mut().unwrap();
-    res.shared.ports = Some(vec![AllocatedPortMapping {
-        host_ip: "10.0.0.1".into(),
-        label: "http".into(),
-        value: 20001,
-        ..Default::default()
-    }]);
+    res.shared.ports = Some(vec![
+        AllocatedPortMapping {
+            host_ip: "10.0.0.1".into(),
+            label: "http".into(),
+            value: 20001,
+            ..Default::default()
+        },
+        AllocatedPortMapping {
+            host_ip: "10.0.0.1".into(),
+            label: "bogus".into(),
+            value: -1,
+            ..Default::default()
+        },
+    ]);
     res.shared.networks = Some(vec![NetworkResource {
         ip: "10.0.0.1".into(),
         reserved_ports: Some(vec![Port {

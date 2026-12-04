@@ -204,3 +204,48 @@ fn an_exhausted_range_fails() {
     // An inverted range has no ports.
     assert!(assign(&node(5, 1), &used(&[]), &asks[..1], &SeededRng::new(1)).is_err());
 }
+
+// req: SCH-005 (network: host networks)
+#[test]
+fn unnamed_and_legacy_networks_are_default() {
+    let rng = SeededRng::new(1);
+    let unnamed = Node {
+        node_resources: Some(Box::new(NodeResources {
+            node_networks: Some(vec![NodeNetworkResource {
+                addresses: Some(vec![NodeNetworkAddress {
+                    address: "10.0.0.9".into(),
+                    reserved_ports: "x,1-y, ,7".into(),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let mut ask = want("http", Some(7), "default");
+    assert!(assign(&unnamed, &used(&[]), &[ask.clone()], &rng).is_err());
+    ask.value = Some(8);
+    ask.to = 80;
+    let got = assign(&unnamed, &used(&[]), &[ask], &rng).unwrap();
+    assert_eq!(
+        (got[0].host_ip.as_str(), got[0].value, got[0].to),
+        ("10.0.0.9", 8, 80)
+    );
+    let legacy = Node {
+        node_resources: Some(Box::new(NodeResources {
+            networks: Some(vec![
+                rsmad_structs::NetworkResource::default(),
+                rsmad_structs::NetworkResource {
+                    ip: "10.0.0.5".into(),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let got = assign(&legacy, &used(&[]), &[want("a", None, "default")], &rng).unwrap();
+    assert_eq!(got[0].host_ip, "10.0.0.5");
+    assert!(assign(&legacy, &used(&[]), &[want("a", None, "public")], &rng).is_err());
+}

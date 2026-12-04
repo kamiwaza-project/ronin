@@ -102,3 +102,16 @@ fn memory_max_does_not_count() {
     let f = fit(&cap(), &used(), &a, false).unwrap();
     assert_eq!(f.memory_max_mb, 500);
 }
+
+// req: SCH-005 (resources)
+#[test]
+fn nothing_asked_of_nothing_fits_full() {
+    let f = fit(
+        &Capacity::default(),
+        &Usage::default(),
+        &ask(0, 0, 0, 0),
+        false,
+    )
+    .unwrap();
+    assert!((f.cpu_after - 1.0).abs() < 1e-9 && (f.memory_after - 1.0).abs() < 1e-9);
+}
