@@ -303,3 +303,116 @@ Shared interfaces fixed now (later milestones build on them):
 - Port range smaller than the asks, or `min_dynamic_port > max_dynamic_port`: placement fails with a dimension, no infinite loop (Task 11, `an_exhausted_range_fails`).
 - Affinity weights summing to 0 (only zero weights): `node-affinity` is 0, no division by zero (Task 13).
 - `log2` of 0 or 1 node: the limit is 2 (Task 14).
+
+---
+
+## M3: Reconciler
+
+**Goal:** For one job, compute what must happen to its allocations: place, stop, migrate, update in place or destructively, place canaries, mark disconnected, settle reconnects, reschedule now or later (SCH-001), with the `DesiredUpdates` counts per group. Pure: no placement (M4 does that with M2's `select`).
+
+**Behaviour sources (public docs):** `reschedule`, `disconnect`, `update`, `migrate`, `group` blocks; runtime variables (`NOMAD_ALLOC_INDEX`: "From 0 to (count − 1)", may be reused by canaries); `job stop`, `alloc stop`, `job eval -force-reschedule` commands. Facts used:
+- reschedule: service defaults `delay 30s, exponential, max_delay 1h, unlimited`; batch defaults `attempts 1, interval 24h, delay 5s, constant`; `delay_function` `constant`, `exponential` (doubles), `fibonacci` (sum of the two previous: 5s, 5s, 10s, 15s, 25s); `max_delay` caps exponential and fibonacci; disabled by `attempts = 0` without `unlimited`; a failed allocation is one whose task failed; not for `system`/`sysbatch`; drained allocations migrate and lost ones are replaced, both ignoring the reschedule block;
+- disconnect: no block or `lost_after = 0` → allocations on a missed-heartbeat node are lost and replaced; `lost_after > 0` → `unknown`, replaced at once when `replace` (default true), and that replacement obeys the reschedule block; on reconnect one of the pair is kept by `reconcile` (`best_score` default, `keep_original`, `keep_replacement`, `longest_running`), the other stopped;
+- update: `max_parallel` allocations of a group updated destructively at a time, in-place updates all at once, `max_parallel = 0` forces updates without a deployment; `canary` places that many new allocations without stopping old ones; promotion then rolls the rest at `max_parallel`; a failed deployment stops new placements;
+- `-force-reschedule` places failed allocations past their limit and delayed ones now, if the group reschedules at all; `alloc stop` stops and reschedules per policy.
+
+### M3 Open Questions
+
+- **Q12:** which job changes are destructive is not documented. M3: a group is updated in place when only its `count`, `update`, `reschedule`, `migrate`, `scaling`, `meta`, `shutdown_delay` and `services` changed (and the job's `meta`, `priority`, `update`, `reschedule`); any other change to the group, its tasks or the job's placement fields (`datacenters`, `node_pool`, `constraints`, `affinities`, `spreads`) is destructive. All in `update.rs`.
+- **Q13:** allocation names are documented only as "derived from the job name, task group name, and allocation index". M3 uses `<job>.<group>[<index>]`.
+- **Q14:** which allocations go when count shrinks is not documented. M3 stops the highest indexes first.
+- **Q15:** when a failed allocation "failed" is not documented: M3 uses the latest task `finished_at`, else the allocation's `modify_time`. Whether `alloc stop` consumes a reschedule attempt is not documented: M3 places its replacement at once and records the attempt.
+- **Q16:** the status a deployment gets when a newer job version replaces it is not documented (memory: protocol gaps). M3 reports `cancel: Some(id)` and leaves the status to the writer.
+- **Q17:** `prevent_reschedule_on_lost`, `stop_after_client_disconnect` and `max_client_disconnect` are not on the current docs pages. M3 reads `max_client_disconnect` as `lost_after` when there is no `disconnect` block (as the heartbeats already do) and ignores the other two until documented.
+- **Q18:** count changes during a deployment are not documented. M3 places or stops at the new count with the job's current version and keeps the deployment's other rules.
+
+### Task 15: Allocation names and indexes
+
+**Files:** Create `crates/rsmad-scheduler/src/names.rs`; Test `tests/names.rs`.
+
+**Interfaces:**
+- Produces: `pub fn alloc_name(job_id: &str, group: &str, index: usize) -> String` (`<job>.<group>[<index>]`, Q13); `pub fn alloc_index(name: &str) -> Option<usize>`; `pub struct Indexes` with `Indexes::of<'a>(names: impl Iterator<Item = &'a str>) -> Indexes`, `next(&mut self) -> usize` (lowest index not in use, then marks it used), `highest(&self, n: usize) -> Vec<usize>` (the `n` highest in use, for scale-down, Q14).
+
+- [ ] Step 1: tests `names_have_the_job_group_and_index`, `indexes_parse_back_and_garbage_does_not`, `next_fills_gaps_lowest_first`, `highest_picks_the_top_indexes`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): allocation names and indexes`.
+
+### Task 16: Sorting a group's allocations
+
+**Files:** Create `crates/rsmad-scheduler/src/classify.rs`; Test `tests/classify.rs`.
+
+**Interfaces:**
+- Consumes: `ClusterView`, `alloc::is_live`.
+- Produces: `pub struct Sets<'a> { pub untainted: Vec<&'a Allocation>, pub migrate: Vec<&'a Allocation>, pub lost: Vec<&'a Allocation>, pub disconnecting: Vec<&'a Allocation>, pub reconnecting: Vec<&'a Allocation>, pub failed: Vec<&'a Allocation>, pub complete: Vec<&'a Allocation>, pub ignore: Vec<&'a Allocation> }`; `pub fn classify<'a, V: ClusterView>(view: &V, group: &TaskGroup, allocs: &[&'a Allocation]) -> Sets<'a>`. Rules, in order: desired not `run` → `ignore`; client `complete` → `complete`; client `failed`, or desired transition `reschedule` / `force_reschedule` → `failed` (unless `next_allocation` is set: already replaced → `ignore`); client `unknown` on a node that is `ready` → `reconnecting`; on a node that is gone or `down`, or client `lost` → `lost`; on a `disconnected` node with `lost_after > 0` (or `max_client_disconnect`, Q17) and client `running`/`pending` → `disconnecting`, and with client `unknown` → `untainted` (still waiting); on a `disconnected` node without `lost_after` → `lost`; desired transition `migrate` → `migrate`; otherwise `untainted`.
+
+- [ ] Step 1: tests, one per set, `classification_follows_the_documented_states` (table over node status × client status × transitions × disconnect config), `replaced_failures_are_not_failed_again`, `allocations_on_missing_nodes_are_lost`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): classify a group's allocations`.
+
+### Task 17: Reschedule policy
+
+**Files:** Create `crates/rsmad-scheduler/src/reschedule.rs`; Test `tests/reschedule.rs`.
+
+**Interfaces:**
+- Produces: `pub struct Policy { pub attempts: u32, pub interval: Duration, pub delay: Duration, pub function: DelayFunction, pub max_delay: Duration, pub unlimited: bool }`, `pub enum DelayFunction { Constant, Exponential, Fibonacci }`; `Policy::of(group: &TaskGroup, job_type: &str) -> Option<Policy>` (the group's `reschedule_policy`, else the documented default for `service` or `batch`; `None` for `system`, `sysbatch`, and for a disabled policy); `pub enum Reschedule { Now, Later(Timestamp), Never }`; `pub fn decide(alloc: &Allocation, policy: &Policy, now: Timestamp) -> Reschedule` — attempts are the `RescheduleTracker` events within `interval` before now (unlimited ignores them); the next delay is the function applied to the number of previous events (exponential `delay × 2^n`, fibonacci over the event sequence, capped by `max_delay`; constant `delay`); due at failure time (Q15) + delay; `force_reschedule` → `Now` whenever a policy exists.
+
+- [ ] Step 1: tests `defaults_follow_the_job_type`, `system_and_disabled_never_reschedule`, `delays_grow_per_function` (constant 5s; exponential 30s, 60s, 120s … capped at 1h; fibonacci 5s, 5s, 10s, 15s, 25s), `attempts_count_only_inside_the_interval`, `unlimited_ignores_attempts`, `due_reschedules_are_now_and_others_later`, `force_reschedule_skips_delay_and_limit`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): reschedule policy`.
+
+### Task 18: In-place or destructive updates
+
+**Files:** Create `crates/rsmad-scheduler/src/update.rs`; Test `tests/update.rs`.
+
+**Interfaces:**
+- Produces: `pub enum Change { None, InPlace, Destructive }`; `pub fn change(old: &Job, new: &Job, group: &str) -> Change`: `None` when the allocation's job version equals the job's; `InPlace` or `Destructive` per Q12, comparing the group (by name; a group missing in the old job is `Destructive`) with the in-place fields cleared, and the job's placement fields.
+
+- [ ] Step 1: tests `same_version_is_no_change`, `count_update_and_meta_are_in_place`, `task_and_placement_changes_are_destructive` (table: task config, resources, driver, group network, job datacenters, job constraint), `a_new_group_is_destructive`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): update kinds`.
+
+### Task 19: Reconnecting allocations
+
+**Files:** Create `crates/rsmad-scheduler/src/reconnect.rs`; Test `tests/reconnect.rs`.
+
+**Interfaces:**
+- Produces: `pub enum Keep { Original, Replacement }`; `pub fn keep(original: &Allocation, replacement: &Allocation, strategy: &str) -> Keep`: `keep_original`; `keep_replacement`; `longest_running` (earliest `started_at` of its tasks still running, ties keep the original); `best_score` and unknown strategies (the default): the higher `norm_score` of the allocation's own node in its `Metrics.ScoreMetaData`, ties and missing scores keep the original.
+
+- [ ] Step 1: tests `each_strategy_keeps_its_choice`, `missing_scores_keep_the_original`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): reconnect choice`.
+
+### Task 20: Rollouts and deployments
+
+**Files:** Create `crates/rsmad-scheduler/src/rollout.rs`; Test `tests/rollout.rs`.
+
+**Interfaces:**
+- Produces: `pub struct Rollout { pub canaries: usize /* to place now */, pub destructive: usize /* old allocations to replace now */, pub needs_deployment: bool }`; `pub fn plan(group: &TaskGroup, update: &UpdateStrategy, old: usize /* live allocations of older versions needing a destructive update */, new_placed: usize, new_unhealthy: usize, canaries_placed: usize, deployment: Option<&DeploymentState>, deployment_failed: bool) -> Rollout`. `max_parallel = 0`: everything now, no deployment. A failed deployment: nothing. Canaries wanted and not promoted: place `canary − canaries_placed`, no destructive updates. Otherwise destructive `min(old, max_parallel − new_unhealthy)`. `needs_deployment` when the group has a positive `max_parallel` and something changes (destructive updates or canaries).
+
+- [ ] Step 1: tests `max_parallel_zero_replaces_everything`, `canaries_come_first_and_block_the_rest`, `promotion_rolls_max_parallel_at_a_time`, `unhealthy_new_allocations_hold_the_rollout`, `a_failed_deployment_stops_placing`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): rollout pacing`.
+
+### Task 21: The job reconciler
+
+**Files:** Create `crates/rsmad-scheduler/src/reconcile.rs`; Test `tests/reconcile.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 15–20, `ClusterView`.
+- Produces:
+  ```rust
+  pub struct Place { pub group: String, pub name: String, pub index: usize, pub canary: bool, pub previous: Option<String> /* the allocation it replaces */, pub reschedule: bool /* counts as a reschedule attempt */ }
+  pub enum StopReason { JobStopped, Shrink, Destructive, Migrate, Lost, ReconnectLoser, Canceled }
+  pub struct Stop { pub alloc_id: String, pub reason: StopReason, pub lost: bool /* client status becomes lost */ }
+  pub struct Delayed { pub alloc_id: String, pub at: Timestamp }
+  pub struct NewDeployment { pub groups: IndexMap<String, DeploymentState> }
+  pub struct Reconciled { pub place: Vec<Place>, pub stop: Vec<Stop>, pub in_place: Vec<String>, pub disconnect: Vec<String> /* client status becomes unknown */, pub reconnect: Vec<String>, pub delayed: Vec<Delayed>, pub deployment: Option<NewDeployment>, pub cancel_deployment: Option<String>, pub desired: IndexMap<String, DesiredUpdates> }
+  pub fn reconcile<V: ClusterView>(view: &V, job: Option<&Job>, namespace: &str, job_id: &str, deployment: Option<&Deployment>, now: Timestamp) -> Reconciled
+  ```
+  Order per group: a missing or stopped job stops every live allocation (`JobStopped`); lost → stop as lost + place a replacement (no reschedule attempt); disconnecting → `disconnect`, plus a replacement when `replace`; reconnecting → keep one of each pair (Task 19), stop the other (`ReconnectLoser`), `reconnect` the kept original; migrate → stop + place (`previous` set); failed → per `decide`: `Now` places a replacement (`reschedule: true`), `Later` adds `Delayed`, `Never` ignores; then updates: `InPlace` → `in_place`, destructive ones paced by Task 20 (stop + place with `previous`, canaries placed with `canary: true`); then count: batch counts complete allocations as done, service does not; place up to `count` with the lowest free indexes, stop the highest indexes above it (`Shrink`). A deployment of an older job version is canceled (`cancel_deployment`, Q16); a new one is created when Task 20 says so. `desired` counts each decision in the matching `DesiredUpdates` field.
+
+- [ ] Step 1: tests (each asserts `Reconciled` and `desired`): `a_new_job_places_count_allocations`, `a_stopped_or_purged_job_stops_everything`, `scaling_up_fills_gaps_and_down_stops_the_highest`, `lost_allocations_are_replaced_without_an_attempt`, `disconnected_allocations_go_unknown_and_get_a_replacement`, `reconnects_keep_one_of_each_pair`, `migrations_stop_and_replace`, `failures_reschedule_now_or_later_or_never`, `in_place_updates_touch_every_allocation`, `destructive_updates_roll_with_a_deployment`, `canaries_wait_for_promotion`, `a_newer_version_cancels_the_old_deployment`, `batch_counts_completed_allocations`. Run → FAIL.
+- [ ] Step 2: implement; run the crate's tests, all gates, `./dev sh -c 'CARGO_TARGET_DIR=/cache/target-mutants cargo mutants -p rsmad-scheduler --no-shuffle -j 1'` and `./dev cargo xtask mutation-score` (≥ 85 %); update `coverage-baseline.json`.
+- [ ] Step 3: commit `feat(scheduler): job reconciler`.
+
+### M3 Review Focus
+
+- The job is stopped while a deployment runs: everything stops, the deployment is canceled, nothing is placed (Task 21).
+- `count = 0`: every live allocation stops (`Shrink`), no placement, no deployment (Task 21).
+- An allocation whose node no longer exists (garbage-collected): lost and replaced, not kept forever (Task 16, `allocations_on_missing_nodes_are_lost`).
+- A failed allocation already replaced (`next_allocation` set) is not rescheduled again on the next evaluation (Task 16, `replaced_failures_are_not_failed_again`).
+- Two live allocations with the same name (index collision after a reconnect or a canary): count is still met by live allocations, not by distinct names; the extra one is stopped as `Shrink` (Task 21).
