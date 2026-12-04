@@ -25,6 +25,7 @@
 //! - [`score`]: placement scores.
 //! - [`select`]: picking a node for an allocation.
 //! - [`units`]: quantities with units.
+//! - [`update`]: in-place or destructive updates.
 
 pub mod alloc;
 pub mod ask;
@@ -44,6 +45,7 @@ pub mod reschedule;
 pub mod score;
 pub mod select;
 pub mod units;
+pub mod update;
 pub mod version;
 pub mod view;
 
