@@ -12,6 +12,7 @@ publish.workspace = true
 croner.workspace = true
 jiff.workspace = true
 rsmad-core.workspace = true
+rsmad-scheduler.workspace = true
 rsmad-state.workspace = true
 rsmad-structs.workspace = true
 thiserror.workspace = true

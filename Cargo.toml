@@ -21,6 +21,7 @@ rsmad-cli = { path = "crates/rsmad-cli" }
 rsmad-codec = { path = "crates/rsmad-codec" }
 rsmad-structs = { path = "crates/rsmad-structs" }
 rsmad-state = { path = "crates/rsmad-state" }
+rsmad-scheduler = { path = "crates/rsmad-scheduler" }
 
 # runtime
 anyhow = "1.0.104"

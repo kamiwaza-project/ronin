@@ -8,5 +8,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# In-memory `ClusterView` for tests of this and other crates.
+testing = []
+
+[dependencies]
+rsmad-structs.workspace = true
+
+[dev-dependencies]
+rsmad-scheduler = { path = ".", features = ["testing"] }
+
 [lints]
 workspace = true

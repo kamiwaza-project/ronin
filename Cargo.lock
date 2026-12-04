@@ -2019,6 +2019,10 @@ version = "0.1.0"
 [[package]]
 name = "rsmad-scheduler"
 version = "0.1.0"
+dependencies = [
+ "rsmad-scheduler",
+ "rsmad-structs",
+]
 
 [[package]]
 name = "rsmad-server"
@@ -2029,6 +2033,7 @@ dependencies = [
  "jiff",
  "proptest",
  "rsmad-core",
+ "rsmad-scheduler",
  "rsmad-state",
  "rsmad-structs",
  "rsmad-testkit",

@@ -9,6 +9,7 @@
 //! - [`periodic`]: the periodic dispatcher.
 //! - [`leader`]: the broker and tracker while this server leads.
 //! - [`runtime`]: runs the leader on tokio.
+//! - [`view`]: the scheduler's view of the state.
 //! - [`worker`]: the scheduler workers.
 
 pub mod blocked;
@@ -20,6 +21,7 @@ pub mod heartbeat;
 pub mod leader;
 pub mod periodic;
 pub mod runtime;
+pub mod view;
 pub mod worker;
 
 pub use blocked::{BlockedEvals, BlockedStats};

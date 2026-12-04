@@ -1,5 +1,13 @@
-//! Pure schedulers, reconciler, feasibility and ranking.
+//! Pure schedulers, reconciler, feasibility and ranking (spec 05 §4).
 //!
-//! Skeleton crate (spec Phase 0). Its contents are specified in
-//! `docs/spec/05-server.md#4-scheduler-rsmad-scheduler-pure-crate` and are implemented once the clean-room protocol
-//! documents for this area exist (`docs/spec/02-clean-room.md`).
+//! The crate is synchronous and deterministic (SCH-007): no async, no I/O,
+//! no clock or randomness except what the caller injects. It reads the
+//! cluster through [`view::ClusterView`], because it may not depend on the
+//! state store (spec 03 §2).
+//!
+//! - [`view`]: the read-only view of the cluster.
+
+pub mod view;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
