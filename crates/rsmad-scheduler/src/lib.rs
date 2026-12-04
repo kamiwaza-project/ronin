@@ -14,8 +14,10 @@
 //! - [`feasible`]: the feasibility phase and its metrics.
 //! - [`alloc`]: allocation helpers.
 //! - [`capacity`]: node capacity and usage.
+//! - [`ask`]: a task group's demand.
 
 pub mod alloc;
+pub mod ask;
 pub mod capacity;
 pub mod constraint;
 pub mod distinct;
