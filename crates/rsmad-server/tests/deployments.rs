@@ -14,7 +14,7 @@ use std::time::Duration;
 use indexmap::IndexMap;
 use rsmad_core::{Clock, Env};
 use rsmad_server::{
-    DeploymentError, DeploymentUpdate, DeploymentWatcher, Leader, LeaderConfig, StableVersion,
+    DeploymentError, DeploymentUpdate, DeploymentWatcher, Leader, LeaderConfig, Promotion,
 };
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::go::GoTime;
@@ -230,16 +230,8 @@ fn a_deployment_succeeds_when_every_group_is_healthy_and_its_version_is_stable()
             status: "successful".into(),
             status_description: "Deployment completed successfully".into(),
             promote: vec![],
-            require_progress_by: None,
             revert_to: None,
-        }]
-    );
-    assert_eq!(
-        out.stable,
-        [StableVersion {
-            namespace: "default".into(),
-            job_id: "web".into(),
-            version: 2,
+            stable: true,
         }]
     );
 
@@ -254,16 +246,20 @@ fn a_deployment_succeeds_when_every_group_is_healthy_and_its_version_is_stable()
 
 // req: spec 05 §3 (deployment watcher: auto-revert)
 #[test]
-fn an_unhealthy_allocation_fails_the_deployment_and_auto_revert_rolls_back() {
+fn without_a_progress_deadline_an_unhealthy_allocation_fails_and_auto_revert_rolls_back() {
     let unhealthy = vec![alloc("a1", "web", Some(false))];
+    let no_deadline = DeploymentState {
+        progress_deadline: 0,
+        ..group(1)
+    };
     let reverting = DeploymentState {
         auto_revert: true,
-        ..group(1)
+        ..no_deadline.clone()
     };
     let cases = [
         (
             "no auto-revert",
-            group(1),
+            no_deadline,
             vec![job(1, true, 5), job(2, false, 1)],
             None,
         ),
@@ -285,11 +281,12 @@ fn an_unhealthy_allocation_fails_the_deployment_and_auto_revert_rolls_back() {
             vec![job(1, false, 5), job(2, false, 1)],
             None,
         ),
-        // The deployment's own version does not count, even if stable.
+        // Only older stable versions count, not the deployment's own or a
+        // newer one.
         (
-            "only itself stable",
+            "only itself and newer stable",
             reverting,
-            vec![job(2, true, 1), job(3, false, 7)],
+            vec![job(2, true, 1), job(3, true, 7), job(4, false, 9)],
             None,
         ),
     ];
@@ -439,13 +436,20 @@ fn healthy_canaries_wait_for_promotion_or_are_auto_promoted() {
         healthy_canary.clone(),
         vec![],
     );
-    let u = update(&mut w, &s).unwrap();
-    assert_eq!(u.promote, ["web"]);
-    assert_eq!(u.status, "running");
+    w.update(&s);
+    let out = w.take();
+    let u = &out.updates[0];
     assert_eq!(
-        u.require_progress_by,
-        Some(clock.now() + Duration::from_mins(10))
+        u.promote,
+        [Promotion {
+            group: "web".into(),
+            require_progress_by: Some(clock.now() + Duration::from_mins(10)),
+        }]
     );
+    assert_eq!(u.status, "running");
+    // The schedulers place the rest once the promotion is in (the first
+    // look of a new leader asks too).
+    assert_eq!(out.evals.len(), 2);
 
     let (mut w, _) = watcher();
     let s = state(
@@ -487,6 +491,11 @@ fn promoting_by_hand_needs_healthy_canaries() {
     );
     assert_eq!(
         w.promote(&s, "d1", Some(&["plain".to_string()])),
+        Err(DeploymentError::NotWaiting("plain".into()))
+    );
+    let plain = state(deployment(vec![("plain", group(1))]), vec![], vec![]);
+    assert_eq!(
+        w.promote(&plain, "d1", None),
         Err(DeploymentError::NoCanaries)
     );
     assert_eq!(
@@ -494,7 +503,7 @@ fn promoting_by_hand_needs_healthy_canaries() {
         Err(DeploymentError::CanariesNotHealthy("api".into()))
     );
     let u = w.promote(&s, "d1", Some(&web)).unwrap();
-    assert_eq!(u.promote, ["web"]);
+    assert_eq!(u.promote[0].group, "web");
     let out = w.take();
     assert_eq!(out.updates, [u]);
     assert_eq!(out.evals.len(), 1);
@@ -564,17 +573,30 @@ fn health_set_by_hand_must_name_the_deployments_allocations() {
         w.set_alloc_health(&s, "d1", &["a1".into()], &["x".into()]),
         Err(DeploymentError::UnknownAlloc("x".into()))
     );
-    assert_eq!(w.take().alloc_health, [] as [rsmad_server::AllocHealth; 0]);
-    w.set_alloc_health(&s, "d1", &["a1".into()], &["a2".into()])
-        .unwrap();
-    let health = w.take().alloc_health;
     assert_eq!(
-        health
+        w.set_alloc_health(&s, "d1", &["a1".into()], &["a1".into()]),
+        Err(DeploymentError::Conflict("a1".into()))
+    );
+    assert_eq!(w.take().alloc_health, [] as [rsmad_server::AllocHealth; 0]);
+    assert_eq!(w.set_alloc_health(&s, "d1", &["a1".into()], &[]), Ok(None));
+    // Marked unhealthy by hand: the deployment fails, deadline or not.
+    let failed = w
+        .set_alloc_health(&s, "d1", &[], &["a2".into()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (failed.status.as_str(), failed.status_description.as_str()),
+        ("failed", "Failed due to unhealthy allocations")
+    );
+    let out = w.take();
+    assert_eq!(
+        out.alloc_health
             .iter()
             .map(|h| (h.alloc_id.as_str(), h.healthy, h.at))
             .collect::<Vec<_>>(),
         [("a1", true, clock.now()), ("a2", false, clock.now())]
     );
+    assert_eq!(out.updates, [failed]);
 }
 
 // --- the leader ---
@@ -638,7 +660,7 @@ fn healthy_canaries_alone_do_not_finish_a_deployment_before_promotion() {
     );
     let u = update(&mut w, &s).unwrap();
     assert_eq!(u.status, "running");
-    assert_eq!(w.take().stable, []);
+    assert!(!u.stable);
 }
 
 // req: spec 05 §3 (deployment watcher: runs on the leader)
@@ -655,8 +677,8 @@ fn any_write_makes_the_writes_not_empty() {
                 status: "failed".into(),
                 status_description: String::new(),
                 promote: vec![],
-                require_progress_by: None,
                 revert_to: None,
+                stable: false,
             }],
             ..DeploymentWrites::default()
         },
@@ -669,18 +691,144 @@ fn any_write_makes_the_writes_not_empty() {
             ..DeploymentWrites::default()
         },
         DeploymentWrites {
-            stable: vec![StableVersion {
-                namespace: "default".into(),
-                job_id: "j".into(),
-                version: 1,
-            }],
-            ..DeploymentWrites::default()
-        },
-        DeploymentWrites {
             evals: vec![Arc::new(rsmad_structs::Evaluation::default())],
             ..DeploymentWrites::default()
         },
     ] {
         assert!(!w.is_empty(), "{w:?}");
     }
+}
+
+// req: spec 05 §3 (deployment watcher: progress deadline)
+#[test]
+fn with_a_progress_deadline_an_unhealthy_allocation_is_replaced_not_fatal() {
+    let (mut w, clock) = watcher();
+    let d = deployment(vec![("web", group(1))]);
+    let replaced = Allocation {
+        desired_status: "stop".into(),
+        client_status: "complete".into(),
+        ..alloc("a1", "web", Some(false))
+    };
+    let s = state(d.clone(), vec![replaced.clone()], vec![]);
+    assert_eq!(update(&mut w, &s), None);
+    // Its replacement becomes healthy: success.
+    clock.advance(Duration::from_mins(2));
+    let s = state(d, vec![replaced, healthy_at("a2", "web", 2)], vec![]);
+    assert_eq!(update(&mut w, &s).unwrap().status, "successful");
+}
+
+// req: spec 05 §3 (deployment watcher: health tracking)
+#[test]
+fn stopped_allocations_do_not_count_as_healthy() {
+    let (mut w, _) = watcher();
+    let stopped = |a: Allocation| Allocation {
+        desired_status: "stop".into(),
+        client_status: "complete".into(),
+        ..a
+    };
+    let s = state(
+        deployment(vec![("web", group(2))]),
+        vec![
+            healthy_at("a1", "web", 1),
+            stopped(healthy_at("a2", "web", 1)),
+        ],
+        vec![],
+    );
+    assert_eq!(update(&mut w, &s), None);
+    // A healthy canary that stopped is no canary to promote.
+    let (mut w, _) = watcher();
+    let s = state(
+        deployment(vec![("api", canaries(true))]),
+        vec![stopped(canary(healthy_at("c1", "api", 1)))],
+        vec![],
+    );
+    assert_eq!(update(&mut w, &s), None);
+}
+
+// req: spec 05 §3 (deployment watcher: canaries and promotion)
+#[test]
+fn a_group_waiting_for_manual_promotion_has_no_progress_deadline() {
+    let (mut w, clock) = watcher();
+    let said = Deployment {
+        status_description: "Deployment is running but requires manual promotion".into(),
+        ..deployment(vec![("web", canaries(false))])
+    };
+    let s = state(said, vec![canary(healthy_at("c1", "web", 1))], vec![]);
+    clock.advance(Duration::from_hours(5));
+    assert_eq!(update(&mut w, &s), None);
+    assert_eq!(w.next_deadline(), None);
+}
+
+// req: spec 05 §3 (deployment watcher: health tracking)
+#[test]
+fn a_deployment_without_task_groups_is_left_alone() {
+    let (mut w, _) = watcher();
+    let empty = Deployment {
+        task_groups: None,
+        ..deployment(vec![])
+    };
+    assert_eq!(update(&mut w, &state(empty, vec![], vec![])), None);
+    let none = Deployment {
+        task_groups: Some([("web".to_string(), None)].into_iter().collect()),
+        ..deployment(vec![])
+    };
+    assert_eq!(update(&mut w, &state(none, vec![], vec![])), None);
+}
+
+// req: spec 05 §3 (deployment watcher: canaries and promotion)
+#[test]
+fn promoting_a_named_group_without_waiting_canaries_is_refused() {
+    let (mut w, _) = watcher();
+    let s = state(
+        deployment(vec![("web", canaries(false)), ("plain", group(1))]),
+        vec![canary(healthy_at("c1", "web", 1))],
+        vec![],
+    );
+    assert_eq!(
+        w.promote(&s, "d1", Some(&["web".to_string(), "plain".to_string()])),
+        Err(DeploymentError::NotWaiting("plain".into()))
+    );
+}
+
+// req: spec 05 §3 (deployment watcher: canaries and promotion)
+#[test]
+fn each_promoted_group_restarts_its_own_progress_deadline() {
+    let (mut w, clock) = watcher();
+    let short = DeploymentState {
+        progress_deadline: 5 * MIN,
+        ..canaries(true)
+    };
+    let none = DeploymentState {
+        progress_deadline: 0,
+        ..canaries(true)
+    };
+    let s = state(
+        deployment(vec![("web", canaries(true)), ("api", short), ("db", none)]),
+        vec![
+            canary(healthy_at("c1", "web", 1)),
+            canary(healthy_at("c2", "api", 1)),
+            canary(healthy_at("c3", "db", 1)),
+        ],
+        vec![],
+    );
+    let mut promoted = update(&mut w, &s).unwrap().promote;
+    promoted.sort_by(|a, b| a.group.cmp(&b.group));
+    let now = clock.now();
+    assert_eq!(
+        promoted,
+        [
+            Promotion {
+                group: "api".into(),
+                require_progress_by: Some(now + Duration::from_mins(5)),
+            },
+            Promotion {
+                group: "db".into(),
+                require_progress_by: None,
+            },
+            Promotion {
+                group: "web".into(),
+                require_progress_by: Some(now + Duration::from_mins(10)),
+            },
+        ]
+    );
 }

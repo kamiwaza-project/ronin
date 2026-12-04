@@ -25,8 +25,7 @@ pub mod worker;
 pub use blocked::{BlockedEvals, BlockedStats};
 pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
 pub use deployments::{
-    AllocHealth, DeploymentError, DeploymentUpdate, DeploymentWatcher, DeploymentWrites,
-    StableVersion,
+    AllocHealth, DeploymentError, DeploymentUpdate, DeploymentWatcher, DeploymentWrites, Promotion,
 };
 pub use drainer::{DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
 pub use gc::{CoreGc, GcConfig, GcPlan, JobTarget, Target};

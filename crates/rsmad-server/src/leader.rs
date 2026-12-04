@@ -576,7 +576,7 @@ impl Leader {
         id: &str,
         healthy: &[String],
         unhealthy: &[String],
-    ) -> Result<(), DeploymentError> {
+    ) -> Result<Option<DeploymentUpdate>, DeploymentError> {
         self.deployments
             .set_alloc_health(state, id, healthy, unhealthy)
     }

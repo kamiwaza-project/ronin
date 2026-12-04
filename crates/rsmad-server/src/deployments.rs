@@ -9,11 +9,14 @@
 //! - an allocation is healthy after `min_healthy_time`, or unhealthy after
 //!   `healthy_deadline` (the client reports it; with `health_check =
 //!   "manual"`, the operator does through the allocation-health API);
-//! - an unhealthy allocation fails the deployment;
 //! - each group must make progress: the `progress_deadline` timer starts
 //!   with the group's first allocation and restarts when an allocation
 //!   becomes healthy or the deployment is promoted. When it runs out, the
-//!   deployment fails. Zero means no deadline;
+//!   deployment fails. With zero, the first allocation marked unhealthy
+//!   fails the deployment instead; otherwise an unhealthy allocation is
+//!   replaced and only the deadline counts;
+//! - marking an allocation unhealthy through the allocation-health API
+//!   fails the deployment;
 //! - canaries wait for promotion; with `auto_promote` on every group that
 //!   has canaries, they are promoted once all are healthy. Promoting by
 //!   hand needs healthy canaries too;
@@ -32,11 +35,20 @@
 //! Where the docs are silent, rsmad chooses, and says so here:
 //!
 //! - health counts come from the allocations' reported health, not from
-//!   counters in the deployment;
+//!   counters in the deployment, and only allocations still desired to
+//!   run and not stopped on their client count; progress made by one that
+//!   stopped since still counts for the deadline;
+//! - a group whose canaries are all healthy, waiting for promotion, has no
+//!   progress deadline while it waits: nothing it does can make progress;
+//! - a deployment without task groups is left alone;
+//! - auto-revert rolls back to a stable version older than the
+//!   deployment's;
 //! - an allocation becoming healthy creates an evaluation of the job
 //!   (`deployment-watcher`, as in the docs' `eval list` sample) so the
-//!   schedulers place the next batch; so does every running deployment
-//!   when a leader takes over, since it may have missed a change;
+//!   schedulers place the next batch; so do a promotion, a failure by
+//!   hand, and every running deployment when a leader takes over, since
+//!   it may have missed a change. An evaluation whose update turns out
+//!   stale only makes the schedulers look once more;
 //! - a group with no allocation yet has no progress deadline.
 //!
 //! Pausing and resuming, and unblocking multiregion deployments, wait for
@@ -47,8 +59,9 @@
 //! recomputes from the committed state. Each update it asks for names the
 //! deployment's `ModifyIndex`; it is not asked for again until the
 //! deployment changes, and the writer applies it only if the deployment is
-//! still at that index. Each write is asked for once; the writer retries a
-//! failed write.
+//! still at that index, applying updates in order. A successful update
+//! marks the job version stable in the same write, so a stale one does
+//! not. Each write is asked for once; the writer retries a failed write.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -89,25 +102,23 @@ pub struct DeploymentUpdate {
     pub status: String,
     /// The new status description.
     pub status_description: String,
-    /// Groups to mark promoted; their progress deadline restarts at
-    /// `require_progress_by`.
-    pub promote: Vec<String>,
-    /// The new progress deadline of the promoted groups.
-    pub require_progress_by: Option<Timestamp>,
+    /// Groups to mark promoted.
+    pub promote: Vec<Promotion>,
     /// Roll the job back to this version (a new version with its
     /// specification).
     pub revert_to: Option<u64>,
+    /// Mark the deployment's job version stable.
+    pub stable: bool,
 }
 
-/// A job version to mark stable.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct StableVersion {
-    /// The job's namespace.
-    pub namespace: String,
-    /// The job's ID.
-    pub job_id: String,
-    /// The version.
-    pub version: u64,
+/// A group to mark promoted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Promotion {
+    /// The task group.
+    pub group: String,
+    /// Its progress deadline, restarted by the promotion (none without a
+    /// `progress_deadline`).
+    pub require_progress_by: Option<Timestamp>,
 }
 
 /// Health set by hand (allocation-health API).
@@ -128,8 +139,6 @@ pub struct DeploymentWrites {
     pub updates: Vec<DeploymentUpdate>,
     /// Allocation health set by hand.
     pub alloc_health: Vec<AllocHealth>,
-    /// Job versions that became stable.
-    pub stable: Vec<StableVersion>,
     /// Evaluations so the schedulers move the rollouts on.
     pub evals: Vec<Arc<Evaluation>>,
 }
@@ -138,10 +147,7 @@ impl DeploymentWrites {
     /// Whether there is nothing to write.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.updates.is_empty()
-            && self.alloc_health.is_empty()
-            && self.stable.is_empty()
-            && self.evals.is_empty()
+        self.updates.is_empty() && self.alloc_health.is_empty() && self.evals.is_empty()
     }
 }
 
@@ -163,12 +169,18 @@ pub enum DeploymentError {
     /// Nothing to promote: no group has canaries waiting.
     #[error("no canaries to promote")]
     NoCanaries,
+    /// A group named for promotion has no canaries waiting.
+    #[error("task group {0:?} has no canaries to promote")]
+    NotWaiting(String),
     /// A group's canaries are not all placed and healthy yet.
     #[error("task group {0:?} has canaries that are not healthy")]
     CanariesNotHealthy(String),
     /// An allocation not part of the deployment.
     #[error("allocation {0:?} is not part of the deployment")]
     UnknownAlloc(String),
+    /// An allocation marked both healthy and unhealthy.
+    #[error("allocation {0:?} marked both healthy and unhealthy")]
+    Conflict(String),
 }
 
 /// One task group of a deployment, as the allocations show it.
@@ -183,15 +195,33 @@ impl Group<'_> {
     fn healthy(&self) -> usize {
         self.allocs
             .iter()
-            .filter(|a| health(a) == Some(true))
+            .filter(|a| live(a) && health(a) == Some(true))
             .count()
     }
 
     fn healthy_canaries(&self) -> usize {
         self.allocs
             .iter()
-            .filter(|a| canary(a) && health(a) == Some(true))
+            .filter(|a| live(a) && canary(a) && health(a) == Some(true))
             .count()
+    }
+
+    /// Fails on the first unhealthy allocation (no progress deadline).
+    fn fails_unhealthy(&self) -> bool {
+        self.state.progress_deadline == 0 && self.allocs.iter().any(|a| health(a) == Some(false))
+    }
+
+    /// Canaries all healthy, waiting for promotion.
+    fn awaits_promotion(&self) -> bool {
+        self.wants_canaries() && self.canaries_ready()
+    }
+
+    /// The group's progress deadline restarted now.
+    fn restarted(&self, now: Timestamp) -> Option<Timestamp> {
+        u64::try_from(self.state.progress_deadline)
+            .ok()
+            .filter(|n| *n > 0)
+            .and_then(|n| now.checked_add(Duration::from_nanos(n)).ok())
     }
 
     fn wants_canaries(&self) -> bool {
@@ -231,6 +261,13 @@ impl Group<'_> {
             Some(by.max(nanos(go_nanos(set))))
         }
     }
+}
+
+const CLIENT_TERMINAL: [&str; 3] = ["complete", "failed", "lost"];
+
+/// Desired to run and not stopped on its client.
+fn live(alloc: &Allocation) -> bool {
+    alloc.desired_status == "run" && !CLIENT_TERMINAL.contains(&alloc.client_status.as_str())
 }
 
 fn health(alloc: &Allocation) -> Option<bool> {
@@ -288,13 +325,13 @@ fn spec(job: &Job) -> Job {
     }
 }
 
-/// The version to roll back to: the most recent stable one other than the
+/// The version to roll back to: the most recent stable one older than the
 /// deployment's, if its specification differs from the current job's.
 fn revert_target(state: &State, d: &Deployment) -> Option<u64> {
     let current = state.job(&d.namespace, &d.job_id)?;
     let stable = state
         .job_versions(&d.namespace, &d.job_id)
-        .filter(|j| j.stable && j.version != d.job_version)
+        .filter(|j| j.stable && j.version < d.job_version)
         .max_by_key(|j| j.version)?;
     (spec(stable) != spec(current)).then_some(stable.version)
 }
@@ -429,49 +466,23 @@ impl DeploymentWatcher {
         now: Timestamp,
         deadline: &mut Option<Timestamp>,
     ) -> Option<DeploymentUpdate> {
-        let update = |status: &str, description: String| DeploymentUpdate {
-            id: d.id.clone(),
-            modify_index: d.modify_index,
-            status: status.to_owned(),
-            status_description: description,
-            promote: Vec::new(),
-            require_progress_by: None,
-            revert_to: None,
-        };
-        let revert = || {
-            groups
-                .iter()
-                .any(|g| g.state.auto_revert)
-                .then(|| revert_target(state, d))
-                .flatten()
-        };
-        if groups
-            .iter()
-            .any(|g| g.allocs.iter().any(|a| health(a) == Some(false)))
-        {
-            let to = revert();
-            return Some(DeploymentUpdate {
-                revert_to: to,
-                ..update(DEPLOYMENT_FAILED, failed(DESC_UNHEALTHY, to))
-            });
+        if groups.is_empty() {
+            return None;
+        }
+        if groups.iter().any(Group::fails_unhealthy) {
+            return Some(failure(state, d, groups, DESC_UNHEALTHY));
         }
         let pending: Vec<&Group<'_>> = groups.iter().filter(|g| !g.done()).collect();
         if pending.is_empty() {
-            self.writes.stable.push(StableVersion {
-                namespace: d.namespace.clone(),
-                job_id: d.job_id.clone(),
-                version: d.job_version,
+            return Some(DeploymentUpdate {
+                stable: true,
+                ..status(d, DEPLOYMENT_SUCCESSFUL, DESC_SUCCESSFUL.to_owned())
             });
-            return Some(update(DEPLOYMENT_SUCCESSFUL, DESC_SUCCESSFUL.to_owned()));
         }
-        for g in &pending {
+        for g in pending.iter().filter(|g| !g.awaits_promotion()) {
             if let Some(by) = g.deadline() {
                 if by <= now {
-                    let to = revert();
-                    return Some(DeploymentUpdate {
-                        revert_to: to,
-                        ..update(DEPLOYMENT_FAILED, failed(DESC_PROGRESS, to))
-                    });
+                    return Some(failure(state, d, groups, DESC_PROGRESS));
                 }
                 *deadline = Some(deadline.map_or(by, |x| x.min(by)));
             }
@@ -481,28 +492,12 @@ impl DeploymentWatcher {
             return None;
         }
         if canaries.iter().all(|g| g.state.auto_promote) {
-            return Some(Self::promotion(d, &canaries, now));
+            // The schedulers place the rest once the promotion is in.
+            self.evaluate(state, d);
+            return Some(promotion(d, &canaries, now));
         }
         (d.status_description != DESC_NEEDS_PROMOTION)
-            .then(|| update(DEPLOYMENT_RUNNING, DESC_NEEDS_PROMOTION.to_owned()))
-    }
-
-    fn promotion(d: &Deployment, groups: &[&Group<'_>], now: Timestamp) -> DeploymentUpdate {
-        let by = groups
-            .iter()
-            .filter_map(|g| u64::try_from(g.state.progress_deadline).ok())
-            .filter(|n| *n > 0)
-            .max()
-            .and_then(|n| now.checked_add(Duration::from_nanos(n)).ok());
-        DeploymentUpdate {
-            id: d.id.clone(),
-            modify_index: d.modify_index,
-            status: DEPLOYMENT_RUNNING.to_owned(),
-            status_description: String::new(),
-            promote: groups.iter().map(|g| g.name.to_owned()).collect(),
-            require_progress_by: by,
-            revert_to: None,
-        }
+            .then(|| status(d, DEPLOYMENT_RUNNING, DESC_NEEDS_PROMOTION.to_owned()))
     }
 
     fn ask(&mut self, update: DeploymentUpdate) {
@@ -543,6 +538,13 @@ impl DeploymentWatcher {
         {
             return Err(DeploymentError::UnknownGroup(unknown.clone()));
         }
+        if let Some(names) = only
+            && let Some(g) = all
+                .iter()
+                .find(|g| !g.wants_canaries() && names.iter().any(|n| n == g.name))
+        {
+            return Err(DeploymentError::NotWaiting(g.name.to_owned()));
+        }
         let chosen: Vec<&Group<'_>> = all
             .iter()
             .filter(|g| g.wants_canaries())
@@ -554,7 +556,7 @@ impl DeploymentWatcher {
         if let Some(g) = chosen.iter().find(|g| !g.canaries_ready()) {
             return Err(DeploymentError::CanariesNotHealthy(g.name.to_owned()));
         }
-        let update = Self::promotion(d, &chosen, self.clock.now());
+        let update = promotion(d, &chosen, self.clock.now());
         self.ask(update.clone());
         self.evaluate(state, d);
         Ok(update)
@@ -567,28 +569,15 @@ impl DeploymentWatcher {
     /// See [`DeploymentError`].
     pub fn fail(&mut self, state: &State, id: &str) -> Result<DeploymentUpdate, DeploymentError> {
         let d = self.running(state, id)?;
-        let to = groups(state, d)
-            .iter()
-            .any(|g| g.state.auto_revert)
-            .then(|| revert_target(state, d))
-            .flatten();
-        let update = DeploymentUpdate {
-            id: d.id.clone(),
-            modify_index: d.modify_index,
-            status: DEPLOYMENT_FAILED.to_owned(),
-            status_description: failed(DESC_MARKED_FAILED, to),
-            promote: Vec::new(),
-            require_progress_by: None,
-            revert_to: to,
-        };
+        let update = failure(state, d, &groups(state, d), DESC_MARKED_FAILED);
         self.ask(update.clone());
         self.evaluate(state, d);
         Ok(update)
     }
 
     /// Sets the health of allocations of the deployment by hand
-    /// (allocation-health API). An unhealthy one fails the deployment once
-    /// committed.
+    /// (allocation-health API). Marking one unhealthy fails the deployment:
+    /// the failure is returned.
     ///
     /// # Errors
     /// See [`DeploymentError`].
@@ -598,8 +587,11 @@ impl DeploymentWatcher {
         id: &str,
         healthy: &[String],
         unhealthy: &[String],
-    ) -> Result<(), DeploymentError> {
+    ) -> Result<Option<DeploymentUpdate>, DeploymentError> {
         let d = self.running(state, id)?;
+        if let Some(both) = healthy.iter().find(|a| unhealthy.contains(a)) {
+            return Err(DeploymentError::Conflict(both.clone()));
+        }
         let marks = healthy
             .iter()
             .map(|a| (a, true))
@@ -620,6 +612,52 @@ impl DeploymentWatcher {
             });
         }
         self.writes.alloc_health.extend(out);
-        Ok(())
+        if unhealthy.is_empty() {
+            return Ok(None);
+        }
+        let update = failure(state, d, &groups(state, d), DESC_UNHEALTHY);
+        self.ask(update.clone());
+        self.evaluate(state, d);
+        Ok(Some(update))
+    }
+}
+
+/// A change of the deployment's status only.
+fn status(d: &Deployment, status: &str, description: String) -> DeploymentUpdate {
+    DeploymentUpdate {
+        id: d.id.clone(),
+        modify_index: d.modify_index,
+        status: status.to_owned(),
+        status_description: description,
+        promote: Vec::new(),
+        revert_to: None,
+        stable: false,
+    }
+}
+
+/// The deployment fails for `why`, rolling back if a group auto-reverts.
+fn failure(state: &State, d: &Deployment, groups: &[Group<'_>], why: &str) -> DeploymentUpdate {
+    let to = groups
+        .iter()
+        .any(|g| g.state.auto_revert)
+        .then(|| revert_target(state, d))
+        .flatten();
+    DeploymentUpdate {
+        revert_to: to,
+        ..status(d, DEPLOYMENT_FAILED, failed(why, to))
+    }
+}
+
+/// The groups are promoted; each one's progress deadline restarts now.
+fn promotion(d: &Deployment, groups: &[&Group<'_>], now: Timestamp) -> DeploymentUpdate {
+    DeploymentUpdate {
+        promote: groups
+            .iter()
+            .map(|g| Promotion {
+                group: g.name.to_owned(),
+                require_progress_by: g.restarted(now),
+            })
+            .collect(),
+        ..status(d, DEPLOYMENT_RUNNING, String::new())
     }
 }
