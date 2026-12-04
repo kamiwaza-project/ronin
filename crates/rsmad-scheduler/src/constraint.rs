@@ -3,7 +3,8 @@
 //! The left target names a node value (see [`crate::interp`]), the right
 //! one the value to compare with. Operators: `=` (the default), `!=`,
 //! `>`, `>=`, `<`, `<=`, `regexp`, `set_contains` / `set_contains_all`,
-//! `set_contains_any`, `is_set` and `is_not_set`. Ordering is numeric when
+//! `set_contains_any`, `version` and `semver` (see [`crate::version`]),
+//! `is_set` and `is_not_set`. Ordering is numeric when
 //! both sides are integers or both are floats, lexical otherwise. Sets are
 //! comma-separated; items are trimmed.
 //!
@@ -21,12 +22,16 @@ use regex::Regex;
 use rsmad_structs::{Constraint, Node};
 
 use crate::interp::resolve;
+use crate::version::VersionReq;
 
 /// Checks constraints against nodes, compiling each pattern once.
 #[derive(Debug, Default)]
 pub struct Matcher {
     /// Pattern → compiled regex (`None` when it does not compile).
     patterns: HashMap<String, Option<Regex>>,
+    /// (`semver`?, requirement) → parsed requirement (`None` when it does
+    /// not parse).
+    versions: HashMap<(bool, String), Option<VersionReq>>,
 }
 
 impl Matcher {
@@ -54,6 +59,12 @@ impl Matcher {
             "<" => order(&left, &right).is_lt(),
             "<=" => order(&left, &right).is_le(),
             "regexp" => self.regex(&right).is_some_and(|re| re.is_match(&left)),
+            "version" => self
+                .version(false, &right)
+                .is_some_and(|req| req.matches(&left)),
+            "semver" => self
+                .version(true, &right)
+                .is_some_and(|req| req.matches(&left)),
             "set_contains" | "set_contains_all" => {
                 let have = items(&left);
                 items(&right).all(|want| have.clone().any(|h| h == want))
@@ -70,6 +81,25 @@ impl Matcher {
     #[must_use]
     pub fn cached_patterns(&self) -> usize {
         self.patterns.len()
+    }
+
+    /// The number of distinct version requirements parsed so far.
+    #[must_use]
+    pub fn cached_versions(&self) -> usize {
+        self.versions.len()
+    }
+
+    fn version(&mut self, semver: bool, req: &str) -> Option<&VersionReq> {
+        self.versions
+            .entry((semver, req.to_owned()))
+            .or_insert_with(|| {
+                if semver {
+                    VersionReq::parse_semver(req)
+                } else {
+                    VersionReq::parse_version(req)
+                }
+            })
+            .as_ref()
     }
 
     fn regex(&mut self, pattern: &str) -> Option<&Regex> {

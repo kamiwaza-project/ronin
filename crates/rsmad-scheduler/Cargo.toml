@@ -14,9 +14,11 @@ testing = []
 
 [dependencies]
 regex.workspace = true
+semver.workspace = true
 rsmad-structs.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 indexmap.workspace = true
 rsmad-scheduler = { path = ".", features = ["testing"] }
 

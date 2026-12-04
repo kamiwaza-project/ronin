@@ -2021,9 +2021,11 @@ name = "rsmad-scheduler"
 version = "0.1.0"
 dependencies = [
  "indexmap",
+ "proptest",
  "regex",
  "rsmad-scheduler",
  "rsmad-structs",
+ "semver",
 ]
 
 [[package]]

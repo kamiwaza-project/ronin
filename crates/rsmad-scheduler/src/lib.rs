@@ -8,9 +8,11 @@
 //! - [`view`]: the read-only view of the cluster.
 //! - [`interp`]: node variables in constraint targets.
 //! - [`constraint`]: constraint operators.
+//! - [`version`]: `version` and `semver` requirements.
 
 pub mod constraint;
 pub mod interp;
+pub mod version;
 pub mod view;
 
 #[cfg(any(test, feature = "testing"))]

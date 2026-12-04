@@ -141,3 +141,19 @@ fn constraint_keys_join_the_three_fields() {
         "${attr.kernel.name} = linux"
     );
 }
+
+// req: SCH-002 (constraint operators: version and semver)
+#[test]
+fn version_operators_use_version_req() {
+    assert!(holds("1.6.0", "version", ">= 1.0, < 2"));
+    assert!(!holds("1.6.0-beta", "version", ">= 1.0"));
+    assert!(holds("1.6.0-beta", "semver", ">= 1.0.0"));
+    assert!(!holds("5.15", "semver", ">= 1.0.0"));
+    assert!(!holds("1.6.0", "version", "garbage"));
+    let mut m = Matcher::default();
+    let n = node(&[("x", "1.2")]);
+    let ver = c("${attr.x}", "version", "~> 1.1");
+    assert!(m.matches(&ver, &n, "global"));
+    assert!(m.matches(&ver, &n, "global"));
+    assert_eq!(m.cached_versions(), 1);
+}
