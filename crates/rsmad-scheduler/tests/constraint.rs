@@ -190,3 +190,13 @@ fn quantities_compare_within_their_base_unit() {
     // Plain numbers still compare as numbers.
     assert!(cmp(&mut m, "10", ">", "9"));
 }
+
+// req: SCH-005 (devices: units)
+#[test]
+fn quantity_equality_and_strict_order_are_exact() {
+    let mut m = Matcher::default();
+    assert!(!m.compare("=", Some("1 MiB"), Some("2 MiB")));
+    assert!(!m.compare("", Some("1 MiB"), Some("2 MiB")));
+    assert!(!m.compare("<", Some("1 GiB"), Some("1024 MiB")));
+    assert!(m.compare("<", Some("1 GB"), Some("1 GiB")));
+}

@@ -5,6 +5,8 @@ exclude_re = [
   # Rejection sampling: accepting the single value equal to the zone end
   # changes no outcome a test could observe.
   'random.rs:.*replace < with <= in below',
+  # A unit with no number before it does not parse either way.
+  'units.rs:.*replace > with >= in quantity',
   # Test-support generator: any deterministic sequence serves.
   'testing.rs:.*<impl Random for Seeded>::next_u64',
   # `vec![]` and `Vec::new()` are the same empty buffer.

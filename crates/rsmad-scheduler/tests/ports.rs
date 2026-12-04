@@ -285,3 +285,19 @@ fn a_nearly_full_range_still_finds_its_last_port() {
         assert_eq!(got[0].value, 20123);
     }
 }
+
+// req: SCH-005 (network: dynamic ports)
+#[test]
+fn a_single_port_range_gives_that_port() {
+    let n = node(30000, 30000);
+    for seed in 0..4 {
+        let got = assign(
+            &n,
+            &used(&[]),
+            &[want("a", None, "default")],
+            &SeededRng::new(seed),
+        )
+        .unwrap();
+        assert_eq!(got[0].value, 30000);
+    }
+}
