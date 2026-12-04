@@ -50,8 +50,9 @@ fn alloc(node: &str, scores: &[(&str, f64)], started: &[(&str, i64)]) -> Allocat
 #[test]
 fn each_strategy_keeps_its_choice() {
     // The original scored 0.5 on its node, the replacement 0.9 on its own.
-    let original = alloc("n1", &[("n1", 0.5), ("n2", 0.95)], &[("running", 100)]);
-    let replacement = alloc("n2", &[("n1", 0.99), ("n2", 0.9)], &[("running", 200)]);
+    // Scores on other nodes come first and point the other way.
+    let original = alloc("n1", &[("n2", 0.99), ("n1", 0.5)], &[("running", 100)]);
+    let replacement = alloc("n2", &[("n1", 0.1), ("n2", 0.9)], &[("running", 200)]);
     assert_eq!(
         keep(&original, &replacement, "keep_original"),
         Keep::Original

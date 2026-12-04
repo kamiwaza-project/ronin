@@ -21,6 +21,7 @@
 //! - [`ports`]: port assignment.
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
+//! - [`reconcile`]: the job reconciler.
 //! - [`reconnect`]: which allocation of a reconnect pair stays.
 //! - [`reschedule`]: the reschedule policy.
 //! - [`rollout`]: rollout pacing.
@@ -43,6 +44,7 @@ pub mod interp;
 pub mod names;
 pub mod ports;
 pub mod random;
+pub mod reconcile;
 pub mod reconnect;
 pub mod reschedule;
 pub mod rollout;

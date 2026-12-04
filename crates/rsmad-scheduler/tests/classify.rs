@@ -87,6 +87,8 @@ fn classification_follows_the_documented_states() {
     let lost_after = group(Some(60 * SECOND), None);
     let legacy = group(None, Some(60 * SECOND));
     let zero = group(Some(0), None);
+    let zero_legacy = group(Some(0), Some(60 * SECOND));
+    let legacy_zero = group(None, Some(0));
     let cases: &[(&str, &str, &str, &TaskGroup, &str)] = &[
         // node, desired, client, group, expected
         ("ready", "stop", "running", &plain, "ignore"),
@@ -106,6 +108,8 @@ fn classification_follows_the_documented_states() {
         ("disc", "run", "unknown", &lost_after, "untainted"),
         ("disc", "run", "running", &plain, "lost"),
         ("disc", "run", "running", &zero, "lost"),
+        ("disc", "run", "running", &zero_legacy, "disconnecting"),
+        ("disc", "run", "running", &legacy_zero, "lost"),
         ("disc", "run", "failed", &lost_after, "failed"),
         ("init", "run", "running", &plain, "untainted"),
     ];
@@ -146,6 +150,10 @@ fn transitions_mark_failed_and_migrating_allocations() {
         ..Default::default()
     };
     assert_eq!(one(&a, &g), "untainted");
+    // A disconnected allocation waiting for its node is not migrated.
+    let mut w = alloc("w", "disc", "run", "unknown");
+    w.desired_transition.migrate = Some(true);
+    assert_eq!(one(&w, &group(Some(60 * SECOND), None)), "untainted");
     // A lost node wins over a migrate mark: the allocation is gone.
     let mut b = alloc("b", "down", "run", "running");
     b.desired_transition.migrate = Some(true);

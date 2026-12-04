@@ -26,6 +26,7 @@ fn indexes_parse_back_and_garbage_does_not() {
     assert_eq!(alloc_index("web.frontend[1"), None);
     assert_eq!(alloc_index("web.frontend[-1]"), None);
     assert_eq!(alloc_index("web.frontend[]"), None);
+    assert_eq!(alloc_index("web.frontend[+1]"), None);
     assert_eq!(alloc_index("[3]"), Some(3));
     assert_eq!(alloc_index(""), None);
 }

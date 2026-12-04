@@ -10,8 +10,8 @@
 use indexmap::IndexMap;
 use rsmad_scheduler::update::{Change, change};
 use rsmad_structs::{
-    Constraint, Job, MigrateStrategy, NetworkResource, ReschedulePolicy, Resources, Service, Task,
-    TaskGroup, UpdateStrategy,
+    Constraint, Job, MigrateStrategy, NetworkResource, ReschedulePolicy, Resources, ScalingPolicy,
+    Service, Task, TaskGroup, UpdateStrategy,
 };
 
 /// A named edit of the job.
@@ -100,6 +100,10 @@ fn count_update_and_meta_are_in_place() {
         (
             "group meta",
             Box::new(|j| grp(j).meta = Some(IndexMap::from([("k".into(), "v".into())]))),
+        ),
+        (
+            "scaling",
+            Box::new(|j| grp(j).scaling = Some(Box::new(ScalingPolicy::default()))),
         ),
         (
             "shutdown delay",
