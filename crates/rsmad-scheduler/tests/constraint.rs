@@ -156,4 +156,7 @@ fn version_operators_use_version_req() {
     assert!(m.matches(&ver, &n, "global"));
     assert!(m.matches(&ver, &n, "global"));
     assert_eq!(m.cached_versions(), 1);
+    // The same text as `semver` is another requirement.
+    assert!(!m.matches(&c("${attr.x}", "semver", "~> 1.1"), &n, "global"));
+    assert_eq!(m.cached_versions(), 2);
 }

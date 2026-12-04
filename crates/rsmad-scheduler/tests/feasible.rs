@@ -1,0 +1,313 @@
+//! The feasibility phase: filters in order, the computed-class cache and
+//! placement metrics (public scheduling docs).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::many_single_char_names
+)] // test-only
+
+use indexmap::IndexMap;
+use rsmad_scheduler::distinct::Proposed;
+use rsmad_scheduler::feasible::{Feasibility, Filtered};
+use rsmad_scheduler::testing::MemView;
+use rsmad_structs::{
+    Allocation, Constraint, DriverInfo, Job, Node, Task, TaskGroup, VolumeRequest,
+};
+
+fn c(l: &str, op: &str, r: &str) -> Constraint {
+    Constraint {
+        l_target: l.into(),
+        operand: op.into(),
+        r_target: r.into(),
+    }
+}
+
+fn node(id: &str) -> Node {
+    Node {
+        id: id.into(),
+        name: id.into(),
+        status: "ready".into(),
+        scheduling_eligibility: "eligible".into(),
+        node_pool: "default".into(),
+        datacenter: "dc1".into(),
+        node_class: "large".into(),
+        computed_class: "v1:large".into(),
+        attributes: Some(IndexMap::from([
+            ("kernel.name".to_string(), "linux".to_string()),
+            ("unique.hostname".to_string(), id.to_string()),
+        ])),
+        drivers: Some(IndexMap::from([(
+            "docker".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: true,
+                ..Default::default()
+            }),
+        )])),
+        host_volumes: Some(IndexMap::from([("data".to_string(), None)])),
+        ..Default::default()
+    }
+}
+
+fn group() -> TaskGroup {
+    TaskGroup {
+        name: "web".into(),
+        constraints: Some(vec![c("${attr.kernel.name}", "=", "linux")]),
+        tasks: Some(vec![Task {
+            name: "t".into(),
+            driver: "docker".into(),
+            constraints: Some(vec![c("${node.class}", "!=", "tiny")]),
+            ..Default::default()
+        }]),
+        volumes: Some(IndexMap::from([(
+            "v".to_string(),
+            Some(VolumeRequest {
+                r#type: "host".into(),
+                source: "data".into(),
+                ..Default::default()
+            }),
+        )])),
+        ..Default::default()
+    }
+}
+
+fn job(constraints: Vec<Constraint>) -> Job {
+    Job {
+        id: "web".into(),
+        namespace: "default".into(),
+        datacenters: Some(vec!["dc*".into()]),
+        constraints: Some(constraints),
+        ..Default::default()
+    }
+}
+
+fn check(v: &MemView, job: &Job, group: &TaskGroup, n: &Node) -> Result<(), Filtered> {
+    Feasibility::new(v, job, group, &[]).check(n)
+}
+
+// req: SCH-002 (feasibility)
+#[test]
+fn a_feasible_node_passes_every_check() {
+    let v = MemView::new("global");
+    assert_eq!(check(&v, &job(vec![]), &group(), &node("n1")), Ok(()));
+}
+
+// req: SCH-002 (feasibility)
+#[test]
+fn each_filter_reports_its_reason() {
+    let v = MemView::new("global").with_alloc(Allocation {
+        id: "a1".into(),
+        node_id: "taken".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        task_group: "web".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        ..Default::default()
+    });
+    let g = group();
+    let cases: Vec<(&str, Job, TaskGroup, Node, Filtered)> = vec![
+        (
+            "not ready",
+            job(vec![]),
+            g.clone(),
+            Node {
+                status: "down".into(),
+                ..node("n1")
+            },
+            Filtered::NotReady,
+        ),
+        (
+            "pool",
+            job(vec![]),
+            g.clone(),
+            Node {
+                node_pool: "prod".into(),
+                ..node("n1")
+            },
+            Filtered::Pool,
+        ),
+        (
+            "datacenter",
+            job(vec![]),
+            g.clone(),
+            Node {
+                datacenter: "eu1".into(),
+                ..node("n1")
+            },
+            Filtered::Datacenter,
+        ),
+        (
+            "driver",
+            job(vec![]),
+            g.clone(),
+            Node {
+                drivers: None,
+                ..node("n1")
+            },
+            Filtered::Driver("docker".into()),
+        ),
+        (
+            "job constraint",
+            job(vec![c("${attr.kernel.name}", "=", "windows")]),
+            g.clone(),
+            node("n1"),
+            Filtered::Constraint("${attr.kernel.name} = windows".into()),
+        ),
+        (
+            "task constraint",
+            job(vec![]),
+            g.clone(),
+            Node {
+                node_class: "tiny".into(),
+                ..node("n1")
+            },
+            Filtered::Constraint("${node.class} != tiny".into()),
+        ),
+        (
+            "host volume",
+            job(vec![]),
+            g.clone(),
+            Node {
+                host_volumes: None,
+                ..node("n1")
+            },
+            Filtered::HostVolume("data".into()),
+        ),
+        (
+            "distinct hosts",
+            job(vec![c("", "distinct_hosts", "true")]),
+            g.clone(),
+            node("taken"),
+            Filtered::DistinctHosts,
+        ),
+        (
+            "distinct property",
+            job(vec![]),
+            TaskGroup {
+                constraints: Some(vec![c("${meta.rack}", "distinct_property", "1")]),
+                ..g.clone()
+            },
+            node("n1"),
+            Filtered::DistinctProperty("${meta.rack} distinct_property 1".into()),
+        ),
+    ];
+    for (name, j, g, n, want) in cases {
+        assert_eq!(check(&v, &j, &g, &n), Err(want), "{name}");
+    }
+}
+
+// req: SCH-002 (node class caching)
+#[test]
+fn class_cache_skips_repeated_class_checks() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![]), group());
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    for i in 0..100 {
+        let n = Node {
+            drivers: None,
+            ..node(&format!("n{i}"))
+        };
+        assert_eq!(f.check(&n), Err(Filtered::Driver("docker".into())));
+    }
+    assert_eq!(f.class_checks(), 1);
+    // Another class is checked on its own; no class is never cached.
+    let other = Node {
+        computed_class: "v1:small".into(),
+        ..node("o1")
+    };
+    assert_eq!(f.check(&other), Ok(()));
+    for i in 0..3 {
+        let classless = Node {
+            computed_class: String::new(),
+            ..node(&format!("c{i}"))
+        };
+        assert_eq!(f.check(&classless), Ok(()));
+    }
+    assert_eq!(f.class_checks(), 5);
+}
+
+// req: SCH-002 (node class caching)
+#[test]
+fn unique_constraints_bypass_the_class_cache() {
+    let v = MemView::new("global");
+    let j = job(vec![c("${attr.unique.hostname}", "=", "n2")]);
+    let g = group();
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert_eq!(
+        f.check(&node("n1")),
+        Err(Filtered::Constraint("${attr.unique.hostname} = n2".into()))
+    );
+    // Same computed class, but its own answer.
+    assert_eq!(f.check(&node("n2")), Ok(()));
+    let j = job(vec![c("${node.unique.id}", "!=", "n1")]);
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert!(f.check(&node("n1")).is_err());
+    assert_eq!(f.check(&node("n3")), Ok(()));
+}
+
+// req: SCH-002 (placement metrics)
+#[test]
+fn metrics_count_evaluated_filtered_and_reasons() {
+    let v = MemView::new("global");
+    let j = job(vec![c("${attr.kernel.name}", "=", "linux")]);
+    let g = group();
+    let proposed = [Proposed {
+        node_id: "x",
+        task_group: "web",
+    }];
+    let mut f = Feasibility::new(&v, &j, &g, &proposed);
+    let windows = |id: &str| Node {
+        attributes: Some(IndexMap::from([(
+            "kernel.name".to_string(),
+            "windows".to_string(),
+        )])),
+        computed_class: "v1:win".into(),
+        node_class: "win".into(),
+        ..node(id)
+    };
+    let nodes = [
+        node("n1"),
+        Node {
+            datacenter: "dc2".into(),
+            ..node("n2")
+        },
+        windows("w1"),
+        windows("w2"),
+        Node {
+            node_pool: "prod".into(),
+            ..node("p1")
+        },
+        Node {
+            host_volumes: None,
+            ..node("h1")
+        },
+    ];
+    let results: Vec<bool> = nodes.iter().map(|n| f.check(n).is_ok()).collect();
+    assert_eq!(results, [true, true, false, false, false, false]);
+    let m = f.metric();
+    assert_eq!(m.nodes_evaluated, 6);
+    assert_eq!(m.nodes_filtered, 4);
+    assert_eq!(m.nodes_in_pool, 5);
+    assert_eq!(
+        m.nodes_available,
+        Some(IndexMap::from([
+            ("dc1".to_string(), 4),
+            ("dc2".to_string(), 1)
+        ]))
+    );
+    assert_eq!(
+        m.class_filtered,
+        Some(IndexMap::from([("win".to_string(), 2)]))
+    );
+    assert_eq!(
+        m.constraint_filtered,
+        Some(IndexMap::from([(
+            "${attr.kernel.name} = linux".to_string(),
+            2
+        )]))
+    );
+}

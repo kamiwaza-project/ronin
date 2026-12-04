@@ -11,9 +11,11 @@
 //! - [`version`]: `version` and `semver` requirements.
 //! - [`filters`]: readiness, pool, datacenter, driver and host volume checks.
 //! - [`distinct`]: `distinct_hosts` and `distinct_property`.
+//! - [`feasible`]: the feasibility phase and its metrics.
 
 pub mod constraint;
 pub mod distinct;
+pub mod feasible;
 pub mod filters;
 pub mod interp;
 pub mod version;

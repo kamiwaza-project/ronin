@@ -210,4 +210,7 @@ fn glob_parts_do_not_overlap() {
     assert!(in_datacenters(&p("a*a"), "aa"));
     assert!(in_datacenters(&p("a*b*c"), "a-b-b-c"));
     assert!(!in_datacenters(&p("a*b*c"), "a-c-b"));
+    // Each part is found after the previous one.
+    assert!(!in_datacenters(&p("a*b*b*c"), "a-b-c"));
+    assert!(in_datacenters(&p("a*b*b*c"), "a-b-b-c"));
 }

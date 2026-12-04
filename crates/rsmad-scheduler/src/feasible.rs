@@ -1,0 +1,204 @@
+//! The feasibility phase (public scheduling docs: "the scheduler finds
+//! nodes that are feasible by filtering nodes in datacenters and node
+//! pools not used by the job, unhealthy nodes, those missing necessary
+//! drivers, and those failing the specified constraints").
+//!
+//! Checks run in this order: readiness, node pool, datacenter; then the
+//! checks every node of a computed class answers alike (drivers, and the
+//! job, group and task constraints that name no unique node value),
+//! cached per computed class; then host volumes, constraints on unique
+//! values, and the distinct constraints.
+//!
+//! [`Feasibility::metric`] reports what was filtered in an
+//! [`AllocMetric`]: nodes evaluated and filtered, nodes in the pool,
+//! nodes available per datacenter, nodes filtered per node class by the
+//! cached checks, and nodes filtered per constraint.
+
+use std::collections::HashMap;
+
+use rsmad_structs::{AllocMetric, Constraint, Job, Node, TaskGroup};
+
+use crate::constraint::{Matcher, constraint_key};
+use crate::distinct::{Distinct, DistinctViolation, Proposed};
+use crate::filters::{in_datacenters, in_pool, missing_driver, missing_host_volume, ready};
+use crate::interp::is_unique;
+use crate::view::ClusterView;
+
+/// Why a node is not feasible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filtered {
+    /// Not ready, not eligible, or draining.
+    NotReady,
+    /// Not in the job's node pool.
+    Pool,
+    /// Not in the job's datacenters.
+    Datacenter,
+    /// A task's driver is missing or unhealthy.
+    Driver(String),
+    /// A constraint fails; its key.
+    Constraint(String),
+    /// A host volume is missing or read-only.
+    HostVolume(String),
+    /// `distinct_hosts`.
+    DistinctHosts,
+    /// `distinct_property`; the constraint's key.
+    DistinctProperty(String),
+}
+
+/// Feasibility checks for one task group of a job. See the module docs.
+#[derive(Debug)]
+pub struct Feasibility<'a> {
+    job: &'a Job,
+    group: &'a TaskGroup,
+    region: String,
+    /// Constraints every node of a class answers alike.
+    class_constraints: Vec<&'a Constraint>,
+    /// Constraints on unique node values.
+    unique_constraints: Vec<&'a Constraint>,
+    distinct: Distinct,
+    matcher: Matcher,
+    /// Computed class → result of the class checks.
+    classes: HashMap<String, Result<(), Filtered>>,
+    class_checks: usize,
+    metric: AllocMetric,
+}
+
+impl<'a> Feasibility<'a> {
+    /// Checks for `group` of `job`; `proposed` are the placements already
+    /// in the plan.
+    pub fn new<V: ClusterView>(
+        view: &'a V,
+        job: &'a Job,
+        group: &'a TaskGroup,
+        proposed: &[Proposed<'_>],
+    ) -> Self {
+        let constraints = job
+            .constraints
+            .iter()
+            .flatten()
+            .chain(group.constraints.iter().flatten())
+            .chain(
+                group
+                    .tasks
+                    .iter()
+                    .flatten()
+                    .flat_map(|t| t.constraints.iter().flatten()),
+            )
+            .filter(|c| !matches!(c.operand.as_str(), "distinct_hosts" | "distinct_property"));
+        let (unique_constraints, class_constraints) =
+            constraints.partition(|c| is_unique(&c.l_target) || is_unique(&c.r_target));
+        Self {
+            job,
+            group,
+            region: view.region().to_owned(),
+            class_constraints,
+            unique_constraints,
+            distinct: Distinct::new(view, job, group, proposed),
+            matcher: Matcher::default(),
+            classes: HashMap::new(),
+            class_checks: 0,
+            metric: AllocMetric::default(),
+        }
+    }
+
+    /// Whether `node` can take the group, and why not.
+    ///
+    /// # Errors
+    /// The first check the node fails.
+    pub fn check(&mut self, node: &Node) -> Result<(), Filtered> {
+        self.metric.nodes_evaluated += 1;
+        let result = self.run(node);
+        if let Err(why) = &result {
+            self.metric.nodes_filtered += 1;
+            if let Filtered::Constraint(key) = why {
+                bump(&mut self.metric.constraint_filtered, key);
+            }
+        }
+        result
+    }
+
+    fn run(&mut self, node: &Node) -> Result<(), Filtered> {
+        if !ready(node) {
+            return Err(Filtered::NotReady);
+        }
+        if !in_pool(self.job, node) {
+            return Err(Filtered::Pool);
+        }
+        self.metric.nodes_in_pool += 1;
+        if !in_datacenters(
+            self.job.datacenters.as_deref().unwrap_or(&[]),
+            &node.datacenter,
+        ) {
+            return Err(Filtered::Datacenter);
+        }
+        bump(&mut self.metric.nodes_available, &node.datacenter);
+
+        let class = if node.computed_class.is_empty() {
+            self.class_check(node)
+        } else if let Some(cached) = self.classes.get(&node.computed_class) {
+            cached.clone()
+        } else {
+            let result = self.class_check(node);
+            self.classes
+                .insert(node.computed_class.clone(), result.clone());
+            result
+        };
+        if class.is_err() {
+            bump(&mut self.metric.class_filtered, &node.node_class);
+        }
+        class?;
+
+        if let Some(volume) = missing_host_volume(self.group, node) {
+            return Err(Filtered::HostVolume(volume));
+        }
+        self.constraints(false, node)?;
+        self.distinct
+            .allows(node, &self.region)
+            .map_err(|v| match v {
+                DistinctViolation::Hosts => Filtered::DistinctHosts,
+                DistinctViolation::Property(key) => Filtered::DistinctProperty(key),
+            })
+    }
+
+    /// The checks every node of the class answers alike.
+    fn class_check(&mut self, node: &Node) -> Result<(), Filtered> {
+        self.class_checks += 1;
+        if let Some(driver) = missing_driver(self.group, node) {
+            return Err(Filtered::Driver(driver));
+        }
+        self.constraints(true, node)
+    }
+
+    fn constraints(&mut self, class: bool, node: &Node) -> Result<(), Filtered> {
+        let list = if class {
+            &self.class_constraints
+        } else {
+            &self.unique_constraints
+        };
+        match list
+            .iter()
+            .find(|c| !self.matcher.matches(c, node, &self.region))
+        {
+            Some(c) => Err(Filtered::Constraint(constraint_key(c))),
+            None => Ok(()),
+        }
+    }
+
+    /// What was filtered so far.
+    #[must_use]
+    pub fn metric(&self) -> &AllocMetric {
+        &self.metric
+    }
+
+    /// How often the class checks actually ran (cache misses).
+    #[must_use]
+    pub fn class_checks(&self) -> usize {
+        self.class_checks
+    }
+}
+
+fn bump(map: &mut Option<indexmap::IndexMap<String, i64>>, key: &str) {
+    *map.get_or_insert_with(Default::default)
+        .entry(key.to_owned())
+        .or_insert(0) += 1;
+}
