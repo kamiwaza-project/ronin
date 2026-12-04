@@ -197,3 +197,109 @@ Shared interfaces fixed now (later milestones build on them):
 - [ ] **Step 3:** Implement `Feasibility`.
 - [ ] **Step 4:** Run the crate's tests, then all gates from Global Constraints, then `./dev cargo xtask mutants -p rsmad-scheduler` (score ≥ 85 %). Expected: PASS; update `coverage-baseline.json`.
 - [ ] **Step 5:** Commit `feat(scheduler): feasibility checks`.
+
+---
+
+## M2: Resources and ranking
+
+**Goal:** Pick a node for one allocation of a task group: everything that fits, scored, best first (SCH-003, SCH-005 without NUMA).
+
+**Behaviour sources (public docs):** `resources`, `network`, `device`, `ephemeral_disk`, client `reserved` and `min/max_dynamic_port`, `/v1/operator/scheduler`, scheduling concepts, `affinity` and `spread` pages. Facts used: ports are dynamic in `20000..=32000` by default; `cores` excludes `cpu`; `memory_max` counts only with `MemoryOversubscriptionEnabled`; `secrets` adds to memory; ephemeral disk is in MB; device names are `type`, `vendor/type` or `vendor/type/model` with `count` default 1; `SchedulerAlgorithm` is `binpack` (default) or `spread`; `NodeLimitForFeasibilityChecks` defaults to 100; scores shown are `binpack`, `job-anti-affinity`, `node-reschedule-penalty`, `node-affinity` and a final score; the node limit is 2 for batch, "a minimum of two or the log2 of the total number of nodes" for service, and the task group count up to the limit setting with affinity or spread.
+
+**Provisional (Q1):** the docs give no score formulas. M2 implements the formulas in Task 6 behind one module, `score.rs`, so a protocol doc can replace them without touching selection. Until then rsmad ranks sensibly but not like Nomad (SCH-004 node equality will not hold).
+
+### M2 Open Questions
+
+- **Q7:** the strings in `AllocMetric.DimensionExhausted` and `ClassExhausted` are not documented. M2 uses `cpu`, `cores`, `memory`, `disk`, `devices: <name>`, `network: port <label>`, `network: host network <name>`, all built in `fit.rs`'s `dimension` helpers.
+- **Q8:** how task lifecycles (prestart, poststop, sidecars) change the group's demand is not documented. M2 sums every task.
+- **Q9:** device attributes carry units (`${device.attr.memory}`); M2 compares their plain string or number value and ignores units.
+- **Q10:** how a dynamic port is chosen is not documented. M2 draws uniformly from the free ports with the injected `Rng`.
+- **Q11:** the name of the spread score in placement metrics is not in the docs read. M2 uses `allocation-spread`.
+
+### Task 8: Node capacity and current usage
+
+**Files:** Create `crates/rsmad-scheduler/src/capacity.rs`, `crates/rsmad-scheduler/src/alloc.rs`; Modify `distinct.rs` (use `alloc::is_live`), `lib.rs`; Test `crates/rsmad-scheduler/tests/capacity.rs`.
+
+**Interfaces:**
+- Produces: `alloc::is_live(a: &Allocation) -> bool` (desired `run`, client status not `complete`/`failed`/`lost`; replaces `distinct.rs`'s private copy). `pub struct Capacity { pub cpu_mhz: i64, pub memory_mb: i64, pub disk_mb: i64, pub cores: Vec<u16> }` with `Capacity::of(node: &Node) -> Capacity`: `NodeResources` minus `ReservedResources` (cpu shares, memory, disk; reservable cores minus reserved cores), never below 0; a node without `NodeResources` has zero capacity. `pub struct Usage { pub cpu_mhz: i64, pub memory_mb: i64, pub disk_mb: i64, pub cores: BTreeSet<u16>, pub ports: BTreeSet<(String /*host ip*/, u16)>, pub device_ids: BTreeSet<String> }` with `Usage::of<'a>(allocs: impl Iterator<Item = &'a Allocation>) -> Usage` summing the `AllocatedResources` (task cpu shares and reserved cores, task memory `memory_mb`, shared disk, shared ports by host IP, task network reserved and dynamic ports by IP, device instance IDs) of live allocations only.
+
+- [ ] Step 1: tests `capacity_subtracts_reservations` (8000 MHz, 16384 MB, 100000 MB disk, cores 0–7; reserved 500 MHz, 1024 MB, 5000 MB, cores 0–1 → 7500, 15360, 95000, cores 2–7), `nodes_without_resources_have_none`, `usage_sums_live_allocations_only` (two live, one stopped, one client-complete), `usage_collects_ports_cores_and_device_ids`. Run `./dev cargo test -p rsmad-scheduler --test capacity` → FAIL.
+- [ ] Step 2: implement; run → PASS; run the distinct tests → PASS.
+- [ ] Step 3: commit `feat(scheduler): node capacity and usage`.
+
+### Task 9: A task group's demand
+
+**Files:** Create `crates/rsmad-scheduler/src/ask.rs`; Test `tests/ask.rs`.
+
+**Interfaces:**
+- Produces: `pub struct Ask { pub cpu_mhz: i64, pub cores: usize, pub memory_mb: i64, pub memory_max_mb: i64, pub disk_mb: i64, pub ports: Vec<PortAsk>, pub devices: Vec<DeviceAsk> }`, `pub struct PortAsk { pub label: String, pub value: Option<u16> /* static */, pub to: i64, pub host_network: String /* "default" when empty */ }`, `pub struct DeviceAsk { pub task: String, pub name: String, pub count: u64, pub constraints: Vec<Constraint>, pub affinities: Vec<Affinity> }`; `Ask::of(group: &TaskGroup) -> Ask`. Sum over all tasks (Q8): `cpu`, `cores`, `memory_mb + secrets_mb`, `memory_max_mb` (or `memory_mb` when unset); disk from `ephemeral_disk.size_mb`; ports from the group `networks` (first block) and task networks; a port with `value > 0` is static.
+
+- [ ] Step 1: tests `tasks_add_up`, `secrets_count_as_memory`, `memory_max_defaults_to_memory`, `static_and_dynamic_ports`, `devices_keep_their_task`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): task group demand`.
+
+### Task 10: Fit and exhaustion
+
+**Files:** Create `crates/rsmad-scheduler/src/fit.rs`; Test `tests/fit.rs`.
+
+**Interfaces:**
+- Consumes: `Capacity`, `Usage`, `Ask`.
+- Produces: `pub struct Fit { pub cores: Vec<u16>, pub cpu_after: f64, pub memory_after: f64 }` (utilisation fractions after placing, for scoring); `pub fn fit(cap: &Capacity, used: &Usage, ask: &Ask, oversubscription: bool) -> Result<Fit, String /* dimension, Q7 */>`. Order: cpu, cores (lowest free reservable IDs), memory (`memory_mb`; `memory_max_mb` never counts against capacity, and is ignored unless `oversubscription`), disk. Ports and devices are Tasks 11–12.
+
+- [ ] Step 1: tests `fits_exactly_at_capacity`, `each_dimension_reports_exhaustion` (`cpu`, `cores`, `memory`, `disk`), `cores_pick_the_lowest_free_ids`, `memory_max_does_not_count`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): resource fit`.
+
+### Task 11: Port assignment
+
+**Files:** Create `crates/rsmad-scheduler/src/ports.rs`; Test `tests/ports.rs`.
+
+**Interfaces:**
+- Consumes: `Usage.ports`, `PortAsk`, `rsmad_core::Rng` (add `rsmad-core` to the crate).
+- Produces: `pub fn assign(node: &Node, used: &Usage, asks: &[PortAsk], rng: &dyn Rng) -> Result<Vec<AllocatedPortMapping>, String>`. Host networks: the node's `NodeResources.node_networks` addresses, matched by `alias` (empty alias is `default`). Reserved: `ReservedResources.networks.reserved_host_ports` on every address plus each address's own `reserved_ports` (comma list with `a-b` ranges). Static ports fail on collision (`network: port <label>`); dynamic ones are drawn uniformly (Q10) from `min_dynamic_port..=max_dynamic_port` (20000 and 32000 when 0), skipping used, reserved and already assigned ones; a missing host network fails with `network: host network <name>`.
+
+- [ ] Step 1: tests `static_ports_collide_with_used_and_reserved`, `dynamic_ports_avoid_used_reserved_and_each_other` (seeded `SeededRng`), `ranges_in_reserved_ports_parse` (`"22,80-82"`), `host_networks_are_matched_by_alias`, `an_exhausted_range_fails` (range of 2, three asks). Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): port assignment`.
+
+### Task 12: Devices
+
+**Files:** Create `crates/rsmad-scheduler/src/devices.rs`; Modify `interp.rs` (device variables); Test `tests/devices.rs`.
+
+**Interfaces:**
+- Produces: `interp::resolve_device(target: &str, device: &NodeDeviceResource) -> Option<String>` for `${device.type}`, `${device.vendor}`, `${device.model}` (the resource `name`), `${device.ids}` (comma list of healthy instance IDs), `${device.attr.<key>}` (plain value, Q9); `pub fn assign(node: &Node, used: &Usage, asks: &[DeviceAsk], matcher: &mut Matcher) -> Result<Vec<(String /* task */, AllocatedDeviceResource)>, String>`: a request matches a device group whose type, `vendor/type` or `vendor/type/name` equals its name and whose constraints hold; it takes `count` healthy unused instance IDs, lowest first; failure is `devices: <name>`.
+
+- [ ] Step 1: tests `names_match_type_vendor_and_model`, `only_healthy_unused_instances_count`, `device_constraints_filter_groups`, `count_defaults_to_one_and_must_fit`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): device assignment`.
+
+### Task 13: Scores (provisional, Q1)
+
+**Files:** Create `crates/rsmad-scheduler/src/score.rs`; Test `tests/score.rs`.
+
+**Interfaces:**
+- Produces: `pub enum Algorithm { Binpack, Spread }`; `pub struct ScoreInput<'a> { pub node: &'a Node, pub fit: &'a Fit, pub algorithm: Algorithm, pub same_group_on_node: usize, pub group_count: i64, pub previous_nodes: &'a [String], pub affinities: &'a [&'a Affinity], pub spreads: &'a [&'a Spread], pub spread_counts: &'a HashMap<String, usize> /* attribute value → live and proposed allocations of the job */, pub region: &'a str }`; `pub fn score(input: &ScoreInput<'_>, matcher: &mut Matcher) -> Scores`; `pub struct Scores(pub IndexMap<&'static str, f64>)` with `final_score(&self) -> f64` = mean of the non-zero scores, 0 when all are zero (consistent with the docs' `alloc status -verbose` example: 0.225, −0.6, 0, 1 → 0.208); scorers, each in `[-1, 1]`:
+  - `binpack` = mean(`cpu_after`, `memory_after`) for `Binpack`, `1 −` that for `Spread`;
+  - `job-anti-affinity` = −(allocations of the same group on the node, live and proposed) / group count;
+  - `node-reschedule-penalty` = −1 when the node is in the rescheduled allocation's `RescheduleTracker` previous nodes, else 0;
+  - `node-affinity` = Σ weights of matching job, group and task affinities / Σ |weights| (affinity operators as in `constraint.rs`, with `set_contains_all` and lexical ordering per the affinity docs);
+  - `allocation-spread` (Q11) = Σ over spreads of weight × (desired − current)/desired for the node's attribute value (desired from the target percent, or an even share of the values seen when no targets), clipped to `[-1, 1]`, divided by Σ weights.
+
+- [ ] Step 1: tests per scorer with exact values, `final_score_matches_the_documented_example`, `spread_algorithm_inverts_binpack`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): placement scores`.
+
+### Task 14: Selection with node limits
+
+**Files:** Create `crates/rsmad-scheduler/src/select.rs`; Test `tests/select.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 7–13.
+- Produces: `pub struct SchedulerParams { pub algorithm: Algorithm, pub oversubscription: bool, pub node_limit: usize }` with `SchedulerParams::of(cfg: &SchedulerConfiguration, pool: Option<&NodePool>) -> SchedulerParams` (pool overrides, defaults `binpack`, `false`, 100); `pub struct Placement { pub node_id: String, pub cores: Vec<u16>, pub ports: Vec<AllocatedPortMapping>, pub devices: Vec<(String, AllocatedDeviceResource)>, pub scores: Scores }`; `pub fn select<V: ClusterView>(view: &V, job: &Job, group: &TaskGroup, proposed: &[Proposed<'_>], previous: Option<&Allocation>, params: &SchedulerParams, rng: &dyn Rng, metric: &mut AllocMetric) -> Option<Placement>`. Nodes are shuffled with `rng`, then checked in order: feasibility (M1), fit, ports, devices (failures add to `NodesExhausted`, `DimensionExhausted[dim]` and `ClassExhausted[node_class]`), then scored; scoring stops after `limit` fitting nodes, where `limit` is 2 for batch and sysbatch, `max(2, ceil(log2(nodes in pool)))` for service, and `min(group count, node_limit)` when the group, job or tasks have affinities or spreads. The best final score wins; ties keep the earlier node. `ScoreMetaData` lists every scored node, best first.
+
+- [ ] Step 1: tests `the_best_scored_node_wins`, `batch_scores_two_nodes`, `service_scores_log2_nodes`, `affinity_scores_up_to_the_group_count_and_the_limit`, `exhaustion_is_counted_by_dimension_and_class`, `no_fitting_node_returns_none_with_metrics`, `the_same_seed_picks_the_same_node`, `params_take_pool_overrides`. Run → FAIL.
+- [ ] Step 2: implement; run the crate's tests and all gates; run `./dev cargo mutants -p rsmad-scheduler -j 1` and `./dev cargo xtask mutation-score` (≥ 85 %); update `coverage-baseline.json`.
+- [ ] Step 3: commit `feat(scheduler): node selection`.
+
+### M2 Review Focus
+
+- A node with no `NodeResources` (old clients): it fits nothing and is counted as exhausted, never chosen.
+- `cores` and `cpu` in one task (invalid per the docs): `Ask` adds both; jobspec validation must reject it, the scheduler does not crash.
+- Port range smaller than the asks, or `min_dynamic_port > max_dynamic_port`: placement fails with a dimension, no infinite loop (Task 11, `an_exhausted_range_fails`).
+- Affinity weights summing to 0 (only zero weights): `node-affinity` is 0, no division by zero (Task 13).
+- `log2` of 0 or 1 node: the limit is 2 (Task 14).
