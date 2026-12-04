@@ -15,15 +15,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rsmad_structs::{Allocation, Constraint, Job, Node, TaskGroup};
+use rsmad_structs::{Constraint, Job, Node, TaskGroup};
 
+use crate::alloc::is_live;
 use crate::constraint::constraint_key;
 use crate::interp::resolve;
 use crate::view::ClusterView;
 
 const DISTINCT_HOSTS: &str = "distinct_hosts";
 const DISTINCT_PROPERTY: &str = "distinct_property";
-const CLIENT_TERMINAL: [&str; 3] = ["complete", "failed", "lost"];
 
 /// A placement already in the plan for this job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +71,7 @@ impl Distinct {
     ) -> Self {
         let live: Vec<(&str, &str)> = view
             .allocs_by_job(&job.namespace, &job.id)
-            .filter(|a| live(a))
+            .filter(|a| is_live(a))
             .map(|a| (a.node_id.as_str(), a.task_group.as_str()))
             .chain(proposed.iter().map(|p| (p.node_id, p.task_group)))
             .collect();
@@ -143,9 +143,4 @@ fn property<'a, V: ClusterView>(
         limit,
         counts,
     }
-}
-
-/// Desired to run and not stopped on its client.
-fn live(alloc: &Allocation) -> bool {
-    alloc.desired_status == "run" && !CLIENT_TERMINAL.contains(&alloc.client_status.as_str())
 }

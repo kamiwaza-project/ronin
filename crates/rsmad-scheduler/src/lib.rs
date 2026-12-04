@@ -12,7 +12,11 @@
 //! - [`filters`]: readiness, pool, datacenter, driver and host volume checks.
 //! - [`distinct`]: `distinct_hosts` and `distinct_property`.
 //! - [`feasible`]: the feasibility phase and its metrics.
+//! - [`alloc`]: allocation helpers.
+//! - [`capacity`]: node capacity and usage.
 
+pub mod alloc;
+pub mod capacity;
 pub mod constraint;
 pub mod distinct;
 pub mod feasible;
