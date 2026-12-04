@@ -9,8 +9,10 @@
 //! - [`interp`]: node variables in constraint targets.
 //! - [`constraint`]: constraint operators.
 //! - [`version`]: `version` and `semver` requirements.
+//! - [`filters`]: readiness, pool, datacenter, driver and host volume checks.
 
 pub mod constraint;
+pub mod filters;
 pub mod interp;
 pub mod version;
 pub mod view;
