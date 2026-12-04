@@ -610,7 +610,16 @@ fn canaries_wait_for_promotion() {
     let r = run(&cluster(allocs), Some(&j), Some(&promoted));
     assert_eq!(desired(&r).destructive_update, 1);
     assert_eq!(desired(&r).stop, 1);
-    assert_eq!(r.place.len(), 1);
+    // The old allocation sharing the canary's index goes, so the rollout
+    // ends with indexes 0..count.
+    assert_eq!(
+        stops(&r),
+        vec![
+            ("a0".into(), StopReason::Shrink, false),
+            ("a1".into(), StopReason::Destructive, false),
+        ]
+    );
+    assert_eq!(places(&r), vec![(name(1), Some("a1".into()), false, false)]);
 }
 
 // req: SCH-001 (a newer job version cancels the old deployment)
@@ -761,4 +770,300 @@ fn shrinking_prefers_dropping_a_replacement_at_the_same_index() {
     let r = run(&v, Some(&job(1)), None);
     assert_eq!(stops(&r), vec![("lost".into(), StopReason::Lost, true)]);
     assert_eq!(r.place, vec![]);
+}
+
+fn canary_rollout() -> (Job, Vec<Allocation>, Deployment) {
+    let j = rolling(3, 1, 1);
+    let mut allocs: Vec<_> = (0..3)
+        .map(|i| alloc(&format!("a{i}"), i, 1, "n1"))
+        .collect();
+    let mut c = failed("c", 0, NOW);
+    c.job = Some(Box::new(j.clone()));
+    c.deployment_id = "d1".into();
+    c.deployment_status = Some(Box::new(AllocDeploymentStatus {
+        canary: true,
+        ..Default::default()
+    }));
+    allocs.push(c);
+    let d = deployment(
+        2,
+        "running",
+        DeploymentState {
+            desired_canaries: 1,
+            placed_canaries: Some(vec!["c".into()]),
+            ..Default::default()
+        },
+    );
+    (j, allocs, d)
+}
+
+// req: SCH-001 (a canary that fails is replaced as a canary; old ones stay)
+#[test]
+fn a_failed_canary_does_not_shrink_old_allocations() {
+    let (j, allocs, d) = canary_rollout();
+    let r = run(&cluster(allocs.clone()), Some(&j), Some(&d));
+    assert_eq!(r.stop, vec![]);
+    assert_eq!(r.delayed, vec![]);
+    assert_eq!(places(&r), vec![(name(0), None, true, false)]);
+    // Lost the same way: stopped as lost, replaced as a canary.
+    let (j, mut allocs, d) = canary_rollout();
+    allocs[3].client_status = "running".into();
+    allocs[3].node_id = "down".into();
+    let r = run(&cluster(allocs), Some(&j), Some(&d));
+    assert_eq!(stops(&r), vec![("c".into(), StopReason::Lost, true)]);
+    assert_eq!(places(&r), vec![(name(0), None, true, false)]);
+}
+
+// req: SCH-001 (a replaced allocation on a down node is stopped as lost)
+#[test]
+fn a_replaced_allocation_on_a_down_node_is_stopped_as_lost() {
+    let j = with_lost_after(job(1), None, "keep_original");
+    let mut original = alloc("o", 0, 1, "down");
+    original.client_status = "unknown".into();
+    original.next_allocation = "r".into();
+    let mut replacement = alloc("r", 0, 1, "n1");
+    replacement.previous_allocation = "o".into();
+    let r = run(
+        &cluster(vec![original.clone(), replacement.clone()]),
+        Some(&j),
+        None,
+    );
+    assert_eq!(stops(&r), vec![("o".into(), StopReason::Lost, true)]);
+    assert_eq!(r.place, vec![]);
+    // Applied: the original is stopped, and stays out when its node returns.
+    original.desired_status = "stop".into();
+    original.client_status = "lost".into();
+    let mut v = cluster(vec![original, replacement]);
+    v.nodes.retain(|n| n.id != "down");
+    v = v.with_node(node("down", "ready"));
+    let r = run(&v, Some(&j), None);
+    assert_eq!(r.stop, vec![]);
+    assert_eq!(r.place, vec![]);
+    assert_eq!(r.reconnect, Vec::<String>::new());
+}
+
+// req: SCH-001 (disconnect.reconcile applies when the client already runs
+// the allocation again, and across a chain of replacements)
+#[test]
+fn reconnects_are_found_by_their_replacements() {
+    let mut original = alloc("o", 1, 1, "n1");
+    original.client_status = "running".into();
+    let mut replacement = alloc("r", 1, 1, "n1");
+    replacement.previous_allocation = "o".into();
+    let v = cluster(vec![alloc("a", 0, 1, "n1"), replacement, original]);
+    let j = with_lost_after(job(2), None, "keep_original");
+    let r = run(&v, Some(&j), None);
+    assert_eq!(
+        stops(&r),
+        vec![("r".into(), StopReason::ReconnectLoser, false)]
+    );
+    assert_eq!(r.reconnect, ["o"]);
+    // The replacement failed and was itself replaced: the pair is o and r2.
+    let mut original = alloc("o", 1, 1, "n1");
+    original.client_status = "unknown".into();
+    let mut dead = failed("r", 1, NOW - 3600 * S);
+    dead.previous_allocation = "o".into();
+    dead.next_allocation = "r2".into();
+    let mut r2 = alloc("r2", 1, 1, "n1");
+    r2.previous_allocation = "r".into();
+    let v = cluster(vec![alloc("a", 0, 1, "n1"), original, dead, r2]);
+    let j = with_lost_after(job(2), None, "keep_original");
+    let r = run(&v, Some(&j), None);
+    assert_eq!(
+        stops(&r),
+        vec![("r2".into(), StopReason::ReconnectLoser, false)]
+    );
+    assert_eq!(r.reconnect, ["o"]);
+    assert_eq!(r.place, vec![]);
+}
+
+// req: SCH-001 (replace = true keeps capacity while the node is away)
+#[test]
+fn a_dead_disconnect_replacement_is_replaced() {
+    let mut waiting = alloc("o", 0, 1, "disc");
+    waiting.client_status = "unknown".into();
+    let mut dead = failed("r", 0, NOW - 3600 * S);
+    dead.previous_allocation = "o".into();
+    let v = cluster(vec![waiting, dead]);
+    let j = with_lost_after(job(1), None, "");
+    let r = run(&v, Some(&j), None);
+    assert_eq!(places(&r), vec![(name(0), Some("r".into()), false, true)]);
+}
+
+// req: SCH-001 (a follow-up evaluation is requested once per failure)
+#[test]
+fn delayed_reschedules_are_requested_once() {
+    let mut later = failed("later", 0, NOW - 10 * S);
+    later.followup_eval_id = "e1".into();
+    let r = run(&cluster(vec![later]), Some(&job(1)), None);
+    assert_eq!(r.delayed, vec![]);
+    assert_eq!(r.place, vec![]);
+}
+
+fn waiting_canary(id: &str, node: &str, j: &Job) -> Allocation {
+    let mut c = alloc(id, 0, 2, node);
+    c.job = Some(Box::new(j.clone()));
+    c.deployment_id = "d1".into();
+    c.deployment_status = Some(Box::new(AllocDeploymentStatus {
+        canary: true,
+        ..Default::default()
+    }));
+    c
+}
+
+// req: SCH-001 (canaries never count, whatever state they are in)
+#[test]
+fn canaries_in_other_states_do_not_count() {
+    let j = with_lost_after(rolling(3, 1, 1), None, "");
+    let d = deployment(2, "running", DeploymentState::default());
+    let old = || -> Vec<Allocation> {
+        (0..3)
+            .map(|i| alloc(&format!("a{i}"), i, 1, "n1"))
+            .collect()
+    };
+    // Disconnected: marked, and the rollout places another canary.
+    let mut allocs = old();
+    allocs.push(waiting_canary("c", "disc", &j));
+    let r = run(&cluster(allocs), Some(&j), Some(&d));
+    assert_eq!(r.disconnect, ["c"]);
+    assert_eq!(r.stop, vec![]);
+    assert_eq!(places(&r), vec![(name(0), None, true, false)]);
+    // Migrating: stopped, and replaced as a canary.
+    let mut allocs = old();
+    let mut m = waiting_canary("c", "n1", &j);
+    m.desired_transition.migrate = Some(true);
+    allocs.push(m);
+    let r = run(&cluster(allocs), Some(&j), Some(&d));
+    assert_eq!(stops(&r), vec![("c".into(), StopReason::Migrate, false)]);
+    assert_eq!(desired(&r).stop, 1);
+    assert_eq!(places(&r), vec![(name(0), None, true, false)]);
+    // Back from a disconnect: reconnects and still is the canary.
+    let mut allocs = old();
+    let mut back = waiting_canary("c", "n1", &j);
+    back.client_status = "unknown".into();
+    allocs.push(back);
+    let r = run(&cluster(allocs), Some(&j), Some(&d));
+    assert_eq!(r.reconnect, ["c"]);
+    assert_eq!(desired(&r).reconnect, 1);
+    assert_eq!(r.stop, vec![]);
+    assert_eq!(r.place, vec![]);
+}
+
+// req: SCH-001 (replace = false: an unknown allocation that was replaced
+// anyway does not count twice)
+#[test]
+fn replaced_unknown_allocations_count_once_without_replace() {
+    let k = with_lost_after(job(2), Some(false), "");
+    let mut waiting = alloc("b", 1, 1, "disc");
+    waiting.client_status = "unknown".into();
+    let mut repl = alloc("r", 1, 1, "n1");
+    repl.previous_allocation = "b".into();
+    let v = cluster(vec![alloc("a", 0, 1, "n1"), waiting, repl]);
+    let r = run(&v, Some(&k), None);
+    assert_eq!(r.place, vec![]);
+    assert_eq!(r.stop, vec![]);
+}
+
+// req: SCH-001 (broken replacement chains neither pair nor loop)
+#[test]
+fn broken_replacement_chains_do_not_pair() {
+    let mut o = alloc("o", 0, 1, "n1");
+    o.client_status = "unknown".into();
+    let mut r = alloc("r", 1, 1, "n1");
+    r.previous_allocation = "p1".into();
+    let mut p1 = failed("p1", 1, NOW);
+    p1.previous_allocation = "p2".into();
+    p1.next_allocation = "r".into();
+    let mut p2 = failed("p2", 1, NOW);
+    p2.previous_allocation = "p1".into();
+    p2.next_allocation = "p1".into();
+    let mut x = alloc("x", 2, 1, "n1");
+    x.previous_allocation = "missing".into();
+    let v = cluster(vec![o, r, p1, p2, x]);
+    let j = with_lost_after(job(3), None, "keep_replacement");
+    let res = run(&v, Some(&j), None);
+    assert_eq!(res.reconnect, ["o"]);
+    assert_eq!(res.stop, vec![]);
+    assert_eq!(res.place, vec![]);
+}
+
+// req: SCH-001 (replaced allocations are not replaced again while scaling up)
+#[test]
+fn replaced_allocations_are_not_replaced_again_when_scaling_up() {
+    // Lost on a down node; its replacement runs (no next_allocation).
+    let mut lost = alloc("o", 0, 1, "down");
+    lost.client_status = "unknown".into();
+    let mut repl = alloc("r", 0, 1, "n1");
+    repl.previous_allocation = "o".into();
+    let r = run(&cluster(vec![lost.clone(), repl]), Some(&job(2)), None);
+    assert_eq!(stops(&r), vec![("o".into(), StopReason::Lost, true)]);
+    assert_eq!(places(&r), vec![(name(1), None, false, false)]);
+    // Lost with next_allocation set, its replacement already gone.
+    lost.next_allocation = "gone".into();
+    let r = run(&cluster(vec![lost]), Some(&job(2)), None);
+    assert_eq!(
+        places(&r),
+        vec![(name(0), None, false, false), (name(1), None, false, false)]
+    );
+    // Disconnecting with a running replacement.
+    let j = with_lost_after(job(3), None, "");
+    let mut repl = alloc("r", 1, 1, "n1");
+    repl.previous_allocation = "b".into();
+    let v = cluster(vec![alloc("a", 0, 1, "n1"), alloc("b", 1, 1, "disc"), repl]);
+    let r = run(&v, Some(&j), None);
+    assert_eq!(places(&r), vec![(name(2), None, false, false)]);
+    // A lost canary is not replaced as a normal allocation.
+    let (j, mut allocs, d) = canary_rollout();
+    allocs[3].client_status = "running".into();
+    allocs[3].node_id = "down".into();
+    let mut bigger = j.clone();
+    group(&mut bigger).count = 4;
+    let r = run(&cluster(allocs), Some(&bigger), Some(&d));
+    assert_eq!(
+        places(&r),
+        vec![(name(3), None, false, false), (name(0), None, true, false)]
+    );
+}
+
+// req: SCH-001 (at a shared index: replacement, then older, then current)
+#[test]
+fn shrinking_at_a_shared_index_follows_the_rank() {
+    // A reconnecting allocation and a migrating one share index 0.
+    let mut back = alloc("o", 0, 1, "n1");
+    back.client_status = "unknown".into();
+    let mut m = alloc("m", 0, 1, "n1");
+    m.desired_transition.migrate = Some(true);
+    let r = run(&cluster(vec![back, m]), Some(&job(1)), None);
+    assert_eq!(stops(&r), vec![("m".into(), StopReason::Migrate, false)]);
+    assert_eq!(r.place, vec![]);
+    assert_eq!(r.reconnect, ["o"]);
+    // The promoted canary listed first: the old allocation at its index goes.
+    let j = rolling(3, 1, 1);
+    let mut c = alloc("c", 0, 2, "n1");
+    c.job = Some(Box::new(j.clone()));
+    c.deployment_id = "d1".into();
+    c.deployment_status = Some(Box::new(AllocDeploymentStatus {
+        canary: true,
+        healthy: Some(true),
+        ..Default::default()
+    }));
+    let mut allocs = vec![c];
+    allocs.extend((0..3).map(|i| alloc(&format!("a{i}"), i, 1, "n1")));
+    let promoted = deployment(
+        2,
+        "running",
+        DeploymentState {
+            promoted: true,
+            ..Default::default()
+        },
+    );
+    let r = run(&cluster(allocs), Some(&j), Some(&promoted));
+    assert_eq!(
+        r.stop[0],
+        rsmad_scheduler::reconcile::Stop {
+            alloc_id: "a0".into(),
+            reason: StopReason::Shrink,
+            lost: false,
+        }
+    );
 }

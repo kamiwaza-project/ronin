@@ -167,9 +167,10 @@ fn replaced_failures_are_not_failed_again() {
     let mut a = alloc("a", "ready", "run", "failed");
     a.next_allocation = "b".into();
     assert_eq!(one(&a, &g), "ignore");
+    // A replaced lost allocation is still lost: it must be stopped.
     let mut l = alloc("l", "ready", "run", "lost");
     l.next_allocation = "m".into();
-    assert_eq!(one(&l, &g), "ignore");
+    assert_eq!(one(&l, &g), "lost");
 }
 
 // req: SCH-001 (allocations on garbage-collected nodes are lost)
@@ -194,4 +195,39 @@ fn every_allocation_lands_in_one_set_in_order() {
     let ids: Vec<_> = sets.untainted.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["a", "c"]);
     assert_eq!(sets.lost.len(), 1);
+}
+
+// req: SCH-001 (a running allocation whose replacement runs is a reconnect)
+#[test]
+fn allocations_with_a_running_replacement_are_reconnecting() {
+    let g = group(Some(60 * SECOND), None);
+    let cluster = view();
+    let original = alloc("o", "ready", "run", "running");
+    let mut replacement = alloc("r", "ready", "run", "running");
+    replacement.previous_allocation = "o".into();
+    let sets = classify(&cluster, &g, &[&original, &replacement]);
+    assert_eq!(set_of(&sets, "o"), "reconnecting");
+    assert_eq!(set_of(&sets, "r"), "untainted");
+    // A failed allocation with a running replacement is done with.
+    let mut dead = alloc("d", "ready", "run", "failed");
+    let mut next = alloc("n", "ready", "run", "running");
+    next.previous_allocation = "d".into();
+    dead.previous_allocation = "gone".into();
+    let sets = classify(&cluster, &g, &[&dead, &next]);
+    assert_eq!(set_of(&sets, "d"), "ignore");
+}
+
+// req: SCH-001 (replacement chains: a replaced replacement still counts)
+#[test]
+fn replacement_chains_mark_the_original() {
+    let g = group(Some(60 * SECOND), None);
+    let cluster = view();
+    let original = alloc("o", "ready", "run", "running");
+    let mut dead = alloc("d", "ready", "run", "failed");
+    dead.previous_allocation = "o".into();
+    dead.next_allocation = "r".into();
+    let mut r = alloc("r", "ready", "run", "running");
+    r.previous_allocation = "d".into();
+    let sets = classify(&cluster, &g, &[&original, &dead, &r]);
+    assert_eq!(set_of(&sets, "o"), "reconnecting");
 }

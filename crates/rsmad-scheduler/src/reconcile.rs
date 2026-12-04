@@ -14,13 +14,13 @@
 //! last, older versions are updated in place or destructively, paced by
 //! [`crate::rollout`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use rsmad_structs::{Allocation, Deployment, DeploymentState, DesiredUpdates, Job, TaskGroup};
 
 use crate::alloc::is_live;
-use crate::classify::classify;
+use crate::classify::{classify, superseded};
 use crate::names::{Indexes, alloc_index, alloc_name};
 use crate::reconnect::{Keep, keep};
 use crate::reschedule::{Policy, Reschedule, decide};
@@ -244,6 +244,18 @@ impl Slot<'_> {
     }
 }
 
+/// What a group's reconciliation collects before the count is settled.
+#[derive(Default)]
+struct Acc<'a> {
+    /// Allocations and planned replacements that count towards `count`.
+    slots: Vec<Slot<'a>>,
+    /// Live canaries of the running, unpromoted deployment; they never
+    /// count, and lost or failed ones are replaced by the rollout.
+    canaries: Vec<&'a Allocation>,
+    /// Allocations already stopped as reconnect losers.
+    handled: HashSet<&'a str>,
+}
+
 struct GroupCtx<'a> {
     job: &'a Job,
     group: &'a TaskGroup,
@@ -257,27 +269,24 @@ struct GroupCtx<'a> {
 impl GroupCtx<'_> {
     /// Reconciles one group into `out`; returns the deployment state the
     /// group needs, if a deployment should track it.
-    fn reconcile<'a, V: ClusterView>(
+    fn reconcile<V: ClusterView>(
         &self,
         view: &V,
-        allocs: &[&'a Allocation],
+        allocs: &[&Allocation],
         out: &mut Reconciled,
     ) -> Option<DeploymentState> {
         let name = &self.group.name;
         out.desired_mut(name);
         let sets = classify(view, self.group, allocs);
-        let replaced: HashSet<&str> = allocs
-            .iter()
-            .filter(|a| is_live(a))
-            .map(|a| a.previous_allocation.as_str())
-            .filter(|p| !p.is_empty())
-            .collect();
-        let mut handled: HashSet<&str> = HashSet::new();
-        let mut slots: Vec<Slot<'a>> = Vec::new();
+        let replaced = superseded(allocs);
+        let mut acc = Acc::default();
 
         for &a in &sets.lost {
             out.stop(a, StopReason::Lost, true);
-            slots.push(Slot::New(a, Why::Lost));
+            let replaced = replaced.contains(a.id.as_str()) || !a.next_allocation.is_empty();
+            if !replaced && !self.waiting_canary(a) {
+                acc.slots.push(Slot::New(a, Why::Lost));
+            }
         }
         let replace = self
             .group
@@ -288,77 +297,116 @@ impl GroupCtx<'_> {
         for &a in &sets.disconnecting {
             out.disconnect.push(a.id.clone());
             out.desired_mut(name).disconnect += 1;
-            if replaced.contains(a.id.as_str()) {
-                // Its replacement already runs and counts.
+            if replaced.contains(a.id.as_str()) || self.waiting_canary(a) {
+                // Its replacement already runs and counts, or the rollout
+                // replaces the canary.
             } else if replace {
-                slots.push(Slot::New(a, Why::Disconnect));
+                acc.slots.push(Slot::New(a, Why::Disconnect));
             } else {
-                slots.push(Slot::Keep(a, Role::Disconnected));
+                acc.slots.push(Slot::Keep(a, Role::Disconnected));
             }
         }
+        self.reconnect(&sets.reconnecting, allocs, out, &mut acc);
+        for &a in &sets.migrate {
+            out.stop_uncounted(a, StopReason::Migrate);
+            if self.waiting_canary(a) {
+                out.desired_mut(name).stop += 1;
+            } else {
+                acc.slots.push(Slot::New(a, Why::Migrate));
+            }
+        }
+        self.reschedule(&sets.failed, out, &mut acc);
+        if self.job.r#type == "batch" {
+            acc.slots
+                .extend(sets.complete.iter().map(|&a| Slot::Keep(a, Role::Idle)));
+        }
+        for &a in &sets.untainted {
+            if acc.handled.contains(a.id.as_str()) {
+                continue;
+            }
+            if self.waiting_canary(a) {
+                acc.canaries.push(a);
+            } else if a.client_status == "unknown" {
+                // Waiting on a disconnected node: with `replace` its
+                // replacement holds the slot (or is placed now).
+                if !replace && !replaced.contains(a.id.as_str()) {
+                    acc.slots.push(Slot::Keep(a, Role::Idle));
+                }
+            } else {
+                acc.slots.push(Slot::Keep(a, Role::Running));
+            }
+        }
+
+        let count = usize::try_from(self.group.count).unwrap_or(0);
+        self.shrink(&mut acc.slots, count, out);
+        let fill = self.fill(&acc.slots, count, out);
+        self.finish(&acc.slots, &acc.canaries, fill, out)
+    }
+
+    /// Settles reconnect pairs: the kept one reconnects, the other stops.
+    fn reconnect<'a>(
+        &self,
+        reconnecting: &[&'a Allocation],
+        allocs: &[&'a Allocation],
+        out: &mut Reconciled,
+        acc: &mut Acc<'a>,
+    ) {
         let strategy = self
             .group
             .disconnect
             .as_ref()
             .map_or("", |d| d.reconcile.as_str());
-        for &a in &sets.reconnecting {
+        let by_id: HashMap<&str, &Allocation> =
+            allocs.iter().map(|a| (a.id.as_str(), *a)).collect();
+        for &a in reconnecting {
             let partner = allocs
                 .iter()
                 .copied()
-                .find(|r| is_live(r) && r.previous_allocation == a.id);
-            match partner.map(|r| (r, keep(a, r, strategy))) {
+                .find(|r| is_live(r) && descends_from(r, &a.id, &by_id));
+            let kept = match partner.map(|r| (r, keep(a, r, strategy))) {
                 Some((r, Keep::Original)) => {
                     out.stop(r, StopReason::ReconnectLoser, false);
-                    handled.insert(r.id.as_str());
-                    slots.push(Slot::Keep(a, Role::Reconnect));
+                    acc.handled.insert(r.id.as_str());
+                    true
                 }
                 Some((_, Keep::Replacement)) => {
                     out.stop(a, StopReason::ReconnectLoser, false);
+                    false
                 }
-                None => slots.push(Slot::Keep(a, Role::Reconnect)),
+                None => true,
+            };
+            if !kept {
+                continue;
+            }
+            if self.waiting_canary(a) {
+                out.reconnect.push(a.id.clone());
+                out.desired_mut(&self.group.name).reconnect += 1;
+                acc.canaries.push(a);
+            } else {
+                acc.slots.push(Slot::Keep(a, Role::Reconnect));
             }
         }
-        for &a in &sets.migrate {
-            out.stop_uncounted(a, StopReason::Migrate);
-            slots.push(Slot::New(a, Why::Migrate));
-        }
+    }
+
+    /// Replaces failed allocations now or later, per the reschedule policy.
+    fn reschedule<'a>(&self, failed: &[&'a Allocation], out: &mut Reconciled, acc: &mut Acc<'a>) {
         let policy = Policy::of(self.group, &self.job.r#type);
-        for &a in &sets.failed {
+        for &a in failed {
             if is_live(a) {
                 out.stop(a, StopReason::Reschedule, false);
+            }
+            if self.waiting_canary(a) {
+                continue;
             }
             let decision = policy
                 .as_ref()
                 .map_or(Reschedule::Never, |p| decide(a, p, self.now));
-            slots.push(match decision {
+            acc.slots.push(match decision {
                 Reschedule::Now => Slot::New(a, Why::Reschedule),
                 Reschedule::Later(at) => Slot::Keep(a, Role::Delayed(at)),
                 Reschedule::Never => Slot::Keep(a, Role::Idle),
             });
         }
-        if self.job.r#type == "batch" {
-            slots.extend(sets.complete.iter().map(|&a| Slot::Keep(a, Role::Idle)));
-        }
-        let mut canaries: Vec<&Allocation> = Vec::new();
-        for &a in &sets.untainted {
-            if handled.contains(a.id.as_str()) {
-                continue;
-            }
-            if a.client_status == "unknown" {
-                if !replaced.contains(a.id.as_str()) {
-                    slots.push(Slot::Keep(a, Role::Idle));
-                }
-            } else if self.waiting_canary(a) {
-                canaries.push(a);
-            } else {
-                slots.push(Slot::Keep(a, Role::Running));
-            }
-        }
-
-        let count = usize::try_from(self.group.count).unwrap_or(0);
-        self.shrink(&mut slots, count, out);
-        let fill = self.fill(&slots, count, out);
-        self.finish(&slots, &canaries, fill, out)
     }
 
     /// A canary of the running deployment that is not promoted yet: it
@@ -370,6 +418,14 @@ impl GroupCtx<'_> {
                 .is_some_and(|d| d.id == alloc.deployment_id && !self.promoted(d))
     }
 
+    /// An allocation of an older job version.
+    fn is_old(&self, alloc: &Allocation) -> bool {
+        alloc
+            .job
+            .as_deref()
+            .is_some_and(|j| j.version != self.job.version)
+    }
+
     fn state<'d>(&self, d: &'d Deployment) -> Option<&'d DeploymentState> {
         d.task_groups.as_ref()?.get(&self.group.name)?.as_ref()
     }
@@ -378,18 +434,25 @@ impl GroupCtx<'_> {
         self.state(d).is_some_and(|s| s.promoted)
     }
 
-    /// Cuts `slots` to `count`, highest index first; at the same index a
-    /// planned replacement goes before a running allocation.
+    /// Cuts `slots` to `count`. Slots sharing an index go first (so a
+    /// rollout ends with indexes `0..count`), then the highest indexes; at
+    /// the same index a planned replacement goes before an allocation of an
+    /// older version, which goes before one of the current version.
     fn shrink(&self, slots: &mut Vec<Slot<'_>>, count: usize, out: &mut Reconciled) {
         if slots.len() <= count {
             return;
         }
+        let indexes: Vec<Option<usize>> = slots.iter().map(|s| alloc_index(s.name())).collect();
         let mut order: Vec<usize> = (0..slots.len()).collect();
         order.sort_by_key(|&i| {
-            let slot = slots.get(i);
-            let index = slot.and_then(|s| alloc_index(s.name()));
-            let new = matches!(slot, Some(Slot::New(..)));
-            (std::cmp::Reverse(index), !new, i)
+            let index = indexes.get(i).copied().flatten();
+            let shared = indexes.iter().filter(|x| **x == index).count() > 1;
+            let rank = match slots.get(i) {
+                Some(Slot::New(..)) => 0,
+                Some(Slot::Keep(a, _)) if self.is_old(a) => 1,
+                _ => 2,
+            };
+            (!shared, std::cmp::Reverse(index), rank, i)
         });
         let excess = slots.len() - count;
         let drop: Vec<usize> = order.into_iter().take(excess).collect();
@@ -486,10 +549,13 @@ impl GroupCtx<'_> {
                     out.desired_mut(&name).reconnect += 1;
                 }
                 Slot::Keep(a, Role::Delayed(at)) => {
-                    out.delayed.push(Delayed {
-                        alloc_id: a.id.clone(),
-                        at,
-                    });
+                    // A follow-up evaluation is requested once.
+                    if a.followup_eval_id.is_empty() {
+                        out.delayed.push(Delayed {
+                            alloc_id: a.id.clone(),
+                            at,
+                        });
+                    }
                     out.desired_mut(&name).reschedule_later += 1;
                 }
                 Slot::Keep(_, Role::Idle | Role::Disconnected) => {}
@@ -502,9 +568,7 @@ impl GroupCtx<'_> {
         let progress = Progress {
             old: old.len(),
             in_flight,
-            canaries_placed: state
-                .and_then(|s| s.placed_canaries.as_ref())
-                .map_or(0, Vec::len),
+            canaries_placed: canaries.len(),
             promoted: state.is_some_and(|s| s.promoted),
             failed: self.current.is_some_and(|d| d.status == "failed"),
             place: fill,
@@ -540,4 +604,23 @@ impl GroupCtx<'_> {
             .is_some_and(|d| d.id == alloc.deployment_id)
             && alloc.deployment_status.as_ref().and_then(|s| s.healthy) != Some(true)
     }
+}
+
+/// Whether `alloc` replaces the allocation `ancestor`, directly or through
+/// a chain of replacements.
+fn descends_from(alloc: &Allocation, ancestor: &str, by_id: &HashMap<&str, &Allocation>) -> bool {
+    let mut prev = alloc.previous_allocation.as_str();
+    for _ in 0..by_id.len() {
+        if prev.is_empty() {
+            return false;
+        }
+        if prev == ancestor {
+            return true;
+        }
+        match by_id.get(prev) {
+            Some(p) => prev = p.previous_allocation.as_str(),
+            None => return false,
+        }
+    }
+    false
 }

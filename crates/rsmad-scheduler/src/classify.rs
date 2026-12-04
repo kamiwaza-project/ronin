@@ -3,7 +3,11 @@
 //! The rules follow the public `disconnect`, `reschedule` and `migrate`
 //! docs; the order in which they apply is the plan's (Task 16).
 
+use std::collections::{HashMap, HashSet};
+
 use rsmad_structs::{Allocation, TaskGroup};
+
+use crate::alloc::is_live;
 
 use crate::view::ClusterView;
 
@@ -49,8 +53,10 @@ pub fn classify<'a, V: ClusterView>(
 ) -> Sets<'a> {
     let mut sets = Sets::default();
     let keeps = keeps_disconnected(group);
+    let superseded = superseded(allocs);
     for &alloc in allocs {
-        let set = match kind(view, keeps, alloc) {
+        let replaced = superseded.contains(alloc.id.as_str());
+        let set = match kind(view, keeps, replaced, alloc) {
             Kind::Untainted => &mut sets.untainted,
             Kind::Migrate => &mut sets.migrate,
             Kind::Lost => &mut sets.lost,
@@ -76,7 +82,29 @@ enum Kind {
     Ignore,
 }
 
-fn kind<V: ClusterView>(view: &V, keeps: bool, alloc: &Allocation) -> Kind {
+/// The ids of allocations that a live allocation replaces, directly or
+/// through a chain of replacements (`previous_allocation`).
+#[must_use]
+pub fn superseded<'a>(allocs: &[&'a Allocation]) -> HashSet<&'a str> {
+    let by_id: HashMap<&str, &Allocation> = allocs.iter().map(|a| (a.id.as_str(), *a)).collect();
+    let mut out = HashSet::new();
+    for a in allocs.iter().filter(|a| is_live(a)) {
+        let mut prev = a.previous_allocation.as_str();
+        // The chain is at most as long as the list; a cycle stops there.
+        for _ in 0..allocs.len() {
+            if prev.is_empty() || !out.insert(prev) {
+                break;
+            }
+            match by_id.get(prev) {
+                Some(p) => prev = p.previous_allocation.as_str(),
+                None => break,
+            }
+        }
+    }
+    out
+}
+
+fn kind<V: ClusterView>(view: &V, keeps: bool, superseded: bool, alloc: &Allocation) -> Kind {
     if alloc.desired_status != "run" {
         return Kind::Ignore;
     }
@@ -84,7 +112,7 @@ fn kind<V: ClusterView>(view: &V, keeps: bool, alloc: &Allocation) -> Kind {
     if client == "complete" {
         return Kind::Complete;
     }
-    let replaced = !alloc.next_allocation.is_empty();
+    let replaced = superseded || !alloc.next_allocation.is_empty();
     let t = &alloc.desired_transition;
     if client == "failed" || t.reschedule == Some(true) || t.force_reschedule == Some(true) {
         return if replaced { Kind::Ignore } else { Kind::Failed };
@@ -95,10 +123,14 @@ fn kind<V: ClusterView>(view: &V, keeps: bool, alloc: &Allocation) -> Kind {
         _ => client == "lost",
     };
     if lost {
-        return if replaced { Kind::Ignore } else { Kind::Lost };
+        // Replaced or not, it still has to be stopped.
+        return Kind::Lost;
     }
     match (node, client) {
+        // Back while its replacement runs: whatever the client reports,
+        // one of the pair has to go.
         (Some("ready"), "unknown") => return Kind::Reconnecting,
+        (Some("ready"), _) if superseded => return Kind::Reconnecting,
         (Some("disconnected"), _) if !keeps => return Kind::Lost,
         (Some("disconnected"), "running" | "pending") => return Kind::Disconnecting,
         (Some("disconnected"), _) => return Kind::Untainted,
