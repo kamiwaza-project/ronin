@@ -1,0 +1,167 @@
+//! The generic scheduler, for `service` and `batch` jobs (public
+//! scheduling, `nomad eval status` and `nomad job plan` docs).
+//!
+//! One run reconciles the job's allocations, applies the stops to an
+//! [`Overlay`] so their capacity is free, places what the reconciler asks
+//! for, and returns the [`Plan`] with the evaluation's [`Outcome`]. It is
+//! pure (SCH-007): the server creates IDs and allocations and writes.
+//!
+//! The evaluation completes even when placements fail: they go to
+//! `FailedTGAllocs`, and the outcome carries what a blocked evaluation
+//! needs. A group's placements belong to a deployment when the plan
+//! creates one for the group, or when the job version's active deployment
+//! tracks it (the reconciler cancels only deployments of other versions or
+//! of a stopped job, which places nothing).
+
+use std::collections::{BTreeMap, HashMap};
+
+use rsmad_structs::{Deployment, Evaluation, Job, PlanAnnotations};
+
+use crate::overlay::Overlay;
+use crate::place::{Placed, place_all};
+use crate::plan::{Blocked, EvalStatus, FollowUp, Outcome, Plan, PlannedStop, stop_description};
+use crate::random::Random;
+use crate::reconcile::{DEPLOYMENT_TERMINAL, Reconciled, reconcile};
+use crate::select::SchedulerParams;
+use crate::view::ClusterView;
+
+/// Job types this scheduler runs; an empty type is `service`.
+const GENERIC_TYPES: [&str; 3] = ["", "service", "batch"];
+
+/// What one run needs.
+#[derive(Debug, Clone)]
+pub struct EvalInput<'a> {
+    /// The evaluation.
+    pub eval: &'a Evaluation,
+    /// The job; `None` once purged.
+    pub job: Option<&'a Job>,
+    /// The job's latest deployment.
+    pub deployment: Option<&'a Deployment>,
+    /// The scheduler configuration.
+    pub params: SchedulerParams,
+    /// Now (Unix nanoseconds).
+    pub now: i64,
+}
+
+/// An evaluation this scheduler does not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsupported {
+    /// Not a `service` or `batch` job.
+    JobType(String),
+}
+
+/// Runs the evaluation in `input`.
+///
+/// # Errors
+/// [`Unsupported`] when the job (or, without one, the evaluation) is not of
+/// type `service` or `batch`; the caller fails the evaluation.
+pub fn process<V: ClusterView>(
+    view: &V,
+    input: &EvalInput<'_>,
+    rng: &dyn Random,
+) -> Result<(Plan, Outcome), Unsupported> {
+    let eval = input.eval;
+    let kind = input
+        .job
+        .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
+    if !GENERIC_TYPES.contains(&kind) {
+        return Err(Unsupported::JobType(kind.to_owned()));
+    }
+    let r = reconcile(
+        view,
+        input.job,
+        &eval.namespace,
+        &eval.job_id,
+        input.deployment,
+        input.now,
+    );
+    let nodes: HashMap<&str, &str> = view
+        .allocs_by_job(&eval.namespace, &eval.job_id)
+        .map(|a| (a.id.as_str(), a.node_id.as_str()))
+        .collect();
+    let mut overlay = Overlay::new(view);
+    let mut stop = Vec::with_capacity(r.stop.len());
+    for s in &r.stop {
+        overlay.stop(&s.alloc_id);
+        stop.push(PlannedStop {
+            alloc_id: s.alloc_id.clone(),
+            node_id: nodes
+                .get(s.alloc_id.as_str())
+                .copied()
+                .unwrap_or_default()
+                .to_owned(),
+            reason: s.reason,
+            lost: s.lost,
+            description: stop_description(s.reason),
+        });
+    }
+    let placed = match input.job {
+        Some(job) => {
+            let tracked = |group: &str| tracks(&r, job, input.deployment, group);
+            place_all(&overlay, job, &r.place, &tracked, &input.params, rng)
+        }
+        None => Placed::default(),
+    };
+    let outcome = Outcome {
+        status: EvalStatus::Complete,
+        status_description: String::new(),
+        blocked: (!placed.failed.is_empty()).then(|| Blocked {
+            class_eligibility: placed.eligibility,
+            escaped_computed_class: placed.escaped,
+        }),
+        failed_tg_allocs: placed.failed,
+        queued: placed.queued,
+        followups: followups(&r),
+    };
+    let plan = Plan {
+        eval_id: eval.id.clone(),
+        priority: eval.priority,
+        job_version: input.job.map(|j| j.version),
+        all_at_once: input.job.is_some_and(|j| j.all_at_once),
+        stop,
+        place: placed.allocs,
+        annotations: eval.annotate_plan.then(|| PlanAnnotations {
+            desired_tg_updates: Some(
+                r.desired
+                    .iter()
+                    .map(|(g, d)| (g.clone(), Some(d.clone())))
+                    .collect(),
+            ),
+            preempted_allocs: None,
+        }),
+        in_place: r.in_place,
+        disconnect: r.disconnect,
+        reconnect: r.reconnect,
+        deployment: r.deployment,
+        cancel_deployment: r.cancel_deployment,
+    };
+    Ok((plan, outcome))
+}
+
+/// Whether `group`'s placements belong to a deployment (module docs).
+fn tracks(r: &Reconciled, job: &Job, deployment: Option<&Deployment>, group: &str) -> bool {
+    let created = r
+        .deployment
+        .as_ref()
+        .is_some_and(|d| d.groups.contains_key(group));
+    let running = deployment.is_some_and(|d| {
+        d.job_version == job.version
+            && !DEPLOYMENT_TERMINAL.contains(&d.status.as_str())
+            && d.task_groups
+                .as_ref()
+                .is_some_and(|g| g.contains_key(group))
+    });
+    created || running
+}
+
+/// One follow-up per distinct time, in time order (plan Q21).
+fn followups(r: &Reconciled) -> Vec<FollowUp> {
+    let mut by_time: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for d in &r.delayed {
+        by_time.entry(d.at).or_default().push(d.alloc_id.clone());
+    }
+    by_time
+        .into_iter()
+        .map(|(at, alloc_ids)| FollowUp { at, alloc_ids })
+        .collect()
+}

@@ -116,7 +116,7 @@ pub struct Reconciled {
     pub desired: IndexMap<String, DesiredUpdates>,
 }
 
-const DEPLOYMENT_TERMINAL: [&str; 3] = ["successful", "failed", "cancelled"];
+pub(crate) const DEPLOYMENT_TERMINAL: [&str; 3] = ["successful", "failed", "cancelled"];
 
 /// Reconciles job `job_id` in `namespace` (`job` is `None` once purged)
 /// with its allocations, given its latest `deployment`, at `now` (Unix

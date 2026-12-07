@@ -1,0 +1,468 @@
+//! The generic scheduler: one evaluation of a `service` or `batch` job,
+//! end to end (SCH-001, SCH-004, SCH-006, SCH-007).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty
+)] // test-only
+
+use indexmap::IndexMap;
+use rsmad_scheduler::generic::{EvalInput, Unsupported, process};
+use rsmad_scheduler::plan::{EvalStatus, FollowUp, Outcome, Plan, stop_description};
+use rsmad_scheduler::reconcile::StopReason;
+use rsmad_scheduler::score::Algorithm;
+use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::testing::{MemView, Seeded};
+use rsmad_structs::go::GoTime;
+use rsmad_structs::{
+    AllocatedCpuResources, AllocatedResources, AllocatedTaskResources, Allocation, Deployment,
+    DeploymentState, DriverInfo, Evaluation, Job, Node, NodeCpuResources, NodeDiskResources,
+    NodeMemoryResources, NodeResources, Resources, Task, TaskGroup, TaskState, UpdateStrategy,
+};
+
+const S: i64 = 1_000_000_000;
+const NOW: i64 = 1_000_000 * S;
+
+fn node(id: &str) -> Node {
+    Node {
+        id: id.into(),
+        name: id.into(),
+        status: "ready".into(),
+        scheduling_eligibility: "eligible".into(),
+        node_pool: "default".into(),
+        datacenter: "dc1".into(),
+        node_class: "std".into(),
+        computed_class: "v1:std".into(),
+        drivers: Some(IndexMap::from([(
+            "docker".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: true,
+                ..Default::default()
+            }),
+        )])),
+        node_resources: Some(Box::new(NodeResources {
+            cpu: NodeCpuResources {
+                cpu_shares: 1000,
+                ..Default::default()
+            },
+            memory: NodeMemoryResources { memory_mb: 4096 },
+            disk: NodeDiskResources { disk_mb: 10_000 },
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+fn group(name: &str, count: i64, cpu: i64) -> TaskGroup {
+    TaskGroup {
+        name: name.into(),
+        count,
+        tasks: Some(vec![Task {
+            name: "t".into(),
+            driver: "docker".into(),
+            resources: Some(Box::new(Resources {
+                cpu,
+                memory_mb: 64,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }
+}
+
+fn job(groups: Vec<TaskGroup>) -> Job {
+    Job {
+        id: "web".into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        version: 1,
+        priority: 50,
+        datacenters: Some(vec!["dc1".into()]),
+        task_groups: Some(groups),
+        ..Default::default()
+    }
+}
+
+fn eval(kind: &str) -> Evaluation {
+    Evaluation {
+        id: "e1".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        r#type: kind.into(),
+        priority: 50,
+        ..Default::default()
+    }
+}
+
+fn params() -> SchedulerParams {
+    SchedulerParams {
+        algorithm: Algorithm::Binpack,
+        oversubscription: false,
+        node_limit: 100,
+    }
+}
+
+/// A running allocation `web.g[index]` of `j` holding `cpu` MHz on `node`.
+fn alloc(id: &str, index: usize, j: &Job, node: &str, cpu: i64) -> Allocation {
+    Allocation {
+        id: id.into(),
+        name: format!("web.g[{index}]"),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        task_group: "g".into(),
+        node_id: node.into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        job: Some(Box::new(j.clone())),
+        allocated_resources: Some(Box::new(AllocatedResources {
+            tasks: Some(IndexMap::from([(
+                "t".to_string(),
+                Some(AllocatedTaskResources {
+                    cpu: AllocatedCpuResources {
+                        cpu_shares: cpu,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )])),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+fn nodes(n: usize) -> MemView {
+    let mut v = MemView::new("global");
+    for i in 0..n {
+        v = v.with_node(node(&format!("n{i}")));
+    }
+    v
+}
+
+fn run(
+    v: &MemView,
+    e: &Evaluation,
+    j: Option<&Job>,
+    d: Option<&Deployment>,
+    seed: u64,
+) -> Result<(Plan, Outcome), Unsupported> {
+    let input = EvalInput {
+        eval: e,
+        job: j,
+        deployment: d,
+        params: params(),
+        now: NOW,
+    };
+    process(v, &input, &Seeded::new(seed))
+}
+
+fn ok(v: &MemView, j: Option<&Job>) -> (Plan, Outcome) {
+    run(v, &eval("service"), j, None, 1).unwrap()
+}
+
+fn stops(p: &Plan) -> Vec<(&str, &str, StopReason)> {
+    p.stop
+        .iter()
+        .map(|s| (s.alloc_id.as_str(), s.node_id.as_str(), s.reason))
+        .collect()
+}
+
+// req: SCH-001 (a new service job is placed; the evaluation completes)
+#[test]
+fn a_new_service_job_is_placed_and_complete() {
+    let v = nodes(3);
+    let j = job(vec![group("g", 3, 100)]);
+    let (p, o) = ok(&v, Some(&j));
+    let names: Vec<&str> = p.place.iter().map(|a| a.place.name.as_str()).collect();
+    assert_eq!(names, ["web.g[0]", "web.g[1]", "web.g[2]"]);
+    assert!(p.place.iter().all(|a| !a.in_deployment));
+    assert_eq!(p.eval_id, "e1");
+    assert_eq!(p.priority, 50);
+    assert_eq!(p.job_version, Some(1));
+    assert!(!p.all_at_once);
+    assert!(p.stop.is_empty() && p.annotations.is_none());
+    assert_eq!(o.status, EvalStatus::Complete);
+    assert_eq!(o.status_description, "");
+    assert!(o.failed_tg_allocs.is_empty());
+    assert_eq!(o.queued, IndexMap::from([("g".to_string(), 0)]));
+    assert!(o.blocked.is_none());
+    assert!(o.followups.is_empty());
+    // all_at_once is carried; an empty evaluation type means service.
+    let mut k = j.clone();
+    k.all_at_once = true;
+    let (p, _) = run(&v, &eval(""), Some(&k), None, 1).unwrap();
+    assert!(p.all_at_once);
+}
+
+// req: SCH-001 (a stopped or purged job only stops)
+#[test]
+fn a_stopped_job_plans_only_stops() {
+    let mut j = job(vec![group("g", 2, 100)]);
+    let v = nodes(2)
+        .with_alloc(alloc("a0", 0, &j, "n0", 100))
+        .with_alloc(alloc("a1", 1, &j, "n1", 100));
+    j.stop = true;
+    let (p, o) = ok(&v, Some(&j));
+    assert_eq!(
+        stops(&p),
+        [
+            ("a0", "n0", StopReason::JobStopped),
+            ("a1", "n1", StopReason::JobStopped)
+        ]
+    );
+    assert_eq!(
+        p.stop[0].description,
+        stop_description(StopReason::JobStopped)
+    );
+    assert!(p.place.is_empty());
+    assert_eq!(o.queued, IndexMap::from([("g".to_string(), 0)]));
+    // Purged, with a running deployment: stop, cancel, place nothing.
+    let d = Deployment {
+        id: "d1".into(),
+        job_version: 1,
+        status: "running".into(),
+        ..Default::default()
+    };
+    let (p, o) = run(&v, &eval("service"), None, Some(&d), 1).unwrap();
+    assert_eq!(stops(&p).len(), 2);
+    assert_eq!(p.cancel_deployment.as_deref(), Some("d1"));
+    assert_eq!(p.job_version, None);
+    assert!(p.place.is_empty() && o.queued.is_empty());
+    assert_eq!(o.status, EvalStatus::Complete);
+}
+
+// req: SCH-001 (failed placements: FailedTGAllocs, QueuedAllocations, blocked data)
+#[test]
+fn failed_placements_block_with_class_eligibility() {
+    let v = nodes(2);
+    let j = job(vec![group("ok", 1, 100), group("big", 3, 5000)]);
+    let (p, o) = ok(&v, Some(&j));
+    assert_eq!(p.place.len(), 1);
+    assert_eq!(p.place[0].place.group, "ok");
+    assert_eq!(o.status, EvalStatus::Complete);
+    assert_eq!(o.failed_tg_allocs.keys().collect::<Vec<_>>(), ["big"]);
+    assert_eq!(o.failed_tg_allocs["big"].coalesced_failures, 2);
+    assert_eq!(
+        o.queued,
+        IndexMap::from([("ok".to_string(), 0), ("big".to_string(), 3)])
+    );
+    let blocked = o.blocked.unwrap();
+    assert_eq!(
+        blocked.class_eligibility,
+        IndexMap::from([("v1:std".to_string(), true)])
+    );
+    assert!(!blocked.escaped_computed_class);
+}
+
+// req: SCH-001 (a destructive update reuses the capacity it frees)
+#[test]
+fn destructive_updates_reuse_freed_capacity() {
+    let old = job(vec![group("g", 1, 800)]);
+    let v = nodes(1).with_alloc(alloc("a0", 0, &old, "n0", 800));
+    let mut new = old.clone();
+    new.version = 2;
+    new.task_groups.as_mut().unwrap()[0].tasks.as_mut().unwrap()[0].config = Some(IndexMap::new());
+    let (p, o) = ok(&v, Some(&new));
+    assert_eq!(stops(&p), [("a0", "n0", StopReason::Destructive)]);
+    assert_eq!(p.place.len(), 1);
+    assert_eq!(p.place[0].placement.node_id, "n0");
+    assert!(o.failed_tg_allocs.is_empty());
+}
+
+fn failed(id: &str, index: usize, j: &Job, failed_at: i64) -> Allocation {
+    let mut a = alloc(id, index, j, "n0", 100);
+    a.client_status = "failed".into();
+    a.task_states = Some(IndexMap::from([(
+        "t".to_owned(),
+        Some(TaskState {
+            state: "dead".into(),
+            failed: true,
+            finished_at: GoTime::from_unix(failed_at / S, 0),
+            ..Default::default()
+        }),
+    )]));
+    a
+}
+
+// req: SCH-001 (delayed reschedules become follow-up evaluations, plan Q21)
+#[test]
+fn delayed_reschedules_become_followups() {
+    let j = job(vec![group("g", 3, 100)]);
+    // Service default: 30s delay.
+    let v = nodes(1)
+        .with_alloc(failed("late", 0, &j, NOW - 5 * S))
+        .with_alloc(failed("early", 1, &j, NOW - 20 * S))
+        .with_alloc(failed("early2", 2, &j, NOW - 20 * S));
+    let (p, o) = ok(&v, Some(&j));
+    assert!(p.place.is_empty());
+    assert_eq!(
+        o.followups,
+        [
+            FollowUp {
+                at: NOW + 10 * S,
+                alloc_ids: vec!["early".into(), "early2".into()],
+            },
+            FollowUp {
+                at: NOW + 25 * S,
+                alloc_ids: vec!["late".into()],
+            },
+        ]
+    );
+    // Not yet placed: queued until the follow-up runs.
+    assert_eq!(o.queued["g"], 0);
+}
+
+// req: SCH-006 (job plan annotations: DesiredTGUpdates)
+#[test]
+fn plan_annotations_only_when_asked() {
+    let v = nodes(2);
+    let j = job(vec![group("g", 2, 100)]);
+    let mut e = eval("service");
+    e.annotate_plan = true;
+    let (p, _) = run(&v, &e, Some(&j), None, 1).unwrap();
+    let updates = p.annotations.unwrap().desired_tg_updates.unwrap();
+    assert_eq!(updates["g"].as_ref().unwrap().place, 2);
+    let (p, _) = ok(&v, Some(&j));
+    assert!(p.annotations.is_none());
+}
+
+// req: SCH-001 (system and sysbatch are not the generic scheduler's)
+#[test]
+fn system_jobs_are_unsupported() {
+    let v = nodes(1);
+    let mut j = job(vec![group("g", 1, 100)]);
+    j.r#type = "system".into();
+    assert_eq!(
+        run(&v, &eval("service"), Some(&j), None, 1),
+        Err(Unsupported::JobType("system".into()))
+    );
+    // Without a job the evaluation's type decides.
+    assert_eq!(
+        run(&v, &eval("sysbatch"), None, None, 1),
+        Err(Unsupported::JobType("sysbatch".into()))
+    );
+    assert!(run(&v, &eval("batch"), None, None, 1).is_ok());
+}
+
+// req: SCH-004 (the same seed gives the same plan)
+#[test]
+fn same_seed_same_plan() {
+    let v = nodes(10);
+    let j = job(vec![group("g", 5, 100), group("h", 3, 300)]);
+    let e = eval("service");
+    let a = run(&v, &e, Some(&j), None, 7).unwrap();
+    let b = run(&v, &e, Some(&j), None, 7).unwrap();
+    assert_eq!(a, b);
+    let spread = |p: &Plan| -> Vec<String> {
+        p.place
+            .iter()
+            .map(|a| a.placement.node_id.clone())
+            .collect()
+    };
+    let others: Vec<Vec<String>> = (8..12)
+        .map(|s| spread(&run(&v, &e, Some(&j), None, s).unwrap().0))
+        .collect();
+    assert!(others.iter().any(|o| *o != spread(&a.0)));
+}
+
+// req: SCH-001 (batch: completed allocations are done, not replaced)
+#[test]
+fn batch_jobs_do_not_replace_completed_allocations() {
+    let mut j = job(vec![group("g", 2, 100)]);
+    j.r#type = "batch".into();
+    let mut done = alloc("done", 0, &j, "n0", 100);
+    done.client_status = "complete".into();
+    let v = nodes(2)
+        .with_alloc(done)
+        .with_alloc(alloc("b", 1, &j, "n1", 100));
+    let (p, o) = run(&v, &eval("batch"), Some(&j), None, 1).unwrap();
+    assert!(p.is_empty());
+    assert_eq!(o.queued["g"], 0);
+}
+
+fn rolling(old: &Job, canary: i64) -> Job {
+    let mut j = old.clone();
+    j.version = 2;
+    let g = &mut j.task_groups.as_mut().unwrap()[0];
+    g.tasks.as_mut().unwrap()[0].config = Some(IndexMap::new());
+    g.update = Some(Box::new(UpdateStrategy {
+        max_parallel: 1,
+        canary,
+        ..Default::default()
+    }));
+    j
+}
+
+// req: SCH-001 (placements of a deployment's groups are tracked by it)
+#[test]
+fn placements_join_the_deployment() {
+    let old = job(vec![group("g", 2, 100)]);
+    let v = nodes(2)
+        .with_alloc(alloc("a0", 0, &old, "n0", 100))
+        .with_alloc(alloc("a1", 1, &old, "n1", 100));
+    // A new deployment for the canary.
+    let new = rolling(&old, 1);
+    let (p, _) = ok(&v, Some(&new));
+    assert!(p.deployment.is_some());
+    assert_eq!(p.place.len(), 1);
+    assert!(p.place[0].place.canary && p.place[0].in_deployment);
+    // The running deployment of the version tracks the next ones.
+    let d = Deployment {
+        id: "d2".into(),
+        job_version: 2,
+        status: "running".into(),
+        task_groups: Some(IndexMap::from([(
+            "g".to_string(),
+            Some(DeploymentState {
+                promoted: true,
+                desired_canaries: 0,
+                desired_total: 2,
+                ..Default::default()
+            }),
+        )])),
+        ..Default::default()
+    };
+    let new = rolling(&old, 0);
+    let (p, _) = run(&v, &eval("service"), Some(&new), Some(&d), 1).unwrap();
+    assert!(p.deployment.is_none());
+    assert!(!p.place.is_empty());
+    assert!(p.place.iter().all(|a| a.in_deployment));
+    // A deployment of an older version is canceled; the new one tracks.
+    let older = Deployment {
+        job_version: 1,
+        ..d.clone()
+    };
+    let (p, _) = run(&v, &eval("service"), Some(&new), Some(&older), 1).unwrap();
+    assert_eq!(p.cancel_deployment.as_deref(), Some("d2"));
+    assert!(p.deployment.is_some());
+    assert!(p.place.iter().all(|a| a.in_deployment));
+    // Without an update strategy no deployment is created: the active
+    // deployment of the version decides.
+    let mut plain = job(vec![group("g", 3, 100)]);
+    plain.version = 2;
+    let v = nodes(2)
+        .with_alloc(alloc("b0", 0, &plain, "n0", 100))
+        .with_alloc(alloc("b1", 1, &plain, "n1", 100));
+    let tracked = |status: &str| -> Vec<bool> {
+        let d = Deployment {
+            status: status.into(),
+            ..d.clone()
+        };
+        let (p, _) = run(&v, &eval("service"), Some(&plain), Some(&d), 1).unwrap();
+        assert!(p.deployment.is_none() && p.cancel_deployment.is_none());
+        p.place.iter().map(|a| a.in_deployment).collect()
+    };
+    assert_eq!(tracked("running"), [true]);
+    assert_eq!(tracked("successful"), [false]);
+    // A group the deployment does not track.
+    let mut other = plain.clone();
+    other.task_groups.as_mut().unwrap()[0].name = "x".into();
+    let (p, _) = run(&v, &eval("service"), Some(&other), Some(&d), 1).unwrap();
+    assert!(p.place.iter().all(|a| !a.in_deployment));
+}

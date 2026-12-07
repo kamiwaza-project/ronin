@@ -6,6 +6,7 @@
 //! state store (spec 03 §2).
 //!
 //! - [`view`]: the read-only view of the cluster.
+//! - [`generic`]: the `service` and `batch` scheduler.
 //! - [`interp`]: node variables in constraint targets.
 //! - [`names`]: allocation names and indexes.
 //! - [`constraint`]: constraint operators.
@@ -43,6 +44,7 @@ pub mod distinct;
 pub mod feasible;
 pub mod filters;
 pub mod fit;
+pub mod generic;
 pub mod interp;
 pub mod names;
 pub mod overlay;
