@@ -162,6 +162,35 @@ pub fn select<V: ClusterView, H: BuildHasher>(
     rng: &dyn Random,
     metric: &mut AllocMetric,
 ) -> Option<Placement> {
+    select_tracked(
+        view,
+        job,
+        group,
+        proposed,
+        planned,
+        previous,
+        params,
+        rng,
+        metric,
+        &mut IndexMap::new(),
+    )
+}
+
+/// [`select`], also adding the computed classes it checked to
+/// `eligibility` (a class stays eligible once a node of it passed).
+#[allow(clippy::too_many_arguments)]
+pub fn select_tracked<V: ClusterView, H: BuildHasher>(
+    view: &V,
+    job: &Job,
+    group: &TaskGroup,
+    proposed: &[Proposed<'_>],
+    planned: &HashMap<String, Usage, H>,
+    previous: Option<&Allocation>,
+    params: &SchedulerParams,
+    rng: &dyn Random,
+    metric: &mut AllocMetric,
+    eligibility: &mut IndexMap<String, bool>,
+) -> Option<Placement> {
     let mut nodes: Vec<&Arc<Node>> = view.nodes().collect();
     shuffle(rng, &mut nodes);
     let limit = node_limit(job, group, params, &nodes);
@@ -248,6 +277,9 @@ pub fn select<V: ClusterView, H: BuildHasher>(
         ));
     }
     merge(metric, feasible.metric());
+    for (class, ok) in feasible.class_eligibility() {
+        *eligibility.entry(class).or_insert(false) |= ok;
+    }
     // Stable: a tie keeps the node checked first.
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     metric.score_meta_data = Some(

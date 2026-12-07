@@ -348,3 +348,70 @@ fn the_datacenter_is_part_of_the_class_key() {
         Err(Filtered::Constraint("${node.datacenter} = dc1".into()))
     );
 }
+
+// req: SCH-002 (blocked evaluations: class eligibility)
+#[test]
+fn class_eligibility_is_true_when_any_node_of_the_class_passes() {
+    let v = MemView::new("global");
+    let j = job(vec![c("${node.datacenter}", "=", "dc2")]);
+    let g = group();
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert!(f.class_eligibility().is_empty());
+    let a = node("a");
+    let mut b = node("b");
+    b.datacenter = "dc2".into();
+    assert!(f.check(&a).is_err());
+    assert_eq!(
+        f.class_eligibility(),
+        IndexMap::from([("v1:large".into(), false)])
+    );
+    assert!(f.check(&b).is_ok());
+    // The cache hit counts too.
+    assert!(f.check(&a).is_err());
+    assert_eq!(
+        f.class_eligibility(),
+        IndexMap::from([("v1:large".into(), true)])
+    );
+}
+
+// req: SCH-002 (blocked evaluations: class eligibility)
+#[test]
+fn classes_failing_everywhere_are_ineligible() {
+    let v = MemView::new("global");
+    let j = job(vec![c("${node.class}", "=", "small")]);
+    let g = group();
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    let mut small = node("s");
+    small.node_class = "small".into();
+    small.computed_class = "v1:small".into();
+    // No computed class: nothing to report for it.
+    let mut bare = node("x");
+    bare.computed_class = String::new();
+    // Filtered before the class checks: not reported either.
+    let mut down = node("d");
+    down.status = "down".into();
+    down.computed_class = "v1:down".into();
+    for n in [&node("a"), &small, &bare, &down] {
+        let _ = f.check(n);
+    }
+    assert_eq!(
+        f.class_eligibility(),
+        IndexMap::from([("v1:large".into(), false), ("v1:small".into(), true)])
+    );
+}
+
+// req: SCH-002 (blocked evaluations: escaped computed class)
+#[test]
+fn unique_constraints_escape_the_class() {
+    use rsmad_scheduler::feasible::escapes;
+    let g = group();
+    assert!(!escapes(&job(vec![]), &g));
+    let unique = c("${attr.unique.hostname}", "=", "a");
+    assert!(escapes(&job(vec![unique.clone()]), &g));
+    let mut g2 = group();
+    g2.constraints = Some(vec![c("a", "=", "${node.unique.id}")]);
+    assert!(escapes(&job(vec![]), &g2));
+    let mut g3 = group();
+    g3.tasks.as_mut().unwrap()[0].constraints = Some(vec![unique]);
+    assert!(escapes(&job(vec![]), &g3));
+}

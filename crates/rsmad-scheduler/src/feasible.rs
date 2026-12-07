@@ -23,6 +23,8 @@
 
 use std::collections::HashMap;
 
+use indexmap::IndexMap;
+
 use rsmad_structs::{AllocMetric, Constraint, Job, Node, TaskGroup};
 
 use crate::constraint::{Matcher, constraint_key};
@@ -66,6 +68,8 @@ pub struct Feasibility<'a> {
     matcher: Matcher,
     /// (computed class, datacenter) → result of the class checks.
     classes: HashMap<(String, String), Result<(), Filtered>>,
+    /// Computed class → whether a node of it passed the class checks.
+    eligibility: IndexMap<String, bool>,
     class_checks: usize,
     metric: AllocMetric,
 }
@@ -79,18 +83,7 @@ impl<'a> Feasibility<'a> {
         group: &'a TaskGroup,
         proposed: &[Proposed<'_>],
     ) -> Self {
-        let constraints = job
-            .constraints
-            .iter()
-            .flatten()
-            .chain(group.constraints.iter().flatten())
-            .chain(
-                group
-                    .tasks
-                    .iter()
-                    .flatten()
-                    .flat_map(|t| t.constraints.iter().flatten()),
-            )
+        let constraints = all_constraints(job, group)
             .filter(|c| !matches!(c.operand.as_str(), "distinct_hosts" | "distinct_property"));
         let (unique_constraints, class_constraints) =
             constraints.partition(|c| is_unique(&c.l_target) || is_unique(&c.r_target));
@@ -103,6 +96,7 @@ impl<'a> Feasibility<'a> {
             distinct: Distinct::new(view, job, group, proposed),
             matcher: Matcher::default(),
             classes: HashMap::new(),
+            eligibility: IndexMap::new(),
             class_checks: 0,
             metric: AllocMetric::default(),
         }
@@ -154,6 +148,12 @@ impl<'a> Feasibility<'a> {
             self.classes.insert(key, result.clone());
             result
         };
+        if !node.computed_class.is_empty() {
+            *self
+                .eligibility
+                .entry(node.computed_class.clone())
+                .or_insert(false) |= class.is_ok();
+        }
         if class.is_err() {
             bump(&mut self.metric.class_filtered, &node.node_class);
         }
@@ -198,6 +198,13 @@ impl<'a> Feasibility<'a> {
         &self.metric
     }
 
+    /// Per computed class the class checks ran for, in first-seen order:
+    /// whether a node of the class passed them (blocked evaluations).
+    #[must_use]
+    pub fn class_eligibility(&self) -> IndexMap<String, bool> {
+        self.eligibility.clone()
+    }
+
     /// How often the class checks actually ran (cache misses).
     #[must_use]
     pub fn class_checks(&self) -> usize {
@@ -205,7 +212,30 @@ impl<'a> Feasibility<'a> {
     }
 }
 
-fn bump(map: &mut Option<indexmap::IndexMap<String, i64>>, key: &str) {
+/// Whether a job, group or task constraint of `group` names a unique node
+/// value, so its result is not the same for every node of a class
+/// (`EscapedComputedClass`).
+#[must_use]
+pub fn escapes(job: &Job, group: &TaskGroup) -> bool {
+    all_constraints(job, group).any(|c| is_unique(&c.l_target) || is_unique(&c.r_target))
+}
+
+/// The job's, the group's and its tasks' constraints.
+fn all_constraints<'a>(job: &'a Job, group: &'a TaskGroup) -> impl Iterator<Item = &'a Constraint> {
+    job.constraints
+        .iter()
+        .flatten()
+        .chain(group.constraints.iter().flatten())
+        .chain(
+            group
+                .tasks
+                .iter()
+                .flatten()
+                .flat_map(|t| t.constraints.iter().flatten()),
+        )
+}
+
+fn bump(map: &mut Option<IndexMap<String, i64>>, key: &str) {
     *map.get_or_insert_with(Default::default)
         .entry(key.to_owned())
         .or_insert(0) += 1;

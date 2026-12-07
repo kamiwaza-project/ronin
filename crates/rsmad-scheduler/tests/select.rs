@@ -1070,3 +1070,58 @@ fn filtered_reasons_add_up_over_placements() {
     assert!(filtered >= 2, "{filtered}");
     assert_eq!(m.class_filtered.as_ref().unwrap()["win"], filtered);
 }
+
+// req: SCH-002 (blocked evaluations: class eligibility through selection)
+#[test]
+fn select_tracked_reports_the_classes_it_saw() {
+    use rsmad_scheduler::select::select_tracked;
+    let mut b = node("b", 8192);
+    b.node_class = "b".into();
+    b.computed_class = "v1:b".into();
+    let mut a = node("a", 8192);
+    a.node_class = "a".into();
+    a.computed_class = "v1:a".into();
+    let v = MemView::new("global").with_node(a).with_node(b);
+    let mut j = job("service", 1);
+    j.constraints = Some(vec![rsmad_structs::Constraint {
+        l_target: "${node.class}".into(),
+        operand: "=".into(),
+        r_target: "a".into(),
+    }]);
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let mut seen = IndexMap::new();
+    let mut m = AllocMetric::default();
+    let placed = select_tracked(
+        &v,
+        &j,
+        g,
+        &[],
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(1),
+        &mut m,
+        &mut seen,
+    );
+    assert_eq!(placed.unwrap().node_id, "a");
+    let mut keys: Vec<(&str, bool)> = seen.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, [("v1:a", true), ("v1:b", false)]);
+    // A class seen eligible before stays eligible (OR).
+    let mut seen = IndexMap::from([("v1:b".to_string(), true)]);
+    let mut m = AllocMetric::default();
+    select_tracked(
+        &v,
+        &j,
+        g,
+        &[],
+        &planned(),
+        None,
+        &params(),
+        &Seeded::new(1),
+        &mut m,
+        &mut seen,
+    );
+    assert!(seen["v1:b"]);
+    assert!(seen["v1:a"]);
+}
