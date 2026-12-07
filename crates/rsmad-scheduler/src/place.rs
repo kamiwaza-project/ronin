@@ -8,6 +8,12 @@
 //! allocation on the same machine") and falls back to every node; a
 //! rescheduled allocation scores lower on the nodes it ran on.
 //!
+//! Replacements go first, so the capacity their old allocations free is
+//! theirs. An old allocation whose stop waits on its replacement
+//! (`deferred`: destructive updates and migrations) is hidden only while
+//! its replacement is placed, and shown again when that fails, so an
+//! update that cannot be placed leaves the old version running.
+//!
 //! After a group's first failed placement its other placements are not
 //! tried: they count as `CoalescedFailures` of the failed metric (plan
 //! Q20). `queued` counts the unplaced allocations of every group of the
@@ -45,12 +51,14 @@ pub struct Placed {
     pub escaped: bool,
 }
 
-/// Places `places` of `job` in order; `tracked` tells whether a group's
-/// placements belong to the job's deployment.
+/// Places `places` of `job`, replacements first, otherwise in order;
+/// `deferred` tells whether an allocation's stop waits on its replacement,
+/// `tracked` whether a group's placements belong to the job's deployment.
 pub fn place_all<V: ClusterView>(
-    view: &Overlay<'_, V>,
+    view: &mut Overlay<'_, V>,
     job: &Job,
     places: &[Place],
+    deferred: &dyn Fn(&str) -> bool,
     tracked: &dyn Fn(&str) -> bool,
     params: &SchedulerParams,
     rng: &dyn Random,
@@ -65,7 +73,9 @@ pub fn place_all<V: ClusterView>(
         ..Placed::default()
     };
     let mut planned: HashMap<String, Usage> = HashMap::new();
-    for p in places {
+    let (replacing, fresh): (Vec<&Place>, Vec<&Place>) =
+        places.iter().partition(|p| p.previous.is_some());
+    for p in replacing.into_iter().chain(fresh) {
         let group = job.task_groups.iter().flatten().find(|g| g.name == p.group);
         let failed = out.failed.get_mut(&p.group);
         let (Some(group), None) = (group, failed) else {
@@ -76,6 +86,10 @@ pub fn place_all<V: ClusterView>(
             continue;
         };
         let previous = p.previous.as_deref().and_then(|id| lookup(view, job, id));
+        let held = p.previous.as_deref().filter(|id| deferred(id));
+        if let Some(id) = held {
+            view.stop(id);
+        }
         let mut seen = IndexMap::new();
         let mut metric = AllocMetric::default();
         let picked = pick(
@@ -103,6 +117,9 @@ pub fn place_all<V: ClusterView>(
                 in_deployment: tracked(&p.group),
             });
         } else {
+            if let Some(id) = held {
+                view.unstop(id);
+            }
             *out.queued.entry(p.group.clone()).or_insert(0) += 1;
             for (class, ok) in seen {
                 *out.eligibility.entry(class).or_insert(false) |= ok;

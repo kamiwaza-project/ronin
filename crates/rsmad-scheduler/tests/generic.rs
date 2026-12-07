@@ -466,3 +466,85 @@ fn placements_join_the_deployment() {
     let (p, _) = run(&v, &eval("service"), Some(&other), Some(&d), 1).unwrap();
     assert!(p.place.iter().all(|a| !a.in_deployment));
 }
+
+// req: SCH-001 (a replacement that cannot be placed leaves the old allocation running)
+#[test]
+fn an_unplaceable_destructive_update_keeps_the_old_allocations() {
+    let old = job(vec![group("g", 2, 400)]);
+    let v = nodes(1)
+        .with_alloc(alloc("a0", 0, &old, "n0", 400))
+        .with_alloc(alloc("a1", 1, &old, "n0", 400));
+    let mut new = job(vec![group("g", 2, 900)]);
+    new.version = 2;
+    let (p, o) = ok(&v, Some(&new));
+    assert!(p.stop.is_empty(), "{:?}", stops(&p));
+    assert!(p.place.is_empty());
+    assert_eq!(o.failed_tg_allocs["g"].coalesced_failures, 1);
+    assert_eq!(o.queued["g"], 2);
+    assert!(o.blocked.is_some());
+}
+
+// req: SCH-001 (freed capacity goes to the replacement first)
+#[test]
+fn replacements_are_placed_before_new_allocations() {
+    let old = job(vec![group("g", 1, 800)]);
+    let v = nodes(1).with_alloc(alloc("a0", 0, &old, "n0", 800));
+    let mut new = job(vec![group("g", 2, 800)]);
+    new.version = 2;
+    new.task_groups.as_mut().unwrap()[0].tasks.as_mut().unwrap()[0].config = Some(IndexMap::new());
+    let (p, o) = ok(&v, Some(&new));
+    assert_eq!(stops(&p), [("a0", "n0", StopReason::Destructive)]);
+    let placed: Vec<(&str, Option<&str>)> = p
+        .place
+        .iter()
+        .map(|a| (a.place.name.as_str(), a.place.previous.as_deref()))
+        .collect();
+    assert_eq!(placed, [("web.g[0]", Some("a0"))]);
+    assert_eq!(o.queued["g"], 1);
+}
+
+// req: SCH-001 (a migration that cannot be placed leaves the allocation on the draining node)
+#[test]
+fn an_unplaceable_migration_keeps_the_allocation() {
+    let j = job(vec![group("g", 1, 400)]);
+    let mut draining = node("n0");
+    draining.scheduling_eligibility = "ineligible".into();
+    let mut a0 = alloc("a0", 0, &j, "n0", 400);
+    a0.desired_transition.migrate = Some(true);
+    let mut hog = alloc("hog", 0, &j, "n1", 1000);
+    hog.job_id = "other".into();
+    let v = MemView::new("global")
+        .with_node(draining)
+        .with_node(node("n1"))
+        .with_alloc(a0.clone())
+        .with_alloc(hog);
+    let (p, o) = ok(&v, Some(&j));
+    assert!(p.stop.is_empty(), "{:?}", stops(&p));
+    assert_eq!(o.queued["g"], 1);
+    // With room elsewhere it moves.
+    let v = MemView::new("global")
+        .with_node(node("n0"))
+        .with_node(node("n1"))
+        .with_alloc(a0);
+    let mut v = v;
+    std::sync::Arc::make_mut(&mut v.nodes[0]).scheduling_eligibility = "ineligible".into();
+    let (p, _) = ok(&v, Some(&j));
+    assert_eq!(stops(&p), [("a0", "n0", StopReason::Migrate)]);
+    assert_eq!(p.place[0].placement.node_id, "n1");
+}
+
+// req: SCH-001 (a lost allocation stops even when its replacement cannot be placed)
+#[test]
+fn lost_allocations_stop_without_a_replacement() {
+    let j = job(vec![group("g", 1, 2000)]);
+    let mut down = node("n0");
+    down.status = "down".into();
+    let v = MemView::new("global")
+        .with_node(down)
+        .with_alloc(alloc("a0", 0, &j, "n0", 400));
+    let (p, o) = ok(&v, Some(&j));
+    assert_eq!(stops(&p), [("a0", "n0", StopReason::Lost)]);
+    assert!(p.stop[0].lost);
+    assert!(p.place.is_empty());
+    assert_eq!(o.queued["g"], 1);
+}

@@ -36,6 +36,11 @@ impl<'v, V: ClusterView> Overlay<'v, V> {
         self.stopped.insert(alloc_id.to_owned());
     }
 
+    /// Shows the allocation `alloc_id` again.
+    pub fn unstop(&mut self, alloc_id: &str) {
+        self.stopped.remove(alloc_id);
+    }
+
     /// A copy whose node list is just `node_id`; lookups still find every
     /// node.
     #[must_use]

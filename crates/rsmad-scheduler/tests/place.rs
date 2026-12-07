@@ -17,6 +17,7 @@ use rsmad_scheduler::reconcile::Place;
 use rsmad_scheduler::score::Algorithm;
 use rsmad_scheduler::select::SchedulerParams;
 use rsmad_scheduler::testing::{MemView, Seeded};
+use rsmad_scheduler::view::ClusterView;
 use rsmad_structs::{
     AllocatedCpuResources, AllocatedResources, AllocatedTaskResources, Allocation, Constraint,
     DriverInfo, EphemeralDisk, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
@@ -145,7 +146,15 @@ fn two_nodes() -> MemView {
 }
 
 fn run(view: &Overlay<'_, MemView>, j: &Job, places: &[Place], seed: u64) -> Placed {
-    place_all(view, j, places, &|_| false, &params(), &Seeded::new(seed))
+    place_all(
+        &mut view.clone(),
+        j,
+        places,
+        &|_| false,
+        &|_| false,
+        &params(),
+        &Seeded::new(seed),
+    )
 }
 
 fn nodes(p: &Placed) -> Vec<&str> {
@@ -351,9 +360,10 @@ fn canaries_are_tracked_by_the_deployment() {
         ..place("a", 0)
     };
     let p = place_all(
-        &o,
+        &mut o.clone(),
         &j,
         &[canary, place("b", 0)],
+        &|_| false,
         &|g| g == "a",
         &params(),
         &Seeded::new(1),
@@ -364,4 +374,44 @@ fn canaries_are_tracked_by_the_deployment() {
         .map(|a| (a.place.canary, a.in_deployment))
         .collect();
     assert_eq!(tracked, [(true, true), (false, false)]);
+}
+
+// req: SCH-001 (a deferred stop frees capacity only for its own replacement)
+#[test]
+fn deferred_stops_hold_until_their_replacement_is_placed() {
+    let v = MemView::new("global")
+        .with_node(node("n1"))
+        .with_alloc(alloc("old", "web", "n1", 800, "running"));
+    let j = job(vec![group("g", 2, 800)]);
+    // The fresh placement is listed first; the replacement still goes first
+    // and gets the capacity its old allocation frees.
+    let places = [place("g", 1), replacing("g", "old", false)];
+    let mut o = Overlay::new(&v);
+    let p = place_all(
+        &mut o,
+        &j,
+        &places,
+        &|id| id == "old",
+        &|_| false,
+        &params(),
+        &Seeded::new(1),
+    );
+    assert_eq!(nodes(&p), ["n1"]);
+    assert_eq!(p.allocs[0].place.previous.as_deref(), Some("old"));
+    assert_eq!(p.queued["g"], 1);
+    assert_eq!(o.allocs_by_node("n1").count(), 0);
+    // A replacement that does not fit shows its old allocation again.
+    let big = job(vec![group("g", 1, 2000)]);
+    let mut o = Overlay::new(&v);
+    let p = place_all(
+        &mut o,
+        &big,
+        &[replacing("g", "old", false)],
+        &|id| id == "old",
+        &|_| false,
+        &params(),
+        &Seeded::new(1),
+    );
+    assert!(p.allocs.is_empty());
+    assert_eq!(o.allocs_by_node("n1").count(), 1);
 }

@@ -3,7 +3,8 @@
 //!
 //! One run reconciles the job's allocations, applies the stops to an
 //! [`Overlay`] so their capacity is free, places what the reconciler asks
-//! for, and returns the [`Plan`] with the evaluation's [`Outcome`]. It is
+//! for (a destructive or migrate stop only when its replacement is
+//! placed: an update that cannot be placed keeps the old allocation), and returns the [`Plan`] with the evaluation's [`Outcome`]. It is
 //! pure (SCH-007): the server creates IDs and allocations and writes.
 //!
 //! The evaluation completes even when placements fail: they go to
@@ -13,7 +14,7 @@
 //! tracks it (the reconciler cancels only deployments of other versions or
 //! of a stopped job, which places nothing).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rsmad_structs::{Deployment, Evaluation, Job, PlanAnnotations};
 
@@ -21,7 +22,7 @@ use crate::overlay::Overlay;
 use crate::place::{Placed, place_all};
 use crate::plan::{Blocked, EvalStatus, FollowUp, Outcome, Plan, PlannedStop, stop_description};
 use crate::random::Random;
-use crate::reconcile::{DEPLOYMENT_TERMINAL, Reconciled, reconcile};
+use crate::reconcile::{DEPLOYMENT_TERMINAL, Reconciled, StopReason, reconcile};
 use crate::select::SchedulerParams;
 use crate::view::ClusterView;
 
@@ -75,33 +76,46 @@ pub fn process<V: ClusterView>(
         input.deployment,
         input.now,
     );
-    let nodes: HashMap<&str, &str> = view
-        .allocs_by_job(&eval.namespace, &eval.job_id)
-        .map(|a| (a.id.as_str(), a.node_id.as_str()))
+    // Destructive and migrate stops wait on their replacement.
+    let replaced: HashSet<&str> = r
+        .place
+        .iter()
+        .filter_map(|p| p.previous.as_deref())
+        .collect();
+    let deferred: HashSet<&str> = r
+        .stop
+        .iter()
+        .filter(|s| {
+            matches!(s.reason, StopReason::Destructive | StopReason::Migrate)
+                && replaced.contains(s.alloc_id.as_str())
+        })
+        .map(|s| s.alloc_id.as_str())
         .collect();
     let mut overlay = Overlay::new(view);
-    let mut stop = Vec::with_capacity(r.stop.len());
-    for s in &r.stop {
+    for s in r
+        .stop
+        .iter()
+        .filter(|s| !deferred.contains(s.alloc_id.as_str()))
+    {
         overlay.stop(&s.alloc_id);
-        stop.push(PlannedStop {
-            alloc_id: s.alloc_id.clone(),
-            node_id: nodes
-                .get(s.alloc_id.as_str())
-                .copied()
-                .unwrap_or_default()
-                .to_owned(),
-            reason: s.reason,
-            lost: s.lost,
-            description: stop_description(s.reason),
-        });
     }
     let placed = match input.job {
         Some(job) => {
             let tracked = |group: &str| tracks(&r, job, input.deployment, group);
-            place_all(&overlay, job, &r.place, &tracked, &input.params, rng)
+            let waits = |id: &str| deferred.contains(id);
+            place_all(
+                &mut overlay,
+                job,
+                &r.place,
+                &waits,
+                &tracked,
+                &input.params,
+                rng,
+            )
         }
         None => Placed::default(),
     };
+    let stop = planned_stops(view, eval, &r, &deferred, &placed);
     let outcome = Outcome {
         status: EvalStatus::Complete,
         status_description: String::new(),
@@ -136,6 +150,41 @@ pub fn process<V: ClusterView>(
         cancel_deployment: r.cancel_deployment,
     };
     Ok((plan, outcome))
+}
+
+/// The reconciler's stops, without deferred ones whose replacement was
+/// not placed, with their nodes.
+fn planned_stops<V: ClusterView>(
+    view: &V,
+    eval: &Evaluation,
+    r: &Reconciled,
+    deferred: &HashSet<&str>,
+    placed: &Placed,
+) -> Vec<PlannedStop> {
+    let nodes: HashMap<&str, &str> = view
+        .allocs_by_job(&eval.namespace, &eval.job_id)
+        .map(|a| (a.id.as_str(), a.node_id.as_str()))
+        .collect();
+    let done: HashSet<&str> = placed
+        .allocs
+        .iter()
+        .filter_map(|a| a.place.previous.as_deref())
+        .collect();
+    r.stop
+        .iter()
+        .filter(|s| !deferred.contains(s.alloc_id.as_str()) || done.contains(s.alloc_id.as_str()))
+        .map(|s| PlannedStop {
+            alloc_id: s.alloc_id.clone(),
+            node_id: nodes
+                .get(s.alloc_id.as_str())
+                .copied()
+                .unwrap_or_default()
+                .to_owned(),
+            reason: s.reason,
+            lost: s.lost,
+            description: stop_description(s.reason),
+        })
+        .collect()
 }
 
 /// Whether `group`'s placements belong to a deployment (module docs).
