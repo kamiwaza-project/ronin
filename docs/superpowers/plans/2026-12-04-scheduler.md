@@ -513,3 +513,78 @@ Shared interfaces fixed now (later milestones build on them):
 - A group that cannot be placed while another can: the other group's allocations are still planned, the evaluation is `complete`, and only the failing group appears in `FailedTGAllocs`, `QueuedAllocations` and the blocked data (Tasks 25, 26).
 - A purged job (`job: None`) with a running deployment: the plan stops everything, cancels the deployment and places nothing; no panic on the missing job (Task 26).
 - The same seed gives the same plan (SCH-004 test hook); nothing in placement iterates a `HashMap` in a way that leaks into the plan's order (Task 26, `same_seed_same_plan`).
+
+## M5: System schedulers (`system`, `sysbatch`)
+
+**Goal:** `process` also runs `system` and `sysbatch` evaluations: one allocation of each group on every node that takes the job, with the same plan, overlay, placement and outcome machinery as M4. Still pure (SCH-007).
+
+**Behaviour sources (public docs):** schedulers page ("run on all clients that meet the job's constraints"; node pools: "system jobs run on all nodes of the pool used by the job"; "also invoked when clients join the cluster or transition into the ready state"; sysbatch "run to completion on all clients", "once a task exits successfully it is not restarted on that client", "system jobs do not have rescheduling"), `reschedule` ("does not apply to `system` or `sysbatch` jobs"), `migrate` ("Only service jobs with a count greater than 1"), `node drain` (system allocations "drained last … stopped but not replaced"; `-ignore-system`), `update` (`max_parallel`; `stagger` "delay between each set of `max_parallel` updates when updating system jobs … equivalent to `min_healthy_time`"; in-place updates "performed all at once").
+
+**Architecture:** M3's `Place` gains a node pin; M4's `place_all` places a pinned allocation on its node only and keeps trying a group's other nodes after a failure. A new system reconciler (`system.rs`) returns M3's `Reconciled`, so `process` keeps one tail (deferred stops, overlay, placing, planned stops, outcome) for every job type.
+
+### M5 Open Questions
+
+- **Q25 (needs the user or the protocol team):** the current (2.1) `update` docs describe canaries for system jobs as a percentage of feasible nodes, which implies system deployments; whether 2.0.7 has them is not documented. M5 creates no deployment for `system`/`sysbatch` and ignores `canary`: per group at most `max_parallel` destructive updates per evaluation (`max_parallel` 0 or no `update` block: all), the rest become one follow-up at `now + stagger` (`min_healthy_time` when `stagger` is 0). Deployments for system jobs, if 2.0.7 has them, are a later task.
+- **Q26:** the 2.1 docs allow `count > 1` for `sysbatch` groups ("potentially on a node that has already run another instance"); 2.0.7 is not documented. M5 places one allocation per group per node for both types; `count = 0` places none and stops the group's allocations.
+- **Q27:** nodes that are ineligible or draining keep their system allocations (the drainer stops them, `-ignore-system`) and get no new ones. A node that is down or gone, or disconnected without a `disconnect` block, loses its allocations (stop, lost) with no replacement; a disconnected node with one follows M3's disconnect and reconnect rules (Task 16's `classify`).
+- **Q28:** an allocation on a node that no longer passes its group's pool, datacenter, driver, constraint or host-volume checks stops (`StopReason::NodeInfeasible`), from "run on all clients that meet the job's constraints". Readiness and `distinct_*` are not rechecked for running allocations.
+- **Q29:** `system` replaces a failed or complete allocation on its node (no reschedule policy, no penalty); `sysbatch` never replaces a failed allocation (its `restart` block handles failures) and does not run again where an allocation of the current version completed; a node whose allocation completed under an older version runs the new one.
+- **Q30:** a node that fails a group's feasibility checks is not a target and not a failure; only a target node without room is a failed placement (`FailedTGAllocs`, `QueuedAllocations`, blocked data as in M4).
+- **Q31:** every system allocation is named `<job>.<group>[0]`.
+
+### Task 27: Pinned placements
+
+**Files:** Modify `crates/rsmad-scheduler/src/reconcile.rs` (`Place`), `src/place.rs`; Test `tests/place.rs` (and the `Place` literals in `tests/plan.rs`).
+
+**Interfaces:**
+- Produces: `Place.node: Option<String>` ("the node it must run on; system schedulers"), `None` everywhere in M3. In `place_all`, a pinned place selects on `view.only(node)` with no sticky step and no fallback; a pinned place is tried even after its group failed (each node is independent), and its failures add to the group's one failed metric as `coalesced_failures` like Q20. Unpinned places keep M4's rules.
+
+- [ ] Step 1: tests `pinned_places_go_to_their_node_only` (two nodes, place pinned to `n2` → on `n2`, also when `n1` scores higher), `a_full_node_does_not_stop_the_groups_other_nodes` (three pinned places, middle node full → two placed, `failed["g"].coalesced_failures == 0`, `queued["g"] == 1`; a fourth pinned to a second full node → `coalesced_failures == 1`). Run → FAIL (no field).
+- [ ] Step 2: implement; add `node: None` to every `Place` literal; run the crate's tests → PASS. Commit `feat(scheduler): pinned placements`.
+
+### Task 28: Admitting a running allocation's node
+
+**Files:** Modify `crates/rsmad-scheduler/src/feasible.rs`; Test `tests/feasible.rs`.
+
+**Interfaces:**
+- Produces: `Feasibility::admits(&mut self, node: &Node) -> bool`: pool, datacenter, driver, class and unique constraints and host volumes as in `check`, without the readiness and `distinct_*` steps; uses the class cache, and does not touch the metric.
+
+- [ ] Step 1: tests `admits_ignores_readiness` (ineligible, draining and `initializing` nodes that match → true), `admits_rejects_a_failed_constraint`, `admits_ignores_distinct_constraints` (`distinct_hosts` with a job allocation already on the node → true), `admits_leaves_the_metric_alone`. Run → FAIL.
+- [ ] Step 2: implement (split `run` so `check` = readiness + shared part + distinct); run → PASS. Commit `feat(scheduler): admit running allocations`.
+
+### Task 29: The system reconciler
+
+**Files:** Create `crates/rsmad-scheduler/src/system.rs`; Modify `src/reconcile.rs` (`StopReason::NodeInfeasible`), `src/plan.rs` (its description, provisional: "node no longer meets the job's constraints"); Test `tests/system.rs`, `tests/plan.rs` (add the variant to `every_stop_reason_has_a_description`).
+
+**Interfaces:**
+- Consumes: Task 27's `Place.node`, Task 28's `admits`, `classify::classify`, `update::change`, `names::alloc_name`, `alloc::is_live`.
+- Produces: `pub fn reconcile_system<V: ClusterView>(view: &V, job: Option<&Job>, namespace: &str, job_id: &str, sysbatch: bool, now: i64) -> Reconciled` (never sets `deployment`; `cancel_deployment` only as M3 does for a stopped job).
+- Rules, per group, with allocations sorted by `classify` and one `Feasibility` (no proposed) for target checks:
+  1. Job stopped or purged: stop every live allocation (`JobStopped`). Group gone or `count == 0`: stop its live allocations (`Shrink`).
+  2. Lost → stop (`Lost`, lost); disconnecting → `disconnect`; reconnecting → `reconnect`; migrate is treated as untainted (Q27); ignore → nothing.
+  3. Untainted, migrate, disconnecting and reconnecting allocations hold their node. On a node that does not `admits` the group: stop (`NodeInfeasible`). A second one of the group on a node: stop it (`Shrink`), keeping the newest version, then the highest `create_index`.
+  4. A held allocation of an older version: `change` → `InPlace` into `in_place`; `Destructive` → stop (`Destructive`) plus a `Place` pinned to its node with `previous`, at most `max_parallel` per group (Q25), the rest into `delayed` at `now + stagger` (or `min_healthy_time`).
+  5. Every node of `view.nodes()` where the group holds nothing and `check` passes is a target. System: a failed or complete allocation there becomes `previous` (Q29). Sysbatch: a complete allocation of the current version, or a failed one of any version, means no target. Each target gets a `Place` pinned to it, named `alloc_name(job_id, group, 0)`, `canary: false`, `reschedule: false`.
+  6. `desired` counts `place`, `stop`, `in_place_update`, `destructive_update`, `ignore` (held and unchanged, or waiting), `disconnect` and `reconnect` per group, as M3 does.
+
+- [ ] Step 1: tests `every_ready_node_gets_one_allocation`, `a_new_node_gets_the_system_job` (existing allocations untouched, one place pinned to the new node), `ineligible_and_draining_nodes_keep_their_allocations` (no stop, no place), `down_nodes_lose_their_allocations_without_replacement`, `allocations_on_nodes_that_no_longer_match_stop`, `nodes_outside_the_pool_or_datacenters_get_nothing`, `a_stopped_job_stops_everything`, `zero_count_groups_stop`, `duplicates_on_one_node_stop`, `destructive_updates_are_paced_by_max_parallel` (4 nodes, `max_parallel = 1`, `stagger = 30s` → 1 stop + 1 pinned replacement, 3 delayed at `now + 30s`), `in_place_updates_happen_all_at_once`, `system_replaces_failed_allocations_on_their_node`, `sysbatch_does_not_rerun_completed_allocations`, `sysbatch_reruns_after_a_job_update`, `allocation_names_use_index_zero`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): system reconciler`.
+
+### Task 30: `process` runs system jobs
+
+**Files:** Modify `crates/rsmad-scheduler/src/generic.rs` (module docs: "every scheduler"), `src/lib.rs`; Test `tests/system.rs`, `tests/generic.rs` (`system_jobs_are_unsupported` becomes `unknown_job_types_are_unsupported`).
+
+**Interfaces:**
+- Consumes: Task 29.
+- Produces: `process` accepts `system` and `sysbatch` (job type, else the evaluation's); `Unsupported::JobType` only for other types. For them it calls `reconcile_system(…, kind == "sysbatch", now)`, `tracked` is always false, and the rest (deferred destructive stops, overlay, `place_all`, `planned_stops`, follow-ups, blocked data, annotations) is M4's.
+
+- [ ] Step 1: tests in `tests/system.rs`: `a_system_job_is_placed_on_every_node_and_complete`, `a_full_node_is_a_failed_placement` (`failed_tg_allocs["g"]`, `queued["g"] == 1`, `blocked` is `Some`; a node filtered by a constraint is neither), `an_unplaceable_system_update_keeps_the_old_allocation` (C1 rule through the pinned path), `system_updates_reuse_their_node` (node full with the old version → replacement on it), `paced_updates_become_a_followup`, `system_plans_create_no_deployment`, `same_seed_same_system_plan`; in `tests/generic.rs`: `unknown_job_types_are_unsupported` (`"foo"`). Run → FAIL.
+- [ ] Step 2: implement; run the crate's tests and all gates, the mutation run on the M5 files (≥ 85 %), update `coverage-baseline.json`. Commit `feat(scheduler): system and sysbatch schedulers`.
+
+### M5 Review Focus
+
+- One node without room for a system job: the other nodes are still placed, and only that node is a failed placement (Task 27, `a_full_node_does_not_stop_the_groups_other_nodes`; Task 30, `a_full_node_is_a_failed_placement`).
+- A node that is ineligible or draining: its system allocation keeps running and nothing new is placed there; a down node's allocation stops as lost and is not placed elsewhere (Task 29).
+- A node whose attributes change so a constraint no longer matches: the allocation stops; a node that merely is not ready does not count as a mismatch (Tasks 28, 29).
+- A destructive system update on a full node: the replacement uses the old allocation's room, and when it still does not fit, the old allocation keeps running (Task 30).
+- A `sysbatch` job that finished on a node is not run again there until the job changes (Task 29).
