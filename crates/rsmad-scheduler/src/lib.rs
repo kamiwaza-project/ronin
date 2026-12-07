@@ -19,6 +19,7 @@
 //! - [`ask`]: a task group's demand.
 //! - [`fit`]: whether the demand fits.
 //! - [`overlay`]: the cluster as a plan leaves it.
+//! - [`plan`]: the plan and the evaluation outcome.
 //! - [`ports`]: port assignment.
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
@@ -44,6 +45,7 @@ pub mod fit;
 pub mod interp;
 pub mod names;
 pub mod overlay;
+pub mod plan;
 pub mod ports;
 pub mod random;
 pub mod reconcile;
