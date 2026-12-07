@@ -18,6 +18,7 @@
 //! - [`classify`]: sorting a group's allocations.
 //! - [`ask`]: a task group's demand.
 //! - [`fit`]: whether the demand fits.
+//! - [`overlay`]: the cluster as a plan leaves it.
 //! - [`ports`]: port assignment.
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
@@ -42,6 +43,7 @@ pub mod filters;
 pub mod fit;
 pub mod interp;
 pub mod names;
+pub mod overlay;
 pub mod ports;
 pub mod random;
 pub mod reconcile;

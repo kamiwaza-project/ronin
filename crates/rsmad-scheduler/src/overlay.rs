@@ -1,0 +1,89 @@
+//! The cluster as a plan leaves it.
+//!
+//! Allocations the plan stops no longer hold their node's resources,
+//! ports or `distinct_*` slots, so later placements of the same plan can
+//! use them (a destructive update replaces an allocation on its own node).
+//! A restricted copy offers a single node, for sticky placement.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use rsmad_structs::{Allocation, Job, Node};
+
+use crate::view::ClusterView;
+
+/// A [`ClusterView`] with the plan's stops applied.
+#[derive(Debug, Clone)]
+pub struct Overlay<'v, V> {
+    inner: &'v V,
+    stopped: HashSet<String>,
+    only: Option<String>,
+}
+
+impl<'v, V: ClusterView> Overlay<'v, V> {
+    /// The cluster as it is.
+    #[must_use]
+    pub fn new(inner: &'v V) -> Self {
+        Self {
+            inner,
+            stopped: HashSet::new(),
+            only: None,
+        }
+    }
+
+    /// Hides the allocation `alloc_id`.
+    pub fn stop(&mut self, alloc_id: &str) {
+        self.stopped.insert(alloc_id.to_owned());
+    }
+
+    /// A copy whose node list is just `node_id`; lookups still find every
+    /// node.
+    #[must_use]
+    pub fn only(&self, node_id: &str) -> Self {
+        Self {
+            inner: self.inner,
+            stopped: self.stopped.clone(),
+            only: Some(node_id.to_owned()),
+        }
+    }
+
+    fn visible(&self, a: &Allocation) -> bool {
+        !self.stopped.contains(&a.id)
+    }
+}
+
+impl<V: ClusterView> ClusterView for Overlay<'_, V> {
+    fn nodes(&self) -> impl Iterator<Item = &Arc<Node>> {
+        self.inner
+            .nodes()
+            .filter(|n| self.only.as_ref().is_none_or(|id| *id == n.id))
+    }
+
+    fn node(&self, id: &str) -> Option<&Arc<Node>> {
+        self.inner.node(id)
+    }
+
+    fn allocs_by_node(&self, node_id: &str) -> impl Iterator<Item = &Arc<Allocation>> {
+        self.inner
+            .allocs_by_node(node_id)
+            .filter(|a| self.visible(a))
+    }
+
+    fn allocs_by_job(
+        &self,
+        namespace: &str,
+        job_id: &str,
+    ) -> impl Iterator<Item = &Arc<Allocation>> {
+        self.inner
+            .allocs_by_job(namespace, job_id)
+            .filter(|a| self.visible(a))
+    }
+
+    fn job(&self, namespace: &str, id: &str) -> Option<&Arc<Job>> {
+        self.inner.job(namespace, id)
+    }
+
+    fn region(&self) -> &str {
+        self.inner.region()
+    }
+}
