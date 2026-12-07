@@ -1,0 +1,177 @@
+//! Placing the reconciler's allocations, one after another, into the
+//! cluster the plan leaves (plan Task 25).
+//!
+//! Each placement holds its node's resources and counts for the distinct
+//! constraints and spreads of the placements after it. A replacement for a
+//! group with `ephemeral_disk.sticky` first tries the node of the
+//! allocation it replaces ("a best-effort attempt to place the updated
+//! allocation on the same machine") and falls back to every node; a
+//! rescheduled allocation scores lower on the nodes it ran on.
+//!
+//! After a group's first failed placement its other placements are not
+//! tried: they count as `CoalescedFailures` of the failed metric (plan
+//! Q20). `queued` counts the unplaced allocations of every group of the
+//! job (Q22). The class eligibility and `EscapedComputedClass` for a
+//! blocked evaluation come from the failed placements only (Q23).
+
+use std::collections::HashMap;
+
+use indexmap::IndexMap;
+use rsmad_structs::{AllocMetric, Allocation, Job, TaskGroup};
+
+use crate::capacity::Usage;
+use crate::distinct::Proposed;
+use crate::feasible::escapes;
+use crate::overlay::Overlay;
+use crate::plan::PlannedAlloc;
+use crate::random::Random;
+use crate::reconcile::Place;
+use crate::select::{Placement, SchedulerParams, select_tracked};
+use crate::view::ClusterView;
+
+/// What placing gave.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Placed {
+    /// The placed allocations, in the order asked.
+    pub allocs: Vec<PlannedAlloc>,
+    /// Per group that failed: the metric of its first failure.
+    pub failed: IndexMap<String, AllocMetric>,
+    /// Per group of the job: the allocations not placed.
+    pub queued: IndexMap<String, i64>,
+    /// Computed class → whether a node of it passed a failed group's class
+    /// checks.
+    pub eligibility: IndexMap<String, bool>,
+    /// Whether a failed group's constraints name unique node values.
+    pub escaped: bool,
+}
+
+/// Places `places` of `job` in order; `tracked` tells whether a group's
+/// placements belong to the job's deployment.
+pub fn place_all<V: ClusterView>(
+    view: &Overlay<'_, V>,
+    job: &Job,
+    places: &[Place],
+    tracked: &dyn Fn(&str) -> bool,
+    params: &SchedulerParams,
+    rng: &dyn Random,
+) -> Placed {
+    let mut out = Placed {
+        queued: job
+            .task_groups
+            .iter()
+            .flatten()
+            .map(|g| (g.name.clone(), 0))
+            .collect(),
+        ..Placed::default()
+    };
+    let mut planned: HashMap<String, Usage> = HashMap::new();
+    for p in places {
+        let group = job.task_groups.iter().flatten().find(|g| g.name == p.group);
+        let failed = out.failed.get_mut(&p.group);
+        let (Some(group), None) = (group, failed) else {
+            *out.queued.entry(p.group.clone()).or_insert(0) += 1;
+            if let Some(m) = out.failed.get_mut(&p.group) {
+                m.coalesced_failures += 1;
+            }
+            continue;
+        };
+        let previous = p.previous.as_deref().and_then(|id| lookup(view, job, id));
+        let mut seen = IndexMap::new();
+        let mut metric = AllocMetric::default();
+        let picked = pick(
+            view,
+            job,
+            group,
+            &out.allocs,
+            &planned,
+            previous,
+            p.reschedule,
+            params,
+            rng,
+            &mut metric,
+            &mut seen,
+        );
+        if let Some(placement) = picked {
+            planned
+                .entry(placement.node_id.clone())
+                .or_default()
+                .add(&placement.usage());
+            out.allocs.push(PlannedAlloc {
+                place: p.clone(),
+                placement,
+                metric,
+                in_deployment: tracked(&p.group),
+            });
+        } else {
+            *out.queued.entry(p.group.clone()).or_insert(0) += 1;
+            for (class, ok) in seen {
+                *out.eligibility.entry(class).or_insert(false) |= ok;
+            }
+            out.escaped |= escapes(job, group);
+            out.failed.insert(p.group.clone(), metric);
+        }
+    }
+    out
+}
+
+/// The allocation `id` of `job`, stopped by the plan or not.
+fn lookup<'v, V: ClusterView>(
+    view: &Overlay<'v, V>,
+    job: &Job,
+    id: &str,
+) -> Option<&'v Allocation> {
+    view.base()
+        .allocs_by_job(&job.namespace, &job.id)
+        .find(|a| a.id == id)
+        .map(AsRef::as_ref)
+}
+
+/// One placement: the previous node first for sticky disks, then every
+/// node (whose metric and classes are kept).
+#[allow(clippy::too_many_arguments)]
+fn pick<V: ClusterView>(
+    view: &Overlay<'_, V>,
+    job: &Job,
+    group: &TaskGroup,
+    placed: &[PlannedAlloc],
+    planned: &HashMap<String, Usage>,
+    previous: Option<&Allocation>,
+    reschedule: bool,
+    params: &SchedulerParams,
+    rng: &dyn Random,
+    metric: &mut AllocMetric,
+    seen: &mut IndexMap<String, bool>,
+) -> Option<Placement> {
+    let proposed: Vec<Proposed<'_>> = placed
+        .iter()
+        .map(|a| Proposed {
+            node_id: &a.placement.node_id,
+            task_group: &a.place.group,
+        })
+        .collect();
+    // Only a reschedule avoids the nodes it ran on.
+    let penalized = previous.filter(|_| reschedule);
+    let sticky = group.ephemeral_disk.as_ref().is_some_and(|d| d.sticky);
+    if let Some(prev) = previous.filter(|_| sticky) {
+        let found = select_tracked(
+            &view.only(&prev.node_id),
+            job,
+            group,
+            &proposed,
+            planned,
+            penalized,
+            params,
+            rng,
+            metric,
+            seen,
+        );
+        if found.is_some() {
+            return found;
+        }
+        *metric = AllocMetric::default();
+        seen.clear();
+    }
+    select_tracked(
+        view, job, group, &proposed, planned, penalized, params, rng, metric, seen,
+    )
+}

@@ -19,6 +19,7 @@
 //! - [`ask`]: a task group's demand.
 //! - [`fit`]: whether the demand fits.
 //! - [`overlay`]: the cluster as a plan leaves it.
+//! - [`place`]: placing the reconciler's allocations.
 //! - [`plan`]: the plan and the evaluation outcome.
 //! - [`ports`]: port assignment.
 //! - [`devices`]: device assignment.
@@ -45,6 +46,7 @@ pub mod fit;
 pub mod interp;
 pub mod names;
 pub mod overlay;
+pub mod place;
 pub mod plan;
 pub mod ports;
 pub mod random;

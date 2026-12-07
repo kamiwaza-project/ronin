@@ -1,0 +1,367 @@
+//! Placing the reconciler's allocations one after another (SCH-001,
+//! SCH-005: placements in one plan share the cluster).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty
+)] // test-only
+
+use indexmap::IndexMap;
+use rsmad_scheduler::overlay::Overlay;
+use rsmad_scheduler::place::{Placed, place_all};
+use rsmad_scheduler::reconcile::Place;
+use rsmad_scheduler::score::Algorithm;
+use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::testing::{MemView, Seeded};
+use rsmad_structs::{
+    AllocatedCpuResources, AllocatedResources, AllocatedTaskResources, Allocation, Constraint,
+    DriverInfo, EphemeralDisk, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
+    NodeResources, Resources, Task, TaskGroup,
+};
+
+fn node(id: &str) -> Node {
+    Node {
+        id: id.into(),
+        name: id.into(),
+        status: "ready".into(),
+        scheduling_eligibility: "eligible".into(),
+        node_pool: "default".into(),
+        datacenter: "dc1".into(),
+        node_class: "std".into(),
+        computed_class: "v1:std".into(),
+        drivers: Some(IndexMap::from([(
+            "docker".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: true,
+                ..Default::default()
+            }),
+        )])),
+        node_resources: Some(Box::new(NodeResources {
+            cpu: NodeCpuResources {
+                cpu_shares: 1000,
+                ..Default::default()
+            },
+            memory: NodeMemoryResources { memory_mb: 4096 },
+            disk: NodeDiskResources { disk_mb: 10_000 },
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+fn group(name: &str, count: i64, cpu: i64) -> TaskGroup {
+    TaskGroup {
+        name: name.into(),
+        count,
+        tasks: Some(vec![Task {
+            name: "t".into(),
+            driver: "docker".into(),
+            resources: Some(Box::new(Resources {
+                cpu,
+                memory_mb: 64,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }
+}
+
+fn job(groups: Vec<TaskGroup>) -> Job {
+    Job {
+        id: "web".into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        datacenters: Some(vec!["dc1".into()]),
+        task_groups: Some(groups),
+        ..Default::default()
+    }
+}
+
+fn place(group: &str, index: usize) -> Place {
+    Place {
+        group: group.into(),
+        name: format!("web.{group}[{index}]"),
+        index,
+        canary: false,
+        previous: None,
+        reschedule: false,
+    }
+}
+
+fn replacing(group: &str, previous: &str, reschedule: bool) -> Place {
+    Place {
+        previous: Some(previous.into()),
+        reschedule,
+        ..place(group, 0)
+    }
+}
+
+/// An allocation of `job_id` holding `cpu` MHz on `node`.
+fn alloc(id: &str, job_id: &str, node: &str, cpu: i64, client: &str) -> Allocation {
+    Allocation {
+        id: id.into(),
+        name: format!("{job_id}.g[0]"),
+        node_id: node.into(),
+        namespace: "default".into(),
+        job_id: job_id.into(),
+        task_group: "g".into(),
+        desired_status: "run".into(),
+        client_status: client.into(),
+        allocated_resources: Some(Box::new(AllocatedResources {
+            tasks: Some(IndexMap::from([(
+                "t".to_string(),
+                Some(AllocatedTaskResources {
+                    cpu: AllocatedCpuResources {
+                        cpu_shares: cpu,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )])),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+fn params() -> SchedulerParams {
+    SchedulerParams {
+        algorithm: Algorithm::Binpack,
+        oversubscription: false,
+        node_limit: 100,
+    }
+}
+
+fn two_nodes() -> MemView {
+    MemView::new("global")
+        .with_node(node("n1"))
+        .with_node(node("n2"))
+}
+
+fn run(view: &Overlay<'_, MemView>, j: &Job, places: &[Place], seed: u64) -> Placed {
+    place_all(view, j, places, &|_| false, &params(), &Seeded::new(seed))
+}
+
+fn nodes(p: &Placed) -> Vec<&str> {
+    p.allocs
+        .iter()
+        .map(|a| a.placement.node_id.as_str())
+        .collect()
+}
+
+// req: SCH-005 (placements in one plan take capacity from later ones)
+#[test]
+fn placements_take_capacity_from_later_ones() {
+    let v = two_nodes();
+    let o = Overlay::new(&v);
+    let j = job(vec![group("g", 3, 600)]);
+    let p = run(&o, &j, &[place("g", 0), place("g", 1), place("g", 2)], 1);
+    let mut placed = nodes(&p);
+    placed.sort_unstable();
+    assert_eq!(placed, ["n1", "n2"]);
+    assert_eq!(p.allocs[0].place.index, 0);
+    assert_eq!(p.allocs[1].place.index, 1);
+    assert_eq!(p.queued, IndexMap::from([("g".to_string(), 1)]));
+    let failed = &p.failed["g"];
+    assert_eq!(failed.coalesced_failures, 0);
+    assert_eq!(failed.nodes_exhausted, 2);
+    // Each placement keeps its own metric.
+    assert_eq!(p.allocs[0].metric.nodes_exhausted, 0);
+    assert_eq!(p.allocs[1].metric.nodes_exhausted, 1);
+    // The allocation time needs a clock (plan Q24).
+    assert_eq!(failed.allocation_time, 0);
+}
+
+// req: SCH-001 (failed placements coalesce per group, plan Q20 and Q22)
+#[test]
+fn failures_coalesce_per_group() {
+    let v = two_nodes();
+    let o = Overlay::new(&v);
+    let j = job(vec![group("g", 4, 5000), group("h", 1, 100)]);
+    let places: Vec<Place> = (0..4)
+        .map(|i| place("g", i))
+        .chain([place("h", 0)])
+        .collect();
+    let p = run(&o, &j, &places, 1);
+    assert_eq!(p.failed.len(), 1);
+    assert_eq!(p.failed["g"].coalesced_failures, 3);
+    assert_eq!(p.failed["g"].nodes_exhausted, 2);
+    assert_eq!(
+        p.queued,
+        IndexMap::from([("g".to_string(), 4), ("h".to_string(), 0)])
+    );
+    assert_eq!(nodes(&p).len(), 1);
+    // A group the job lacks is queued, not placed.
+    let p = run(&o, &j, &[place("x", 0)], 1);
+    assert!(p.allocs.is_empty());
+    assert_eq!(p.queued["x"], 1);
+    assert_eq!(p.queued["g"], 0);
+}
+
+// req: SCH-002 (distinct_hosts counts placements in the plan)
+#[test]
+fn distinct_hosts_sees_planned_placements() {
+    let v = two_nodes();
+    let o = Overlay::new(&v);
+    let mut g = group("g", 3, 100);
+    g.constraints = Some(vec![Constraint {
+        operand: "distinct_hosts".into(),
+        ..Default::default()
+    }]);
+    let j = job(vec![g]);
+    let p = run(&o, &j, &[place("g", 0), place("g", 1), place("g", 2)], 3);
+    let mut placed = nodes(&p);
+    placed.sort_unstable();
+    assert_eq!(placed, ["n1", "n2"]);
+    assert_eq!(p.queued["g"], 1);
+    assert_eq!(p.failed["g"].nodes_filtered, 2);
+}
+
+fn sticky(j: &mut Job) {
+    j.task_groups.as_mut().unwrap()[0].ephemeral_disk = Some(Box::new(EphemeralDisk {
+        sticky: true,
+        size_mb: 100,
+        ..Default::default()
+    }));
+}
+
+// req: SCH-001 (ephemeral_disk.sticky: best effort on the same node)
+#[test]
+fn sticky_disks_prefer_the_previous_node() {
+    let v = two_nodes().with_alloc(alloc("old", "web", "n2", 100, "running"));
+    let mut o = Overlay::new(&v);
+    o.stop("old");
+    let mut j = job(vec![group("g", 1, 100)]);
+    sticky(&mut j);
+    for seed in 0..8 {
+        let p = run(&o, &j, &[replacing("g", "old", false)], seed);
+        assert_eq!(nodes(&p), ["n2"], "seed {seed}");
+        // The metric is the sticky attempt's.
+        assert_eq!(p.allocs[0].metric.nodes_evaluated, 1);
+    }
+    // Without sticky disks the shuffle decides.
+    let j = job(vec![group("g", 1, 100)]);
+    let picked: Vec<String> = (0..8)
+        .map(|s| nodes(&run(&o, &j, &[replacing("g", "old", false)], s))[0].to_owned())
+        .collect();
+    assert!(picked.iter().any(|n| n == "n1"));
+}
+
+// req: SCH-001 (ephemeral_disk.sticky falls back to every node)
+#[test]
+fn sticky_falls_back_when_the_previous_node_is_full() {
+    let v = two_nodes()
+        .with_alloc(alloc("old", "web", "n2", 100, "running"))
+        .with_alloc(alloc("hog", "other", "n2", 1000, "running"));
+    let mut o = Overlay::new(&v);
+    o.stop("old");
+    let mut j = job(vec![group("g", 1, 100)]);
+    sticky(&mut j);
+    let p = run(&o, &j, &[replacing("g", "old", false)], 1);
+    assert_eq!(nodes(&p), ["n1"]);
+    // The fallback's metric is kept.
+    assert_eq!(p.allocs[0].metric.nodes_evaluated, 2);
+    assert_eq!(p.allocs[0].metric.nodes_exhausted, 1);
+    // A previous allocation that is gone: just every node.
+    let p = run(&o, &j, &[replacing("g", "gone", false)], 1);
+    assert_eq!(p.allocs[0].metric.nodes_evaluated, 2);
+}
+
+// req: SCH-003 (reschedule penalty on the previous node)
+#[test]
+fn rescheduled_allocations_avoid_their_previous_node() {
+    let v = two_nodes().with_alloc(alloc("old", "web", "n1", 0, "failed"));
+    let o = Overlay::new(&v);
+    let j = job(vec![group("g", 1, 100)]);
+    for seed in 0..8 {
+        let p = run(&o, &j, &[replacing("g", "old", true)], seed);
+        assert_eq!(nodes(&p), ["n2"], "seed {seed}");
+    }
+    // A replacement that is not a reschedule gets no penalty.
+    let picked: Vec<String> = (0..8)
+        .map(|s| nodes(&run(&o, &j, &[replacing("g", "old", false)], s))[0].to_owned())
+        .collect();
+    assert!(picked.iter().any(|n| n == "n1"));
+}
+
+// req: SCH-002 (blocked evaluations: only failed groups count, plan Q23)
+#[test]
+fn eligibility_comes_only_from_failed_groups() {
+    let mut other = node("n3");
+    other.node_class = "big".into();
+    other.computed_class = "v1:big".into();
+    let v = two_nodes().with_node(other);
+    let o = Overlay::new(&v);
+    let mut b = group("b", 1, 100);
+    b.constraints = Some(vec![Constraint {
+        l_target: "${node.class}".into(),
+        operand: "=".into(),
+        r_target: "big".into(),
+    }]);
+    b.tasks.as_mut().unwrap()[0].resources.as_mut().unwrap().cpu = 5000;
+    let mut a = group("a", 1, 100);
+    a.constraints = Some(vec![Constraint {
+        l_target: "${node.class}".into(),
+        operand: "=".into(),
+        r_target: "std".into(),
+    }]);
+    let j = job(vec![a, b.clone()]);
+    let p = run(&o, &j, &[place("a", 0), place("b", 0)], 1);
+    assert_eq!(nodes(&p).len(), 1);
+    assert_eq!(p.failed.keys().collect::<Vec<_>>(), ["b"]);
+    let mut seen: Vec<(&str, bool)> = p
+        .eligibility
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    seen.sort_unstable();
+    // `a` saw `v1:big` fail and placed anyway: not reported.
+    assert_eq!(seen, [("v1:big", true), ("v1:std", false)]);
+    assert!(!p.escaped);
+    // A failed group with a unique constraint escapes.
+    b.constraints.as_mut().unwrap().push(Constraint {
+        l_target: "${attr.unique.hostname}".into(),
+        operand: "!=".into(),
+        r_target: "x".into(),
+    });
+    let j = job(vec![b]);
+    let p = run(&o, &j, &[place("b", 0)], 1);
+    assert!(p.escaped);
+    // Nothing failed: nothing to report.
+    let j = job(vec![group("a", 1, 100)]);
+    let p = run(&o, &j, &[place("a", 0)], 1);
+    assert!(p.eligibility.is_empty());
+    assert!(p.failed.is_empty());
+}
+
+// req: SCH-001 (deployments track their groups' placements)
+#[test]
+fn canaries_are_tracked_by_the_deployment() {
+    let v = two_nodes();
+    let o = Overlay::new(&v);
+    let j = job(vec![group("a", 1, 100), group("b", 1, 100)]);
+    let canary = Place {
+        canary: true,
+        ..place("a", 0)
+    };
+    let p = place_all(
+        &o,
+        &j,
+        &[canary, place("b", 0)],
+        &|g| g == "a",
+        &params(),
+        &Seeded::new(1),
+    );
+    let tracked: Vec<(bool, bool)> = p
+        .allocs
+        .iter()
+        .map(|a| (a.place.canary, a.in_deployment))
+        .collect();
+    assert_eq!(tracked, [(true, true), (false, false)]);
+}

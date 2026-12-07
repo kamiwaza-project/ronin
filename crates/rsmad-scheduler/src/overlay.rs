@@ -47,6 +47,13 @@ impl<'v, V: ClusterView> Overlay<'v, V> {
         }
     }
 
+    /// The cluster without the plan's stops, to look up a stopped
+    /// allocation.
+    #[must_use]
+    pub fn base(&self) -> &'v V {
+        self.inner
+    }
+
     fn visible(&self, a: &Allocation) -> bool {
         !self.stopped.contains(&a.id)
     }
