@@ -14,9 +14,11 @@
 //! its replacement is placed, and shown again when that fails, so an
 //! update that cannot be placed leaves the old version running.
 //!
-//! After a group's first failed placement its other placements are not
-//! tried: they count as `CoalescedFailures` of the failed metric (plan
-//! Q20). `queued` counts the unplaced allocations of every group of the
+//! A place pinned to a node (system schedulers) is tried there only.
+//! After a group's first failed placement its other unpinned placements
+//! are not tried: they count as `CoalescedFailures` of the failed metric
+//! (plan Q20); a pinned one is still tried, each node on its own, and a
+//! failure adds to the same count. `queued` counts the unplaced allocations of every group of the
 //! job (Q22). The class eligibility and `EscapedComputedClass` for a
 //! blocked evaluation come from the failed placements only (Q23).
 
@@ -77,8 +79,9 @@ pub fn place_all<V: ClusterView>(
         places.iter().partition(|p| p.previous.is_some());
     for p in replacing.into_iter().chain(fresh) {
         let group = job.task_groups.iter().flatten().find(|g| g.name == p.group);
-        let failed = out.failed.get_mut(&p.group);
-        let (Some(group), None) = (group, failed) else {
+        // A pinned place is tried even after its group failed elsewhere.
+        let skip = p.node.is_none() && out.failed.contains_key(&p.group);
+        let (Some(group), false) = (group, skip) else {
             *out.queued.entry(p.group.clone()).or_insert(0) += 1;
             if let Some(m) = out.failed.get_mut(&p.group) {
                 m.coalesced_failures += 1;
@@ -100,6 +103,7 @@ pub fn place_all<V: ClusterView>(
             &planned,
             previous,
             p.reschedule,
+            p.node.as_deref(),
             params,
             rng,
             &mut metric,
@@ -125,7 +129,12 @@ pub fn place_all<V: ClusterView>(
                 *out.eligibility.entry(class).or_insert(false) |= ok;
             }
             out.escaped |= escapes(job, group);
-            out.failed.insert(p.group.clone(), metric);
+            match out.failed.get_mut(&p.group) {
+                Some(m) => m.coalesced_failures += 1,
+                None => {
+                    out.failed.insert(p.group.clone(), metric);
+                }
+            }
         }
     }
     out
@@ -154,6 +163,7 @@ fn pick<V: ClusterView>(
     planned: &HashMap<String, Usage>,
     previous: Option<&Allocation>,
     reschedule: bool,
+    pin: Option<&str>,
     params: &SchedulerParams,
     rng: &dyn Random,
     metric: &mut AllocMetric,
@@ -168,6 +178,20 @@ fn pick<V: ClusterView>(
         .collect();
     // Only a reschedule avoids the nodes it ran on.
     let penalized = previous.filter(|_| reschedule);
+    if let Some(node) = pin {
+        return select_tracked(
+            &view.only(node),
+            job,
+            group,
+            &proposed,
+            planned,
+            penalized,
+            params,
+            rng,
+            metric,
+            seen,
+        );
+    }
     let sticky = group.ephemeral_disk.as_ref().is_some_and(|d| d.sticky);
     if let Some(prev) = previous.filter(|_| sticky) {
         let found = select_tracked(

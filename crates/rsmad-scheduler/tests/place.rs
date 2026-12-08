@@ -92,6 +92,7 @@ fn place(group: &str, index: usize) -> Place {
         canary: false,
         previous: None,
         reschedule: false,
+        node: None,
     }
 }
 
@@ -414,4 +415,55 @@ fn deferred_stops_hold_until_their_replacement_is_placed() {
     );
     assert!(p.allocs.is_empty());
     assert_eq!(o.allocs_by_node("n1").count(), 1);
+}
+
+fn pinned(group: &str, node: &str) -> Place {
+    Place {
+        node: Some(node.into()),
+        ..place(group, 0)
+    }
+}
+
+// req: SCH-001 (system placements go to their node, plan Task 27)
+#[test]
+fn pinned_places_go_to_their_node_only() {
+    // Bin-packing prefers the loaded n1; the pin wins.
+    let v = two_nodes().with_alloc(alloc("x", "other", "n1", 300, "running"));
+    let o = Overlay::new(&v);
+    let j = job(vec![group("g", 1, 100)]);
+    for seed in 0..8 {
+        assert_eq!(nodes(&run(&o, &j, &[place("g", 0)], seed)), ["n1"]);
+        assert_eq!(nodes(&run(&o, &j, &[pinned("g", "n2")], seed)), ["n2"]);
+    }
+    // A full pinned node fails; no other node is tried.
+    let v = two_nodes().with_alloc(alloc("x", "other", "n2", 1000, "running"));
+    let o = Overlay::new(&v);
+    let p = run(&o, &j, &[pinned("g", "n2")], 1);
+    assert!(p.allocs.is_empty());
+    assert_eq!(p.failed["g"].nodes_evaluated, 1);
+}
+
+// req: SCH-001 (one full node does not stop a system job's other nodes)
+#[test]
+fn a_full_node_does_not_stop_the_groups_other_nodes() {
+    let v = MemView::new("global")
+        .with_node(node("n1"))
+        .with_node(node("n2"))
+        .with_node(node("n3"))
+        .with_node(node("n4"))
+        .with_alloc(alloc("x", "other", "n2", 1000, "running"))
+        .with_alloc(alloc("y", "other", "n4", 1000, "running"));
+    let o = Overlay::new(&v);
+    let j = job(vec![group("g", 1, 100)]);
+    let three = [pinned("g", "n1"), pinned("g", "n2"), pinned("g", "n3")];
+    let p = run(&o, &j, &three, 1);
+    assert_eq!(nodes(&p), ["n1", "n3"]);
+    assert_eq!(p.failed["g"].coalesced_failures, 0);
+    assert_eq!(p.queued["g"], 1);
+    let mut four = three.to_vec();
+    four.push(pinned("g", "n4"));
+    let p = run(&o, &j, &four, 1);
+    assert_eq!(nodes(&p), ["n1", "n3"]);
+    assert_eq!(p.failed["g"].coalesced_failures, 1);
+    assert_eq!(p.queued["g"], 2);
 }

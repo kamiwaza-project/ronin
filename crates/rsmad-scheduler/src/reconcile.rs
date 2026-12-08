@@ -43,6 +43,8 @@ pub struct Place {
     pub previous: Option<String>,
     /// Whether it counts as a reschedule attempt.
     pub reschedule: bool,
+    /// The node it must run on (system schedulers).
+    pub node: Option<String>,
 }
 
 /// Why an allocation stops.
@@ -494,6 +496,7 @@ impl GroupCtx<'_> {
             canary,
             previous: previous.map(str::to_owned),
             reschedule,
+            node: None,
         }
     }
 

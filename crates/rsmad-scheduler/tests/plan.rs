@@ -49,6 +49,7 @@ fn placed() -> PlannedAlloc {
             canary: false,
             previous: None,
             reschedule: false,
+            node: None,
         },
         placement: Placement {
             node_id: "n1".into(),
