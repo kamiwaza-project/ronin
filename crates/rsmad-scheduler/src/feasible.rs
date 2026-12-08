@@ -29,7 +29,9 @@ use rsmad_structs::{AllocMetric, Constraint, Job, Node, TaskGroup};
 
 use crate::constraint::{Matcher, constraint_key};
 use crate::distinct::{Distinct, DistinctViolation, Proposed};
-use crate::filters::{in_datacenters, in_pool, missing_driver, missing_host_volume, ready};
+use crate::filters::{
+    in_datacenters, in_pool, missing_driver, missing_host_volume, ready, undetected_driver,
+};
 use crate::interp::is_unique;
 use crate::view::ClusterView;
 
@@ -119,8 +121,9 @@ impl<'a> Feasibility<'a> {
     }
 
     /// Whether a node that runs an allocation of the group still takes
-    /// it: every check of [`Self::check`] but readiness and `distinct_*`
-    /// (plan Q28). The metric is left alone.
+    /// it: every check of [`Self::check`] but readiness, driver health and
+    /// `distinct_*` (plan Q28, final review: a briefly unhealthy driver
+    /// is not a mismatch). The metric is left alone.
     pub fn admits(&mut self, node: &Node) -> bool {
         self.takes(node, false).is_ok()
     }
@@ -138,8 +141,9 @@ impl<'a> Feasibility<'a> {
             })
     }
 
-    /// The checks between readiness and `distinct_*`; `record` adds to the
-    /// metric and the class eligibility.
+    /// The checks between readiness and `distinct_*`. `record` (placing)
+    /// adds to the metric and the class eligibility and needs drivers
+    /// healthy; otherwise detected is enough.
     fn takes(&mut self, node: &Node, record: bool) -> Result<(), Filtered> {
         if !in_pool(self.job, node) {
             return Err(Filtered::Pool);
@@ -156,7 +160,12 @@ impl<'a> Feasibility<'a> {
         if record {
             bump(&mut self.metric.nodes_available, &node.datacenter);
         }
-        if let Some(driver) = missing_driver(self.group, node) {
+        let driver = if record {
+            missing_driver(self.group, node)
+        } else {
+            undetected_driver(self.group, node)
+        };
+        if let Some(driver) = driver {
             if record {
                 bump(&mut self.metric.class_filtered, &node.node_class);
             }

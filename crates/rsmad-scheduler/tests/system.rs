@@ -744,3 +744,89 @@ fn same_seed_same_system_plan() {
     let v = nodes(6).with_alloc(other("x", "n2", 800));
     assert_eq!(run(&v, &j, 7), run(&v, &j, 7));
 }
+
+// req: SCH-001 (nodes that take no new work hold their old version, review C1)
+#[test]
+fn updates_wait_on_nodes_that_take_no_new_work() {
+    let j = system();
+    let mut v = MemView::new("global")
+        .with_node(Node {
+            scheduling_eligibility: "ineligible".into(),
+            ..node("n0")
+        })
+        .with_node(node("n1"))
+        .with_node(node("n2"));
+    for i in 0..3 {
+        v = v.with_alloc(alloc(&format!("a{i}"), &j, &format!("n{i}"), "running"));
+    }
+    let new = next(&j, |n| {
+        n.update = UpdateStrategy {
+            max_parallel: 1,
+            stagger: 30 * SECOND,
+            ..Default::default()
+        };
+        n.task_groups.as_mut().unwrap()[0] = group("g", 200);
+    });
+    let r = rec(&v, Some(&new), false);
+    assert_eq!(stops(&r), [("a1", StopReason::Destructive, false)]);
+    assert_eq!(pins(&r), ["n1"]);
+    let delayed: Vec<&str> = r.delayed.iter().map(|d| d.alloc_id.as_str()).collect();
+    assert_eq!(delayed, ["a2"]);
+    assert_eq!(r.desired["g"].ignore, 2);
+    let (p, o) = run(&v, &new, 1);
+    assert_eq!(placed(&p), ["n1"]);
+    assert!(o.failed_tg_allocs.is_empty());
+    assert!(o.blocked.is_none());
+}
+
+// req: SCH-001 (an allocation is stopped or marked, never both, review I2)
+#[test]
+fn disconnected_allocations_on_mismatched_nodes_only_stop() {
+    let mut j = system();
+    j.task_groups.as_mut().unwrap()[0].disconnect = Some(Box::new(DisconnectStrategy {
+        lost_after: 60 * SECOND,
+        ..Default::default()
+    }));
+    j.constraints = Some(vec![Constraint {
+        l_target: "${attr.kernel.name}".into(),
+        operand: "=".into(),
+        r_target: "windows".into(),
+    }]);
+    let v = MemView::new("global")
+        .with_node(Node {
+            status: "disconnected".into(),
+            ..node("n0")
+        })
+        .with_node(node("n1"))
+        .with_alloc(alloc("a0", &j, "n0", "running"))
+        .with_alloc(alloc("a1", &j, "n1", "unknown"));
+    let r = rec(&v, Some(&j), false);
+    assert_eq!(
+        stops(&r),
+        [
+            ("a0", StopReason::NodeInfeasible, false),
+            ("a1", StopReason::NodeInfeasible, false)
+        ]
+    );
+    assert!(r.disconnect.is_empty());
+    assert!(r.reconnect.is_empty());
+    assert_eq!(r.desired["g"].disconnect, 0);
+    assert_eq!(r.desired["g"].reconnect, 0);
+}
+
+// req: SCH-001 (a briefly unhealthy driver does not stop system allocations)
+#[test]
+fn an_unhealthy_driver_keeps_running_allocations() {
+    let j = system();
+    let mut sick = node("n0");
+    sick.drivers.as_mut().unwrap()["docker"]
+        .as_mut()
+        .unwrap()
+        .healthy = false;
+    let v = MemView::new("global")
+        .with_node(sick)
+        .with_alloc(alloc("a0", &j, "n0", "running"));
+    let r = rec(&v, Some(&j), false);
+    assert!(r.stop.is_empty(), "{:?}", stops(&r));
+    assert!(r.place.is_empty());
+}

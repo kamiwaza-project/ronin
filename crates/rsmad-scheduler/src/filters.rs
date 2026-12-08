@@ -3,7 +3,7 @@
 //! unhealthy nodes, those missing necessary drivers"; job docs for
 //! `datacenters` and `node_pool`; volume docs for host volumes).
 
-use rsmad_structs::{Job, Node, TaskGroup};
+use rsmad_structs::{DriverInfo, Job, Node, TaskGroup};
 
 const NODE_READY: &str = "ready";
 const NODE_ELIGIBLE: &str = "eligible";
@@ -62,13 +62,28 @@ fn glob(pattern: &str, text: &str) -> bool {
 /// have detected and healthy.
 #[must_use]
 pub fn missing_driver(group: &TaskGroup, node: &Node) -> Option<String> {
+    first_driver(group, node, |d| d.detected && d.healthy)
+}
+
+/// The first driver a task of the group needs that the node does not
+/// have detected (healthy or not: for allocations already running there).
+#[must_use]
+pub fn undetected_driver(group: &TaskGroup, node: &Node) -> Option<String> {
+    first_driver(group, node, |d| d.detected)
+}
+
+fn first_driver(
+    group: &TaskGroup,
+    node: &Node,
+    usable: impl Fn(&DriverInfo) -> bool,
+) -> Option<String> {
     group.tasks.iter().flatten().find_map(|task| {
         let ok = node
             .drivers
             .as_ref()
             .and_then(|d| d.get(&task.driver))
             .and_then(Option::as_ref)
-            .is_some_and(|d| d.detected && d.healthy);
+            .is_some_and(&usable);
         (!ok).then(|| task.driver.clone())
     })
 }

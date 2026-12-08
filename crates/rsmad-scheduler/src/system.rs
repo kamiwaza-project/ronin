@@ -25,6 +25,7 @@ use rsmad_structs::{Allocation, Job, TaskGroup};
 use crate::alloc::is_live;
 use crate::classify::{Sets, classify};
 use crate::feasible::Feasibility;
+use crate::filters::ready;
 use crate::names::alloc_name;
 use crate::reconcile::{Delayed, Place, Reconciled, StopReason};
 use crate::update::{Change, change};
@@ -95,14 +96,6 @@ impl GroupRun<'_> {
         for a in &sets.lost {
             out.stop(a, StopReason::Lost, true);
         }
-        for a in &sets.disconnecting {
-            out.disconnect.push(a.id.clone());
-            out.desired_mut(name).disconnect += 1;
-        }
-        for a in &sets.reconnecting {
-            out.reconnect.push(a.id.clone());
-            out.desired_mut(name).reconnect += 1;
-        }
         let mut feasibility = Feasibility::new(view, self.job, self.group, &[]);
         // Node → the live allocations it holds, best first.
         let mut held: IndexMap<&str, Vec<&Allocation>> = IndexMap::new();
@@ -120,12 +113,14 @@ impl GroupRun<'_> {
             list.sort_by_key(|a| {
                 std::cmp::Reverse((a.job.as_ref().map(|j| j.version), a.create_index))
             });
-            let admitted = view.node(node_id).is_some_and(|n| feasibility.admits(n));
+            let node = view.node(node_id);
+            let admitted = node.is_some_and(|n| feasibility.admits(n));
+            let takes_new = node.is_some_and(|n| ready(n));
             for (i, a) in list.iter().enumerate() {
                 if i > 0 {
                     out.stop(a, StopReason::Shrink, false);
                 } else if admitted {
-                    self.update(a, &sets, out, &mut destructive);
+                    self.keep(a, &sets, takes_new, out, &mut destructive);
                 } else {
                     out.stop(a, StopReason::NodeInfeasible, false);
                 }
@@ -160,36 +155,43 @@ impl GroupRun<'_> {
         }
     }
 
-    /// Settles a held allocation's version: nothing, in place, or queued in
-    /// `destructive`. Disconnecting and reconnecting ones wait.
-    fn update<'a>(
+    /// Settles the allocation a node keeps: a disconnecting or reconnecting
+    /// one is marked and waits; otherwise its version is kept, updated in
+    /// place, or queued in `destructive`. A node that takes no new work
+    /// (`takes_new` false: ineligible, draining) keeps an old version
+    /// running, since its replacement could not be placed there (final
+    /// review C1).
+    fn keep<'a>(
         &self,
         alloc: &'a Allocation,
         sets: &Sets<'_>,
+        takes_new: bool,
         out: &mut Reconciled,
         destructive: &mut Vec<&'a Allocation>,
     ) {
         let name = &self.group.name;
-        let waits = sets
-            .disconnecting
-            .iter()
-            .chain(&sets.reconnecting)
-            .any(|a| a.id == alloc.id);
-        let how = match alloc.job.as_deref() {
-            Some(old) if !waits => change(old, self.job, name),
-            _ => Change::None,
-        };
+        let is = |list: &[&Allocation]| list.iter().any(|a| a.id == alloc.id);
+        if is(&sets.disconnecting) {
+            out.disconnect.push(alloc.id.clone());
+            out.desired_mut(name).disconnect += 1;
+            return;
+        }
+        if is(&sets.reconnecting) {
+            out.reconnect.push(alloc.id.clone());
+            out.desired_mut(name).reconnect += 1;
+            return;
+        }
+        let how = alloc
+            .job
+            .as_deref()
+            .map_or(Change::None, |old| change(old, self.job, name));
         match how {
-            Change::None => {
-                if !waits {
-                    out.desired_mut(name).ignore += 1;
-                }
-            }
             Change::InPlace => {
                 out.in_place.push(alloc.id.clone());
                 out.desired_mut(name).in_place_update += 1;
             }
-            Change::Destructive => destructive.push(alloc),
+            Change::Destructive if takes_new => destructive.push(alloc),
+            Change::None | Change::Destructive => out.desired_mut(name).ignore += 1,
         }
     }
 

@@ -491,3 +491,24 @@ fn admits_leaves_the_metric_alone() {
     assert!(!f.admits(&node("n1")));
     assert_eq!(f.metric(), &rsmad_structs::AllocMetric::default());
 }
+
+// req: SCH-002 (driver health is a readiness matter for running allocations)
+#[test]
+fn admits_needs_a_detected_driver_only() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![]), group());
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    let mut sick = node("n1");
+    sick.drivers.as_mut().unwrap()["docker"]
+        .as_mut()
+        .unwrap()
+        .healthy = false;
+    assert!(f.admits(&sick));
+    assert_eq!(f.check(&sick), Err(Filtered::Driver("docker".into())));
+    let mut gone = node("n2");
+    gone.drivers.as_mut().unwrap()["docker"]
+        .as_mut()
+        .unwrap()
+        .detected = false;
+    assert!(!f.admits(&gone));
+}
