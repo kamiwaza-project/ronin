@@ -456,6 +456,14 @@ fn admits_rejects_a_failed_constraint() {
         ..node("n1")
     };
     assert!(!Feasibility::new(&v, &job(vec![]), &g, &[]).admits(&other_pool));
+    let no_driver = Node {
+        drivers: None,
+        ..node("n1")
+    };
+    let j = job(vec![]);
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert!(!f.admits(&no_driver));
+    assert_eq!(f.metric(), &rsmad_structs::AllocMetric::default());
 }
 
 // req: SCH-002 (a running allocation's node still takes the job, plan Q28)

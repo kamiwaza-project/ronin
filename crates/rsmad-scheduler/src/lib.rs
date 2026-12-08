@@ -6,7 +6,7 @@
 //! state store (spec 03 §2).
 //!
 //! - [`view`]: the read-only view of the cluster.
-//! - [`generic`]: the `service` and `batch` scheduler.
+//! - [`generic`]: running an evaluation, for every job type.
 //! - [`interp`]: node variables in constraint targets.
 //! - [`names`]: allocation names and indexes.
 //! - [`constraint`]: constraint operators.

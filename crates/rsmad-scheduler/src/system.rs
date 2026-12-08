@@ -121,16 +121,14 @@ impl GroupRun<'_> {
                 std::cmp::Reverse((a.job.as_ref().map(|j| j.version), a.create_index))
             });
             let admitted = view.node(node_id).is_some_and(|n| feasibility.admits(n));
-            let mut rest = list.iter();
-            if let Some(best) = rest.next() {
-                if admitted {
-                    self.update(best, &sets, out, &mut destructive);
+            for (i, a) in list.iter().enumerate() {
+                if i > 0 {
+                    out.stop(a, StopReason::Shrink, false);
+                } else if admitted {
+                    self.update(a, &sets, out, &mut destructive);
                 } else {
-                    out.stop(best, StopReason::NodeInfeasible, false);
+                    out.stop(a, StopReason::NodeInfeasible, false);
                 }
-            }
-            for a in rest {
-                out.stop(a, StopReason::Shrink, false);
             }
         }
         self.pace(&destructive, out);

@@ -524,3 +524,223 @@ fn sysbatch_reruns_after_a_job_update() {
     let previous: Vec<_> = r.place.iter().map(|p| p.previous.as_deref()).collect();
     assert_eq!(previous, [Some("a0"), Some("a1")]);
 }
+
+// --- `process` with system jobs (plan Task 30) ---
+
+use rsmad_scheduler::generic::{EvalInput, process};
+use rsmad_scheduler::plan::{EvalStatus, FollowUp, Outcome, Plan};
+use rsmad_scheduler::score::Algorithm;
+use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::testing::Seeded;
+use rsmad_structs::{Deployment, DeploymentState, Evaluation};
+
+fn eval(kind: &str) -> Evaluation {
+    Evaluation {
+        id: "e1".into(),
+        namespace: "default".into(),
+        job_id: "sys".into(),
+        r#type: kind.into(),
+        priority: 50,
+        ..Default::default()
+    }
+}
+
+fn run(v: &MemView, j: &Job, seed: u64) -> (Plan, Outcome) {
+    let e = eval(&j.r#type);
+    let input = EvalInput {
+        eval: &e,
+        job: Some(j),
+        deployment: None,
+        params: SchedulerParams {
+            algorithm: Algorithm::Binpack,
+            oversubscription: false,
+            node_limit: 100,
+        },
+        now: NOW,
+    };
+    process(v, &input, &Seeded::new(seed)).unwrap()
+}
+
+fn placed(p: &Plan) -> Vec<&str> {
+    p.place
+        .iter()
+        .map(|a| a.placement.node_id.as_str())
+        .collect()
+}
+
+/// An allocation of another job holding `cpu` MHz on `node`.
+fn other(id: &str, node: &str, cpu: i64) -> Allocation {
+    let mut a = alloc(id, &system(), node, "running");
+    a.job_id = "other".into();
+    a.job = None;
+    a.allocated_resources
+        .as_mut()
+        .unwrap()
+        .tasks
+        .as_mut()
+        .unwrap()
+        .get_mut("t")
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .cpu
+        .cpu_shares = cpu;
+    a
+}
+
+// req: SCH-001 (system and sysbatch evaluations end to end)
+#[test]
+fn a_system_job_is_placed_on_every_node_and_complete() {
+    for kind in ["system", "sysbatch"] {
+        let j = job(kind, vec![group("g", 100)]);
+        let (p, o) = run(&nodes(3), &j, 1);
+        assert_eq!(placed(&p), ["n0", "n1", "n2"], "{kind}");
+        assert_eq!(o.status, EvalStatus::Complete);
+        assert!(o.failed_tg_allocs.is_empty());
+        assert!(o.blocked.is_none());
+        assert_eq!(o.queued, IndexMap::from([("g".to_string(), 0)]));
+        assert!(p.place.iter().all(|a| !a.in_deployment));
+    }
+}
+
+// req: SCH-001 (a node without room is a failed placement, plan Q30)
+#[test]
+fn a_full_node_is_a_failed_placement() {
+    let mut j = system();
+    j.constraints = Some(vec![Constraint {
+        l_target: "${attr.kernel.name}".into(),
+        operand: "=".into(),
+        r_target: "linux".into(),
+    }]);
+    let mut windows = node("n3");
+    windows.computed_class = "v1:windows".into();
+    windows.attributes = Some(IndexMap::from([(
+        "kernel.name".to_string(),
+        "windows".to_string(),
+    )]));
+    let v = nodes(3)
+        .with_node(windows)
+        .with_alloc(other("x", "n1", 1000));
+    let (p, o) = run(&v, &j, 1);
+    assert_eq!(placed(&p), ["n0", "n2"]);
+    assert_eq!(o.status, EvalStatus::Complete);
+    assert_eq!(o.failed_tg_allocs.len(), 1);
+    let m = &o.failed_tg_allocs["g"];
+    assert_eq!(m.nodes_exhausted, 1);
+    assert_eq!(m.coalesced_failures, 0);
+    assert_eq!(o.queued["g"], 1);
+    assert!(o.blocked.is_some());
+}
+
+// req: SCH-001 (an update that cannot be placed keeps the old allocation)
+#[test]
+fn an_unplaceable_system_update_keeps_the_old_allocation() {
+    let j = system();
+    let v = nodes(1)
+        .with_alloc(alloc("a0", &j, "n0", "running"))
+        .with_alloc(other("x", "n0", 850));
+    let new = next(&j, |n| n.task_groups.as_mut().unwrap()[0] = group("g", 200));
+    let (p, o) = run(&v, &new, 1);
+    assert!(p.place.is_empty());
+    assert!(p.stop.is_empty());
+    assert_eq!(o.queued["g"], 1);
+}
+
+// req: SCH-001 (a destructive system update reuses its node's room)
+#[test]
+fn system_updates_reuse_their_node() {
+    let j = system();
+    let v = nodes(1)
+        .with_alloc(alloc("a0", &j, "n0", "running"))
+        .with_alloc(other("x", "n0", 750));
+    let new = next(&j, |n| n.task_groups.as_mut().unwrap()[0] = group("g", 200));
+    let (p, o) = run(&v, &new, 1);
+    assert_eq!(placed(&p), ["n0"]);
+    assert_eq!(p.place[0].place.previous.as_deref(), Some("a0"));
+    let stopped: Vec<_> = p
+        .stop
+        .iter()
+        .map(|s| (s.alloc_id.as_str(), s.reason))
+        .collect();
+    assert_eq!(stopped, [("a0", StopReason::Destructive)]);
+    assert!(o.failed_tg_allocs.is_empty());
+}
+
+// req: SCH-001 (system updates in batches of max_parallel, plan Q25)
+#[test]
+fn paced_updates_become_a_followup() {
+    let j = system();
+    let mut v = nodes(3);
+    for i in 0..3 {
+        v = v.with_alloc(alloc(&format!("a{i}"), &j, &format!("n{i}"), "running"));
+    }
+    let new = next(&j, |n| {
+        n.update = UpdateStrategy {
+            max_parallel: 1,
+            stagger: 30 * SECOND,
+            ..Default::default()
+        };
+        n.task_groups.as_mut().unwrap()[0] = group("g", 200);
+    });
+    let (p, o) = run(&v, &new, 1);
+    assert_eq!(placed(&p), ["n0"]);
+    assert_eq!(
+        o.followups,
+        [FollowUp {
+            at: NOW + 30 * SECOND,
+            alloc_ids: vec!["a1".into(), "a2".into()],
+        }]
+    );
+}
+
+// req: SCH-001 (no deployments for system jobs, plan Q25)
+#[test]
+fn system_plans_create_no_deployment() {
+    let j = Job {
+        update: UpdateStrategy {
+            max_parallel: 1,
+            canary: 50,
+            ..Default::default()
+        },
+        ..system()
+    };
+    let (p, _) = run(&nodes(2), &j, 1);
+    assert!(p.deployment.is_none());
+    assert!(p.cancel_deployment.is_none());
+    assert_eq!(placed(&p), ["n0", "n1"]);
+    assert!(p.place.iter().all(|a| !a.place.canary && !a.in_deployment));
+    // A running deployment of the version does not track system placements.
+    let d = Deployment {
+        id: "d1".into(),
+        status: "running".into(),
+        job_version: j.version,
+        task_groups: Some(IndexMap::from([(
+            "g".to_string(),
+            Some(DeploymentState::default()),
+        )])),
+        ..Default::default()
+    };
+    let e = eval("system");
+    let input = EvalInput {
+        eval: &e,
+        job: Some(&j),
+        deployment: Some(&d),
+        params: SchedulerParams {
+            algorithm: Algorithm::Binpack,
+            oversubscription: false,
+            node_limit: 100,
+        },
+        now: NOW,
+    };
+    let (p, _) = process(&nodes(2), &input, &Seeded::new(1)).unwrap();
+    assert_eq!(placed(&p), ["n0", "n1"]);
+    assert!(p.place.iter().all(|a| !a.in_deployment));
+}
+
+// req: SCH-004 (the same seed gives the same system plan)
+#[test]
+fn same_seed_same_system_plan() {
+    let j = job("system", vec![group("g", 100), group("h", 300)]);
+    let v = nodes(6).with_alloc(other("x", "n2", 800));
+    assert_eq!(run(&v, &j, 7), run(&v, &j, 7));
+}

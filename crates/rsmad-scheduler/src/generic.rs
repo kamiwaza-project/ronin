@@ -1,7 +1,10 @@
-//! The generic scheduler, for `service` and `batch` jobs (public
-//! scheduling, `nomad eval status` and `nomad job plan` docs).
+//! The schedulers' entry point: `service` and `batch` jobs (the generic
+//! scheduler) and `system` and `sysbatch` jobs (public scheduling,
+//! `nomad eval status` and `nomad job plan` docs).
 //!
-//! One run reconciles the job's allocations, applies the stops to an
+//! One run reconciles the job's allocations ([`crate::reconcile`], or
+//! [`crate::system`] with placements pinned to their nodes and no
+//! deployment), applies the stops to an
 //! [`Overlay`] so their capacity is free, places what the reconciler asks
 //! for (a destructive or migrate stop only when its replacement is
 //! placed: an update that cannot be placed keeps the old allocation), and returns the [`Plan`] with the evaluation's [`Outcome`]. It is
@@ -24,10 +27,13 @@ use crate::plan::{Blocked, EvalStatus, FollowUp, Outcome, Plan, PlannedStop, sto
 use crate::random::Random;
 use crate::reconcile::{DEPLOYMENT_TERMINAL, Reconciled, StopReason, reconcile};
 use crate::select::SchedulerParams;
+use crate::system::reconcile_system;
 use crate::view::ClusterView;
 
-/// Job types this scheduler runs; an empty type is `service`.
+/// Job types of the generic scheduler; an empty type is `service`.
 const GENERIC_TYPES: [&str; 3] = ["", "service", "batch"];
+/// Job types of the system schedulers.
+const SYSTEM_TYPES: [&str; 2] = ["system", "sysbatch"];
 
 /// What one run needs.
 #[derive(Debug, Clone)]
@@ -47,35 +53,22 @@ pub struct EvalInput<'a> {
 /// An evaluation this scheduler does not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
-    /// Not a `service` or `batch` job.
+    /// Not a `service`, `batch`, `system` or `sysbatch` job.
     JobType(String),
 }
 
 /// Runs the evaluation in `input`.
 ///
 /// # Errors
-/// [`Unsupported`] when the job (or, without one, the evaluation) is not of
-/// type `service` or `batch`; the caller fails the evaluation.
+/// [`Unsupported`] when the job (or, without one, the evaluation) has a
+/// type no scheduler runs; the caller fails the evaluation.
 pub fn process<V: ClusterView>(
     view: &V,
     input: &EvalInput<'_>,
     rng: &dyn Random,
 ) -> Result<(Plan, Outcome), Unsupported> {
     let eval = input.eval;
-    let kind = input
-        .job
-        .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
-    if !GENERIC_TYPES.contains(&kind) {
-        return Err(Unsupported::JobType(kind.to_owned()));
-    }
-    let r = reconcile(
-        view,
-        input.job,
-        &eval.namespace,
-        &eval.job_id,
-        input.deployment,
-        input.now,
-    );
+    let (r, system) = reconciled(view, input)?;
     // Destructive and migrate stops wait on their replacement.
     let replaced: HashSet<&str> = r
         .place
@@ -99,9 +92,11 @@ pub fn process<V: ClusterView>(
     {
         overlay.stop(&s.alloc_id);
     }
+    // System jobs have no deployments (plan Q25).
+    let deployment = input.deployment.filter(|_| !system);
     let placed = match input.job {
         Some(job) => {
-            let tracked = |group: &str| tracks(&r, job, input.deployment, group);
+            let tracked = |group: &str| tracks(&r, job, deployment, group);
             let waits = |id: &str| deferred.contains(id);
             place_all(
                 &mut overlay,
@@ -150,6 +145,41 @@ pub fn process<V: ClusterView>(
         cancel_deployment: r.cancel_deployment,
     };
     Ok((plan, outcome))
+}
+
+/// The job's reconciled allocations, and whether it is a system job.
+fn reconciled<V: ClusterView>(
+    view: &V,
+    input: &EvalInput<'_>,
+) -> Result<(Reconciled, bool), Unsupported> {
+    let eval = input.eval;
+    let kind = input
+        .job
+        .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
+    let system = SYSTEM_TYPES.contains(&kind);
+    if !system && !GENERIC_TYPES.contains(&kind) {
+        return Err(Unsupported::JobType(kind.to_owned()));
+    }
+    let r = if system {
+        reconcile_system(
+            view,
+            input.job,
+            &eval.namespace,
+            &eval.job_id,
+            kind == "sysbatch",
+            input.now,
+        )
+    } else {
+        reconcile(
+            view,
+            input.job,
+            &eval.namespace,
+            &eval.job_id,
+            input.deployment,
+            input.now,
+        )
+    };
+    Ok((r, system))
 }
 
 /// The reconciler's stops, without deferred ones whose replacement was

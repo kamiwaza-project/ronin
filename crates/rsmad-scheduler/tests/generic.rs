@@ -332,22 +332,24 @@ fn plan_annotations_only_when_asked() {
     assert!(p.annotations.is_none());
 }
 
-// req: SCH-001 (system and sysbatch are not the generic scheduler's)
+// req: SCH-001 (job types without a scheduler)
 #[test]
-fn system_jobs_are_unsupported() {
+fn unknown_job_types_are_unsupported() {
     let v = nodes(1);
     let mut j = job(vec![group("g", 1, 100)]);
-    j.r#type = "system".into();
+    j.r#type = "foo".into();
     assert_eq!(
         run(&v, &eval("service"), Some(&j), None, 1),
-        Err(Unsupported::JobType("system".into()))
+        Err(Unsupported::JobType("foo".into()))
     );
     // Without a job the evaluation's type decides.
     assert_eq!(
-        run(&v, &eval("sysbatch"), None, None, 1),
-        Err(Unsupported::JobType("sysbatch".into()))
+        run(&v, &eval("bar"), None, None, 1),
+        Err(Unsupported::JobType("bar".into()))
     );
-    assert!(run(&v, &eval("batch"), None, None, 1).is_ok());
+    for kind in ["batch", "system", "sysbatch"] {
+        assert!(run(&v, &eval(kind), None, None, 1).is_ok(), "{kind}");
+    }
 }
 
 // req: SCH-004 (the same seed gives the same plan)
