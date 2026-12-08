@@ -415,3 +415,71 @@ fn unique_constraints_escape_the_class() {
     g3.tasks.as_mut().unwrap()[0].constraints = Some(vec![unique]);
     assert!(escapes(&job(vec![]), &g3));
 }
+
+// req: SCH-002 (a running allocation's node still takes the job, plan Q28)
+#[test]
+fn admits_ignores_readiness() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![]), group());
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    let ineligible = Node {
+        scheduling_eligibility: "ineligible".into(),
+        ..node("a")
+    };
+    let draining = Node {
+        drain_strategy: Some(Box::default()),
+        ..node("b")
+    };
+    let initializing = Node {
+        status: "initializing".into(),
+        ..node("c")
+    };
+    for n in [&ineligible, &draining, &initializing] {
+        assert!(f.admits(n), "{}", n.id);
+        assert_eq!(f.check(n), Err(Filtered::NotReady));
+    }
+}
+
+// req: SCH-002 (a running allocation's node still takes the job, plan Q28)
+#[test]
+fn admits_rejects_a_failed_constraint() {
+    let v = MemView::new("global");
+    let g = group();
+    let j = job(vec![c("${attr.kernel.name}", "=", "windows")]);
+    assert!(!Feasibility::new(&v, &j, &g, &[]).admits(&node("n1")));
+    let j = job(vec![c("${attr.unique.hostname}", "=", "n2")]);
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert!(!f.admits(&node("n1")));
+    assert!(f.admits(&node("n2")));
+    let other_pool = Node {
+        node_pool: "gpu".into(),
+        ..node("n1")
+    };
+    assert!(!Feasibility::new(&v, &job(vec![]), &g, &[]).admits(&other_pool));
+}
+
+// req: SCH-002 (a running allocation's node still takes the job, plan Q28)
+#[test]
+fn admits_ignores_distinct_constraints() {
+    let v = MemView::new("global");
+    let g = group();
+    let j = job(vec![c("", "distinct_hosts", "true")]);
+    let proposed = [Proposed {
+        node_id: "n1",
+        task_group: "web",
+    }];
+    let mut f = Feasibility::new(&v, &j, &g, &proposed);
+    assert!(f.admits(&node("n1")));
+    assert_eq!(f.check(&node("n1")), Err(Filtered::DistinctHosts));
+}
+
+// req: SCH-002 (placement metrics count only placement checks)
+#[test]
+fn admits_leaves_the_metric_alone() {
+    let v = MemView::new("global");
+    let g = group();
+    let j = job(vec![c("${attr.kernel.name}", "=", "windows")]);
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert!(!f.admits(&node("n1")));
+    assert_eq!(f.metric(), &rsmad_structs::AllocMetric::default());
+}

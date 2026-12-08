@@ -118,23 +118,48 @@ impl<'a> Feasibility<'a> {
         result
     }
 
+    /// Whether a node that runs an allocation of the group still takes
+    /// it: every check of [`Self::check`] but readiness and `distinct_*`
+    /// (plan Q28). The metric is left alone.
+    pub fn admits(&mut self, node: &Node) -> bool {
+        self.takes(node, false).is_ok()
+    }
+
     fn run(&mut self, node: &Node) -> Result<(), Filtered> {
         if !ready(node) {
             return Err(Filtered::NotReady);
         }
+        self.takes(node, true)?;
+        self.distinct
+            .allows(node, &self.region)
+            .map_err(|v| match v {
+                DistinctViolation::Hosts => Filtered::DistinctHosts,
+                DistinctViolation::Property(key) => Filtered::DistinctProperty(key),
+            })
+    }
+
+    /// The checks between readiness and `distinct_*`; `record` adds to the
+    /// metric and the class eligibility.
+    fn takes(&mut self, node: &Node, record: bool) -> Result<(), Filtered> {
         if !in_pool(self.job, node) {
             return Err(Filtered::Pool);
         }
-        self.metric.nodes_in_pool += 1;
+        if record {
+            self.metric.nodes_in_pool += 1;
+        }
         if !in_datacenters(
             self.job.datacenters.as_deref().unwrap_or(&[]),
             &node.datacenter,
         ) {
             return Err(Filtered::Datacenter);
         }
-        bump(&mut self.metric.nodes_available, &node.datacenter);
+        if record {
+            bump(&mut self.metric.nodes_available, &node.datacenter);
+        }
         if let Some(driver) = missing_driver(self.group, node) {
-            bump(&mut self.metric.class_filtered, &node.node_class);
+            if record {
+                bump(&mut self.metric.class_filtered, &node.node_class);
+            }
             return Err(Filtered::Driver(driver));
         }
 
@@ -148,13 +173,13 @@ impl<'a> Feasibility<'a> {
             self.classes.insert(key, result.clone());
             result
         };
-        if !node.computed_class.is_empty() {
+        if record && !node.computed_class.is_empty() {
             *self
                 .eligibility
                 .entry(node.computed_class.clone())
                 .or_insert(false) |= class.is_ok();
         }
-        if class.is_err() {
+        if record && class.is_err() {
             bump(&mut self.metric.class_filtered, &node.node_class);
         }
         class?;
@@ -162,13 +187,7 @@ impl<'a> Feasibility<'a> {
         if let Some(volume) = missing_host_volume(self.group, node) {
             return Err(Filtered::HostVolume(volume));
         }
-        self.constraints(false, node)?;
-        self.distinct
-            .allows(node, &self.region)
-            .map_err(|v| match v {
-                DistinctViolation::Hosts => Filtered::DistinctHosts,
-                DistinctViolation::Property(key) => Filtered::DistinctProperty(key),
-            })
+        self.constraints(false, node)
     }
 
     /// The checks every node of the class answers alike.
