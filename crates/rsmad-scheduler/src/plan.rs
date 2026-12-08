@@ -155,5 +155,6 @@ pub fn stop_description(reason: StopReason) -> &'static str {
         StopReason::ReconnectLoser => "the other allocation of a reconnect stays",
         StopReason::Reschedule => "stopped to be rescheduled",
         StopReason::Canceled => "canceled",
+        StopReason::NodeInfeasible => "node no longer meets the job's constraints",
     }
 }

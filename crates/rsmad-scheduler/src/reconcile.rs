@@ -66,6 +66,8 @@ pub enum StopReason {
     Reschedule,
     /// Canceled.
     Canceled,
+    /// Its node no longer passes the group's checks (system schedulers).
+    NodeInfeasible,
 }
 
 /// An allocation to stop.
@@ -183,11 +185,11 @@ pub fn reconcile<V: ClusterView>(
 }
 
 impl Reconciled {
-    fn desired_mut(&mut self, group: &str) -> &mut DesiredUpdates {
+    pub(crate) fn desired_mut(&mut self, group: &str) -> &mut DesiredUpdates {
         self.desired.entry(group.to_owned()).or_default()
     }
 
-    fn stop(&mut self, alloc: &Allocation, reason: StopReason, lost: bool) {
+    pub(crate) fn stop(&mut self, alloc: &Allocation, reason: StopReason, lost: bool) {
         self.stop.push(Stop {
             alloc_id: alloc.id.clone(),
             reason,
@@ -200,7 +202,7 @@ impl Reconciled {
         self.stop.iter().any(|s| s.alloc_id == alloc.id)
     }
 
-    fn stop_uncounted(&mut self, alloc: &Allocation, reason: StopReason) {
+    pub(crate) fn stop_uncounted(&mut self, alloc: &Allocation, reason: StopReason) {
         self.stop.push(Stop {
             alloc_id: alloc.id.clone(),
             reason,

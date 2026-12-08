@@ -26,6 +26,7 @@
 //! - [`devices`]: device assignment.
 //! - [`random`]: injected randomness.
 //! - [`reconcile`]: the job reconciler.
+//! - [`system`]: the reconciler of `system` and `sysbatch` jobs.
 //! - [`reconnect`]: which allocation of a reconnect pair stays.
 //! - [`reschedule`]: the reschedule policy.
 //! - [`rollout`]: rollout pacing.
@@ -58,6 +59,7 @@ pub mod reschedule;
 pub mod rollout;
 pub mod score;
 pub mod select;
+pub mod system;
 pub mod units;
 pub mod update;
 pub mod version;

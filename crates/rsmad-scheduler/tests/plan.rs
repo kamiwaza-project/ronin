@@ -34,6 +34,7 @@ fn every_stop_reason_has_a_description() {
         StopReason::ReconnectLoser,
         StopReason::Reschedule,
         StopReason::Canceled,
+        StopReason::NodeInfeasible,
     ];
     let texts: HashSet<&str> = all.iter().map(|r| stop_description(*r)).collect();
     assert_eq!(texts.len(), all.len());
