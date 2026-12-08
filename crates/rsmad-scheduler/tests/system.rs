@@ -830,3 +830,19 @@ fn an_unhealthy_driver_keeps_running_allocations() {
     assert!(r.stop.is_empty(), "{:?}", stops(&r));
     assert!(r.place.is_empty());
 }
+
+// req: SCH-001 (process runs sysbatch jobs as sysbatch)
+#[test]
+fn process_does_not_rerun_a_finished_sysbatch_job() {
+    let j = job("sysbatch", vec![group("g", 100)]);
+    let v = nodes(2).with_alloc(alloc("a0", &j, "n0", "complete"));
+    let (p, _) = run(&v, &j, 1);
+    assert_eq!(placed(&p), ["n1"]);
+    // As a system job, the finished node would run it again.
+    let s = Job {
+        r#type: "system".into(),
+        ..j.clone()
+    };
+    let (p, _) = run(&v, &s, 1);
+    assert_eq!(placed(&p), ["n0", "n1"]);
+}
