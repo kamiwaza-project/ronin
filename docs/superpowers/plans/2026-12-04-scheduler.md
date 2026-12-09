@@ -702,3 +702,88 @@ Shared interfaces fixed now (later milestones build on them):
 - An evaluation redelivered after its plan was committed but before its ack: the scheduler sees its own allocations on the fresh snapshot and plans nothing new (Task 36).
 - A plan whose stopped allocation vanished (garbage collected, job purged) in between: the stop is skipped, the rest commits (Task 34).
 - `job plan` on a job whose stored version is the same: nothing planned, `InPlaceUpdate 0` (Task 37).
+
+## M8: Placement equivalence (`compat-sched`)
+
+**Goal:** A `compat-sched` suite (spec 08) that replays recorded scheduler scenarios of the reference binary against rsmad's scheduler and reports parity per SCH-004: the same counts of placed, stopped and preempted allocations per group, the same filter and exhaustion metrics, the same nodes where the outcome does not depend on randomness, and the same node distribution (χ² over 1000 runs) where it does.
+
+**What stays blocked:** parity itself. No scheduler recordings exist (Q2), recording is the protocol team's work (spec 02, CR-2), and node choice among equal candidates depends on scores and the limit iterator (Q1). M8 builds the format, the harness, the comparison and the statistics, tested on hand-made data; the suite reports "no recordings" until `fixtures/sched/recorded/` has files.
+
+**Architecture:** a recording is self-contained: for each step it holds the state *before* the step as the reference returned it (nodes from `GET /v1/node/:id`, allocations, the stored job and its versions, deployments), the job as stored after registration, and what the reference did (the evaluation and the allocations it created or stopped). The harness builds a `MemView` from the pre-state, runs `generic::process`, and compares observations. Steps are independent, so a difference in step 1 does not cascade. Everything lives in `crates/rsmad-scheduler/tests/` (test-only code; `serde` and `serde_json` become dev-dependencies).
+
+### M8 Open Questions
+
+- **Q42 (needs the protocol team, through you):** recordings need a reference cluster with several clients whose resources, classes, pools, datacenters, attributes and meta the scenario sets (client config), and a recorder that waits for the evaluation to finish and captures the pre-state, the job as stored, the evaluation and the allocations. M8 proposes the recording schema below and writes the request as `docs/superpowers/specs/2026-12-09-compat-sched-recording.md` for the protocol team; M8 does not record and does not edit `docs/protocol`.
+- **Q43:** the compared metrics are, per group: placed, stopped (by desired status `stop`/`evict`), preempted, queued; for failed groups the `AllocMetric` fields `NodesEvaluated`, `NodesFiltered`, `NodesInPool`, `NodesAvailable`, `ClassFiltered`, `ConstraintFiltered`, `NodesExhausted`, `ClassExhausted`, `DimensionExhausted`, `QuotaExhausted`, `CoalescedFailures`. Scores, `AllocationTime` and `ResourcesExhausted` are not compared (Q1, Q24).
+- **Q44:** node choice is compared by node name, exactly for steps the scenario marks `deterministic = true`, otherwise as a χ² homogeneity test of the two node-count histograms (rsmad runs with seeds 1…N, N = the recording's runs), bins with an expected count below 5 merged, passing at p ≥ 0.01.
+- **Q45:** the reference binary has no seeding hook, so "the same nodes when seeded" (SCH-004) can only hold rsmad against rsmad (M4's `same_seed_same_plan`); against the reference, node identity is compared only for deterministic steps.
+- **Q46:** known, accepted differences go to `fixtures/sched/deviations.toml` (`scenario`, `step`, `field`, `reason`), like `fixtures/gotemplate/deviations.toml`; a listed difference is reported, not failed.
+
+**Recording schema (`fixtures/sched/recorded/<name>.json`, proposed):**
+
+```json
+{ "scenario": "binpack-fills-the-fuller-node", "deterministic": true, "runs": 1,
+  "steps": [ { "name": "register",
+    "before": { "nodes": [Node], "allocations": [Allocation], "jobs": [Job], "deployments": [Deployment] },
+    "job": Job, "eval_type": "service",
+    "runs": [ { "evaluation": Evaluation, "allocations": [Allocation] } ] } ] }
+```
+
+UUIDs are normalised to symbols consistently within a file (`<uuid:N>`), as in `compat-api`; node names stay readable. `runs` has one entry per repetition (1 for deterministic steps, 1000 for distributions).
+
+### Task 38: Recordings and the pre-state view
+
+**Files:** Create `crates/rsmad-scheduler/tests/compat/mod.rs`, `tests/compat/recording.rs`; Modify `crates/rsmad-scheduler/Cargo.toml` (dev-dependencies `serde`, `serde_json`); Create `tests/data/compat/binpack.json` (hand-made, two nodes, one step); Test `tests/compat_sched.rs` (`mod compat;`).
+
+**Interfaces:**
+- Produces: `#[derive(Deserialize)] struct Recording { scenario: String, deterministic: bool, runs: usize, steps: Vec<Step> }`, `struct Step { name, before: Before, job: Job, eval_type: String, runs: Vec<Run> }`, `struct Before { nodes: Vec<Node>, allocations: Vec<Allocation>, jobs: Vec<Job>, deployments: Vec<Deployment> }`, `struct Run { evaluation: Evaluation, allocations: Vec<Allocation> }` (serde names as in the schema); `fn load(path: &Path) -> Result<Recording, String>`; `impl Before { fn view(&self, job: &Job) -> MemView }` (nodes, allocations, the submitted job; region `global`).
+
+- [ ] Step 1: tests `a_recording_loads` (the hand-made file: 2 nodes, 1 step, 1 run), `a_broken_recording_names_its_file` (error contains the path), `the_view_holds_the_pre_state`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `test(scheduler): compat-sched recordings`.
+
+### Task 39: Observations
+
+**Files:** Create `tests/compat/observe.rs`; Test `tests/compat_sched.rs`.
+
+**Interfaces:**
+- Consumes: Task 38, `generic::{process, EvalInput}`, `testing::Seeded`.
+- Produces: `#[derive(PartialEq, Debug)] struct Observed { groups: BTreeMap<String, GroupCounts>, failed: BTreeMap<String, Metrics>, nodes: Vec<String> /* node names of placements, sorted */ }`, `struct GroupCounts { placed: u64, stopped: u64, preempted: u64, queued: i64 }`, `struct Metrics` (the Q43 fields); `fn observe_reference(before: &Before, run: &Run) -> Observed` (placements = run allocations absent from `before`; stops = present in both with desired status changed to `stop`/`evict`; node IDs mapped to names through `before.nodes`); `fn observe_rsmad(step: &Step, seed: u64) -> Observed` (runs `process` on `before.view(job)` with an evaluation of `eval_type`, `now` = the evaluation's `CreateTime`; preempted is 0 until M6).
+
+- [ ] Step 1: tests `reference_placements_and_stops_are_counted`, `node_ids_become_names`, `rsmad_observes_its_plan` (the hand-made binpack step: one placement on the fuller node), `failed_groups_keep_the_compared_metrics_only` (scores and `AllocationTime` dropped). Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `test(scheduler): compat-sched observations`.
+
+### Task 40: χ² homogeneity
+
+**Files:** Create `tests/compat/chi2.rs`; Test `tests/compat_sched.rs`.
+
+**Interfaces:**
+- Produces: `fn homogeneity(a: &BTreeMap<String, u64>, b: &BTreeMap<String, u64>) -> f64` (p-value of the two-sample χ² test; bins with an expected count < 5 merged into one; one bin left → 1.0), via `fn chi2_sf(x: f64, df: u64) -> f64` (upper regularized incomplete gamma: series below `a + 1`, continued fraction above; no new dependency).
+
+- [ ] Step 1: tests `chi2_sf_matches_table_values` (`chi2_sf(3.841, 1) ≈ 0.05`, `chi2_sf(9.210, 2) ≈ 0.01`, `chi2_sf(0.0, 3) == 1.0`, within 1e-3), `equal_histograms_are_homogeneous` (p > 0.99), `opposite_histograms_are_not` (`{a: 900, b: 100}` vs `{a: 100, b: 900}` → p < 1e-6), `sparse_bins_are_merged`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `test(scheduler): chi-square homogeneity`.
+
+### Task 41: Comparison and the suite
+
+**Files:** Create `tests/compat/compare.rs`, `fixtures/sched/deviations.toml` (empty list with a header comment), `fixtures/sched/README.md` (schema, how the suite reads it, Q42–Q46); Create `tests/data/compat/spread.json` (hand-made, 3 equal nodes, `runs = 50`, non-deterministic); Test `tests/compat_sched.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 38–40.
+- Produces: `struct Difference { scenario: String, step: String, field: String, reference: String, rsmad: String }`; `fn compare(rec: &Recording, deviations: &[Deviation]) -> Report` with `struct Report { passed: Vec<String>, failed: Vec<Difference>, accepted: Vec<Difference> }`: counts and metrics must match in every run (the reference's runs agree with each other, else the step is reported as non-deterministic in the recording); node choice per Q44; `fn suite(dir: &Path) -> Vec<Report>`.
+- Tests: `compat_sched_corpus` walks `fixtures/sched/recorded/*.json` (none → passes and prints "compat-sched: no recordings"), fails listing every unaccepted difference; `the_harness_catches_differences` runs `compare` on the hand-made files and on altered copies (a changed count, a changed metric, a skewed histogram, a listed deviation) and checks each is reported in the right list.
+
+- [ ] Step 1: tests above. Run → FAIL.
+- [ ] Step 2: implement; run → PASS, gates (`./dev cargo test -p rsmad-scheduler`, clippy, typos, trace). Commit `test(scheduler): compat-sched suite`.
+
+### Task 42: The recording request
+
+**Files:** Create `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
+
+- [ ] Step 1: write the request for the protocol team: the schema above with field meanings, the cluster setup a scenario needs (N clients with configured `cpu_total_compute`, `memory_total_mb`, class, pool, datacenter, meta, drivers), the capture sequence per step (pre-state reads, register, wait until the evaluation is terminal, read evaluation and allocations), normalisation (UUID symbols, times), `runs` for distributions (1000), and a first scenario list from the public scheduling docs: binpack vs spread, constraint operators filtering nodes, `distinct_hosts`, a full cluster (failed placements and metrics), node pool and datacenter filtering, a destructive update, a system job on mixed nodes, a sysbatch job. Commit `docs: compat-sched recording request`.
+
+### M8 Review Focus
+
+- A recording whose reference runs disagree on counts (the reference itself was non-deterministic): reported as such, not as an rsmad failure (Task 41).
+- Node IDs differ between the reference and rsmad (UUID symbols): node choice is compared by name, never by ID (Task 39, `node_ids_become_names`).
+- An allocation present before the step and unchanged: neither a placement nor a stop (Task 39).
+- χ² with a node the reference never chose but rsmad did (a zero bin): no division by zero, merged with sparse bins (Task 40, `sparse_bins_are_merged`).
+- An empty `fixtures/sched/recorded/`: the suite passes and says so, so CI stays green until recordings arrive (Task 41).
