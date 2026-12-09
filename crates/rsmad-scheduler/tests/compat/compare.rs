@@ -141,7 +141,7 @@ fn judge(rec: &Recording, step: &Step) -> Option<Vec<(String, String, String)>> 
     let runs: Vec<Observed> = step
         .runs
         .iter()
-        .map(|r| observe_reference(&step.before, r))
+        .map(|r| observe_reference(step, r))
         .collect();
     let first = runs.first()?;
     if runs
@@ -211,13 +211,32 @@ fn judge(rec: &Recording, step: &Step) -> Option<Vec<(String, String, String)>> 
     Some(diffs)
 }
 
-/// How often each node was chosen over all runs.
-fn histogram<'a>(runs: impl Iterator<Item = &'a [String]>) -> BTreeMap<String, u64> {
+/// How often each outcome occurred: one observation per run, the run's
+/// sorted node names joined by commas (placements of one run are not
+/// independent, so they are not counted one by one).
+pub fn histogram<'a>(runs: impl Iterator<Item = &'a [String]>) -> BTreeMap<String, u64> {
     let mut h = BTreeMap::new();
     for nodes in runs {
-        for n in nodes {
-            *h.entry(n.clone()).or_insert(0) += 1;
-        }
+        *h.entry(nodes.join(",")).or_insert(0) += 1;
     }
     h
+}
+
+/// Deviations whose scenario has no report: misspelled, renamed or no
+/// longer recorded.
+pub fn orphaned(deviations: &[Deviation], reports: &[Report]) -> Vec<Deviation> {
+    deviations
+        .iter()
+        .filter(|d| !reports.iter().any(|r| r.scenario == d.scenario))
+        .cloned()
+        .collect()
+}
+
+/// Scenarios of which no step was judged (all unstable).
+pub fn unjudged(reports: &[Report]) -> Vec<String> {
+    reports
+        .iter()
+        .filter(|r| r.passed.is_empty() && r.failed.is_empty() && r.accepted.is_empty())
+        .map(|r| r.scenario.clone())
+        .collect()
 }

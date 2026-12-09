@@ -101,20 +101,33 @@ fn outcome(
     obs.failed.extend(failed);
 }
 
-/// What the reference did in `run`, starting from `before`.
-pub fn observe_reference(before: &Before, run: &Run) -> Observed {
+/// What the reference did for `step` in `run`. Only the step's job is
+/// observed, and only the placements of the step's evaluation (later
+/// evaluations may have run before the recorder read the allocations).
+pub fn observe_reference(step: &Step, run: &Run) -> Observed {
+    let before = &step.before;
+    let job = &step.job;
     let names = names(before);
     let earlier: HashMap<&str, &str> = before
         .allocations
         .iter()
         .map(|a| (a.id.as_str(), a.desired_status.as_str()))
         .collect();
+    let eval_id = run.evaluation.id.as_str();
     let mut obs = Observed::default();
-    for a in &run.allocations {
+    for a in run
+        .allocations
+        .iter()
+        .filter(|a| (&a.namespace, &a.job_id) == (&job.namespace, &job.id))
+    {
         let counts = obs.groups.entry(a.task_group.clone()).or_default();
         match earlier.get(a.id.as_str()) {
-            None if a.desired_status == "run" => {
+            None if a.desired_status == "run" && (eval_id.is_empty() || a.eval_id == eval_id) => {
                 counts.placed += 1;
+                counts.preempted += a
+                    .preempted_allocations
+                    .as_ref()
+                    .map_or(0, |p| p.len() as u64);
                 obs.nodes.push(name_of(&names, &a.node_id));
             }
             Some(was)
@@ -137,6 +150,24 @@ pub fn observe_reference(before: &Before, run: &Run) -> Observed {
     obs.groups.retain(|_, c| *c != GroupCounts::default());
     obs.nodes.sort();
     obs
+}
+
+/// The scheduler parameters of the recorded cluster: its configuration
+/// (default when not recorded) with the job's node pool's overrides.
+fn params(step: &Step) -> SchedulerParams {
+    let pool_name = if step.job.node_pool.is_empty() {
+        "default"
+    } else {
+        step.job.node_pool.as_str()
+    };
+    let pool = step.before.node_pools.iter().find(|p| p.name == pool_name);
+    SchedulerParams::of(
+        step.before
+            .scheduler_configuration
+            .as_ref()
+            .unwrap_or(&SchedulerConfiguration::default()),
+        pool,
+    )
 }
 
 /// What rsmad's scheduler does with `step`, seeded with `seed`.
@@ -164,7 +195,7 @@ pub fn observe_rsmad(step: &Step, seed: u64) -> Result<Observed, String> {
         eval: &eval,
         job: Some(job),
         deployment,
-        params: SchedulerParams::of(&SchedulerConfiguration::default(), None),
+        params: params(step),
         now: created,
     };
     let (plan, out) = process(&view, &input, &Seeded::new(seed)).map_err(|e| format!("{e:?}"))?;

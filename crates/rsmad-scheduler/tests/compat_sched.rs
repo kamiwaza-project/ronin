@@ -16,9 +16,11 @@ mod compat;
 use std::path::PathBuf;
 
 use compat::chi2::{chi2_sf, homogeneity};
-use compat::compare::{Deviation, compare, load_deviations, suite};
+use compat::compare::{
+    Deviation, Report, compare, histogram, load_deviations, orphaned, suite, unjudged,
+};
 use compat::observe::{GroupCounts, Metrics, Observed, observe_reference, observe_rsmad};
-use compat::recording::{Before, Run, load};
+use compat::recording::{Before, Run, Step, load};
 use rsmad_scheduler::view::ClusterView;
 
 /// The hand-made recordings that test the harness itself.
@@ -80,6 +82,8 @@ fn the_view_holds_the_pre_state() {
 fn alloc(id: &str, node: &str, desired: &str) -> rsmad_structs::Allocation {
     rsmad_structs::Allocation {
         id: id.into(),
+        job_id: "web".into(),
+        namespace: "default".into(),
         task_group: "g".into(),
         node_id: node.into(),
         desired_status: desired.into(),
@@ -95,6 +99,21 @@ fn node(id: &str, name: &str) -> rsmad_structs::Node {
     }
 }
 
+/// A step of job `web` from `before`.
+fn step(before: Before) -> Step {
+    Step {
+        name: "s".into(),
+        before,
+        job: rsmad_structs::Job {
+            id: "web".into(),
+            namespace: "default".into(),
+            ..Default::default()
+        },
+        eval_type: "service".into(),
+        runs: vec![],
+    }
+}
+
 fn counts(placed: u64, stopped: u64, queued: i64) -> GroupCounts {
     GroupCounts {
         placed,
@@ -102,6 +121,146 @@ fn counts(placed: u64, stopped: u64, queued: i64) -> GroupCounts {
         preempted: 0,
         queued,
     }
+}
+
+// req: SCH-004 (the reference's scheduler configuration is replayed)
+#[test]
+fn the_recorded_scheduler_configuration_is_used() {
+    let r = load(&data("binpack.json")).unwrap();
+    let mut s = r.steps[0].clone();
+    s.before.scheduler_configuration = Some(rsmad_structs::SchedulerConfiguration {
+        scheduler_algorithm: "spread".into(),
+        ..Default::default()
+    });
+    assert_eq!(observe_rsmad(&s, 1).unwrap().nodes, ["n2"]);
+    // A pool's own algorithm wins.
+    let mut s = r.steps[0].clone();
+    s.before.node_pools = vec![rsmad_structs::NodePool {
+        name: "default".into(),
+        scheduler_configuration: Some(Box::new(rsmad_structs::NodePoolSchedulerConfiguration {
+            scheduler_algorithm: "spread".into(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }];
+    assert_eq!(observe_rsmad(&s, 1).unwrap().nodes, ["n2"]);
+}
+
+// req: SCH-004 (preempted counts; only the step's job is observed)
+#[test]
+fn reference_preemptions_are_counted() {
+    let before = Before {
+        allocations: vec![rsmad_structs::Allocation {
+            job_id: "other".into(),
+            ..alloc("v", "i1", "run")
+        }],
+        ..Before::default()
+    };
+    let run = Run {
+        evaluation: rsmad_structs::Evaluation::default(),
+        allocations: vec![
+            rsmad_structs::Allocation {
+                preempted_allocations: Some(vec!["v".into(), "w".into()]),
+                ..alloc("b", "i1", "run")
+            },
+            // The victim, stopped: another job's, not counted.
+            rsmad_structs::Allocation {
+                job_id: "other".into(),
+                ..alloc("v", "i1", "evict")
+            },
+        ],
+    };
+    let obs = observe_reference(&step(before), &run);
+    assert_eq!(obs.groups["g"].preempted, 2);
+    assert_eq!(obs.groups["g"].stopped, 0);
+    assert_eq!(obs.groups.len(), 1);
+}
+
+// req: SCH-004 (only the step's evaluation's placements count)
+#[test]
+fn placements_of_later_evaluations_are_not_counted() {
+    let run = Run {
+        evaluation: rsmad_structs::Evaluation {
+            id: "e1".into(),
+            ..Default::default()
+        },
+        allocations: vec![
+            rsmad_structs::Allocation {
+                eval_id: "e1".into(),
+                ..alloc("a", "i1", "run")
+            },
+            rsmad_structs::Allocation {
+                eval_id: "e2".into(),
+                ..alloc("b", "i1", "run")
+            },
+        ],
+    };
+    assert_eq!(
+        observe_reference(&step(Before::default()), &run).groups["g"].placed,
+        1
+    );
+}
+
+// req: SCH-004 (χ²: one observation per run, placements of a run are not independent)
+#[test]
+fn runs_are_one_observation_each() {
+    let runs = [
+        vec!["n1".to_string(), "n1".to_string()],
+        vec!["n2".to_string(), "n2".to_string()],
+        vec!["n1".to_string(), "n1".to_string()],
+    ];
+    let h = histogram(runs.iter().map(Vec::as_slice));
+    assert_eq!(h, hist(&[("n1,n1", 2), ("n2,n2", 1)]));
+}
+
+// req: SCH-004 (deviations and recordings that judge nothing are reported)
+#[test]
+fn orphaned_deviations_and_unjudged_scenarios_are_found() {
+    let gone = Deviation {
+        scenario: "gone".into(),
+        step: "s".into(),
+        field: "nodes".into(),
+        reason: "r".into(),
+    };
+    let here = Deviation {
+        scenario: "here".into(),
+        ..gone.clone()
+    };
+    let reports = vec![
+        Report {
+            scenario: "here".into(),
+            passed: vec!["s".into()],
+            ..Report::default()
+        },
+        Report {
+            scenario: "shaky".into(),
+            unstable: vec!["s".into()],
+            ..Report::default()
+        },
+    ];
+    assert_eq!(orphaned(&[gone.clone(), here], &reports), [gone]);
+    assert_eq!(unjudged(&reports), ["shaky"]);
+}
+
+// req: SCH-004 (recordings must say how node choice is compared)
+#[test]
+fn recordings_are_checked_when_loaded() {
+    let dir = std::env::temp_dir().join("rsmad-compat-checked");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data("binpack.json")).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("deterministic");
+    let file = dir.join("no-deterministic.json");
+    std::fs::write(&file, v.to_string()).unwrap();
+    assert!(load(&file).unwrap_err().contains("deterministic"));
+    // A random scenario has one step: each run restores the same state.
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data("spread.json")).unwrap()).unwrap();
+    let step = v["steps"][0].clone();
+    v["steps"].as_array_mut().unwrap().push(step);
+    let file = dir.join("random-two-steps.json");
+    std::fs::write(&file, v.to_string()).unwrap();
+    assert!(load(&file).unwrap_err().contains("one step"));
 }
 
 // req: SCH-004 (same counts of placed and stopped allocations per group)
@@ -129,7 +288,7 @@ fn reference_placements_and_stops_are_counted() {
             alloc("e", "i2", "stop"),
         ],
     };
-    let obs = observe_reference(&before, &run);
+    let obs = observe_reference(&step(before), &run);
     assert_eq!(obs.groups["g"], counts(1, 1, 2));
     assert_eq!(obs.nodes, ["n2"]);
     assert!(obs.failed.is_empty());
@@ -151,7 +310,7 @@ fn node_ids_become_names() {
         ],
     };
     assert_eq!(
-        observe_reference(&before, &run).nodes,
+        observe_reference(&step(before), &run).nodes,
         ["n1", "n2", "unknown"]
     );
 }
@@ -164,7 +323,7 @@ fn rsmad_observes_its_plan() {
     let ours = observe_rsmad(step, 1).unwrap();
     assert_eq!(ours.groups["g"], counts(1, 0, 0));
     assert_eq!(ours.nodes, ["n1"]);
-    assert_eq!(ours, observe_reference(&step.before, &step.runs[0]));
+    assert_eq!(ours, observe_reference(step, &step.runs[0]));
     let mut odd = step.clone();
     odd.eval_type = "foo".into();
     odd.job.r#type = "foo".into();
@@ -340,10 +499,28 @@ fn compat_sched_corpus() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sched");
     let deviations = load_deviations(&root.join("deviations.toml")).unwrap();
     let reports = suite(&root.join("recorded"), &deviations).unwrap();
+    let orphans = orphaned(&deviations, &reports);
+    assert!(
+        orphans.is_empty(),
+        "deviations without a recording: {orphans:#?}"
+    );
     if reports.is_empty() {
         println!("compat-sched: no recordings");
         return;
     }
+    for r in &reports {
+        for s in &r.unstable {
+            println!(
+                "compat-sched: {}/{s}: the reference's runs disagree",
+                r.scenario
+            );
+        }
+    }
+    let unjudged = unjudged(&reports);
+    assert!(
+        unjudged.is_empty(),
+        "recordings with no judged step: {unjudged:?}"
+    );
     let failed: Vec<_> = reports.iter().flat_map(|r| &r.failed).collect();
     let stale: Vec<_> = reports.iter().flat_map(|r| &r.stale).collect();
     let steps: usize = reports.iter().map(|r| r.passed.len()).sum();

@@ -14,8 +14,10 @@ reference binary, in this shape:
 
 ```json
 { "scenario": "binpack", "deterministic": true, "runs": 1,
+  "provenance": { "binary": "nomad 2.0.7 <sha256>", "clients": { "n1": "<client config>" }, "jobspec": "<HCL or JSON>" },
   "steps": [ { "name": "register",
-    "before": { "nodes": [Node], "allocations": [Allocation], "jobs": [Job], "deployments": [Deployment] },
+    "before": { "nodes": [Node], "allocations": [Allocation], "jobs": [Job], "deployments": [Deployment],
+                "scheduler_configuration": SchedulerConfiguration, "node_pools": [NodePool] },
     "job": Job, "eval_type": "service",
     "runs": [ { "evaluation": Evaluation, "allocations": [Allocation] } ] } ] }
 ```
@@ -23,55 +25,70 @@ reference binary, in this shape:
 | Field | Meaning |
 |---|---|
 | `scenario` | File name without `.json`. |
-| `deterministic` | `true` when only one node choice is possible (we compare nodes exactly); `false` when the reference chooses among equal nodes (we compare distributions). |
+| `deterministic` | Required. `true` when only one node choice is possible (nodes are compared exactly); `false` when the reference chooses among equal nodes (distributions are compared). A `false` recording has exactly one step. |
 | `runs` | Repetitions per step: 1 when deterministic, 1000 otherwise. |
+| `provenance` | How it was recorded: the binary's version and checksum, each client's configuration, the jobspec. Not read by the harness; it lets anyone re-record. |
 | `steps[].name` | A label, used in reports and `deviations.toml`. |
-| `steps[].before` | The cluster right before the step, as the HTTP API returns it: every node (`GET /v1/node/:id`, full objects), the job's allocations (full objects, `GET /v1/allocation/:id`), the stored jobs, the job's deployments. |
-| `steps[].job` | The job as stored after the step's registration (`GET /v1/job/:id`): we need Nomad's canonical form, defaults filled in. |
+| `steps[].before.nodes` | Every node, full objects (`GET /v1/node/:id`). |
+| `steps[].before.allocations` | **Every allocation in the cluster, all namespaces and jobs** (full objects, `GET /v1/allocation/:id`): other jobs' allocations hold the capacity the scheduler works around. |
+| `steps[].before.jobs`, `.deployments` | Every stored job; the deployments of the step's job. |
+| `steps[].before.scheduler_configuration` | `GET /v1/operator/scheduler/configuration` (`SchedulerConfig`). |
+| `steps[].before.node_pools` | `GET /v1/node/pools`, full objects (their scheduler configuration, where the build supports one). |
+| `steps[].job` | The job as stored after the step's registration (`GET /v1/job/:id`), from the first run: we need Nomad's canonical form, defaults filled in. |
 | `steps[].eval_type` | The evaluation's `Type`. |
-| `steps[].runs[]` | Per repetition: the evaluation the registration created, read once it is terminal (`complete`, `failed` or `blocked`), and the job's allocations after it (full objects). |
+| `steps[].runs[].evaluation` | The evaluation the registration created (its ID is in the registration response), read once its status is `complete` or `failed`. When placements fail, the reference creates a separate `blocked` evaluation; it is not this one. |
+| `steps[].runs[].allocations` | The step's job's allocations right after that, full objects. |
 
 ## Cluster
 
-Each scenario needs a fresh reference cluster: one server and several clients whose
-scheduling-relevant properties the scenario sets through client configuration, for example
-`cpu_total_compute`, `memory_total_mb`, `node_class`, `node_pool`, `datacenter`, `meta`,
-available drivers (`raw_exec`, a mock driver), and host volumes. Clients must be `ready` and
-eligible before the first step unless the scenario says otherwise.
+Each scenario runs on its own reference cluster: one server and several clients.
+
+- Clients are persistent for the whole scenario and **named explicitly** in their configuration
+  (`name`), so the same name means the same node in every run.
+- The scenario sets their scheduling-relevant properties through client configuration, for
+  example `cpu_total_compute`, `memory_total_mb`, `node_class`, `node_pool`, `datacenter`,
+  `meta`, available drivers (`raw_exec`, a mock driver) and host volumes.
+- Clients are `ready` and eligible before the first step unless the scenario says otherwise.
+- Nothing else should schedule while a step is recorded: no automatic follow-up evaluations
+  (for updates set `min_healthy_time` long enough, for example `10m`, so the deployment
+  watcher does not place the next batch before the allocations are read).
 
 ## Capture sequence per step
 
 1. Read the pre-state (`before`).
-2. Register the job (`PUT /v1/jobs`); note the evaluation ID.
-3. Wait until the evaluation is terminal.
+2. Register the job (`PUT /v1/jobs`); keep the evaluation ID from the response.
+3. Wait until that evaluation is `complete` or `failed`.
 4. Read the job as stored, the evaluation, and the job's allocations.
-5. For `runs > 1`: restore the pre-state (fresh cluster, or stop and purge the job and wait until
-   its allocations are gone) and repeat 2–4. Each run must start from the same pre-state.
+5. For `runs > 1` (random scenarios, one step): stop and purge the job, wait until its
+   allocations are gone and the cluster is back at the recorded pre-state, and repeat 2–4.
+
+Only job registrations are covered for now. Steps that drain or fail a node, or fail an
+allocation, need their own capture sequence; we will ask for it with the scenarios that need it.
 
 ## Normalisation
 
-- UUIDs become `<uuid:N>`, consistent within a file: a node's ID in `before.nodes` must match
-  the `NodeID` of allocations on it.
+- UUIDs become `<uuid:N>`, consistent within a file. **A node keeps one symbol across all
+  runs** (map node IDs to symbols by node name), and so does every allocation that exists before
+  the step: the harness recognises "before" allocations by ID.
 - Node names, indexes and times stay as recorded. Times must stay numbers: the evaluation's
   `CreateTime` is the scheduler's clock when we replay.
-- Nothing else is dropped: we pick the compared fields ourselves.
+- Nothing else is dropped: the harness picks the fields it compares.
 
 ## First scenarios
 
-Each item names the public doc that motivates it (scheduling concepts, job specification).
-
-| Scenario | Setup | Steps |
-|---|---|---|
-| `binpack` | 2 clients, one half full | register a small service job (deterministic: the fuller client) |
-| `spread-algorithm` | 3 equal clients, scheduler algorithm `spread` | register count 3 |
-| `equal-nodes` | 3 equal empty clients | register count 1, `runs = 1000` |
-| `constraints` | clients with different `kernel.name`, `meta.rack`, versions | jobs with `=`, `!=`, `regexp`, `version`, `set_contains`, `is_set` constraints |
-| `distinct-hosts` | 3 clients | count 4 with `distinct_hosts` (one fails) |
-| `full-cluster` | 2 small clients | a job that does not fit (failed placement metrics, blocked evaluation) |
-| `pools-and-datacenters` | clients in 2 pools and 2 datacenters | jobs targeting each pool and a datacenter glob |
-| `destructive-update` | 2 clients | register, then change a task's config (version 1) |
-| `system-mixed` | 3 clients, one without the job's driver | a `system` job |
-| `sysbatch` | 2 clients | a `sysbatch` job |
+| Scenario | Source (public docs) | `deterministic`, `runs` | Setup | Steps |
+|---|---|---|---|---|
+| `binpack` | scheduling concepts, scheduler configuration | true, 1 | 2 clients, one half full with another job | register a small service job |
+| `spread-algorithm` | operator scheduler configuration (`scheduler_algorithm`) | true, 1 | 3 equal clients, cluster algorithm set to `spread` | register count 3 |
+| `equal-nodes` | scheduling concepts | false, 1000 | 3 equal empty clients | register count 1 |
+| `constraints` | job specification `constraint` | true, 1 | clients with different `kernel.name`, `meta.rack`, versions | jobs with `=`, `!=`, `regexp`, `version`, `set_contains`, `is_set` |
+| `distinct-hosts` | job specification `constraint` (`distinct_hosts`) | true, 1 | 3 clients | count 4 with `distinct_hosts` (one fails) |
+| `full-cluster` | `nomad eval status` (placement failures) | true, 1 | 2 small clients | a job that does not fit |
+| `pools-and-datacenters` | node pools, job `datacenters` | true, 1 | clients in 2 pools and 2 datacenters | jobs targeting each pool and a datacenter glob |
+| `destructive-update` | job specification `update` | true, 1 | 2 clients | register, then change a task's config (`min_healthy_time = "10m"`) |
+| `system-mixed` | schedulers (`system`) | true, 1 | 3 clients, one without the job's driver | a `system` job |
+| `sysbatch` | schedulers (`sysbatch`) | true, 1 | 2 clients | a `sysbatch` job |
+| `reschedule` | job specification `reschedule` | true, 1 | 2 clients | a job whose task fails; record the evaluation that replaces it (we will send the capture sequence) |
 
 We can add to the list once the first recordings work end to end.
 

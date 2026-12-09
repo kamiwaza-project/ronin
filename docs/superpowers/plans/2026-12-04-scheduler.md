@@ -731,6 +731,8 @@ Shared interfaces fixed now (later milestones build on them):
 
 UUIDs are normalised to symbols consistently within a file (`<uuid:N>`), as in `compat-api`; node names stay readable. `runs` has one entry per repetition (1 for deterministic steps, 1000 for distributions).
 
+Amended after the final review: `before` holds every allocation of the cluster, the scheduler configuration and the node pools (replayed through `SchedulerParams::of`); `deterministic` is required and a random recording has one step; only the step's job and its evaluation's placements are observed, preemptions counted from `PreemptedAllocations`; χ² takes one observation per run; deviations without a recording and recordings with no judged step fail the suite. The request document is the authority on the schema.
+
 ### Task 38: Recordings and the pre-state view
 
 **Files:** Create `crates/rsmad-scheduler/tests/compat/mod.rs`, `tests/compat/recording.rs`; Modify `crates/rsmad-scheduler/Cargo.toml` (dev-dependencies `serde`, `serde_json`); Create `tests/data/compat/binpack.json` (hand-made, two nodes, one step); Test `tests/compat_sched.rs` (`mod compat;`).

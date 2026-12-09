@@ -5,7 +5,9 @@
 use std::path::Path;
 
 use rsmad_scheduler::testing::MemView;
-use rsmad_structs::{Allocation, Deployment, Evaluation, Job, Node};
+use rsmad_structs::{
+    Allocation, Deployment, Evaluation, Job, Node, NodePool, SchedulerConfiguration,
+};
 use serde::Deserialize;
 
 /// One recorded scenario.
@@ -13,8 +15,8 @@ use serde::Deserialize;
 pub struct Recording {
     pub scenario: String,
     /// Whether node choice is fixed (compared exactly) or random
-    /// (compared as a distribution).
-    #[serde(default)]
+    /// (compared as a distribution). Required: a default would silently
+    /// turn off the exact node comparison.
     pub deterministic: bool,
     /// Runs per step.
     pub runs: usize,
@@ -40,6 +42,10 @@ pub struct Before {
     pub allocations: Vec<Allocation>,
     pub jobs: Vec<Job>,
     pub deployments: Vec<Deployment>,
+    /// The cluster's scheduler configuration; `None` is the default.
+    pub scheduler_configuration: Option<SchedulerConfiguration>,
+    /// Node pools, for their scheduler configuration.
+    pub node_pools: Vec<NodePool>,
 }
 
 /// What the reference did in one run of a step.
@@ -50,10 +56,20 @@ pub struct Run {
     pub allocations: Vec<Allocation>,
 }
 
-/// Reads the recording at `path`.
+/// Reads the recording at `path`. A random recording must have one step:
+/// its runs all restore the same pre-state.
 pub fn load(path: &Path) -> Result<Recording, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let rec: Recording =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !rec.deterministic && rec.steps.len() > 1 {
+        return Err(format!(
+            "{}: a random recording has one step, not {}",
+            path.display(),
+            rec.steps.len()
+        ));
+    }
+    Ok(rec)
 }
 
 impl Before {
