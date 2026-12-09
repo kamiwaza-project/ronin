@@ -1,0 +1,184 @@
+//! What a scheduler run writes back about its evaluation (scheduler plan
+//! Q34, Q35; evaluations API samples).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::assert_is_empty
+)] // test-only
+
+use indexmap::IndexMap;
+use rsmad_scheduler::plan::{Blocked, EvalStatus, FollowUp, Outcome};
+use rsmad_server::eval_writes::{
+    TRIGGER_QUEUED_ALLOCS, TRIGGER_RESCHEDULE_LATER, TRIGGER_ROLLING_UPDATE, eval_writes,
+    followup_ids,
+};
+use rsmad_structs::go::GoTime;
+use rsmad_structs::{AllocMetric, Evaluation};
+use rsmad_testkit::SeqIdGen;
+
+const NOW: i64 = 1_700_000_000_000_000_000;
+const SECOND: i64 = 1_000_000_000;
+
+fn id(n: u128) -> String {
+    uuid::Uuid::from_u128(n).to_string()
+}
+
+fn evaluation() -> Evaluation {
+    Evaluation {
+        id: "e1".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        r#type: "service".into(),
+        priority: 70,
+        job_modify_index: 9,
+        triggered_by: "job-register".into(),
+        status: "pending".into(),
+        ..Default::default()
+    }
+}
+
+fn complete() -> Outcome {
+    Outcome {
+        status: EvalStatus::Complete,
+        status_description: String::new(),
+        failed_tg_allocs: IndexMap::new(),
+        queued: IndexMap::from([("g".to_string(), 0)]),
+        blocked: None,
+        followups: vec![],
+    }
+}
+
+// req: SCH-001 (a run that placed everything completes its evaluation)
+#[test]
+fn a_complete_run_updates_only_the_evaluation() {
+    let ids = SeqIdGen::default();
+    let w = eval_writes(&evaluation(), "service", &complete(), &[], &ids, NOW);
+    assert!(w.create.is_empty());
+    let u = &w.update;
+    assert_eq!(u.id, "e1");
+    assert_eq!(u.status, "complete");
+    assert_eq!(u.status_description, "");
+    assert_eq!(u.failed_tg_allocs, None);
+    assert_eq!(
+        u.queued_allocations,
+        Some(IndexMap::from([("g".to_string(), 0)]))
+    );
+    assert_eq!(u.blocked_eval, "");
+    assert_eq!(u.modify_time, NOW);
+    assert_eq!(u.triggered_by, "job-register");
+}
+
+// req: SCH-001 (blocked evaluations, evaluations API sample)
+#[test]
+fn failed_placements_create_a_blocked_evaluation() {
+    let ids = SeqIdGen::default();
+    let metric = AllocMetric {
+        nodes_evaluated: 3,
+        nodes_exhausted: 3,
+        ..Default::default()
+    };
+    let outcome = Outcome {
+        failed_tg_allocs: IndexMap::from([("g".to_string(), metric.clone())]),
+        queued: IndexMap::from([("g".to_string(), 2)]),
+        blocked: Some(Blocked {
+            class_eligibility: IndexMap::from([("v1:a".to_string(), true)]),
+            escaped_computed_class: true,
+        }),
+        ..complete()
+    };
+    let w = eval_writes(&evaluation(), "service", &outcome, &[], &ids, NOW);
+    let [b] = w.create.as_slice() else {
+        panic!("{:?}", w.create)
+    };
+    assert_eq!(b.id, id(1));
+    assert_eq!(w.update.blocked_eval, id(1));
+    assert_eq!(w.update.status, "complete");
+    assert_eq!(
+        w.update.failed_tg_allocs,
+        Some(IndexMap::from([("g".to_string(), Some(metric))]))
+    );
+    assert_eq!(w.update.queued_allocations.as_ref().unwrap()["g"], 2);
+    assert_eq!(b.status, "blocked");
+    assert_eq!(b.triggered_by, TRIGGER_QUEUED_ALLOCS);
+    assert_eq!(TRIGGER_QUEUED_ALLOCS, "queued-allocs");
+    assert_eq!(
+        b.status_description,
+        "created to place remaining allocations"
+    );
+    assert_eq!(b.previous_eval, "e1");
+    assert_eq!(
+        b.class_eligibility,
+        Some(IndexMap::from([("v1:a".to_string(), true)]))
+    );
+    assert!(b.escaped_computed_class);
+    assert_eq!(
+        (b.namespace.as_str(), b.job_id.as_str(), b.r#type.as_str()),
+        ("default", "web", "service")
+    );
+    assert_eq!((b.priority, b.job_modify_index), (70, 9));
+    assert_eq!((b.create_time, b.modify_time), (NOW, NOW));
+}
+
+// req: SCH-001 (delayed reschedules: follow-up evaluations)
+#[test]
+fn followups_wait_until_their_time() {
+    let ids = SeqIdGen::default();
+    let outcome = Outcome {
+        followups: vec![
+            FollowUp {
+                at: NOW + 30 * SECOND,
+                alloc_ids: vec!["a1".into()],
+            },
+            FollowUp {
+                at: NOW + 60 * SECOND + 5,
+                alloc_ids: vec!["a2".into(), "a3".into()],
+            },
+        ],
+        ..complete()
+    };
+    let followups = followup_ids(&outcome, &ids);
+    assert_eq!(
+        followups,
+        [
+            (id(1), vec!["a1".to_string()]),
+            (id(2), vec!["a2".to_string(), "a3".to_string()])
+        ]
+    );
+    let w = eval_writes(&evaluation(), "batch", &outcome, &followups, &ids, NOW);
+    assert_eq!(w.create.len(), 2);
+    let f = &w.create[1];
+    assert_eq!(f.id, id(2));
+    assert_eq!(f.status, "pending");
+    assert_eq!(f.triggered_by, TRIGGER_RESCHEDULE_LATER);
+    assert_eq!(f.previous_eval, "e1");
+    assert_eq!(f.r#type, "service");
+    assert_eq!(f.wait_until, GoTime::from_unix(NOW / SECOND + 60, 5));
+    assert_eq!(
+        w.create[0].wait_until,
+        GoTime::from_unix(NOW / SECOND + 30, 0)
+    );
+    assert_eq!(w.update.blocked_eval, "");
+}
+
+// req: SCH-001 (system updates in batches, plan Q25 and Q34)
+#[test]
+fn system_followups_are_rolling_updates() {
+    let ids = SeqIdGen::default();
+    let outcome = Outcome {
+        followups: vec![FollowUp {
+            at: NOW + 30 * SECOND,
+            alloc_ids: vec!["a1".into()],
+        }],
+        ..complete()
+    };
+    for kind in ["system", "sysbatch"] {
+        let followups = followup_ids(&outcome, &ids);
+        let w = eval_writes(&evaluation(), kind, &outcome, &followups, &ids, NOW);
+        assert_eq!(w.create[0].triggered_by, TRIGGER_ROLLING_UPDATE, "{kind}");
+    }
+    assert_eq!(TRIGGER_ROLLING_UPDATE, "rolling-update");
+    assert_eq!(TRIGGER_RESCHEDULE_LATER, "alloc-failure");
+}

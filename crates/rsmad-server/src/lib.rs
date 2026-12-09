@@ -4,6 +4,7 @@
 //! - [`blocked`]: blocked evaluations waiting for capacity.
 //! - [`deployments`]: the deployment watcher.
 //! - [`drainer`]: node drains.
+//! - [`eval_writes`]: what a scheduler run writes about its evaluation.
 //! - [`gc`]: core garbage collection.
 //! - [`heartbeat`]: client heartbeat timers.
 //! - [`periodic`]: the periodic dispatcher.
@@ -17,6 +18,7 @@ pub mod blocked;
 pub mod broker;
 pub mod deployments;
 pub mod drainer;
+pub mod eval_writes;
 pub mod gc;
 pub mod heartbeat;
 pub mod leader;
