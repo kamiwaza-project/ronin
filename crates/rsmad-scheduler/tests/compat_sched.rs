@@ -6,13 +6,15 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::many_single_char_names
 )] // test-only
 
 mod compat;
 
 use std::path::PathBuf;
 
+use compat::chi2::{chi2_sf, homogeneity};
 use compat::observe::{GroupCounts, Metrics, Observed, observe_reference, observe_rsmad};
 use compat::recording::{Before, Run, load};
 use rsmad_scheduler::view::ClusterView;
@@ -201,4 +203,54 @@ fn failed_groups_keep_the_compared_metrics_only() {
     let ours: Observed = observe_rsmad(&step, 1).unwrap();
     assert_eq!(ours.failed["g"].nodes_exhausted, 2);
     assert_eq!(ours.groups["g"], counts(0, 0, 1));
+}
+
+fn hist(pairs: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
+    pairs.iter().map(|(k, v)| ((*k).to_string(), *v)).collect()
+}
+
+// req: SCH-004 (χ² distribution comparison)
+#[test]
+fn chi2_sf_matches_table_values() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    assert!(close(chi2_sf(3.841, 1), 0.05), "{}", chi2_sf(3.841, 1));
+    assert!(close(chi2_sf(9.210, 2), 0.01), "{}", chi2_sf(9.210, 2));
+    assert!(close(chi2_sf(11.070, 5), 0.05), "{}", chi2_sf(11.070, 5));
+    assert!(close(chi2_sf(1.0, 10), 0.99983), "{}", chi2_sf(1.0, 10));
+    assert!(close(chi2_sf(40.0, 3), 0.0), "{}", chi2_sf(40.0, 3));
+    assert!((chi2_sf(0.0, 3) - 1.0).abs() < f64::EPSILON);
+}
+
+// req: SCH-004 (χ² distribution comparison)
+#[test]
+fn equal_histograms_are_homogeneous() {
+    let a = hist(&[("n1", 500), ("n2", 300), ("n3", 200)]);
+    assert!(homogeneity(&a, &a) > 0.99);
+    let b = hist(&[("n1", 490), ("n2", 310), ("n3", 200)]);
+    assert!(homogeneity(&a, &b) > 0.5);
+}
+
+// req: SCH-004 (χ² distribution comparison)
+#[test]
+fn opposite_histograms_are_not() {
+    let a = hist(&[("n1", 900), ("n2", 100)]);
+    let b = hist(&[("n1", 100), ("n2", 900)]);
+    assert!(homogeneity(&a, &b) < 1e-6);
+    // A node one side never chose.
+    let c = hist(&[("n1", 1000)]);
+    let d = hist(&[("n2", 1000)]);
+    assert!(homogeneity(&c, &d) < 1e-6);
+}
+
+// req: SCH-004 (χ² distribution comparison)
+#[test]
+fn sparse_bins_are_merged() {
+    let a = hist(&[("x", 100), ("y", 100), ("z", 1)]);
+    let b = hist(&[("x", 100), ("y", 100), ("w", 2)]);
+    let p = homogeneity(&a, &b);
+    assert!(p > 0.05, "{p}");
+    // Nothing to tell apart: one bin, or no runs.
+    assert!((homogeneity(&hist(&[("x", 10)]), &hist(&[("x", 30)])) - 1.0).abs() < f64::EPSILON);
+    assert!((homogeneity(&hist(&[]), &hist(&[])) - 1.0).abs() < f64::EPSILON);
+    assert!(homogeneity(&hist(&[("x", 10)]), &hist(&[])) < f64::EPSILON);
 }
