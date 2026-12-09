@@ -82,7 +82,8 @@ impl Policy {
     }
 
     /// The delay before reschedule number `n + 1`, after `n` earlier ones.
-    fn delay_after(&self, n: usize) -> Duration {
+    #[must_use]
+    pub fn delay_after(&self, n: usize) -> Duration {
         match self.function {
             DelayFunction::Constant => self.delay,
             DelayFunction::Exponential => {

@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 croner.workspace = true
+indexmap.workspace = true
 jiff.workspace = true
 rsmad-core.workspace = true
 rsmad-scheduler.workspace = true
@@ -20,9 +21,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-indexmap.workspace = true
 proptest.workspace = true
 rsmad-testkit.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

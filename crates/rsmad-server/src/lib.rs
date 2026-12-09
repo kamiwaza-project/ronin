@@ -7,6 +7,7 @@
 //! - [`gc`]: core garbage collection.
 //! - [`heartbeat`]: client heartbeat timers.
 //! - [`periodic`]: the periodic dispatcher.
+//! - [`plan_request`]: allocations from the scheduler's plan.
 //! - [`leader`]: the broker and tracker while this server leads.
 //! - [`runtime`]: runs the leader on tokio.
 //! - [`view`]: the scheduler's view of the state.
@@ -20,6 +21,7 @@ pub mod gc;
 pub mod heartbeat;
 pub mod leader;
 pub mod periodic;
+pub mod plan_request;
 pub mod runtime;
 pub mod view;
 pub mod worker;
