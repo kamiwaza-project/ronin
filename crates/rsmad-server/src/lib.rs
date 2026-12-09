@@ -1,5 +1,6 @@
 //! Server agent: leader subsystems and RPC endpoints (spec 05).
 //!
+//! - [`applier`]: the plan queue and the plan applier.
 //! - [`broker`]: the evaluation broker.
 //! - [`blocked`]: blocked evaluations waiting for capacity.
 //! - [`deployments`]: the deployment watcher.
@@ -14,6 +15,7 @@
 //! - [`view`]: the scheduler's view of the state.
 //! - [`worker`]: the scheduler workers.
 
+pub mod applier;
 pub mod blocked;
 pub mod broker;
 pub mod deployments;
