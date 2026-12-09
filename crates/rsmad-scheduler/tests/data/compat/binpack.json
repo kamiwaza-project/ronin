@@ -1,0 +1,214 @@
+{
+ "scenario": "binpack",
+ "deterministic": true,
+ "runs": 1,
+ "steps": [
+  {
+   "name": "register",
+   "before": {
+    "nodes": [
+     {
+      "ID": "<uuid:1>",
+      "Name": "n1",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "NodePool": "default",
+      "Datacenter": "dc1",
+      "NodeClass": "",
+      "ComputedClass": "v1:std",
+      "Drivers": {
+       "raw_exec": {
+        "Detected": true,
+        "Healthy": true
+       }
+      },
+      "NodeResources": {
+       "Cpu": {
+        "CpuShares": 1000
+       },
+       "Memory": {
+        "MemoryMB": 2048
+       },
+       "Disk": {
+        "DiskMB": 10000
+       }
+      }
+     },
+     {
+      "ID": "<uuid:2>",
+      "Name": "n2",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "NodePool": "default",
+      "Datacenter": "dc1",
+      "NodeClass": "",
+      "ComputedClass": "v1:std",
+      "Drivers": {
+       "raw_exec": {
+        "Detected": true,
+        "Healthy": true
+       }
+      },
+      "NodeResources": {
+       "Cpu": {
+        "CpuShares": 1000
+       },
+       "Memory": {
+        "MemoryMB": 2048
+       },
+       "Disk": {
+        "DiskMB": 10000
+       }
+      }
+     }
+    ],
+    "allocations": [
+     {
+      "ID": "<uuid:3>",
+      "Name": "other.g[0]",
+      "Namespace": "default",
+      "JobID": "other",
+      "TaskGroup": "g",
+      "NodeID": "<uuid:1>",
+      "DesiredStatus": "run",
+      "ClientStatus": "running",
+      "CreateIndex": 5,
+      "AllocatedResources": {
+       "Tasks": {
+        "t": {
+         "Cpu": {
+          "CpuShares": 500
+         },
+         "Memory": {
+          "MemoryMB": 32
+         }
+        }
+       }
+      }
+     }
+    ],
+    "jobs": [],
+    "deployments": []
+   },
+   "job": {
+    "ID": "web",
+    "Name": "web",
+    "Namespace": "default",
+    "Type": "service",
+    "Priority": 50,
+    "Version": 0,
+    "Datacenters": [
+     "*"
+    ],
+    "TaskGroups": [
+     {
+      "Name": "g",
+      "Count": 1,
+      "Tasks": [
+       {
+        "Name": "t",
+        "Driver": "raw_exec",
+        "Resources": {
+         "CPU": 200,
+         "MemoryMB": 32
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "eval_type": "service",
+   "runs": [
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:3>",
+       "Name": "other.g[0]",
+       "Namespace": "default",
+       "JobID": "other",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "running",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 500
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       }
+      },
+      {
+       "ID": "<uuid:5>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
