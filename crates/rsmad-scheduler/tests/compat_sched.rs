@@ -7,7 +7,8 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::many_single_char_names
+    clippy::many_single_char_names,
+    clippy::assert_is_empty
 )] // test-only
 
 mod compat;
@@ -15,6 +16,7 @@ mod compat;
 use std::path::PathBuf;
 
 use compat::chi2::{chi2_sf, homogeneity};
+use compat::compare::{Deviation, compare, load_deviations, suite};
 use compat::observe::{GroupCounts, Metrics, Observed, observe_reference, observe_rsmad};
 use compat::recording::{Before, Run, load};
 use rsmad_scheduler::view::ClusterView;
@@ -253,4 +255,131 @@ fn sparse_bins_are_merged() {
     assert!((homogeneity(&hist(&[("x", 10)]), &hist(&[("x", 30)])) - 1.0).abs() < f64::EPSILON);
     assert!((homogeneity(&hist(&[]), &hist(&[])) - 1.0).abs() < f64::EPSILON);
     assert!(homogeneity(&hist(&[("x", 10)]), &hist(&[])) < f64::EPSILON);
+}
+
+fn fields(diffs: &[compat::compare::Difference]) -> Vec<&str> {
+    diffs.iter().map(|d| d.field.as_str()).collect()
+}
+
+// req: SCH-004 (placement equivalence: counts, metrics, nodes, distributions)
+#[test]
+fn the_harness_catches_differences() {
+    let binpack = load(&data("binpack.json")).unwrap();
+    let spread = load(&data("spread.json")).unwrap();
+    for rec in [&binpack, &spread] {
+        let r = compare(rec, &[]);
+        assert!(r.failed.is_empty(), "{}: {:?}", rec.scenario, r.failed);
+        assert_eq!(r.passed, ["register"]);
+    }
+
+    // A count differs: the reference placed nothing.
+    let mut rec = binpack.clone();
+    rec.steps[0].runs[0].allocations.truncate(1);
+    let r = compare(&rec, &[]);
+    assert_eq!(fields(&r.failed), ["groups.g.placed", "nodes"]);
+    assert!(r.passed.is_empty());
+
+    // A metric differs: the reference reports a failed group.
+    let mut rec = binpack.clone();
+    rec.steps[0].runs[0].evaluation.failed_tg_allocs = Some(indexmap::IndexMap::from([(
+        "g".to_string(),
+        Some(rsmad_structs::AllocMetric {
+            nodes_evaluated: 2,
+            ..Default::default()
+        }),
+    )]));
+    assert_eq!(fields(&compare(&rec, &[]).failed), ["failed.g"]);
+
+    // A deterministic node choice differs.
+    let mut node = binpack.clone();
+    node.steps[0].runs[0].allocations[1].node_id = "<uuid:2>".into();
+    let r = compare(&node, &[]);
+    assert_eq!(fields(&r.failed), ["nodes"]);
+    assert!(r.failed[0].reference.contains("n2") && r.failed[0].rsmad.contains("n1"));
+
+    // ... unless it is a listed deviation; a listed one that no longer
+    // happens is stale.
+    let listed = Deviation {
+        scenario: "binpack".into(),
+        step: "register".into(),
+        field: "nodes".into(),
+        reason: "test".into(),
+    };
+    let r = compare(&node, std::slice::from_ref(&listed));
+    assert!(r.failed.is_empty());
+    assert_eq!(fields(&r.accepted), ["nodes"]);
+    assert_eq!(r.passed, ["register"]);
+    let r = compare(&binpack, std::slice::from_ref(&listed));
+    assert_eq!(r.stale, std::slice::from_ref(&listed));
+
+    // A skewed distribution.
+    let mut skewed = spread.clone();
+    for run in &mut skewed.steps[0].runs {
+        run.allocations[0].node_id = "<uuid:1>".into();
+    }
+    let r = compare(&skewed, &[]);
+    assert_eq!(fields(&r.failed), ["nodes.distribution"]);
+
+    // A reference that disagrees with itself is not rsmad's failure.
+    let mut unstable = spread.clone();
+    unstable.steps[0].runs[3].allocations.clear();
+    let r = compare(&unstable, &[]);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert_eq!(r.unstable, ["register"]);
+
+    // A job type rsmad does not schedule.
+    let mut odd = binpack.clone();
+    odd.steps[0].job.r#type = "foo".into();
+    odd.steps[0].eval_type = "foo".into();
+    assert_eq!(fields(&compare(&odd, &[]).failed), ["error"]);
+}
+
+// req: SCH-004 (the scenario corpus at parity)
+#[test]
+fn compat_sched_corpus() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sched");
+    let deviations = load_deviations(&root.join("deviations.toml")).unwrap();
+    let reports = suite(&root.join("recorded"), &deviations).unwrap();
+    if reports.is_empty() {
+        println!("compat-sched: no recordings");
+        return;
+    }
+    let failed: Vec<_> = reports.iter().flat_map(|r| &r.failed).collect();
+    let stale: Vec<_> = reports.iter().flat_map(|r| &r.stale).collect();
+    let steps: usize = reports.iter().map(|r| r.passed.len()).sum();
+    println!(
+        "compat-sched: {steps} steps at parity, {} differences",
+        failed.len()
+    );
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(
+        stale.is_empty(),
+        "deviations that no longer happen: {stale:#?}"
+    );
+}
+
+// req: SCH-004 (the suite reads a directory of recordings and the deviations)
+#[test]
+fn the_suite_reads_directories() {
+    let reports = suite(&data(""), &[]).unwrap();
+    let names: Vec<&str> = reports.iter().map(|r| r.scenario.as_str()).collect();
+    assert_eq!(names, ["binpack", "spread"]);
+    assert!(suite(&data("absent"), &[]).unwrap().is_empty());
+    let dir = std::env::temp_dir().join("rsmad-compat-deviations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("deviations.toml");
+    std::fs::write(
+        &file,
+        "[[deviation]]\nscenario = \"s\"\nstep = \"x\"\nfield = \"nodes\"\nreason = \"r\"\n",
+    )
+    .unwrap();
+    let d = load_deviations(&file).unwrap();
+    assert_eq!(d[0].field, "nodes");
+    std::fs::write(&file, "[[deviation]]\nscenario = 1\n").unwrap();
+    assert!(
+        load_deviations(&file)
+            .unwrap_err()
+            .contains("deviations.toml")
+    );
+    assert!(load_deviations(&dir.join("none.toml")).unwrap().is_empty());
 }

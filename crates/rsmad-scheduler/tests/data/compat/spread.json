@@ -1,0 +1,3428 @@
+{
+ "scenario": "spread",
+ "deterministic": false,
+ "runs": 50,
+ "steps": [
+  {
+   "name": "register",
+   "before": {
+    "nodes": [
+     {
+      "ID": "<uuid:1>",
+      "Name": "n1",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "NodePool": "default",
+      "Datacenter": "dc1",
+      "NodeClass": "",
+      "ComputedClass": "v1:std",
+      "Drivers": {
+       "raw_exec": {
+        "Detected": true,
+        "Healthy": true
+       }
+      },
+      "NodeResources": {
+       "Cpu": {
+        "CpuShares": 1000
+       },
+       "Memory": {
+        "MemoryMB": 2048
+       },
+       "Disk": {
+        "DiskMB": 10000
+       }
+      }
+     },
+     {
+      "ID": "<uuid:2>",
+      "Name": "n2",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "NodePool": "default",
+      "Datacenter": "dc1",
+      "NodeClass": "",
+      "ComputedClass": "v1:std",
+      "Drivers": {
+       "raw_exec": {
+        "Detected": true,
+        "Healthy": true
+       }
+      },
+      "NodeResources": {
+       "Cpu": {
+        "CpuShares": 1000
+       },
+       "Memory": {
+        "MemoryMB": 2048
+       },
+       "Disk": {
+        "DiskMB": 10000
+       }
+      }
+     },
+     {
+      "ID": "<uuid:3>",
+      "Name": "n3",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "NodePool": "default",
+      "Datacenter": "dc1",
+      "NodeClass": "",
+      "ComputedClass": "v1:std",
+      "Drivers": {
+       "raw_exec": {
+        "Detected": true,
+        "Healthy": true
+       }
+      },
+      "NodeResources": {
+       "Cpu": {
+        "CpuShares": 1000
+       },
+       "Memory": {
+        "MemoryMB": 2048
+       },
+       "Disk": {
+        "DiskMB": 10000
+       }
+      }
+     }
+    ],
+    "allocations": [],
+    "jobs": [],
+    "deployments": []
+   },
+   "job": {
+    "ID": "web",
+    "Name": "web",
+    "Namespace": "default",
+    "Type": "service",
+    "Priority": 50,
+    "Version": 0,
+    "Datacenters": [
+     "*"
+    ],
+    "TaskGroups": [
+     {
+      "Name": "g",
+      "Count": 1,
+      "Tasks": [
+       {
+        "Name": "t",
+        "Driver": "raw_exec",
+        "Resources": {
+         "CPU": 200,
+         "MemoryMB": 32
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "eval_type": "service",
+   "runs": [
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:100>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:101>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:102>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:103>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:104>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:105>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:106>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:107>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:108>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:109>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:110>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:111>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:112>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:113>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:114>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:115>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:116>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:1>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:117>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:118>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:119>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:120>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:121>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:122>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:123>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:124>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:125>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:126>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:127>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:128>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:129>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:130>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:131>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:132>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:133>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:2>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:134>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:135>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:136>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:137>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:138>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:139>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:140>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:141>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:142>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:143>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:144>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:145>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:146>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:147>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:148>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "ID": "<uuid:4>",
+      "Namespace": "default",
+      "JobID": "web",
+      "Type": "service",
+      "Status": "complete",
+      "CreateTime": 1767225600000000000,
+      "QueuedAllocations": {
+       "g": 0
+      }
+     },
+     "allocations": [
+      {
+       "ID": "<uuid:149>",
+       "Name": "web.g[0]",
+       "Namespace": "default",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "NodeID": "<uuid:3>",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 5,
+       "AllocatedResources": {
+        "Tasks": {
+         "t": {
+          "Cpu": {
+           "CpuShares": 200
+          },
+          "Memory": {
+           "MemoryMB": 32
+          }
+         }
+        }
+       },
+       "Job": {
+        "ID": "web",
+        "Name": "web",
+        "Namespace": "default",
+        "Type": "service",
+        "Priority": 50,
+        "Version": 0,
+        "Datacenters": [
+         "*"
+        ],
+        "TaskGroups": [
+         {
+          "Name": "g",
+          "Count": 1,
+          "Tasks": [
+           {
+            "Name": "t",
+            "Driver": "raw_exec",
+            "Resources": {
+             "CPU": 200,
+             "MemoryMB": 32
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "EvalID": "<uuid:4>"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
