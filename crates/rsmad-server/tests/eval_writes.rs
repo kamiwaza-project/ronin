@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use rsmad_scheduler::plan::{Blocked, EvalStatus, FollowUp, Outcome};
 use rsmad_server::eval_writes::{
     TRIGGER_QUEUED_ALLOCS, TRIGGER_RESCHEDULE_LATER, TRIGGER_ROLLING_UPDATE, eval_writes,
-    followup_ids,
+    followup_evals, followup_ids,
 };
 use rsmad_structs::go::GoTime;
 use rsmad_structs::{AllocMetric, Evaluation};
@@ -55,7 +55,7 @@ fn complete() -> Outcome {
 #[test]
 fn a_complete_run_updates_only_the_evaluation() {
     let ids = SeqIdGen::default();
-    let w = eval_writes(&evaluation(), "service", &complete(), &[], &ids, NOW);
+    let w = eval_writes(&evaluation(), &complete(), 33, &ids, NOW);
     assert!(w.create.is_empty());
     let u = &w.update;
     assert_eq!(u.id, "e1");
@@ -89,7 +89,7 @@ fn failed_placements_create_a_blocked_evaluation() {
         }),
         ..complete()
     };
-    let w = eval_writes(&evaluation(), "service", &outcome, &[], &ids, NOW);
+    let w = eval_writes(&evaluation(), &outcome, 33, &ids, NOW);
     let [b] = w.create.as_slice() else {
         panic!("{:?}", w.create)
     };
@@ -147,9 +147,9 @@ fn followups_wait_until_their_time() {
             (id(2), vec!["a2".to_string(), "a3".to_string()])
         ]
     );
-    let w = eval_writes(&evaluation(), "batch", &outcome, &followups, &ids, NOW);
-    assert_eq!(w.create.len(), 2);
-    let f = &w.create[1];
+    let created = followup_evals(&evaluation(), "batch", &outcome, &followups, NOW);
+    assert_eq!(created.len(), 2);
+    let f = &created[1];
     assert_eq!(f.id, id(2));
     assert_eq!(f.status, "pending");
     assert_eq!(f.triggered_by, TRIGGER_RESCHEDULE_LATER);
@@ -157,10 +157,13 @@ fn followups_wait_until_their_time() {
     assert_eq!(f.r#type, "service");
     assert_eq!(f.wait_until, GoTime::from_unix(NOW / SECOND + 60, 5));
     assert_eq!(
-        w.create[0].wait_until,
+        created[0].wait_until,
         GoTime::from_unix(NOW / SECOND + 30, 0)
     );
-    assert_eq!(w.update.blocked_eval, "");
+    assert_eq!((f.create_time, f.modify_time), (NOW, NOW));
+    // The evaluation's own writes no longer create them.
+    let w = eval_writes(&evaluation(), &outcome, 33, &ids, NOW);
+    assert!(w.create.is_empty());
 }
 
 // req: SCH-001 (system updates in batches, plan Q25 and Q34)
@@ -176,9 +179,25 @@ fn system_followups_are_rolling_updates() {
     };
     for kind in ["system", "sysbatch"] {
         let followups = followup_ids(&outcome, &ids);
-        let w = eval_writes(&evaluation(), kind, &outcome, &followups, &ids, NOW);
-        assert_eq!(w.create[0].triggered_by, TRIGGER_ROLLING_UPDATE, "{kind}");
+        let created = followup_evals(&evaluation(), kind, &outcome, &followups, NOW);
+        assert_eq!(created[0].triggered_by, TRIGGER_ROLLING_UPDATE, "{kind}");
     }
     assert_eq!(TRIGGER_ROLLING_UPDATE, "rolling-update");
     assert_eq!(TRIGGER_RESCHEDULE_LATER, "alloc-failure");
+}
+
+// req: SCH-001 (blocked evaluations wait for changes after their snapshot)
+#[test]
+fn writes_carry_the_snapshot_index() {
+    let ids = SeqIdGen::default();
+    let outcome = Outcome {
+        blocked: Some(Blocked {
+            class_eligibility: IndexMap::new(),
+            escaped_computed_class: false,
+        }),
+        ..complete()
+    };
+    let w = eval_writes(&evaluation(), &outcome, 33, &ids, NOW);
+    assert_eq!(w.update.snapshot_index, 33);
+    assert_eq!(w.create[0].snapshot_index, 33);
 }

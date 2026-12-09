@@ -65,7 +65,11 @@
 //! the latest state ([`crate::applier`]). One plan is out at a time: its
 //! result goes to the outbox with its [`Ticket`], and the next plan is
 //! applied only after [`Leader::committed`] reports that ticket's commit
-//! (a result with nothing to write resolves at once). Evaluation writes
+//! (a result with nothing to write resolves at once), or
+//! [`Leader::failed`] reports that it could not be committed. A plan or
+//! evaluation write is taken only from the evaluation's current delivery
+//! (its broker token), and a queued plan whose delivery was given up is
+//! dropped, so a late plan of a superseded worker never commits. Evaluation writes
 //! from [`Leader::submit_evals`] go to the outbox right away. The
 //! submitter collects the commit with [`Leader::plan_outcome`] or
 //! [`Leader::eval_outcome`]; [`Leader::is_open`] tells whether a ticket is
@@ -121,6 +125,20 @@ pub(crate) fn wall_deadline(clock: &dyn Clock, at: jiff::Timestamp) -> Duration 
     clock
         .monotonic()
         .saturating_add(left.min(WALL_CLOCK_RECHECK))
+}
+
+/// Why the leader does not take a worker's write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    /// This server does not lead (any more).
+    #[error("not the leader")]
+    NotLeader,
+    /// The worker's delivery of the evaluation is no longer current.
+    #[error("the evaluation's delivery is no longer held")]
+    Stale,
+    /// The write was dropped before its commit.
+    #[error("the write was dropped")]
+    Dropped,
 }
 
 /// The leader's settings.
@@ -311,21 +329,42 @@ impl Leader {
         self.eval_outcomes.clear();
     }
 
-    /// Queues a worker's plan; `None` when not leading.
-    pub fn submit_plan(&mut self, plan: PlanRequest) -> Option<Ticket> {
-        self.is_leader().then(|| self.plans.push(plan))
+    /// Whether `token` is the current delivery of evaluation `id`.
+    fn holds(&self, id: &str, token: &str) -> bool {
+        self.broker.outstanding(id) == Some(token)
     }
 
-    /// Sends a worker's evaluation writes to the outbox; `None` when not
-    /// leading.
-    pub fn submit_evals(&mut self, writes: EvalWrites) -> Option<Ticket> {
+    /// Queues a worker's plan.
+    ///
+    /// # Errors
+    /// [`Refused::NotLeader`] when not leading; [`Refused::Stale`] when the
+    /// plan's delivery token is not its evaluation's current delivery.
+    pub fn submit_plan(&mut self, plan: PlanRequest) -> Result<Ticket, Refused> {
         if !self.is_leader() {
-            return None;
+            return Err(Refused::NotLeader);
+        }
+        if !self.holds(&plan.eval_id, &plan.eval_token) {
+            return Err(Refused::Stale);
+        }
+        Ok(self.plans.push(plan))
+    }
+
+    /// Sends a worker's evaluation writes to the outbox; `token` is the
+    /// delivery of the evaluation they update.
+    ///
+    /// # Errors
+    /// As [`Self::submit_plan`].
+    pub fn submit_evals(&mut self, token: &str, writes: EvalWrites) -> Result<Ticket, Refused> {
+        if !self.is_leader() {
+            return Err(Refused::NotLeader);
+        }
+        if !self.holds(&writes.update.id, token) {
+            return Err(Refused::Stale);
         }
         let ticket = self.plans.ticket();
         self.evals_in_flight.insert(ticket);
         self.outbox_evals.push((ticket, writes));
-        Some(ticket)
+        Ok(ticket)
     }
 
     /// Whether [`Self::apply_plans`] has work: a queued plan and none out.
@@ -341,6 +380,10 @@ impl Leader {
             let Some((ticket, plan)) = self.plans.pop() else {
                 return;
             };
+            // Its delivery was given up while it waited: dropped.
+            if !self.holds(&plan.eval_id, &plan.eval_token) {
+                continue;
+            }
             let result = apply(state, plan);
             if result.committed.is_empty() {
                 self.plan_outcomes.insert(ticket, (result, state.index()));
@@ -362,6 +405,18 @@ impl Leader {
                 if self.evals_in_flight.remove(&ticket) {
                     self.eval_outcomes.insert(ticket, index);
                 }
+            }
+        }
+    }
+
+    /// Reports that the write of `ticket` could not be committed: it is
+    /// dropped, and the next plan may go out.
+    pub fn failed(&mut self, ticket: Ticket) {
+        match self.in_flight.take() {
+            Some((t, _)) if t == ticket => {}
+            other => {
+                self.in_flight = other;
+                self.evals_in_flight.remove(&ticket);
             }
         }
     }

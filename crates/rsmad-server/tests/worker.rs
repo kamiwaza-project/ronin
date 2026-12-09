@@ -15,8 +15,8 @@ use std::time::Duration;
 use rsmad_core::{Clock, Env, Supervisor};
 use rsmad_server::worker::BoxFuture;
 use rsmad_server::{
-    BrokerConfig, BrokerStats, Leader, LeaderConfig, LeaderHandle, ProcessError, Processor,
-    WorkerConfig, WorkerDeps, WorkerPool, WorkerState, run,
+    BrokerConfig, BrokerStats, Delivery, Leader, LeaderConfig, LeaderHandle, ProcessError,
+    Processor, WorkerConfig, WorkerDeps, WorkerPool, WorkerState, run,
 };
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::Evaluation;
@@ -53,9 +53,10 @@ impl Fake {
 impl Processor for Fake {
     fn process(
         &self,
-        eval: Arc<Evaluation>,
+        delivery: Delivery,
         _snapshot: Snapshot,
     ) -> BoxFuture<'static, Result<(), ProcessError>> {
+        let eval = delivery.eval;
         self.seen.lock().unwrap().push(eval.id.clone());
         let fail = self
             .failures

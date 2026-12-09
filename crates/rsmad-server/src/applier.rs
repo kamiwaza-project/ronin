@@ -12,9 +12,13 @@
 //!   and the result names it with the reason and carries the state index
 //!   as `refresh_index`, so the worker plans again on fresher state;
 //! - with `all_at_once`, any rejection rejects the whole plan;
-//! - stops, in-place updates and marks of allocations the state no longer
-//!   has are dropped; the others are committed as planned. Eligibility and
-//!   drains are not checked again.
+//! - stops, in-place updates and marks apply to the allocation as the
+//!   latest state has it, not to the worker's older copy: a stop sets the
+//!   desired status and description (and `lost`); an update sets the job,
+//!   `unknown` on a still live allocation, and a follow-up ID. Those of
+//!   allocations the state no longer has are dropped, and so are updates
+//!   of allocations no longer meant to run. Eligibility and drains are not
+//!   checked again.
 //!
 //! An allocation is new when its `CreateIndex` is 0: the FSM sets it when
 //! the allocation is first committed.
@@ -22,12 +26,13 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+use rsmad_scheduler::alloc::is_live;
 use rsmad_scheduler::verify::node_takes;
 use rsmad_state::State;
 use rsmad_structs::Allocation;
 
 use crate::leader::NODE_READY;
-use crate::plan_request::PlanRequest;
+use crate::plan_request::{CLIENT_LOST, CLIENT_UNKNOWN, DESIRED_RUN, PlanRequest};
 
 /// Rejection reason: the node is not in the state.
 pub const REJECT_NO_NODE: &str = "node not found";
@@ -53,10 +58,19 @@ pub struct PlanResult {
 #[must_use]
 pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
     for list in plan.stop.values_mut() {
-        list.retain(|a| state.alloc(&a.id).is_some());
+        *list = list.iter().filter_map(|a| rebase_stop(state, a)).collect();
     }
     for list in plan.upsert.values_mut() {
-        list.retain(|a| is_new(a) || state.alloc(&a.id).is_some());
+        *list = list
+            .iter()
+            .filter_map(|a| {
+                if is_new(a) {
+                    Some(a.clone())
+                } else {
+                    rebase_update(state, a)
+                }
+            })
+            .collect();
     }
     let mut rejected = Vec::new();
     for (node_id, list) in &plan.upsert {
@@ -93,6 +107,7 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
             plan.stop.clear();
             plan.deployment = None;
             plan.cancel_deployment = None;
+            plan.evals.clear();
         } else {
             for (node_id, list) in &mut plan.upsert {
                 if rejected.iter().any(|(n, _)| n == node_id) {
@@ -113,6 +128,42 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
 
 fn is_new(a: &Allocation) -> bool {
     a.create_index == 0
+}
+
+/// The latest copy of a stopped allocation with the plan's stop applied;
+/// `None` when it is gone.
+fn rebase_stop(state: &State, planned: &Allocation) -> Option<Allocation> {
+    let mut a = (**state.alloc(&planned.id)?).clone();
+    a.desired_status.clone_from(&planned.desired_status);
+    a.desired_description
+        .clone_from(&planned.desired_description);
+    if planned.client_status == CLIENT_LOST {
+        CLIENT_LOST.clone_into(&mut a.client_status);
+    }
+    a.modify_time = planned.modify_time;
+    Some(a)
+}
+
+/// The latest copy of an updated allocation with the plan's changes (its
+/// job, a disconnect, a follow-up); `None` when it is gone or no longer
+/// meant to run.
+fn rebase_update(state: &State, planned: &Allocation) -> Option<Allocation> {
+    let current = state.alloc(&planned.id)?;
+    if current.desired_status != DESIRED_RUN {
+        return None;
+    }
+    let mut a = (**current).clone();
+    if planned.job.is_some() {
+        a.job.clone_from(&planned.job);
+    }
+    if planned.client_status == CLIENT_UNKNOWN && is_live(current) {
+        CLIENT_UNKNOWN.clone_into(&mut a.client_status);
+    }
+    if !planned.followup_eval_id.is_empty() {
+        a.followup_eval_id.clone_from(&planned.followup_eval_id);
+    }
+    a.modify_time = planned.modify_time;
+    Some(a)
 }
 
 /// Plans waiting for the applier. See the module docs.

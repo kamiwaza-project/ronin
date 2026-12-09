@@ -463,6 +463,7 @@ fn a_new_deployment_tracks_its_placements() {
     assert_eq!(d.job_id, "web");
     assert_eq!(d.job_version, 3);
     assert_eq!(d.job_modify_index, 7);
+    assert_eq!(d.job_spec_modify_index, 7);
     assert_eq!(d.job_create_index, 4);
     assert_eq!(d.eval_priority, 50);
     assert_eq!(d.status, "running");

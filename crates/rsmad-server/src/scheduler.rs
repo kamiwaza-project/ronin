@@ -1,8 +1,9 @@
 //! The scheduler processor: runs an evaluation end to end (spec 05 §3,
 //! STS-4; scheduler plan Q35, Q38, Q40).
 //!
-//! [`SchedulerProcessor`] is the worker pool's [`Processor`]. For an
-//! evaluation that is still `pending` it:
+//! [`SchedulerProcessor`] is the worker pool's [`Processor`]. It reads the
+//! delivered evaluation from the state (the broker's copy may be stale);
+//! for one that is `pending`, or `blocked` and released, it:
 //!
 //! 1. runs the scheduler ([`process`]) on the snapshot, with the job, the
 //!    job's latest deployment and the default scheduler configuration plus
@@ -13,12 +14,14 @@
 //! 3. when the applier rejected part of the plan, waits until its state
 //!    reaches the result's `refresh_index` (at most [`REFRESH_WAIT`]) and
 //!    starts over, at most [`MAX_PLANS`] plans in all; then fails;
-//! 4. writes the evaluation's outcome ([`eval_writes`]). Follow-ups whose
-//!    allocations an earlier, partly rejected plan already committed are
-//!    kept: the scheduler does not ask for them again.
+//! 4. writes the evaluation's outcome ([`eval_writes`]). Follow-up
+//!    evaluations go with the plan whose allocations point to them.
+//!
+//! Plans and evaluation writes carry the delivery's token: the leader takes
+//! them only from the evaluation's current delivery.
 //!
 //! A job type no scheduler runs fails the evaluation, with the type in its
-//! status description. An evaluation that is no longer `pending` is left
+//! status description. An evaluation that ended, or is gone, is left
 //! alone.
 
 use std::fmt::Debug;
@@ -27,19 +30,19 @@ use std::time::Duration;
 
 use rsmad_core::{Clock, IdGen, Rng};
 use rsmad_scheduler::generic::{EvalInput, Unsupported, process};
-use rsmad_scheduler::plan::{EvalStatus, FollowUp, Outcome, Plan};
+use rsmad_scheduler::plan::{EvalStatus, Outcome, Plan};
 use rsmad_scheduler::random::Random;
 use rsmad_scheduler::select::SchedulerParams;
 use rsmad_state::{Snapshot, State, StateReader, Table, WatchSet};
 use rsmad_structs::{Evaluation, Job, SchedulerConfiguration};
 
 use crate::applier::PlanResult;
-use crate::eval_writes::{EvalWrites, eval_writes, followup_ids};
-use crate::leader::EVAL_PENDING;
+use crate::eval_writes::{EvalWrites, eval_writes, followup_evals, followup_ids};
+use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 use crate::plan_request::{PlanRequest, materialize};
 use crate::view::StateView;
 use crate::worker::BoxFuture;
-use crate::{LeaderHandle, ProcessError, Processor};
+use crate::{Delivery, LeaderHandle, ProcessError, Processor};
 
 /// Plans submitted for one evaluation before it fails.
 pub const MAX_PLANS: usize = 5;
@@ -47,14 +50,22 @@ pub const MAX_PLANS: usize = 5;
 pub const REFRESH_WAIT: Duration = Duration::from_secs(5);
 
 const DEFAULT_POOL: &str = "default";
+/// Evaluation statuses a worker runs: new ones, and blocked ones released
+/// by a capacity change.
+const RUNNABLE: [&str; 2] = [EVAL_PENDING, EVAL_BLOCKED];
 
 /// Where a worker sends plans and evaluation writes: the leader.
 pub trait PlanSink: Send + Sync + Debug + 'static {
     /// Submits `plan`; returns the applier's result and its commit index.
     fn submit(&self, plan: PlanRequest) -> BoxFuture<'_, Result<(PlanResult, u64), ProcessError>>;
 
-    /// Writes `writes`; returns their commit index.
-    fn write_evals(&self, writes: EvalWrites) -> BoxFuture<'_, Result<u64, ProcessError>>;
+    /// Writes `writes` for the delivery `token`; returns their commit
+    /// index.
+    fn write_evals<'a>(
+        &'a self,
+        token: &'a str,
+        writes: EvalWrites,
+    ) -> BoxFuture<'a, Result<u64, ProcessError>>;
 }
 
 impl PlanSink for LeaderHandle {
@@ -66,9 +77,13 @@ impl PlanSink for LeaderHandle {
         })
     }
 
-    fn write_evals(&self, writes: EvalWrites) -> BoxFuture<'_, Result<u64, ProcessError>> {
+    fn write_evals<'a>(
+        &'a self,
+        token: &'a str,
+        writes: EvalWrites,
+    ) -> BoxFuture<'a, Result<u64, ProcessError>> {
         Box::pin(async move {
-            LeaderHandle::write_evals(self, writes)
+            LeaderHandle::write_evals(self, token, writes)
                 .await
                 .map_err(|e| ProcessError(e.to_string()))
         })
@@ -117,54 +132,53 @@ impl SchedulerProcessor {
         }
     }
 
-    async fn run(&self, eval: &Evaluation, mut snapshot: Snapshot) -> Result<(), ProcessError> {
-        if eval.status != EVAL_PENDING {
-            return Ok(());
-        }
-        // Follow-ups an earlier, partly committed plan points to.
-        let mut carried: Vec<(String, FollowUp)> = Vec::new();
+    async fn run(&self, delivery: &Delivery, mut snapshot: Snapshot) -> Result<(), ProcessError> {
+        let token = delivery.token.as_str();
         for _ in 0..MAX_PLANS {
-            let now = nanos(self.clock.now());
-            let (job, plan, mut outcome) = match self.plan(eval, &snapshot, now) {
-                Ok(planned) => planned,
-                Err(Unsupported::JobType(kind)) => return self.fail(eval, &kind, now).await,
+            // The state's copy decides, not the broker's: the evaluation may
+            // have ended while it waited.
+            let Some(eval) = snapshot.eval(&delivery.eval.id).cloned() else {
+                return Ok(());
             };
+            if !RUNNABLE.contains(&eval.status.as_str()) {
+                return Ok(());
+            }
+            let now = nanos(self.clock.now());
+            let (job, plan, outcome) = match self.plan(&eval, &snapshot, now) {
+                Ok(planned) => planned,
+                Err(Unsupported::JobType(kind)) => {
+                    return self.fail(&eval, token, &kind, now).await;
+                }
+            };
+            let kind = job
+                .as_ref()
+                .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
             let followups = followup_ids(&outcome, &*self.ids);
-            let request = materialize(
+            let mut request = materialize(
                 &snapshot,
-                eval,
+                &eval,
                 job.as_ref(),
                 &plan,
                 &followups,
                 &*self.ids,
                 now,
             );
+            token.clone_into(&mut request.eval_token);
+            request.evals = followup_evals(&eval, kind, &outcome, &followups, now);
             if !request.is_empty() {
                 let (result, _) = self.sink.submit(request).await?;
                 if let Some(refresh) = result.refresh_index {
-                    carried.extend(committed_followups(&result, &followups, &outcome));
                     snapshot = self.fresh(refresh).await;
                     continue;
                 }
             }
-            let kind = job
-                .as_ref()
-                .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
-            let mut all: Vec<(String, Vec<String>)> = carried
-                .iter()
-                .map(|(id, f)| (id.clone(), f.alloc_ids.clone()))
-                .collect();
-            all.extend(followups);
-            let mut followup_list: Vec<FollowUp> = carried.into_iter().map(|(_, f)| f).collect();
-            followup_list.append(&mut outcome.followups);
-            outcome.followups = followup_list;
-            let writes = eval_writes(eval, kind, &outcome, &all, &*self.ids, now);
-            self.sink.write_evals(writes).await?;
+            let writes = eval_writes(&eval, &outcome, snapshot.index(), &*self.ids, now);
+            self.sink.write_evals(token, writes).await?;
             return Ok(());
         }
         Err(ProcessError(format!(
             "plan rejected {MAX_PLANS} times for evaluation {}",
-            eval.id
+            delivery.eval.id
         )))
     }
 
@@ -182,16 +196,25 @@ impl SchedulerProcessor {
     }
 
     /// Fails `eval`: no scheduler runs `kind` jobs.
-    async fn fail(&self, eval: &Evaluation, kind: &str, now: i64) -> Result<(), ProcessError> {
+    async fn fail(
+        &self,
+        eval: &Evaluation,
+        token: &str,
+        kind: &str,
+        now: i64,
+    ) -> Result<(), ProcessError> {
         let mut update = eval.clone();
         EvalStatus::Failed.as_str().clone_into(&mut update.status);
         update.status_description = format!("no scheduler for job type \"{kind}\"");
         update.modify_time = now;
         self.sink
-            .write_evals(EvalWrites {
-                update,
-                create: Vec::new(),
-            })
+            .write_evals(
+                token,
+                EvalWrites {
+                    update,
+                    create: Vec::new(),
+                },
+            )
             .await
             .map(drop)
     }
@@ -225,11 +248,11 @@ impl SchedulerProcessor {
 impl Processor for SchedulerProcessor {
     fn process(
         &self,
-        eval: Arc<Evaluation>,
+        delivery: Delivery,
         snapshot: Snapshot,
     ) -> BoxFuture<'static, Result<(), ProcessError>> {
         let this = self.clone();
-        Box::pin(async move { this.run(&eval, snapshot).await })
+        Box::pin(async move { this.run(&delivery, snapshot).await })
     }
 }
 
@@ -263,27 +286,6 @@ pub(crate) fn run_scheduler(
         now,
     };
     process(&StateView::new(state, region), &input, &AgentRandom(rng))
-}
-
-/// The follow-ups of `outcome` whose allocations `result` committed.
-fn committed_followups(
-    result: &PlanResult,
-    followups: &[(String, Vec<String>)],
-    outcome: &Outcome,
-) -> Vec<(String, FollowUp)> {
-    followups
-        .iter()
-        .zip(&outcome.followups)
-        .filter(|((id, _), _)| {
-            result
-                .committed
-                .upsert
-                .values()
-                .flatten()
-                .any(|a| a.followup_eval_id == *id)
-        })
-        .map(|((id, _), f)| (id.clone(), f.clone()))
-        .collect()
 }
 
 /// `t` in Unix nanoseconds.

@@ -312,6 +312,7 @@ mod plans {
     use super::*;
     use rsmad_server::applier::Ticket;
     use rsmad_server::eval_writes::EvalWrites;
+    use rsmad_server::leader::Refused;
     use rsmad_server::plan_request::PlanRequest;
     use rsmad_structs::{Allocation, NodeCpuResources, NodeResources};
 
@@ -337,8 +338,18 @@ mod plans {
         txn.commit()
     }
 
-    fn plan(eval: &str, priority: i64, node: &str) -> PlanRequest {
+    /// Commits and delivers a pending evaluation `id` (of job `id`);
+    /// returns its delivery token.
+    fn delivered(l: &mut Leader, id: &str) -> String {
+        l.eval_committed(eval(id, id, "pending"), 100);
+        let d = l.broker_mut().dequeue(ALL).unwrap();
+        assert_eq!(d.eval.id, id);
+        d.token
+    }
+
+    fn plan(l: &mut Leader, eval: &str, priority: i64, node: &str) -> PlanRequest {
         PlanRequest {
+            eval_token: delivered(l, eval),
             eval_id: eval.into(),
             priority,
             upsert: IndexMap::from([(
@@ -366,8 +377,16 @@ mod plans {
         let (mut l, _) = leader();
         let s = with_nodes();
         l.establish(&s);
-        let low = l.submit_plan(plan("low", 10, "n1")).unwrap();
-        let high = l.submit_plan(plan("high", 90, "n1")).unwrap();
+        let low = {
+            let p = plan(&mut l, "low", 10, "n1");
+            l.submit_plan(p)
+        }
+        .unwrap();
+        let high = {
+            let p = plan(&mut l, "high", 90, "n1");
+            l.submit_plan(p)
+        }
+        .unwrap();
         l.apply_plans(&s);
         assert_eq!(sent(&l.take_outbox()), [(high, "high")]);
         // The next waits for the first one's commit.
@@ -398,8 +417,16 @@ mod plans {
         l.establish(&s);
         // Nothing of the first plan is left to write: it resolves at once
         // and the second one goes out in the same pass.
-        let gone = l.submit_plan(plan("gone", 90, "missing")).unwrap();
-        let next = l.submit_plan(plan("next", 10, "n1")).unwrap();
+        let gone = {
+            let p = plan(&mut l, "gone", 90, "missing");
+            l.submit_plan(p)
+        }
+        .unwrap();
+        let next = {
+            let p = plan(&mut l, "next", 10, "n1");
+            l.submit_plan(p)
+        }
+        .unwrap();
         l.apply_plans(&s);
         let (r, index) = l.plan_outcome(gone).unwrap();
         assert_eq!(index, 10);
@@ -408,12 +435,17 @@ mod plans {
         // Committing an unknown ticket changes nothing.
         l.committed(Ticket(999), 12);
         assert!(l.is_open(next));
+        assert_eq!(l.plan_outcome(next), None);
         // Evaluation writes go out at once and resolve on their commit.
+        let token = delivered(&mut l, "e1");
         let w = l
-            .submit_evals(EvalWrites {
-                update: eval("e1", "web", "complete"),
-                create: vec![],
-            })
+            .submit_evals(
+                &token,
+                EvalWrites {
+                    update: eval("e1", "e1", "complete"),
+                    create: vec![],
+                },
+            )
             .unwrap();
         let out = l.take_outbox();
         assert_eq!(out.evals.len(), 1);
@@ -432,17 +464,31 @@ mod plans {
     fn revoke_drops_queued_plans() {
         let (mut l, _) = leader();
         let s = with_nodes();
-        assert_eq!(l.submit_plan(plan("x", 1, "n1")), None);
         assert_eq!(
-            l.submit_evals(EvalWrites {
-                update: eval("e1", "web", "complete"),
-                create: vec![],
-            }),
-            None
+            l.submit_plan(PlanRequest::default()),
+            Err(Refused::NotLeader)
+        );
+        assert_eq!(
+            l.submit_evals(
+                "t",
+                EvalWrites {
+                    update: eval("e1", "web", "complete"),
+                    create: vec![],
+                }
+            ),
+            Err(Refused::NotLeader)
         );
         l.establish(&s);
-        let a = l.submit_plan(plan("a", 50, "n1")).unwrap();
-        let b = l.submit_plan(plan("b", 50, "n1")).unwrap();
+        let a = {
+            let p = plan(&mut l, "a", 50, "n1");
+            l.submit_plan(p)
+        }
+        .unwrap();
+        let b = {
+            let p = plan(&mut l, "b", 50, "n1");
+            l.submit_plan(p)
+        }
+        .unwrap();
         l.apply_plans(&s);
         l.revoke();
         assert!(!l.is_open(a) && !l.is_open(b));
@@ -451,7 +497,91 @@ mod plans {
         assert_eq!(l.plan_outcome(a), None);
         // A new term hands out new tickets.
         l.establish(&s);
-        let c = l.submit_plan(plan("c", 50, "n1")).unwrap();
+        let c = {
+            let p = plan(&mut l, "c", 50, "n1");
+            l.submit_plan(p)
+        }
+        .unwrap();
         assert!(c > b);
     }
+}
+
+mod deliveries {
+    use super::*;
+    use rsmad_server::eval_writes::EvalWrites;
+    use rsmad_server::leader::Refused;
+    use rsmad_server::plan_request::PlanRequest;
+
+    fn deliver(l: &mut Leader, id: &str) -> String {
+        l.eval_committed(eval(id, id, "pending"), 100);
+        l.broker_mut().dequeue(ALL).unwrap().token
+    }
+
+    fn plan(id: &str, token: &str) -> PlanRequest {
+        PlanRequest {
+            eval_id: id.into(),
+            eval_token: token.into(),
+            cancel_deployment: Some("d".into()),
+            ..PlanRequest::default()
+        }
+    }
+
+    // req: spec 05 §3 (only the evaluation's current delivery may plan)
+    #[test]
+    fn plans_of_a_superseded_delivery_are_refused() {
+        let (mut l, _) = leader();
+        let s = state(vec![]);
+        l.establish(&s);
+        let token = deliver(&mut l, "e1");
+        assert_eq!(l.submit_plan(plan("e1", "stale")), Err(Refused::Stale));
+        assert_eq!(l.submit_plan(plan("other", &token)), Err(Refused::Stale));
+        let w = EvalWrites {
+            update: eval("e1", "e1", "complete"),
+            create: vec![],
+        };
+        assert_eq!(l.submit_evals("stale", w.clone()), Err(Refused::Stale));
+        // Queued while held, then the delivery is given up: dropped
+        // before it is applied.
+        let t = l.submit_plan(plan("e1", &token)).unwrap();
+        l.nack("e1", &token).unwrap();
+        l.apply_plans(&s);
+        assert!(!l.is_open(t));
+        assert!(l.take_outbox().plans.is_empty());
+    }
+
+    // req: spec 05 §3 (a write the writer could not commit is given up)
+    #[test]
+    fn a_failed_commit_frees_the_queue() {
+        let (mut l, _) = leader();
+        let s = state(vec![]);
+        l.establish(&s);
+        let t1 = deliver(&mut l, "e1");
+        let t2 = deliver(&mut l, "e2");
+        let a = l.submit_plan(plan("e1", &t1)).unwrap();
+        let b = l.submit_plan(plan("e2", &t2)).unwrap();
+        l.apply_plans(&s);
+        assert_eq!(l.take_outbox().plans.len(), 1);
+        l.failed(a);
+        assert!(!l.is_open(a));
+        assert_eq!(l.plan_outcome(a), None);
+        l.apply_plans(&s);
+        assert_eq!(l.take_outbox().plans[0].0, b);
+        // Evaluation writes too.
+        let w = l
+            .submit_evals(
+                &t2,
+                EvalWrites {
+                    update: eval("e2", "e2", "complete"),
+                    create: vec![],
+                },
+            )
+            .unwrap();
+        l.failed(w);
+        assert!(!l.is_open(w));
+        // An unknown ticket changes nothing.
+        l.failed(Ticket(999));
+        assert!(l.is_open(b));
+    }
+
+    use rsmad_server::applier::Ticket;
 }

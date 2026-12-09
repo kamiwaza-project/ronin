@@ -487,14 +487,15 @@ async fn a_periodic_launch_reaches_the_outbox() {
 mod plans {
     use super::*;
     use indexmap::IndexMap;
-    use rsmad_server::NotLeader;
     use rsmad_server::eval_writes::EvalWrites;
+    use rsmad_server::leader::Refused;
     use rsmad_server::plan_request::PlanRequest;
     use rsmad_structs::{Allocation, Node};
 
-    fn plan() -> PlanRequest {
+    fn plan(token: &str) -> PlanRequest {
         PlanRequest {
             eval_id: "e1".into(),
+            eval_token: token.into(),
             upsert: IndexMap::from([(
                 "n1".to_string(),
                 vec![Allocation {
@@ -526,10 +527,12 @@ mod plans {
         let mut store = store_with_node();
         let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
         until("established", || leading(&h)).await;
+        h.with(|l| l.eval_committed(pending("e1"), 5));
+        let token = h.dequeue(ALL, Duration::ZERO).await.unwrap().token;
 
         let submitted = tokio::spawn({
-            let h = h.clone();
-            async move { h.submit_plan(plan()).await }
+            let (h, token) = (h.clone(), token.clone());
+            async move { h.submit_plan(plan(&token)).await }
         });
         let out = h.next_outbox().await;
         let [(ticket, result)] = out.plans.as_slice() else {
@@ -550,12 +553,15 @@ mod plans {
 
         // Evaluation writes wait for their commit the same way.
         let written = tokio::spawn({
-            let h = h.clone();
+            let (h, token) = (h.clone(), token.clone());
             async move {
-                h.write_evals(EvalWrites {
-                    update: pending("e1"),
-                    create: vec![],
-                })
+                h.write_evals(
+                    &token,
+                    EvalWrites {
+                        update: pending("e1"),
+                        create: vec![],
+                    },
+                )
                 .await
             }
         });
@@ -573,29 +579,65 @@ mod plans {
         let store = store_with_node();
         let (tx, sup, _task) = start(&h, store.reader(), Some(1));
         until("established", || leading(&h)).await;
+        h.with(|l| l.eval_committed(pending("e1"), 5));
+        let token = h.dequeue(ALL, Duration::ZERO).await.unwrap().token;
 
         let submitted = tokio::spawn({
-            let h = h.clone();
-            async move { h.submit_plan(plan()).await }
+            let (h, token) = (h.clone(), token.clone());
+            async move { h.submit_plan(plan(&token)).await }
         });
         let written = tokio::spawn({
-            let h = h.clone();
+            let (h, token) = (h.clone(), token.clone());
             async move {
-                h.write_evals(EvalWrites {
-                    update: pending("e1"),
-                    create: vec![],
-                })
+                h.write_evals(
+                    &token,
+                    EvalWrites {
+                        update: pending("e1"),
+                        create: vec![],
+                    },
+                )
                 .await
             }
         });
         until("out", || h.read(|l| !l.plans_ready())).await;
         settle().await;
         tx.send(None).unwrap();
-        assert_eq!(submitted.await.unwrap(), Err(NotLeader));
-        assert_eq!(written.await.unwrap(), Err(NotLeader));
+        assert_eq!(submitted.await.unwrap(), Err(Refused::NotLeader));
+        assert_eq!(written.await.unwrap(), Err(Refused::NotLeader));
         // Not leading: refused at once.
-        assert_eq!(h.submit_plan(plan()).await, Err(NotLeader));
+        assert_eq!(h.submit_plan(plan(&token)).await, Err(Refused::NotLeader));
 
         sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
     }
+}
+
+// req: spec 05 §3 (a write the writer gave up fails its submitter)
+#[tokio::test]
+async fn a_failed_commit_fails_its_submitter() {
+    use indexmap::IndexMap;
+    use rsmad_server::leader::Refused;
+    use rsmad_server::plan_request::PlanRequest;
+    let (h, clock) = handle(BrokerConfig::default());
+    let store = StateStore::new();
+    let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+    until("established", || leading(&h)).await;
+    h.with(|l| l.eval_committed(pending("e1"), 5));
+    let token = h.dequeue(ALL, Duration::ZERO).await.unwrap().token;
+    let submitted = tokio::spawn({
+        let h = h.clone();
+        async move {
+            h.submit_plan(PlanRequest {
+                eval_id: "e1".into(),
+                eval_token: token,
+                cancel_deployment: Some("d".into()),
+                upsert: IndexMap::new(),
+                ..PlanRequest::default()
+            })
+            .await
+        }
+    });
+    let out = h.next_outbox().await;
+    h.with(|l| l.failed(out.plans[0].0));
+    assert_eq!(submitted.await.unwrap(), Err(Refused::Dropped));
+    sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }

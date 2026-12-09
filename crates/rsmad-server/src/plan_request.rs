@@ -55,6 +55,9 @@ pub const DEPLOYMENT_DESC_RUNNING: &str = "Deployment is running";
 pub struct PlanRequest {
     /// The evaluation.
     pub eval_id: String,
+    /// The token of the worker's delivery of it: only the current delivery
+    /// may plan.
+    pub eval_token: String,
     /// Its priority, for the plan queue.
     pub priority: i64,
     /// The job (`None` once purged).
@@ -71,6 +74,8 @@ pub struct PlanRequest {
     pub deployment: Option<Deployment>,
     /// A deployment to cancel (scheduler plan Q41).
     pub cancel_deployment: Option<String>,
+    /// Follow-up evaluations the plan's allocations point to.
+    pub evals: Vec<Evaluation>,
 }
 
 impl PlanRequest {
@@ -81,6 +86,7 @@ impl PlanRequest {
             && self.stop.is_empty()
             && self.deployment.is_none()
             && self.cancel_deployment.is_none()
+            && self.evals.is_empty()
     }
 }
 

@@ -23,8 +23,8 @@ use rsmad_server::plan_request::PlanRequest;
 use rsmad_server::scheduler::{PlanSink, SchedulerProcessor};
 use rsmad_server::worker::BoxFuture;
 use rsmad_server::{
-    BrokerConfig, Leader, LeaderConfig, LeaderHandle, ProcessError, Processor, WorkerConfig,
-    WorkerDeps, WorkerPool, run,
+    BrokerConfig, Delivery, Leader, LeaderConfig, LeaderHandle, ProcessError, Processor,
+    WorkerConfig, WorkerDeps, WorkerPool, run,
 };
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::{
@@ -157,6 +157,12 @@ fn commit(
         if let Some(d) = &c.deployment {
             txn.upsert_deployment(d.clone());
         }
+        for e in &c.evals {
+            let mut e = e.clone();
+            e.create_index = index;
+            e.modify_index = index;
+            txn.upsert_eval(e);
+        }
     }
     if let Some(w) = evals {
         for e in std::iter::once(&w.update).chain(&w.create) {
@@ -181,6 +187,8 @@ enum Mode {
     Reject,
     /// Reject the first plan with a refresh index one commit ahead.
     Ahead,
+    /// Apply, but fail every evaluation write.
+    NoEvalWrites,
 }
 
 /// A plan sink over a store: the leader's applier plus a committing
@@ -256,7 +264,14 @@ impl PlanSink for Sink {
         Box::pin(std::future::ready(Ok((result, index))))
     }
 
-    fn write_evals(&self, w: EvalWrites) -> BoxFuture<'_, Result<u64, ProcessError>> {
+    fn write_evals<'a>(
+        &'a self,
+        _token: &'a str,
+        w: EvalWrites,
+    ) -> BoxFuture<'a, Result<u64, ProcessError>> {
+        if self.mode == Mode::NoEvalWrites {
+            return Box::pin(std::future::ready(Err(ProcessError("lost".into()))));
+        }
         let mut store = self.store.lock().unwrap();
         let index = Self::next_index(&store);
         commit(&mut store, index, None, Some(&w));
@@ -294,10 +309,17 @@ fn processor(sink: &Arc<Sink>, clock: &FakeClock) -> SchedulerProcessor {
     )
 }
 
+fn delivery(e: Evaluation) -> Delivery {
+    Delivery {
+        eval: Arc::new(e),
+        token: "token".into(),
+    }
+}
+
 async fn run_eval(sink: &Arc<Sink>, e: Evaluation) -> Result<(), ProcessError> {
     let clock = FakeClock::default();
     let p = processor(sink, &clock);
-    p.process(Arc::new(e), sink.snapshot()).await
+    p.process(delivery(e), sink.snapshot()).await
 }
 
 fn job_allocs(s: &Snapshot) -> Vec<Arc<Allocation>> {
@@ -389,13 +411,71 @@ async fn failed_placements_block_the_evaluation() {
 // req: SCH-001 (an evaluation that already ended is not run again)
 #[tokio::test]
 async fn evaluations_no_longer_pending_are_skipped() {
-    let sink = Sink::new(
-        store(&["n1"], Some(job("service", 1, 100)), vec![]),
-        Mode::Apply,
-    );
-    run_eval(&sink, eval("complete")).await.unwrap();
-    assert!(sink.plans.lock().unwrap().is_empty());
+    for status in ["complete", "canceled", "failed"] {
+        let mut st = store(&["n1"], Some(job("service", 1, 100)), vec![]);
+        let mut txn = st.txn(11).unwrap();
+        txn.upsert_eval(eval(status));
+        txn.commit();
+        let sink = Sink::new(st, Mode::Apply);
+        // The broker's copy is still pending; the state decides.
+        run_eval(&sink, eval("pending")).await.unwrap();
+        assert!(sink.plans.lock().unwrap().is_empty(), "{status}");
+        assert!(sink.writes.lock().unwrap().is_empty(), "{status}");
+    }
+    // Not in the state at all: nothing to do either.
+    let mut st = store(&["n1"], Some(job("service", 1, 100)), vec![]);
+    let mut txn = st.txn(11).unwrap();
+    txn.delete_eval("e1");
+    txn.commit();
+    let sink = Sink::new(st, Mode::Apply);
+    run_eval(&sink, eval("pending")).await.unwrap();
     assert!(sink.writes.lock().unwrap().is_empty());
+}
+
+// req: SCH-001 (a released blocked evaluation is scheduled)
+#[tokio::test]
+async fn released_blocked_evaluations_are_scheduled() {
+    let mut st = store(&["n1"], Some(job("service", 1, 100)), vec![]);
+    let mut txn = st.txn(11).unwrap();
+    txn.upsert_eval(Evaluation {
+        triggered_by: "queued-allocs".into(),
+        ..eval("blocked")
+    });
+    txn.commit();
+    let sink = Sink::new(st, Mode::Apply);
+    run_eval(&sink, eval("blocked")).await.unwrap();
+    let s = sink.snapshot();
+    assert_eq!(job_allocs(&s).len(), 1);
+    let e = s.eval("e1").unwrap();
+    assert_eq!(e.status, "complete");
+    // Written from the state's copy.
+    assert_eq!(e.triggered_by, "queued-allocs");
+    assert!(e.snapshot_index >= 11);
+}
+
+// req: SCH-001 (follow-ups are committed with the plan that points to them)
+#[tokio::test]
+async fn followups_commit_with_their_plan() {
+    let j = job("service", 1, 100);
+    let failed = Allocation {
+        id: "a0".into(),
+        name: "web.g[0]".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        task_group: "g".into(),
+        node_id: "n1".into(),
+        desired_status: "run".into(),
+        client_status: "failed".into(),
+        job: Some(Box::new(j.clone())),
+        create_index: 5,
+        modify_time: NOW - SECOND,
+        ..Default::default()
+    };
+    let sink = Sink::new(store(&["n1"], Some(j), vec![failed]), Mode::NoEvalWrites);
+    run_eval(&sink, eval("pending")).await.unwrap_err();
+    let s = sink.snapshot();
+    let followup = s.alloc("a0").unwrap().followup_eval_id.clone();
+    assert_eq!(s.eval(&followup).unwrap().status, "pending");
 }
 
 // req: SCH-001 (a redelivered evaluation finds its own allocations)
@@ -406,9 +486,21 @@ async fn a_redelivered_evaluation_plans_nothing_new() {
         Mode::Apply,
     );
     run_eval(&sink, eval("pending")).await.unwrap();
+    // Redelivered with the evaluation still pending in the state (as if its
+    // writes were lost): its own allocations are there, nothing is new.
+    {
+        let mut st = sink.store.lock().unwrap();
+        let i = Sink::next_index(&st);
+        let mut txn = st.txn(i).unwrap();
+        txn.upsert_eval(eval("pending"));
+        txn.commit();
+    }
     run_eval(&sink, eval("pending")).await.unwrap();
     assert_eq!(sink.plans.lock().unwrap().len(), 1);
     assert_eq!(job_allocs(&sink.snapshot()).len(), 2);
+    assert_eq!(sink.writes.lock().unwrap().len(), 2);
+    // Once complete in the state, a redelivery does nothing.
+    run_eval(&sink, eval("pending")).await.unwrap();
     assert_eq!(sink.writes.lock().unwrap().len(), 2);
 }
 
@@ -503,7 +595,12 @@ async fn workers_schedule_through_the_leader() {
                 for (t, r) in &out.plans {
                     let index = st.snapshot().index() + 1;
                     commit(&mut st, index, Some(r), None);
-                    h.with(|l| l.committed(*t, index));
+                    h.with(|l| {
+                        l.committed(*t, index);
+                        for e in &r.committed.evals {
+                            l.eval_committed(e.clone(), index);
+                        }
+                    });
                 }
                 for (t, w) in &out.evals {
                     let index = st.snapshot().index() + 1;
@@ -581,7 +678,7 @@ async fn a_refresh_waits_for_the_named_state() {
         let p = processor(&sink, &clock);
         let snapshot = sink.snapshot();
         let task =
-            tokio::spawn(async move { p.process(Arc::new(eval("pending")), snapshot).await });
+            tokio::spawn(async move { p.process(delivery(eval("pending")), snapshot).await });
         settle_until("waiting", || clock.pending_sleepers() == 1).await;
         assert_eq!(sink.plans.lock().unwrap().len(), 1);
         if timeout {
@@ -627,7 +724,7 @@ async fn a_follower_cannot_schedule() {
             "global".into(),
         );
         let err = p
-            .process(Arc::new(eval("pending")), st.snapshot())
+            .process(delivery(eval("pending")), st.snapshot())
             .await
             .unwrap_err();
         assert_eq!(err.0, "not the leader", "cpu {cpu}");
@@ -693,4 +790,33 @@ async fn a_cancel_alone_is_submitted() {
     let plans = sink.plans.lock().unwrap().clone();
     assert_eq!(plans.len(), 1);
     assert_eq!(plans[0].cancel_deployment.as_deref(), Some("d1"));
+}
+
+// req: SCH-004 (the agent's randomness drives node choice)
+#[tokio::test]
+async fn the_agents_randomness_is_used() {
+    let names: Vec<String> = (0..8).map(|i| format!("n{i}")).collect();
+    let nodes: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut chosen = std::collections::BTreeSet::new();
+    for seed in 1..=4 {
+        let sink = Sink::new(
+            store(&nodes, Some(job("service", 1, 100)), vec![]),
+            Mode::Apply,
+        );
+        let clock = FakeClock::default();
+        let reader = sink.store.lock().unwrap().reader();
+        let p = SchedulerProcessor::new(
+            Arc::clone(&sink) as Arc<dyn PlanSink>,
+            reader,
+            Arc::new(SeqIdGen::default()),
+            Arc::new(clock.clone()),
+            Arc::new(SeededRng::new(seed)),
+            "global".into(),
+        );
+        p.process(delivery(eval("pending")), sink.snapshot())
+            .await
+            .unwrap();
+        chosen.insert(job_allocs(&sink.snapshot())[0].node_id.clone());
+    }
+    assert!(chosen.len() > 1, "{chosen:?}");
 }

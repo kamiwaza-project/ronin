@@ -38,7 +38,6 @@ use std::time::Duration;
 
 use rsmad_core::{Clock, IdGen, Supervisor};
 use rsmad_state::{Snapshot, StateReader};
-use rsmad_structs::Evaluation;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -98,10 +97,11 @@ pub struct ProcessError(pub String);
 
 /// Runs one evaluation against a state snapshot: the scheduler.
 pub trait Processor: Send + Sync + Debug + 'static {
-    /// Processes `eval`, reading `snapshot`.
+    /// Processes the delivered evaluation, reading `snapshot`; the
+    /// delivery's token proves the worker still holds it.
     fn process(
         &self,
-        eval: Arc<Evaluation>,
+        delivery: Delivery,
         snapshot: Snapshot,
     ) -> BoxFuture<'static, Result<(), ProcessError>>;
 }
@@ -371,12 +371,9 @@ async fn work(
         // On its own task, so a panic is a failure rather than the end of
         // this worker.
         let mut task = tokio::spawn({
-            let (processor, eval, snapshot) = (
-                Arc::clone(&ctx.processor),
-                Arc::clone(&d.eval),
-                ctx.reader.snapshot(),
-            );
-            async move { processor.process(eval, snapshot).await }
+            let (processor, delivery, snapshot) =
+                (Arc::clone(&ctx.processor), d.clone(), ctx.reader.snapshot());
+            async move { processor.process(delivery, snapshot).await }
         });
         let result = tokio::select! {
             () = stop.cancelled() => {

@@ -6,8 +6,12 @@
 //! evaluation, as in the evaluations API sample: status `blocked`,
 //! triggered by `queued-allocs`, "created to place remaining allocations",
 //! with `PreviousEval` pointing back and the original's `BlockedEval`
-//! pointing forward, carrying the class eligibility. Each follow-up time
-//! creates a `pending` evaluation with `WaitUntil` and `PreviousEval`.
+//! pointing forward, carrying the class eligibility; both carry the
+//! snapshot index the run planned on, so the blocked evaluation is
+//! released only by changes after it. Each follow-up time creates a
+//! `pending` evaluation with `WaitUntil` and `PreviousEval`; these are
+//! committed with the plan whose allocations point to them
+//! ([`followup_evals`]), so a lost evaluation write cannot orphan them.
 //!
 //! The follow-ups' `TriggeredBy` strings are not documented; they are
 //! provisional and kept in the constants below (plan Q34).
@@ -36,7 +40,7 @@ const NANOS: i64 = 1_000_000_000;
 pub struct EvalWrites {
     /// The evaluation, with its outcome.
     pub update: Evaluation,
-    /// The blocked evaluation, then the follow-ups.
+    /// The blocked evaluation, if any.
     pub create: Vec<Evaluation>,
 }
 
@@ -51,14 +55,15 @@ pub fn followup_ids(outcome: &Outcome, ids: &dyn IdGen) -> Vec<(String, Vec<Stri
         .collect()
 }
 
-/// The writes for `eval` of a `job_type` job after a run with `outcome`;
-/// `followups` from [`followup_ids`].
+/// The writes for `eval` after a run with `outcome` on the state at
+/// `snapshot_index`: the evaluation's update and, when placements failed,
+/// the blocked evaluation. Both carry `snapshot_index`, so the blocked
+/// evaluation waits for capacity changes after it.
 #[must_use]
 pub fn eval_writes(
     eval: &Evaluation,
-    job_type: &str,
     outcome: &Outcome,
-    followups: &[(String, Vec<String>)],
+    snapshot_index: u64,
     ids: &dyn IdGen,
     now: i64,
 ) -> EvalWrites {
@@ -75,8 +80,57 @@ pub fn eval_writes(
             .collect()
     });
     update.queued_allocations = Some(outcome.queued.clone());
+    update.snapshot_index = snapshot_index;
     update.modify_time = now;
-    let child = |status: &str, triggered_by: &str| Evaluation {
+    let mut create = Vec::new();
+    if let Some(b) = &outcome.blocked {
+        let blocked = Evaluation {
+            id: ids.generate().to_string(),
+            status_description: DESC_BLOCKED.to_owned(),
+            class_eligibility: Some(b.class_eligibility.clone()),
+            escaped_computed_class: b.escaped_computed_class,
+            snapshot_index,
+            ..child(eval, EVAL_BLOCKED, TRIGGER_QUEUED_ALLOCS, now)
+        };
+        update.blocked_eval.clone_from(&blocked.id);
+        create.push(blocked);
+    }
+    EvalWrites { update, create }
+}
+
+/// The follow-up evaluations of `outcome` for `eval` of a `job_type` job,
+/// with the IDs from [`followup_ids`]. They are committed with the plan
+/// whose allocations point to them.
+#[must_use]
+pub fn followup_evals(
+    eval: &Evaluation,
+    job_type: &str,
+    outcome: &Outcome,
+    followups: &[(String, Vec<String>)],
+    now: i64,
+) -> Vec<Evaluation> {
+    let trigger = if matches!(job_type, "system" | "sysbatch") {
+        TRIGGER_ROLLING_UPDATE
+    } else {
+        TRIGGER_RESCHEDULE_LATER
+    };
+    followups
+        .iter()
+        .zip(&outcome.followups)
+        .map(|((id, _), f)| Evaluation {
+            id: id.clone(),
+            wait_until: GoTime::from_unix(
+                f.at.div_euclid(NANOS),
+                u32::try_from(f.at.rem_euclid(NANOS)).unwrap_or(0),
+            ),
+            ..child(eval, EVAL_PENDING, trigger, now)
+        })
+        .collect()
+}
+
+/// A new evaluation of `eval`'s job that follows it.
+fn child(eval: &Evaluation, status: &str, triggered_by: &str, now: i64) -> Evaluation {
+    Evaluation {
         namespace: eval.namespace.clone(),
         job_id: eval.job_id.clone(),
         r#type: eval.r#type.clone(),
@@ -88,33 +142,5 @@ pub fn eval_writes(
         create_time: now,
         modify_time: now,
         ..Default::default()
-    };
-    let mut create = Vec::new();
-    if let Some(b) = &outcome.blocked {
-        let blocked = Evaluation {
-            id: ids.generate().to_string(),
-            status_description: DESC_BLOCKED.to_owned(),
-            class_eligibility: Some(b.class_eligibility.clone()),
-            escaped_computed_class: b.escaped_computed_class,
-            ..child(EVAL_BLOCKED, TRIGGER_QUEUED_ALLOCS)
-        };
-        update.blocked_eval.clone_from(&blocked.id);
-        create.push(blocked);
     }
-    let trigger = if matches!(job_type, "system" | "sysbatch") {
-        TRIGGER_ROLLING_UPDATE
-    } else {
-        TRIGGER_RESCHEDULE_LATER
-    };
-    for ((id, _), f) in followups.iter().zip(&outcome.followups) {
-        create.push(Evaluation {
-            id: id.clone(),
-            wait_until: GoTime::from_unix(
-                f.at.div_euclid(NANOS),
-                u32::try_from(f.at.rem_euclid(NANOS)).unwrap_or(0),
-            ),
-            ..child(EVAL_PENDING, trigger)
-        });
-    }
-    EvalWrites { update, create }
 }

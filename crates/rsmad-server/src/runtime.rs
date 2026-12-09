@@ -11,7 +11,7 @@
 //!   and reports their commits with [`Leader::committed`];
 //! - workers submit plans with [`LeaderHandle::submit_plan`] and
 //!   evaluation writes with [`LeaderHandle::write_evals`], which return
-//!   once committed, or fail with [`NotLeader`] when leadership is lost;
+//!   once committed, or fail with [`Refused`];
 //! - [`run`] follows leadership changes and, while leading, runs the
 //!   leader's timers.
 //!
@@ -30,14 +30,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::applier::{PlanResult, Ticket};
 use crate::eval_writes::EvalWrites;
+use crate::leader::Refused;
 use crate::plan_request::PlanRequest;
 use crate::{Delivery, Leader, Outbox};
-
-/// This server does not lead (any more): the write was not committed by
-/// it, or not reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("not the leader")]
-pub struct NotLeader;
 
 /// A shared [`Leader`]. Cheap to clone. See the module docs.
 #[derive(Debug, Clone)]
@@ -117,18 +112,20 @@ impl LeaderHandle {
     /// Submits a worker's plan and waits for its result and commit index.
     ///
     /// # Errors
-    /// [`NotLeader`] when not leading, or when leadership is lost first.
-    pub async fn submit_plan(&self, plan: PlanRequest) -> Result<(PlanResult, u64), NotLeader> {
-        let ticket = self.with(|l| l.submit_plan(plan)).ok_or(NotLeader)?;
+    /// [`Refused`]: not leading or no longer (`NotLeader`), the delivery is
+    /// not current (`Stale`), or the plan was dropped (`Dropped`).
+    pub async fn submit_plan(&self, plan: PlanRequest) -> Result<(PlanResult, u64), Refused> {
+        let ticket = self.with(|l| l.submit_plan(plan))?;
         self.wait_for(ticket, Leader::plan_outcome).await
     }
 
-    /// Sends evaluation writes and waits for their commit index.
+    /// Sends evaluation writes for the delivery `token` and waits for their
+    /// commit index.
     ///
     /// # Errors
-    /// [`NotLeader`] when not leading, or when leadership is lost first.
-    pub async fn write_evals(&self, writes: EvalWrites) -> Result<u64, NotLeader> {
-        let ticket = self.with(|l| l.submit_evals(writes)).ok_or(NotLeader)?;
+    /// As [`Self::submit_plan`].
+    pub async fn write_evals(&self, token: &str, writes: EvalWrites) -> Result<u64, Refused> {
+        let ticket = self.with(|l| l.submit_evals(token, writes))?;
         self.wait_for(ticket, Leader::eval_outcome).await
     }
 
@@ -138,7 +135,7 @@ impl LeaderHandle {
         &self,
         ticket: Ticket,
         take: fn(&mut Leader, Ticket) -> Option<T>,
-    ) -> Result<T, NotLeader> {
+    ) -> Result<T, Refused> {
         loop {
             let notified = self.inner.changed.notified();
             tokio::pin!(notified);
@@ -150,7 +147,11 @@ impl LeaderHandle {
                     return Ok(out);
                 }
                 if !l.is_open(ticket) {
-                    return Err(NotLeader);
+                    return Err(if l.is_leader() {
+                        Refused::Dropped
+                    } else {
+                        Refused::NotLeader
+                    });
                 }
             }
             notified.await;

@@ -190,7 +190,10 @@ fn all_at_once_rejects_everything() {
 // req: STS-4 (updates of allocations that vanished are skipped)
 #[test]
 fn stops_and_updates_of_vanished_allocations_are_skipped() {
-    let s = state(vec![alloc("a", "n1", 100)]);
+    let s = state(vec![Allocation {
+        create_index: 5,
+        ..alloc("a", "n1", 100)
+    }]);
     // "gone" was garbage collected after the snapshot; "a" is updated in
     // place on a node that is now down: no new room is needed.
     let mut moved = alloc("a", "n3", 100);
@@ -242,4 +245,69 @@ fn the_queue_serves_priority_then_arrival() {
     let s = state(vec![]);
     let r = apply(&s, request(vec![alloc("b", "n1", 1)], vec![]));
     assert_eq!(result_of(&r), ["b"]);
+}
+
+// req: STS-4 (updates apply to the latest allocation, not the snapshot's)
+#[test]
+fn updates_rebase_on_the_latest_allocation() {
+    let mut running = alloc("a", "n1", 100);
+    running.create_index = 3;
+    running.client_status = "running".into();
+    let mut gone_quiet = alloc("b", "n1", 100);
+    gone_quiet.create_index = 3;
+    gone_quiet.desired_status = "stop".into();
+    let mut done = alloc("c", "n2", 100);
+    done.create_index = 3;
+    done.client_status = "complete".into();
+    let mut failed = alloc("f", "n2", 100);
+    failed.create_index = 3;
+    failed.client_status = "failed".into();
+    let s = state(vec![running, gone_quiet, done, failed]);
+    // The worker's copies are older: pending on its snapshot.
+    let copy = |id: &str, node: &str| {
+        let mut a = alloc(id, node, 100);
+        a.create_index = 3;
+        a.client_status = "pending".into();
+        a.modify_time = 9;
+        a
+    };
+    let mut stop = copy("a", "n1");
+    stop.desired_status = "stop".into();
+    stop.desired_description = "why".into();
+    let mut lost = copy("c", "n2");
+    lost.desired_status = "stop".into();
+    lost.client_status = "lost".into();
+    let mut in_place = copy("b", "n1");
+    in_place.job = Some(Box::new(Job {
+        version: 2,
+        ..Job::default()
+    }));
+    let mut mark = copy("c", "n2");
+    mark.client_status = "unknown".into();
+    let mut followup = copy("f", "n2");
+    followup.followup_eval_id = "f1".into();
+    let r = apply(
+        &s,
+        request(vec![in_place, mark, followup], vec![stop, lost]),
+    );
+    let a = &r.committed.stop["n1"][0];
+    assert_eq!(
+        (
+            a.desired_status.as_str(),
+            a.desired_description.as_str(),
+            a.client_status.as_str(),
+            a.modify_time
+        ),
+        ("stop", "why", "running", 9)
+    );
+    let c = &r.committed.stop["n2"][0];
+    assert_eq!(c.client_status, "lost");
+    // "b" was stopped meanwhile: its in-place update does not revive it.
+    let upserts: Vec<&Allocation> = r.committed.upsert.values().flatten().collect();
+    let ids: Vec<&str> = upserts.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["c", "f"]);
+    // "c" completed: no longer marked unknown.
+    assert_eq!(upserts[0].client_status, "complete");
+    assert_eq!(upserts[1].followup_eval_id, "f1");
+    assert_eq!(upserts[1].client_status, "failed");
 }
