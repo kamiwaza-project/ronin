@@ -588,3 +588,117 @@ Shared interfaces fixed now (later milestones build on them):
 - A node whose attributes change so a constraint no longer matches: the allocation stops; a node that merely is not ready does not count as a mismatch (Tasks 28, 29).
 - A destructive system update on a full node: the replacement uses the old allocation's room, and when it still does not fit, the old allocation keeps running (Task 30).
 - A `sysbatch` job that finished on a node is not run again there until the job changes (Task 29).
+
+## M7: Server wiring
+
+**Goal:** Scheduler workers run evaluations end to end: a `Processor` reads the snapshot, runs `process` (M4/M5), turns the `Plan` into allocations, submits it to the leader's plan queue, where the plan applier re-checks it against the latest state (STS-4) and partially rejects what no longer fits; the worker retries on a refreshed snapshot and writes the evaluation's outcome. `job plan` runs the same scheduler without writing (SCH-006, minus the diff).
+
+**What stays blocked:** committing through Raft needs the FSM message types (memory: protocol gaps). Like the drainer, GC and deployment watcher, the leader puts plan results and evaluation writes into its `Outbox` with a commit ticket; whoever applies the outbox reports the commit with `Leader::committed(ticket, index)`. M7's end-to-end test plays that writer by applying the outbox to a `StateStore`.
+
+**Behaviour sources (public docs):** how-scheduling-works ("the scheduler submits the plan to the leader which adds the plan to the plan queue"; "provides priority ordering"; "partial or complete rejections of a plan"; "creates allocations when there is no conflict and otherwise informs the scheduler of a failure in the plan result"; the scheduler may "explore alternate plans if the previous plan was partially or completely rejected"); metrics reference (`plan for node rejected`, reason example "reserved port collision"; `nomad.plan.outstanding_apply` "should be close to 0"); evaluations API samples (blocked evaluation: status `blocked`, `TriggeredBy` `queued-allocs`, `StatusDescription` "created to place remaining allocations", `PreviousEval` back to the original, whose `BlockedEval` points forward); job plan API and command (`Annotations.DesiredTGUpdates`, `FailedTGAllocs`, `JobModifyIndex` "of the server side version of this job"); the recorded `plan-scale-up` fixture in `fixtures/api/recorded/jobs.json`.
+
+### M7 Open Questions
+
+- **Q32:** the `job plan` `Diff` (field-level rules, `forces create` annotations, the `Updates` map) is documented only by samples. M7 returns `Diff: null`; the diff needs a protocol doc and its own task later.
+- **Q33:** `job plan` schedules the submitted job as the next version (stored version + 1) when it differs from the stored job in any field registration does not set itself (`Version`, the indexes, `Status`, `StatusDescription`, `Stable`, `SubmitTime`), otherwise as the stored version; a new job is version 0. This reproduces the fixture (`count` 1 → 2: `Place 1`, `InPlaceUpdate 1`). The job must arrive canonicalized as registration would store it.
+- **Q34:** the `TriggeredBy` of follow-up evaluations is not documented. M7 keeps two provisional constants in `eval_writes.rs`: `TRIGGER_RESCHEDULE_LATER = "alloc-failure"` (delayed reschedules) and `TRIGGER_ROLLING_UPDATE = "rolling-update"` (system pacing, Q25); the protocol team supplies the real strings.
+- **Q35:** after a run the original evaluation is written `complete` with `FailedTGAllocs`, `QueuedAllocations`, `StatusDescription` "" and, when blocked, `BlockedEval`; the blocked evaluation is `blocked`, `queued-allocs`, "created to place remaining allocations", with `PreviousEval`, `ClassEligibility` and `EscapedComputedClass` (docs sample). Follow-ups are `pending` with `WaitUntil` and `PreviousEval`; delayed allocations get `FollowupEvalID`. An evaluation that is no longer `pending` when a worker gets it is acked untouched.
+- **Q36:** plan queue order: higher evaluation priority first, then submission order. The applier handles one plan at a time and waits for its commit before the next (`outstanding_apply` stays ≤ 1).
+- **Q37:** the applier re-checks each node that gets new allocations: the node exists, its status is `ready`, and the new allocations fit next to the node's live allocations in the latest state, without the plan's stops (CPU, memory, disk, cores, ports, device instances). A node that fails loses all its new allocations; with `all_at_once` the whole plan is rejected. Stops, in-place updates and status marks are always committed (an allocation that no longer exists is skipped). Eligibility and drains are not re-checked. A result with a rejection carries `refresh_index`, the state index it was checked at.
+- **Q38:** on a result with `refresh_index`, the worker waits until its state reaches that index (at most 5 s), runs the scheduler again and resubmits, at most 5 plans per evaluation; past that it returns a `ProcessError` (the broker's delivery limit then fails the evaluation). Evaluation writes go out once, after the last plan.
+- **Q39:** server-set allocation fields: `ID` (`IdGen`), `EvalID`, `Name`, `Namespace`, `NodeID`, `NodeName`, `JobID`, `Job`, `TaskGroup`, `AllocatedResources` (per task: its own CPU, memory and `memory_max`, cores handed out in task order to tasks that ask cores, its devices; shared: disk and the group's ports), `DesiredStatus` `run`, `ClientStatus` `pending`, `DeploymentID` and `DeploymentStatus.Canary` when in a deployment, `PreviousAllocation`, `RescheduleTracker` (the previous allocation's events plus one for this reschedule) when `reschedule`, `Metrics`, `CreateTime`/`ModifyTime` = now. A stop sets `DesiredStatus` `stop`, `DesiredDescription` from `stop_description`, and `ClientStatus` `lost` when lost; a disconnect sets `ClientStatus` `unknown`; a reconnect only `ModifyTime`.
+- **Q40:** `SchedulerConfiguration` is not in the state store yet; M7 schedules with `SchedulerConfiguration::default()` and the job's node pool from the state.
+- **Q41:** cancelling a deployment needs a status string the docs do not give (memory: deployment statuses). The plan carries `cancel_deployment: Option<String>`; writing it waits for the protocol doc.
+
+### Task 31: Verifying a node's new allocations
+
+**Files:** Create `crates/rsmad-scheduler/src/verify.rs`; Test `crates/rsmad-scheduler/tests/verify.rs`.
+
+**Interfaces:**
+- Produces: `pub fn node_takes(node: &Node, live: &[&Allocation], adding: &[&Allocation]) -> Result<(), String>`: `live` are the node's allocations that stay (non-live ones are ignored, like `Usage::of`); the error is the first problem: `"cpu"`, `"memory"`, `"disk"` (dimension exhausted, `fit::DIM_*`), `"cores"` (a core taken twice or beyond the node's), `"reserved port collision"`, `"device collision"`.
+
+- [ ] Step 1: tests `allocations_that_fit_pass`, `each_dimension_reports_its_reason` (one case per error string), `two_new_allocations_collide_with_each_other` (same port in `adding` twice), `stopped_allocations_do_not_count` (a `stop`/`complete` allocation in `live`). Run → FAIL.
+- [ ] Step 2: implement with `Capacity::of` and per-allocation `Usage::of`, checking overlap before adding; run → PASS. Commit `feat(scheduler): verify a node's new allocations`.
+
+### Task 32: Allocations from a plan
+
+**Files:** Create `crates/rsmad-server/src/plan_request.rs`; Test `crates/rsmad-server/tests/plan_request.rs`.
+
+**Interfaces:**
+- Consumes: `rsmad_scheduler::plan::{Plan, Outcome}`, `rsmad_core::{IdGen, Clock}`.
+- Produces:
+  ```rust
+  pub struct PlanRequest { pub eval_id: String, pub priority: i64, pub job: Option<Arc<Job>>, pub all_at_once: bool, pub snapshot_index: u64,
+      pub upsert: IndexMap<String, Vec<Allocation>>, // by node: new allocations, in-place updates, marks, follow-up ids
+      pub stop: IndexMap<String, Vec<Allocation>>,   // by node: stopped allocations
+      pub deployment: Option<Deployment>, pub cancel_deployment: Option<String> }
+  pub fn allocated_resources(group: &TaskGroup, placement: &Placement) -> AllocatedResources
+  pub fn materialize(snapshot: &State, eval: &Evaluation, job: Option<&Arc<Job>>, plan: &Plan, followups: &[(String, Vec<String>)] /* eval id, alloc ids */, ids: &dyn IdGen, now: jiff::Timestamp) -> PlanRequest
+  ```
+- Rules: Q39. A new deployment gets an `IdGen` id, the job's version and its groups' states; its id goes into the placements it tracks.
+
+- [ ] Step 1: tests `placements_become_pending_allocations` (every Q39 field), `resources_split_per_task` (two tasks, one asking 2 cores), `stops_carry_their_description_and_lost`, `in_place_updates_take_the_new_job`, `disconnects_and_reconnects_are_marked`, `rescheduled_allocations_extend_the_tracker`, `delayed_allocations_get_their_followup`, `a_new_deployment_tracks_its_placements`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(server): allocations from a plan`.
+
+### Task 33: Evaluation writes
+
+**Files:** Create `crates/rsmad-server/src/eval_writes.rs`; Test `crates/rsmad-server/tests/eval_writes.rs`.
+
+**Interfaces:**
+- Produces: `pub struct EvalWrites { pub update: Evaluation, pub create: Vec<Evaluation> }`; `pub fn followup_ids(outcome: &Outcome, ids: &dyn IdGen) -> Vec<(String, Vec<String>)>` (called before `materialize`); `pub fn eval_writes(eval: &Evaluation, job_type: &str, outcome: &Outcome, followups: &[(String, Vec<String>)], ids: &dyn IdGen, now: jiff::Timestamp) -> EvalWrites`; the trigger constants of Q34; `pub const TRIGGER_QUEUED_ALLOCS: &str = "queued-allocs"`.
+- Rules: Q35; a follow-up of a `system`/`sysbatch` job uses `TRIGGER_ROLLING_UPDATE`, otherwise `TRIGGER_RESCHEDULE_LATER`.
+
+- [ ] Step 1: tests `a_complete_run_updates_only_the_evaluation`, `failed_placements_create_a_blocked_evaluation` (both directions of the link, class eligibility, escaped class, docs strings), `followups_wait_until_their_time`, `system_followups_are_rolling_updates`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(server): evaluation writes`.
+
+### Task 34: Plan queue and applier
+
+**Files:** Create `crates/rsmad-server/src/applier.rs`; Test `crates/rsmad-server/tests/applier.rs`.
+
+**Interfaces:**
+- Consumes: Task 31, Task 32's `PlanRequest`.
+- Produces: `pub struct PlanResult { pub committed: PlanRequest, pub rejected: Vec<(String, String)> /* node, reason */, pub refresh_index: Option<u64> }`; `pub fn apply(state: &State, plan: PlanRequest) -> PlanResult` (Q37); `pub struct PlanQueue` with `push(&mut self, plan: PlanRequest) -> Ticket`, `pop(&mut self) -> Option<(Ticket, PlanRequest)>` (Q36), `len`, `clear`; `#[derive(Copy, Eq, Hash, Ord)] pub struct Ticket(pub u64)`.
+
+- [ ] Step 1: tests `a_plan_that_fits_is_committed_whole`, `a_full_node_loses_its_new_allocations` (other nodes kept, `refresh_index == state.index()`, reason logged in `rejected`), `the_plans_own_stops_free_room`, `a_node_that_is_gone_or_down_rejects`, `all_at_once_rejects_everything`, `stops_and_updates_of_vanished_allocations_are_skipped`, `the_queue_serves_priority_then_arrival`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(server): plan queue and applier`.
+
+### Task 35: The leader applies plans
+
+**Files:** Modify `crates/rsmad-server/src/leader.rs`, `runtime.rs`, `lib.rs`; Test `tests/leader.rs`, `tests/runtime.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 33, 34.
+- Produces: `Outbox.plans: Vec<(Ticket, PlanResult)>`, `Outbox.evals: Vec<(Ticket, EvalWrites)>`; `Leader::submit_plan(&mut self, plan: PlanRequest) -> Option<Ticket>` (`None` when not leading), `Leader::submit_evals(&mut self, w: EvalWrites) -> Option<Ticket>`, `Leader::apply_plans(&mut self, state: &State)` (applies the queue head when no plan waits for its commit), `Leader::committed(&mut self, ticket: Ticket, index: u64)`, `Leader::outcome(&mut self, ticket: Ticket) -> Option<Committed>` with `pub enum Committed { Plan(PlanResult, u64), Evals(u64) }`; `revoke` drops queue, in-flight plan and outcomes. `LeaderHandle::submit_plan(&self, plan) -> Result<(PlanResult, u64), NotLeader>` and `write_evals(&self, w) -> Result<u64, NotLeader>` wait for the commit (they fail when leadership is lost); `run` calls `apply_plans` on the latest snapshot whenever the leader changes.
+
+- [ ] Step 1: tests in `tests/leader.rs`: `plans_apply_one_at_a_time_in_queue_order`, `a_committed_plan_releases_the_next`, `revoke_drops_queued_plans`; in `tests/runtime.rs`: `a_submitted_plan_returns_after_its_commit`, `losing_leadership_fails_waiting_submitters`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(server): the leader applies plans`.
+
+### Task 36: The scheduler processor
+
+**Files:** Create `crates/rsmad-server/src/scheduler.rs`; Modify `lib.rs`; Test `crates/rsmad-server/tests/scheduler.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 32–35, `StateView`, `rsmad_scheduler::generic::process`.
+- Produces: `pub trait PlanSink: Send + Sync + Debug + 'static { fn submit(&self, plan: PlanRequest) -> BoxFuture<'_, Result<(PlanResult, u64), ProcessError>>; fn write_evals(&self, w: EvalWrites) -> BoxFuture<'_, Result<u64, ProcessError>>; }` (implemented for `LeaderHandle`); `pub struct SchedulerProcessor { … }` with `new(sink: Arc<dyn PlanSink>, reader: StateReader, ids: Arc<dyn IdGen>, clock: Arc<dyn Clock>, rng: Arc<dyn Rng>, region: String) -> Self`, implementing `Processor`.
+- Rules: job by `eval.namespace`/`eval.job_id`; deployment: the job's latest by `CreateIndex`; Q35 (not pending → nothing), Q38 (refresh and retry), Q40; `Unsupported` → the evaluation is written `failed` with the error as `StatusDescription`.
+
+- [ ] Step 1: tests (a fake `PlanSink` that applies with `applier::apply` and commits into a `StateStore`): `an_evaluation_places_its_job_end_to_end` (allocations in the state, evaluation `complete`), `a_rejected_node_is_retried_on_fresh_state`, `retries_stop_after_five_plans`, `failed_placements_block_the_evaluation`, `evaluations_no_longer_pending_are_skipped`, `a_redelivered_evaluation_plans_nothing_new` (its plan already committed), `unsupported_types_fail_the_evaluation`; in `tests/runtime.rs`: `workers_schedule_through_the_leader` (`WorkerPool` + `LeaderHandle` + a test writer draining the outbox into a `StateStore` and reporting `committed` and `eval_committed`). Run → FAIL.
+- [ ] Step 2: implement; run → PASS, all gates, mutation run on Tasks 31–36 files. Commit `feat(server): scheduler processor`.
+
+### Task 37: `job plan`
+
+**Files:** Create `crates/rsmad-server/src/job_plan.rs`; Test `crates/rsmad-server/tests/job_plan.rs`.
+
+**Interfaces:**
+- Produces: `pub fn plan_job(state: &State, job: &Job, region: &str, now: i64, rng: &dyn Random) -> JobPlanResponse`: Q33 version; an evaluation `{namespace, job_id, type, priority, annotate_plan: true}` run through `process` at `now`; `Annotations` from the plan (`PreemptedAllocs: null`), `FailedTGAllocs` (`null` when empty), `Diff: null` (Q32), `CreatedEvals: null`, `JobModifyIndex` of the stored job (0 when new), `Index` = state index, `Warnings` "". Nothing is written.
+
+- [ ] Step 1: tests `the_recorded_scale_up_plan` (state with the fixture's job at count 1 and its one running allocation; planned count 2 → `DesiredTGUpdates["g"]` equals the fixture: `Place 1`, `InPlaceUpdate 1`, rest 0), `an_unchanged_job_plans_nothing`, `a_new_job_places_its_count`, `failed_placements_are_reported`, `plan_writes_nothing` (state index unchanged). Run → FAIL.
+- [ ] Step 2: implement; run → PASS, gates. Commit `feat(server): job plan`.
+
+### M7 Review Focus
+
+- Two workers place on the same node from the same snapshot: the applier commits the first, rejects the second's node, and the second worker's retry places elsewhere; nothing overcommits a node (Tasks 34, 36).
+- Leadership lost while a worker waits on its plan: the worker gets an error and nacks, no plan from the old term is applied later (Task 35).
+- An evaluation redelivered after its plan was committed but before its ack: the scheduler sees its own allocations on the fresh snapshot and plans nothing new (Task 36).
+- A plan whose stopped allocation vanished (garbage collected, job purged) in between: the stop is skipped, the rest commits (Task 34).
+- `job plan` on a job whose stored version is the same: nothing planned, `InPlaceUpdate 0` (Task 37).
