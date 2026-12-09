@@ -12,6 +12,7 @@
 //! - [`plan_request`]: allocations from the scheduler's plan.
 //! - [`leader`]: the broker and tracker while this server leads.
 //! - [`runtime`]: runs the leader on tokio.
+//! - [`scheduler`]: the scheduler processor for the workers.
 //! - [`view`]: the scheduler's view of the state.
 //! - [`worker`]: the scheduler workers.
 
@@ -27,6 +28,7 @@ pub mod leader;
 pub mod periodic;
 pub mod plan_request;
 pub mod runtime;
+pub mod scheduler;
 pub mod view;
 pub mod worker;
 

@@ -73,6 +73,17 @@ pub struct PlanRequest {
     pub cancel_deployment: Option<String>,
 }
 
+impl PlanRequest {
+    /// Whether there is nothing to commit.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.upsert.is_empty()
+            && self.stop.is_empty()
+            && self.deployment.is_none()
+            && self.cancel_deployment.is_none()
+    }
+}
+
 /// The resources a placement of `group` gets, per task: its CPU (plus
 /// `mhz_per_core` for each exclusive core, handed out in task order), its
 /// memory (secrets included), its `memory_max` when the placement grants

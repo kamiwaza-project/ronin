@@ -342,12 +342,7 @@ impl Leader {
                 return;
             };
             let result = apply(state, plan);
-            let c = &result.committed;
-            let nothing = c.upsert.is_empty()
-                && c.stop.is_empty()
-                && c.deployment.is_none()
-                && c.cancel_deployment.is_none();
-            if nothing {
+            if result.committed.is_empty() {
                 self.plan_outcomes.insert(ticket, (result, state.index()));
             } else {
                 self.outbox_plans.push((ticket, result.clone()));
@@ -358,12 +353,16 @@ impl Leader {
 
     /// Reports that the write of `ticket` was committed at Raft `index`.
     pub fn committed(&mut self, ticket: Ticket, index: u64) {
-        if self.in_flight.as_ref().is_some_and(|(t, _)| *t == ticket) {
-            if let Some((t, result)) = self.in_flight.take() {
+        match self.in_flight.take() {
+            Some((t, result)) if t == ticket => {
                 self.plan_outcomes.insert(t, (result, index));
             }
-        } else if self.evals_in_flight.remove(&ticket) {
-            self.eval_outcomes.insert(ticket, index);
+            other => {
+                self.in_flight = other;
+                if self.evals_in_flight.remove(&ticket) {
+                    self.eval_outcomes.insert(ticket, index);
+                }
+            }
         }
     }
 

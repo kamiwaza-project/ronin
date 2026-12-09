@@ -19,8 +19,8 @@
 //! An allocation is new when its `CreateIndex` is 0: the FSM sets it when
 //! the allocation is first committed.
 
-use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use rsmad_scheduler::verify::node_takes;
 use rsmad_state::State;
@@ -94,8 +94,8 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
             plan.deployment = None;
             plan.cancel_deployment = None;
         } else {
-            for (node_id, _) in &rejected {
-                if let Some(list) = plan.upsert.get_mut(node_id) {
+            for (node_id, list) in &mut plan.upsert {
+                if rejected.iter().any(|(n, _)| n == node_id) {
                     list.retain(|a| !is_new(a));
                 }
             }
@@ -118,41 +118,10 @@ fn is_new(a: &Allocation) -> bool {
 /// Plans waiting for the applier. See the module docs.
 #[derive(Debug, Default)]
 pub struct PlanQueue {
-    heap: BinaryHeap<Queued>,
+    /// (priority, oldest first): the heap's top is served next.
+    order: BinaryHeap<(i64, Reverse<Ticket>)>,
+    plans: HashMap<Ticket, PlanRequest>,
     next: u64,
-}
-
-#[derive(Debug)]
-struct Queued {
-    priority: i64,
-    ticket: Ticket,
-    plan: PlanRequest,
-}
-
-impl Queued {
-    fn key(&self) -> (i64, Reverse<Ticket>) {
-        (self.priority, Reverse(self.ticket))
-    }
-}
-
-impl PartialEq for Queued {
-    fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key()
-    }
-}
-
-impl Eq for Queued {}
-
-impl PartialOrd for Queued {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Queued {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key().cmp(&other.key())
-    }
 }
 
 impl PlanQueue {
@@ -166,39 +135,38 @@ impl PlanQueue {
     /// Queues `plan`; its ticket names it until its commit.
     pub fn push(&mut self, plan: PlanRequest) -> Ticket {
         let ticket = self.ticket();
-        self.heap.push(Queued {
-            priority: plan.priority,
-            ticket,
-            plan,
-        });
+        self.order.push((plan.priority, Reverse(ticket)));
+        self.plans.insert(ticket, plan);
         ticket
     }
 
     /// The next plan: highest priority, then oldest.
     pub fn pop(&mut self) -> Option<(Ticket, PlanRequest)> {
-        self.heap.pop().map(|q| (q.ticket, q.plan))
+        let (_, Reverse(ticket)) = self.order.pop()?;
+        self.plans.remove(&ticket).map(|p| (ticket, p))
     }
 
     /// Plans waiting.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.heap.len()
+        self.plans.len()
     }
 
     /// Whether no plan waits.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.heap.is_empty()
+        self.plans.is_empty()
     }
 
     /// Whether the plan of `ticket` waits here.
     #[must_use]
     pub fn contains(&self, ticket: Ticket) -> bool {
-        self.heap.iter().any(|q| q.ticket == ticket)
+        self.plans.contains_key(&ticket)
     }
 
     /// Drops every waiting plan.
     pub fn clear(&mut self) {
-        self.heap.clear();
+        self.order.clear();
+        self.plans.clear();
     }
 }

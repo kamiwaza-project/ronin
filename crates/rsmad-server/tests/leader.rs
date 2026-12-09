@@ -375,12 +375,19 @@ mod plans {
         assert!(l.take_outbox().plans.is_empty());
         assert!(l.is_open(low) && l.is_open(high));
         l.committed(high, 11);
+        // Committed, not taken yet: still open.
+        assert!(l.is_open(high));
         let (r, index) = l.plan_outcome(high).unwrap();
         assert_eq!((r.committed.eval_id.as_str(), index), ("high", 11));
         assert!(!l.is_open(high));
         assert_eq!(l.plan_outcome(high), None);
         l.apply_plans(&s);
         assert_eq!(sent(&l.take_outbox()), [(low, "low")]);
+        l.committed(low, 12);
+        assert!(!l.plans_ready());
+        // Nothing queued: nothing to apply.
+        l.apply_plans(&s);
+        assert!(l.take_outbox().is_empty());
     }
 
     // req: spec 05 §3 (a rejected plan returns without a write)
@@ -414,6 +421,7 @@ mod plans {
         assert!(!out.is_empty());
         assert_eq!(l.eval_outcome(w), None);
         l.committed(w, 12);
+        assert!(l.is_open(w));
         assert_eq!(l.eval_outcome(w), Some(12));
         assert!(!l.is_open(w));
         assert!(l.is_open(next));

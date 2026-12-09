@@ -513,3 +513,61 @@ fn placements_join_the_versions_latest_deployment() {
     assert!(!allocs[0].deployment_status.as_ref().unwrap().canary);
     assert_eq!(allocs[1].deployment_id, "");
 }
+
+// req: SCH-001 (a plan with nothing to commit)
+#[test]
+fn an_empty_request_is_empty() {
+    use rsmad_structs::Deployment;
+    assert!(PlanRequest::default().is_empty());
+    let one = |a: Allocation| IndexMap::from([("n1".to_string(), vec![a])]);
+    let edits: [PlanRequest; 4] = [
+        PlanRequest {
+            upsert: one(Allocation::default()),
+            ..PlanRequest::default()
+        },
+        PlanRequest {
+            stop: one(Allocation::default()),
+            ..PlanRequest::default()
+        },
+        PlanRequest {
+            deployment: Some(Deployment::default()),
+            ..PlanRequest::default()
+        },
+        PlanRequest {
+            cancel_deployment: Some("d".into()),
+            ..PlanRequest::default()
+        },
+    ];
+    for (i, r) in edits.iter().enumerate() {
+        assert!(!r.is_empty(), "{i}");
+    }
+}
+
+// req: SCH-001 (a purged job: stops only; vanished allocations are skipped)
+#[test]
+fn without_a_job_only_stops_and_marks_remain() {
+    let j = job();
+    let s = state(vec![old("a1", "n1", &j), old("a2", "n2", &j)]);
+    let mut p = plan();
+    p.place.push(planned("n1"));
+    p.in_place.push("a1".into());
+    p.in_place.push("gone".into());
+    p.disconnect.push("gone".into());
+    p.reconnect.push("a2".into());
+    p.stop.push(PlannedStop {
+        alloc_id: "a1".into(),
+        node_id: "n1".into(),
+        reason: StopReason::JobStopped,
+        lost: false,
+        description: stop_description(StopReason::JobStopped),
+    });
+    let r = materialize(&s, &eval(), None, &p, &[], &SeqIdGen::default(), NOW);
+    assert_eq!(r.job, None);
+    assert_eq!(r.stop["n1"][0].id, "a1");
+    let ids: Vec<&str> = r.upsert.values().flatten().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["a2"]);
+    // With the job, the vanished in-place update is skipped too.
+    let r = run(&s, &j, &p, &[]);
+    let ids: Vec<&str> = r.upsert.values().flatten().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+}
