@@ -176,30 +176,8 @@ impl SchedulerProcessor {
         now: i64,
     ) -> Result<(Option<Arc<Job>>, Plan, Outcome), Unsupported> {
         let job = state.job(&eval.namespace, &eval.job_id).cloned();
-        let deployment = state
-            .deployments_by_job(&eval.namespace, &eval.job_id)
-            .max_by_key(|d| d.create_index)
-            .cloned();
-        let pool = job.as_ref().and_then(|j| {
-            let name = if j.node_pool.is_empty() {
-                DEFAULT_POOL
-            } else {
-                j.node_pool.as_str()
-            };
-            state.node_pool(name)
-        });
-        let input = EvalInput {
-            eval,
-            job: job.as_deref(),
-            deployment: deployment.as_deref(),
-            params: SchedulerParams::of(
-                &SchedulerConfiguration::default(),
-                pool.map(AsRef::as_ref),
-            ),
-            now,
-        };
-        let view = StateView::new(state, &self.region);
-        let (plan, outcome) = process(&view, &input, &AgentRandom(&*self.rng))?;
+        let (plan, outcome) =
+            run_scheduler(state, &self.region, eval, job.as_deref(), now, &*self.rng)?;
         Ok((job, plan, outcome))
     }
 
@@ -253,6 +231,38 @@ impl Processor for SchedulerProcessor {
         let this = self.clone();
         Box::pin(async move { this.run(&eval, snapshot).await })
     }
+}
+
+/// Runs the scheduler for `eval` of `job` on `state` at `now`: with the
+/// job's latest deployment, the default scheduler configuration and the
+/// job's node pool (scheduler plan Q40).
+pub(crate) fn run_scheduler(
+    state: &State,
+    region: &str,
+    eval: &Evaluation,
+    job: Option<&Job>,
+    now: i64,
+    rng: &dyn Rng,
+) -> Result<(Plan, Outcome), Unsupported> {
+    let deployment = state
+        .deployments_by_job(&eval.namespace, &eval.job_id)
+        .max_by_key(|d| d.create_index);
+    let pool = job.and_then(|j| {
+        let name = if j.node_pool.is_empty() {
+            DEFAULT_POOL
+        } else {
+            j.node_pool.as_str()
+        };
+        state.node_pool(name)
+    });
+    let input = EvalInput {
+        eval,
+        job,
+        deployment: deployment.map(AsRef::as_ref),
+        params: SchedulerParams::of(&SchedulerConfiguration::default(), pool.map(AsRef::as_ref)),
+        now,
+    };
+    process(&StateView::new(state, region), &input, &AgentRandom(rng))
 }
 
 /// The follow-ups of `outcome` whose allocations `result` committed.

@@ -8,6 +8,7 @@
 //! - [`eval_writes`]: what a scheduler run writes about its evaluation.
 //! - [`gc`]: core garbage collection.
 //! - [`heartbeat`]: client heartbeat timers.
+//! - [`job_plan`]: `job plan` without writing.
 //! - [`periodic`]: the periodic dispatcher.
 //! - [`plan_request`]: allocations from the scheduler's plan.
 //! - [`leader`]: the broker and tracker while this server leads.
@@ -24,6 +25,7 @@ pub mod drainer;
 pub mod eval_writes;
 pub mod gc;
 pub mod heartbeat;
+pub mod job_plan;
 pub mod leader;
 pub mod periodic;
 pub mod plan_request;

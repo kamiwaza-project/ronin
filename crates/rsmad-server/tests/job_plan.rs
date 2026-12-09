@@ -1,0 +1,202 @@
+//! `job plan`: the scheduler's answer without writing (SCH-006, scheduler
+//! plan Q32, Q33; recorded fixture `plan-scale-up` in
+//! `fixtures/api/recorded/jobs.json`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use indexmap::IndexMap;
+use rsmad_server::job_plan::plan_job;
+use rsmad_state::{Snapshot, StateStore};
+use rsmad_structs::{
+    Allocation, DesiredUpdates, DriverInfo, Job, Node, NodeCpuResources, NodeDiskResources,
+    NodeMemoryResources, NodeResources, Resources, Task, TaskGroup,
+};
+use rsmad_testkit::SeededRng;
+
+const NOW: i64 = 1_767_225_600_000_000_000;
+
+fn node() -> Node {
+    Node {
+        id: "n1".into(),
+        name: "n1".into(),
+        status: "ready".into(),
+        scheduling_eligibility: "eligible".into(),
+        node_pool: "default".into(),
+        datacenter: "dc1".into(),
+        drivers: Some(IndexMap::from([(
+            "raw_exec".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: true,
+                ..Default::default()
+            }),
+        )])),
+        node_resources: Some(Box::new(NodeResources {
+            cpu: NodeCpuResources {
+                cpu_shares: 1000,
+                ..Default::default()
+            },
+            memory: NodeMemoryResources { memory_mb: 1024 },
+            disk: NodeDiskResources { disk_mb: 1024 },
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// The fixture's job (`fixture-jobs`) with `count` and `cpu`.
+fn job(count: i64, cpu: i64) -> Job {
+    Job {
+        id: "fixture-jobs".into(),
+        name: "fixture-jobs".into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        priority: 50,
+        datacenters: Some(vec!["*".into()]),
+        task_groups: Some(vec![TaskGroup {
+            name: "g".into(),
+            count,
+            tasks: Some(vec![Task {
+                name: "t".into(),
+                driver: "raw_exec".into(),
+                resources: Some(Box::new(Resources {
+                    cpu,
+                    memory_mb: 32,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }
+}
+
+/// The job as registered: version 0, its indexes and status set.
+fn stored() -> Job {
+    Job {
+        create_index: 4,
+        modify_index: 5,
+        job_modify_index: 5,
+        status: "running".into(),
+        submit_time: 1,
+        ..job(1, 50)
+    }
+}
+
+fn state(with_job: bool) -> Snapshot {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(9).unwrap();
+    txn.upsert_node(node());
+    if with_job {
+        let j = stored();
+        txn.upsert_alloc(Allocation {
+            id: "a0".into(),
+            name: "fixture-jobs.g[0]".into(),
+            namespace: "default".into(),
+            job_id: "fixture-jobs".into(),
+            task_group: "g".into(),
+            node_id: "n1".into(),
+            desired_status: "run".into(),
+            client_status: "running".into(),
+            job: Some(Box::new(j.clone())),
+            create_index: 6,
+            ..Default::default()
+        });
+        txn.upsert_job(j);
+    }
+    txn.commit()
+}
+
+fn updates(r: &rsmad_structs::JobPlanResponse) -> DesiredUpdates {
+    r.annotations
+        .as_ref()
+        .unwrap()
+        .desired_tg_updates
+        .as_ref()
+        .unwrap()["g"]
+        .clone()
+        .unwrap()
+}
+
+// req: SCH-006 (DesiredTGUpdates match the recorded plan)
+#[test]
+fn the_recorded_scale_up_plan() {
+    let s = state(true);
+    let r = plan_job(&s, &job(2, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    assert_eq!(
+        updates(&r),
+        DesiredUpdates {
+            place: 1,
+            in_place_update: 1,
+            ..DesiredUpdates::default()
+        }
+    );
+    let a = r.annotations.as_ref().unwrap();
+    assert_eq!(a.preempted_allocs, None);
+    assert_eq!(r.created_evals, None);
+    assert!(r.diff.is_none());
+    assert_eq!(r.failed_tg_allocs, None);
+    assert_eq!(r.index, 9);
+    assert_eq!(r.job_modify_index, 5);
+    assert_eq!(r.warnings, "");
+}
+
+// req: SCH-006 (planning the stored job changes nothing)
+#[test]
+fn an_unchanged_job_plans_nothing() {
+    let s = state(true);
+    // Fields registration sets do not make it a new version.
+    let same = Job {
+        version: 7,
+        status: "pending".into(),
+        ..job(1, 50)
+    };
+    let r = plan_job(&s, &same, "global", NOW, &SeededRng::new(1)).unwrap();
+    assert_eq!(
+        updates(&r),
+        DesiredUpdates {
+            ignore: 1,
+            ..DesiredUpdates::default()
+        }
+    );
+}
+
+// req: SCH-006 (a new job places its count)
+#[test]
+fn a_new_job_places_its_count() {
+    let s = state(false);
+    let r = plan_job(&s, &job(3, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    assert_eq!(updates(&r).place, 3);
+    assert_eq!(r.job_modify_index, 0);
+    assert_eq!(r.failed_tg_allocs, None);
+}
+
+// req: SCH-006 (failed placements are reported)
+#[test]
+fn failed_placements_are_reported() {
+    let s = state(false);
+    let r = plan_job(&s, &job(1, 5000), "global", NOW, &SeededRng::new(1)).unwrap();
+    let failed = r.failed_tg_allocs.clone().unwrap();
+    assert_eq!(failed["g"].as_ref().unwrap().nodes_exhausted, 1);
+    assert_eq!(updates(&r).place, 1);
+}
+
+// req: SCH-006 (plan writes nothing; job types without a scheduler)
+#[test]
+fn plan_writes_nothing() {
+    let s = state(true);
+    let a = plan_job(&s, &job(2, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    let b = plan_job(&s, &job(2, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(s.index(), 9);
+    assert_eq!(s.job("default", "fixture-jobs").unwrap().version, 0);
+    let mut odd = job(1, 50);
+    odd.r#type = "foo".into();
+    assert!(plan_job(&s, &odd, "global", NOW, &SeededRng::new(1)).is_err());
+}

@@ -90,11 +90,11 @@
     },
     "rsmad-scheduler": {
       "line": 99.96,
-      "branch": 100.00
+      "branch": 100.0
     },
     "rsmad-server": {
-      "line": 99.46,
-      "branch": 97.86
+      "line": 99.59,
+      "branch": 98.0
     },
     "rsmad-state": {
       "line": 100.0,
