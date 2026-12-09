@@ -15,7 +15,6 @@ use rsmad_scheduler::generic::Unsupported;
 use rsmad_state::State;
 use rsmad_structs::{Evaluation, Job, JobPlanResponse};
 
-use crate::leader::EVAL_PENDING;
 use crate::scheduler::run_scheduler;
 
 /// Plans `job` against `state` for the servers of `region` at `now`.
@@ -36,12 +35,10 @@ pub fn plan_job(
         Some(s) if registered(s) == registered(job) => s.version,
         Some(s) => s.version + 1,
     };
+    // The scheduler takes type and priority from the job.
     let eval = Evaluation {
         namespace: job.namespace.clone(),
         job_id: job.id.clone(),
-        r#type: job.r#type.clone(),
-        priority: job.priority,
-        status: EVAL_PENDING.to_owned(),
         annotate_plan: true,
         ..Default::default()
     };

@@ -155,6 +155,8 @@ fn an_unchanged_job_plans_nothing() {
     let same = Job {
         version: 7,
         status: "pending".into(),
+        status_description: "x".into(),
+        stable: true,
         ..job(1, 50)
     };
     let r = plan_job(&s, &same, "global", NOW, &SeededRng::new(1)).unwrap();

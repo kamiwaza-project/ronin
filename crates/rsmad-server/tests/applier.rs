@@ -262,7 +262,11 @@ fn updates_rebase_on_the_latest_allocation() {
     let mut failed = alloc("f", "n2", 100);
     failed.create_index = 3;
     failed.client_status = "failed".into();
-    let s = state(vec![running, gone_quiet, done, failed]);
+    let mut live = alloc("g", "n2", 100);
+    live.create_index = 3;
+    let mut kept = alloc("h", "n2", 100);
+    kept.create_index = 3;
+    let s = state(vec![running, gone_quiet, done, failed, live, kept]);
     // The worker's copies are older: pending on its snapshot.
     let copy = |id: &str, node: &str| {
         let mut a = alloc(id, node, 100);
@@ -286,9 +290,15 @@ fn updates_rebase_on_the_latest_allocation() {
     mark.client_status = "unknown".into();
     let mut followup = copy("f", "n2");
     followup.followup_eval_id = "f1".into();
+    let mut disconnect = copy("g", "n2");
+    disconnect.client_status = "unknown".into();
+    let updated = copy("h", "n2");
     let r = apply(
         &s,
-        request(vec![in_place, mark, followup], vec![stop, lost]),
+        request(
+            vec![in_place, mark, followup, disconnect, updated],
+            vec![stop, lost],
+        ),
     );
     let a = &r.committed.stop["n1"][0];
     assert_eq!(
@@ -305,7 +315,10 @@ fn updates_rebase_on_the_latest_allocation() {
     // "b" was stopped meanwhile: its in-place update does not revive it.
     let upserts: Vec<&Allocation> = r.committed.upsert.values().flatten().collect();
     let ids: Vec<&str> = upserts.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(ids, ["c", "f"]);
+    assert_eq!(ids, ["c", "f", "g", "h"]);
+    // A live allocation is marked; one only updated keeps its status.
+    assert_eq!(upserts[2].client_status, "unknown");
+    assert_eq!(upserts[3].client_status, "running");
     // "c" completed: no longer marked unknown.
     assert_eq!(upserts[0].client_status, "complete");
     assert_eq!(upserts[1].followup_eval_id, "f1");
