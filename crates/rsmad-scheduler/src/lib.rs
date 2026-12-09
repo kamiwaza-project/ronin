@@ -34,6 +34,7 @@
 //! - [`select`]: picking a node for an allocation.
 //! - [`units`]: quantities with units.
 //! - [`update`]: in-place or destructive updates.
+//! - [`verify`]: re-checking a node's new allocations.
 
 pub mod alloc;
 pub mod ask;
@@ -62,6 +63,7 @@ pub mod select;
 pub mod system;
 pub mod units;
 pub mod update;
+pub mod verify;
 pub mod version;
 pub mod view;
 
