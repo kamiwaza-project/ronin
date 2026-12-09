@@ -5,7 +5,9 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty
 )] // test-only
 
 use std::sync::Arc;
@@ -302,4 +304,146 @@ fn reports_already_in_the_established_state_are_ignored() {
     assert!(l.broker_mut().dequeue(ALL).is_none());
     l.eval_committed(eval("q", "web", "pending"), 11);
     assert_eq!(drain(&mut l), ["q"]);
+}
+
+// --- plans (scheduler plan Task 35) ---
+
+mod plans {
+    use super::*;
+    use rsmad_server::applier::Ticket;
+    use rsmad_server::eval_writes::EvalWrites;
+    use rsmad_server::plan_request::PlanRequest;
+    use rsmad_structs::{Allocation, NodeCpuResources, NodeResources};
+
+    fn ready_node(id: &str) -> Node {
+        Node {
+            id: id.into(),
+            status: "ready".into(),
+            node_resources: Some(Box::new(NodeResources {
+                cpu: NodeCpuResources {
+                    cpu_shares: 1000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn with_nodes() -> Snapshot {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(10).unwrap();
+        txn.upsert_node(ready_node("n1"));
+        txn.commit()
+    }
+
+    fn plan(eval: &str, priority: i64, node: &str) -> PlanRequest {
+        PlanRequest {
+            eval_id: eval.into(),
+            priority,
+            upsert: IndexMap::from([(
+                node.to_string(),
+                vec![Allocation {
+                    id: format!("{eval}-a"),
+                    node_id: node.into(),
+                    ..Default::default()
+                }],
+            )]),
+            ..PlanRequest::default()
+        }
+    }
+
+    fn sent(out: &Outbox) -> Vec<(Ticket, &str)> {
+        out.plans
+            .iter()
+            .map(|(t, r)| (*t, r.committed.eval_id.as_str()))
+            .collect()
+    }
+
+    // req: spec 05 §3 (plan queue: priority order, one plan at a time)
+    #[test]
+    fn plans_apply_one_at_a_time_in_queue_order() {
+        let (mut l, _) = leader();
+        let s = with_nodes();
+        l.establish(&s);
+        let low = l.submit_plan(plan("low", 10, "n1")).unwrap();
+        let high = l.submit_plan(plan("high", 90, "n1")).unwrap();
+        l.apply_plans(&s);
+        assert_eq!(sent(&l.take_outbox()), [(high, "high")]);
+        // The next waits for the first one's commit.
+        l.apply_plans(&s);
+        assert!(l.take_outbox().plans.is_empty());
+        assert!(l.is_open(low) && l.is_open(high));
+        l.committed(high, 11);
+        let (r, index) = l.plan_outcome(high).unwrap();
+        assert_eq!((r.committed.eval_id.as_str(), index), ("high", 11));
+        assert!(!l.is_open(high));
+        assert_eq!(l.plan_outcome(high), None);
+        l.apply_plans(&s);
+        assert_eq!(sent(&l.take_outbox()), [(low, "low")]);
+    }
+
+    // req: spec 05 §3 (a rejected plan returns without a write)
+    #[test]
+    fn a_committed_plan_releases_the_next() {
+        let (mut l, _) = leader();
+        let s = with_nodes();
+        l.establish(&s);
+        // Nothing of the first plan is left to write: it resolves at once
+        // and the second one goes out in the same pass.
+        let gone = l.submit_plan(plan("gone", 90, "missing")).unwrap();
+        let next = l.submit_plan(plan("next", 10, "n1")).unwrap();
+        l.apply_plans(&s);
+        let (r, index) = l.plan_outcome(gone).unwrap();
+        assert_eq!(index, 10);
+        assert_eq!(r.refresh_index, Some(10));
+        assert_eq!(sent(&l.take_outbox()), [(next, "next")]);
+        // Committing an unknown ticket changes nothing.
+        l.committed(Ticket(999), 12);
+        assert!(l.is_open(next));
+        // Evaluation writes go out at once and resolve on their commit.
+        let w = l
+            .submit_evals(EvalWrites {
+                update: eval("e1", "web", "complete"),
+                create: vec![],
+            })
+            .unwrap();
+        let out = l.take_outbox();
+        assert_eq!(out.evals.len(), 1);
+        assert_eq!(out.evals[0].0, w);
+        assert!(!out.is_empty());
+        assert_eq!(l.eval_outcome(w), None);
+        l.committed(w, 12);
+        assert_eq!(l.eval_outcome(w), Some(12));
+        assert!(!l.is_open(w));
+        assert!(l.is_open(next));
+    }
+
+    // req: spec 05 §3 (plans of a lost term are dropped)
+    #[test]
+    fn revoke_drops_queued_plans() {
+        let (mut l, _) = leader();
+        let s = with_nodes();
+        assert_eq!(l.submit_plan(plan("x", 1, "n1")), None);
+        assert_eq!(
+            l.submit_evals(EvalWrites {
+                update: eval("e1", "web", "complete"),
+                create: vec![],
+            }),
+            None
+        );
+        l.establish(&s);
+        let a = l.submit_plan(plan("a", 50, "n1")).unwrap();
+        let b = l.submit_plan(plan("b", 50, "n1")).unwrap();
+        l.apply_plans(&s);
+        l.revoke();
+        assert!(!l.is_open(a) && !l.is_open(b));
+        assert!(l.take_outbox().is_empty());
+        l.committed(a, 11);
+        assert_eq!(l.plan_outcome(a), None);
+        // A new term hands out new tickets.
+        l.establish(&s);
+        let c = l.submit_plan(plan("c", 50, "n1")).unwrap();
+        assert!(c > b);
+    }
 }

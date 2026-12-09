@@ -7,7 +7,11 @@
 //! - scheduler workers wait for work with [`LeaderHandle::dequeue`], then
 //!   ack or nack with [`Leader::ack`] and [`Leader::nack`] through
 //!   [`LeaderHandle::with`];
-//! - the Raft writer waits for writes with [`LeaderHandle::next_outbox`];
+//! - the Raft writer waits for writes with [`LeaderHandle::next_outbox`]
+//!   and reports their commits with [`Leader::committed`];
+//! - workers submit plans with [`LeaderHandle::submit_plan`] and
+//!   evaluation writes with [`LeaderHandle::write_evals`], which return
+//!   once committed, or fail with [`NotLeader`] when leadership is lost;
 //! - [`run`] follows leadership changes and, while leading, runs the
 //!   leader's timers.
 //!
@@ -24,7 +28,16 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::applier::{PlanResult, Ticket};
+use crate::eval_writes::EvalWrites;
+use crate::plan_request::PlanRequest;
 use crate::{Delivery, Leader, Outbox};
+
+/// This server does not lead (any more): the write was not committed by
+/// it, or not reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not the leader")]
+pub struct NotLeader;
 
 /// A shared [`Leader`]. Cheap to clone. See the module docs.
 #[derive(Debug, Clone)]
@@ -101,6 +114,49 @@ impl LeaderHandle {
         }
     }
 
+    /// Submits a worker's plan and waits for its result and commit index.
+    ///
+    /// # Errors
+    /// [`NotLeader`] when not leading, or when leadership is lost first.
+    pub async fn submit_plan(&self, plan: PlanRequest) -> Result<(PlanResult, u64), NotLeader> {
+        let ticket = self.with(|l| l.submit_plan(plan)).ok_or(NotLeader)?;
+        self.wait_for(ticket, Leader::plan_outcome).await
+    }
+
+    /// Sends evaluation writes and waits for their commit index.
+    ///
+    /// # Errors
+    /// [`NotLeader`] when not leading, or when leadership is lost first.
+    pub async fn write_evals(&self, writes: EvalWrites) -> Result<u64, NotLeader> {
+        let ticket = self.with(|l| l.submit_evals(writes)).ok_or(NotLeader)?;
+        self.wait_for(ticket, Leader::eval_outcome).await
+    }
+
+    /// Waits until `take` yields the outcome of `ticket`, or the ticket is
+    /// dropped (leadership lost).
+    async fn wait_for<T>(
+        &self,
+        ticket: Ticket,
+        take: fn(&mut Leader, Ticket) -> Option<T>,
+    ) -> Result<T, NotLeader> {
+        loop {
+            let notified = self.inner.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                // Taking an outcome changes nothing anyone waits for.
+                let mut l = self.lock();
+                if let Some(out) = take(&mut l, ticket) {
+                    return Ok(out);
+                }
+                if !l.is_open(ticket) {
+                    return Err(NotLeader);
+                }
+            }
+            notified.await;
+        }
+    }
+
     /// Waits until the leader has Raft writes and takes them.
     pub async fn next_outbox(&self) -> Outbox {
         loop {
@@ -122,13 +178,17 @@ impl LeaderHandle {
     }
 
     /// Runs the leader's timers ([`Leader::tick_with`] on the latest state
-    /// in `reader`) until `term` is cancelled.
+    /// in `reader`) and applies submitted plans ([`Leader::apply_plans`])
+    /// until `term` is cancelled.
     async fn run_timers(self, reader: StateReader, term: CancellationToken) {
         let clock = Arc::clone(&self.inner.clock);
         loop {
             let notified = self.inner.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+            if self.read(Leader::plans_ready) {
+                self.with(|l| l.apply_plans(&reader.snapshot()));
+            }
             let sleep: Sleep = match self.read(Leader::next_deadline) {
                 Some(due) => clock.sleep(due.saturating_sub(clock.monotonic())),
                 None => Box::pin(std::future::pending()),

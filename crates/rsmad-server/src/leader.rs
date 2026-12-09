@@ -60,9 +60,20 @@
 //! deadlines, periodic launches, garbage collection) run in
 //! [`Leader::tick_with`].
 //!
+//! Workers submit plans with [`Leader::submit_plan`]; they wait in a
+//! [`PlanQueue`] until [`Leader::apply_plans`] checks the next one against
+//! the latest state ([`crate::applier`]). One plan is out at a time: its
+//! result goes to the outbox with its [`Ticket`], and the next plan is
+//! applied only after [`Leader::committed`] reports that ticket's commit
+//! (a result with nothing to write resolves at once). Evaluation writes
+//! from [`Leader::submit_evals`] go to the outbox right away. The
+//! submitter collects the commit with [`Leader::plan_outcome`] or
+//! [`Leader::eval_outcome`]; [`Leader::is_open`] tells whether a ticket is
+//! still on its way. Revoking drops all of it.
+//!
 //! The leader is synchronous and does no I/O; [`crate::runtime`] runs it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -71,11 +82,14 @@ use rsmad_core::{Clock, Env};
 use rsmad_state::State;
 use rsmad_structs::{Evaluation, Job, Node};
 
+use crate::applier::{PlanQueue, PlanResult, Ticket, apply};
 use crate::deployments::{DeploymentError, DeploymentUpdate, DeploymentWatcher, DeploymentWrites};
 use crate::drainer::{DrainWrites, Drainer};
+use crate::eval_writes::EvalWrites;
 use crate::gc::{CoreGc, GcConfig, GcPlan};
 use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 use crate::periodic::{ForceError, Launch, PeriodicDispatcher};
+use crate::plan_request::PlanRequest;
 use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
 
 /// Evaluation status: waiting for a scheduler.
@@ -142,6 +156,10 @@ pub struct Outbox {
     pub gc: GcPlan,
     /// Deployment changes (see [`crate::deployments`]).
     pub deployments: DeploymentWrites,
+    /// Applied plans to commit; report each with [`Leader::committed`].
+    pub plans: Vec<(Ticket, PlanResult)>,
+    /// Evaluation writes; report each with [`Leader::committed`].
+    pub evals: Vec<(Ticket, EvalWrites)>,
 }
 
 impl Outbox {
@@ -155,6 +173,8 @@ impl Outbox {
             && self.launches.is_empty()
             && self.gc.is_empty()
             && self.deployments.is_empty()
+            && self.plans.is_empty()
+            && self.evals.is_empty()
     }
 }
 
@@ -175,6 +195,15 @@ pub struct Leader {
     deferred: BTreeMap<String, Arc<Evaluation>>,
     /// Raft index of the state the leader was established from.
     established_at: u64,
+    plans: PlanQueue,
+    /// The applied plan waiting for its commit.
+    in_flight: Option<(Ticket, PlanResult)>,
+    /// Evaluation writes waiting for their commit.
+    evals_in_flight: HashSet<Ticket>,
+    outbox_plans: Vec<(Ticket, PlanResult)>,
+    outbox_evals: Vec<(Ticket, EvalWrites)>,
+    plan_outcomes: HashMap<Ticket, (PlanResult, u64)>,
+    eval_outcomes: HashMap<Ticket, u64>,
 }
 
 impl Leader {
@@ -201,6 +230,13 @@ impl Leader {
             expired: Vec::new(),
             deferred: BTreeMap::new(),
             established_at: 0,
+            plans: PlanQueue::default(),
+            in_flight: None,
+            evals_in_flight: HashSet::new(),
+            outbox_plans: Vec::new(),
+            outbox_evals: Vec::new(),
+            plan_outcomes: HashMap::new(),
+            eval_outcomes: HashMap::new(),
         }
     }
 
@@ -266,6 +302,89 @@ impl Leader {
         self.expired.clear();
         self.deferred.clear();
         self.established_at = 0;
+        self.plans.clear();
+        self.in_flight = None;
+        self.evals_in_flight.clear();
+        self.outbox_plans.clear();
+        self.outbox_evals.clear();
+        self.plan_outcomes.clear();
+        self.eval_outcomes.clear();
+    }
+
+    /// Queues a worker's plan; `None` when not leading.
+    pub fn submit_plan(&mut self, plan: PlanRequest) -> Option<Ticket> {
+        self.is_leader().then(|| self.plans.push(plan))
+    }
+
+    /// Sends a worker's evaluation writes to the outbox; `None` when not
+    /// leading.
+    pub fn submit_evals(&mut self, writes: EvalWrites) -> Option<Ticket> {
+        if !self.is_leader() {
+            return None;
+        }
+        let ticket = self.plans.ticket();
+        self.evals_in_flight.insert(ticket);
+        self.outbox_evals.push((ticket, writes));
+        Some(ticket)
+    }
+
+    /// Whether [`Self::apply_plans`] has work: a queued plan and none out.
+    #[must_use]
+    pub fn plans_ready(&self) -> bool {
+        self.in_flight.is_none() && !self.plans.is_empty()
+    }
+
+    /// Applies queued plans against `state` until one is out for its
+    /// commit or none is left.
+    pub fn apply_plans(&mut self, state: &State) {
+        while self.in_flight.is_none() {
+            let Some((ticket, plan)) = self.plans.pop() else {
+                return;
+            };
+            let result = apply(state, plan);
+            let c = &result.committed;
+            let nothing = c.upsert.is_empty()
+                && c.stop.is_empty()
+                && c.deployment.is_none()
+                && c.cancel_deployment.is_none();
+            if nothing {
+                self.plan_outcomes.insert(ticket, (result, state.index()));
+            } else {
+                self.outbox_plans.push((ticket, result.clone()));
+                self.in_flight = Some((ticket, result));
+            }
+        }
+    }
+
+    /// Reports that the write of `ticket` was committed at Raft `index`.
+    pub fn committed(&mut self, ticket: Ticket, index: u64) {
+        if self.in_flight.as_ref().is_some_and(|(t, _)| *t == ticket) {
+            if let Some((t, result)) = self.in_flight.take() {
+                self.plan_outcomes.insert(t, (result, index));
+            }
+        } else if self.evals_in_flight.remove(&ticket) {
+            self.eval_outcomes.insert(ticket, index);
+        }
+    }
+
+    /// Takes a committed plan's result and commit index.
+    pub fn plan_outcome(&mut self, ticket: Ticket) -> Option<(PlanResult, u64)> {
+        self.plan_outcomes.remove(&ticket)
+    }
+
+    /// Takes committed evaluation writes' commit index.
+    pub fn eval_outcome(&mut self, ticket: Ticket) -> Option<u64> {
+        self.eval_outcomes.remove(&ticket)
+    }
+
+    /// Whether `ticket` is queued, out, or committed and not taken yet.
+    #[must_use]
+    pub fn is_open(&self, ticket: Ticket) -> bool {
+        self.plans.contains(ticket)
+            || self.in_flight.as_ref().is_some_and(|(t, _)| *t == ticket)
+            || self.evals_in_flight.contains(&ticket)
+            || self.plan_outcomes.contains_key(&ticket)
+            || self.eval_outcomes.contains_key(&ticket)
     }
 
     /// Routes an evaluation committed at Raft `index`. A pending one goes
@@ -481,6 +600,8 @@ impl Leader {
             launches: self.periodic.take(),
             gc: self.gc.take(),
             deployments: self.deployments.take(),
+            plans: std::mem::take(&mut self.outbox_plans),
+            evals: std::mem::take(&mut self.outbox_evals),
         }
     }
 

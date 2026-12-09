@@ -483,3 +483,119 @@ async fn a_periodic_launch_reaches_the_outbox() {
 
     sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
 }
+
+mod plans {
+    use super::*;
+    use indexmap::IndexMap;
+    use rsmad_server::NotLeader;
+    use rsmad_server::eval_writes::EvalWrites;
+    use rsmad_server::plan_request::PlanRequest;
+    use rsmad_structs::{Allocation, Node};
+
+    fn plan() -> PlanRequest {
+        PlanRequest {
+            eval_id: "e1".into(),
+            upsert: IndexMap::from([(
+                "n1".to_string(),
+                vec![Allocation {
+                    id: "a1".into(),
+                    node_id: "n1".into(),
+                    ..Default::default()
+                }],
+            )]),
+            ..PlanRequest::default()
+        }
+    }
+
+    fn store_with_node() -> StateStore {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(1).unwrap();
+        txn.upsert_node(Node {
+            id: "n1".into(),
+            status: "ready".into(),
+            ..Default::default()
+        });
+        txn.commit();
+        store
+    }
+
+    // req: spec 05 §3 (a worker's plan returns once committed)
+    #[tokio::test]
+    async fn a_submitted_plan_returns_after_its_commit() {
+        let (h, clock) = handle(BrokerConfig::default());
+        let mut store = store_with_node();
+        let (_tx, sup, _task) = start(&h, store.reader(), Some(1));
+        until("established", || leading(&h)).await;
+
+        let submitted = tokio::spawn({
+            let h = h.clone();
+            async move { h.submit_plan(plan()).await }
+        });
+        let out = h.next_outbox().await;
+        let [(ticket, result)] = out.plans.as_slice() else {
+            panic!("{out:?}")
+        };
+        // The writer commits, then reports.
+        let mut txn = store.txn(2).unwrap();
+        for a in result.committed.upsert.values().flatten() {
+            txn.upsert_alloc(a.clone());
+        }
+        txn.commit();
+        settle().await;
+        assert!(!submitted.is_finished());
+        h.with(|l| l.committed(*ticket, 2));
+        let (r, index) = submitted.await.unwrap().unwrap();
+        assert_eq!(index, 2);
+        assert_eq!(&r, result);
+
+        // Evaluation writes wait for their commit the same way.
+        let written = tokio::spawn({
+            let h = h.clone();
+            async move {
+                h.write_evals(EvalWrites {
+                    update: pending("e1"),
+                    create: vec![],
+                })
+                .await
+            }
+        });
+        let out = h.next_outbox().await;
+        h.with(|l| l.committed(out.evals[0].0, 3));
+        assert_eq!(written.await.unwrap(), Ok(3));
+
+        sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
+    }
+
+    // req: spec 05 §3 (plans of a lost term fail their submitters)
+    #[tokio::test]
+    async fn losing_leadership_fails_waiting_submitters() {
+        let (h, clock) = handle(BrokerConfig::default());
+        let store = store_with_node();
+        let (tx, sup, _task) = start(&h, store.reader(), Some(1));
+        until("established", || leading(&h)).await;
+
+        let submitted = tokio::spawn({
+            let h = h.clone();
+            async move { h.submit_plan(plan()).await }
+        });
+        let written = tokio::spawn({
+            let h = h.clone();
+            async move {
+                h.write_evals(EvalWrites {
+                    update: pending("e1"),
+                    create: vec![],
+                })
+                .await
+            }
+        });
+        until("out", || h.read(|l| !l.plans_ready())).await;
+        settle().await;
+        tx.send(None).unwrap();
+        assert_eq!(submitted.await.unwrap(), Err(NotLeader));
+        assert_eq!(written.await.unwrap(), Err(NotLeader));
+        // Not leading: refused at once.
+        assert_eq!(h.submit_plan(plan()).await, Err(NotLeader));
+
+        sup.shutdown(&clock, Duration::from_secs(1)).await.unwrap();
+    }
+}

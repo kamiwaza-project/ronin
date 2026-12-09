@@ -40,7 +40,7 @@ pub use gc::{CoreGc, GcConfig, GcPlan, JobTarget, Target};
 pub use heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 pub use leader::{Leader, LeaderConfig, Outbox};
 pub use periodic::{ForceError, Launch, PeriodicDispatcher, Schedule, ScheduleError};
-pub use runtime::{LeaderHandle, Leadership, run};
+pub use runtime::{LeaderHandle, Leadership, NotLeader, run};
 pub use worker::{
     EvalSource, ProcessError, Processor, WorkerConfig, WorkerDeps, WorkerPool, WorkerState,
     WorkerStatus,

@@ -156,10 +156,16 @@ impl Ord for Queued {
 }
 
 impl PlanQueue {
+    /// A new ticket, for a write that does not queue (never reused, also
+    /// after [`Self::clear`]).
+    pub fn ticket(&mut self) -> Ticket {
+        self.next += 1;
+        Ticket(self.next)
+    }
+
     /// Queues `plan`; its ticket names it until its commit.
     pub fn push(&mut self, plan: PlanRequest) -> Ticket {
-        self.next += 1;
-        let ticket = Ticket(self.next);
+        let ticket = self.ticket();
         self.heap.push(Queued {
             priority: plan.priority,
             ticket,
@@ -183,6 +189,12 @@ impl PlanQueue {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.heap.is_empty()
+    }
+
+    /// Whether the plan of `ticket` waits here.
+    #[must_use]
+    pub fn contains(&self, ticket: Ticket) -> bool {
+        self.heap.iter().any(|q| q.ticket == ticket)
     }
 
     /// Drops every waiting plan.
