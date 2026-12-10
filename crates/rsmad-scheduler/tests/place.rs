@@ -545,3 +545,42 @@ fn victims_are_not_evicted_twice() {
     assert_eq!(p.allocs.len(), 2);
     assert_eq!(p.queued["g"], 1);
 }
+
+// req: SCH-003 (preemption only after every node failed, plan Q51)
+#[test]
+fn a_sticky_replacement_does_not_preempt_while_another_node_has_room() {
+    let mut g = group("g", 1, 1000);
+    g.ephemeral_disk = Some(Box::new(EphemeralDisk {
+        sticky: true,
+        ..Default::default()
+    }));
+    let j = Job {
+        priority: 50,
+        ..job(vec![g])
+    };
+    let failed = alloc("old", "web", "n1", 1000, "failed");
+    let v = two_nodes().with_alloc(failed).with_alloc(Allocation {
+        node_id: "n1".into(),
+        ..low("v1", "low1", 1000, 10)
+    });
+    for seed in 0..8 {
+        let mut view = Overlay::new(&v);
+        let p = place_all(
+            &mut view,
+            &j,
+            &[replacing("g", "old", true)],
+            &|_| false,
+            &|_| false,
+            &SchedulerParams {
+                preemption: Preemption {
+                    service: true,
+                    ..Preemption::default()
+                },
+                ..params()
+            },
+            &Seeded::new(seed),
+        );
+        assert_eq!(nodes(&p), ["n2"], "seed {seed}");
+        assert!(p.allocs[0].placement.preempted.is_empty(), "seed {seed}");
+    }
+}

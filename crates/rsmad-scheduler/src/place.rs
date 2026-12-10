@@ -22,7 +22,9 @@
 //! job (Q22). The class eligibility and `EscapedComputedClass` for a
 //! blocked evaluation come from the failed placements only (Q23).
 //!
-//! The allocations a placement preempts are stopped in the overlay, so
+//! A sticky attempt on the previous node never preempts: preemption comes
+//! only after every node failed (Q51). The allocations a placement
+//! preempts are stopped in the overlay, so
 //! later placements of the plan neither use nor evict them again (Q54).
 
 use std::collections::HashMap;
@@ -37,7 +39,7 @@ use crate::overlay::Overlay;
 use crate::plan::PlannedAlloc;
 use crate::random::Random;
 use crate::reconcile::Place;
-use crate::select::{Placement, SchedulerParams, select_tracked};
+use crate::select::{Placement, Preemption, SchedulerParams, select_tracked};
 use crate::view::ClusterView;
 
 /// What placing gave.
@@ -201,6 +203,11 @@ fn pick<V: ClusterView>(
     }
     let sticky = group.ephemeral_disk.as_ref().is_some_and(|d| d.sticky);
     if let Some(prev) = previous.filter(|_| sticky) {
+        // Preemption only after every node failed (plan Q51).
+        let no_preemption = SchedulerParams {
+            preemption: Preemption::default(),
+            ..*params
+        };
         let found = select_tracked(
             &view.only(&prev.node_id),
             job,
@@ -208,7 +215,7 @@ fn pick<V: ClusterView>(
             &proposed,
             planned,
             penalized,
-            params,
+            &no_preemption,
             rng,
             metric,
             seen,

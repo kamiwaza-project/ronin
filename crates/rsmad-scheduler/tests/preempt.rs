@@ -387,3 +387,24 @@ fn cost_counts_memory_and_disk() {
     let c = cost(&n, &[&v]);
     assert!((c.freed - (0.1 + 0.5 + 0.25)).abs() < 1e-9, "{c:?}");
 }
+
+// req: SCH-003 (preemption: give back every victim not needed)
+#[test]
+fn victims_are_given_back_even_when_none_fits_alone() {
+    // Lowest priority first takes a, b and c; then b alone is not needed.
+    let live = [
+        alloc("a", "a", 10, 100),
+        alloc("b", "b", 20, 100),
+        alloc("c", "c", 30, 700),
+    ];
+    assert_eq!(
+        pick(
+            &node(900),
+            &live,
+            &Usage::default(),
+            &cpu_ask(800),
+            &placing(50)
+        ),
+        Some(vec!["a".into(), "c".into()])
+    );
+}
