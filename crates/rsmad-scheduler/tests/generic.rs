@@ -551,3 +551,93 @@ fn lost_allocations_stop_without_a_replacement() {
     assert!(p.place.is_empty());
     assert_eq!(o.queued["g"], 1);
 }
+
+// req: SCH-006 (job plan: preemptions), SCH-003
+#[test]
+fn a_preempting_plan_is_annotated() {
+    let low_job = Job {
+        id: "low".into(),
+        namespace: "default".into(),
+        r#type: "batch".into(),
+        priority: 10,
+        version: 3,
+        ..Default::default()
+    };
+    let victim = Allocation {
+        id: "victim".into(),
+        name: "low.g[0]".into(),
+        job_id: "low".into(),
+        job: Some(Box::new(low_job)),
+        create_index: 7,
+        ..alloc("victim", 0, &job(vec![]), "n0", 1000)
+    };
+    let v = nodes(1).with_alloc(victim);
+    let j = Job {
+        priority: 50,
+        ..job(vec![group("g", 1, 500)])
+    };
+    let mut e = eval("service");
+    e.annotate_plan = true;
+    let input = EvalInput {
+        eval: &e,
+        job: Some(&j),
+        deployment: None,
+        params: SchedulerParams {
+            preemption: Preemption {
+                service: true,
+                ..Preemption::default()
+            },
+            ..params()
+        },
+        now: NOW,
+    };
+    let (p, _) = process(&v, &input, &Seeded::new(1)).unwrap();
+    assert_eq!(p.place.len(), 1);
+    assert_eq!(p.place[0].placement.preempted, ["victim"]);
+    let a = p.annotations.unwrap();
+    assert_eq!(
+        a.desired_tg_updates.unwrap()["g"]
+            .as_ref()
+            .unwrap()
+            .preemptions,
+        1
+    );
+    let stubs = a.preempted_allocs.unwrap();
+    assert_eq!(stubs.len(), 1);
+    let s = &stubs[0];
+    assert_eq!(
+        (
+            s.id.as_str(),
+            s.name.as_str(),
+            s.job_id.as_str(),
+            s.job_type.as_str(),
+            s.job_version,
+            s.node_id.as_str(),
+            s.node_name.as_str(),
+            s.create_index,
+        ),
+        ("victim", "low.g[0]", "low", "batch", 3, "n0", "n0", 7)
+    );
+    assert_eq!(s.desired_status, "run");
+    // Without annotations nothing else changes.
+    e.annotate_plan = false;
+    let (p, _) = process(&v, &input_with(&e, &j), &Seeded::new(1)).unwrap();
+    assert!(p.annotations.is_none());
+    assert_eq!(p.place[0].placement.preempted, ["victim"]);
+}
+
+fn input_with<'a>(e: &'a Evaluation, j: &'a Job) -> EvalInput<'a> {
+    EvalInput {
+        eval: e,
+        job: Some(j),
+        deployment: None,
+        params: SchedulerParams {
+            preemption: Preemption {
+                service: true,
+                ..Preemption::default()
+            },
+            ..params()
+        },
+        now: NOW,
+    }
+}

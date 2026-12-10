@@ -848,3 +848,56 @@ fn process_does_not_rerun_a_finished_sysbatch_job() {
     let (p, _) = run(&v, &s, 1);
     assert_eq!(placed(&p), ["n0", "n1"]);
 }
+
+// req: SCH-003 (preemption is on for system jobs by default)
+#[test]
+fn a_system_job_preempts_by_default() {
+    let batch = Job {
+        id: "low".into(),
+        namespace: "default".into(),
+        r#type: "batch".into(),
+        priority: 20,
+        ..Default::default()
+    };
+    let victim = Allocation {
+        id: "victim".into(),
+        name: "low.g[0]".into(),
+        job_id: "low".into(),
+        job: Some(Box::new(batch)),
+        allocated_resources: Some(Box::new(AllocatedResources {
+            tasks: Some(IndexMap::from([(
+                "t".to_string(),
+                Some(AllocatedTaskResources {
+                    cpu: AllocatedCpuResources {
+                        cpu_shares: 1000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )])),
+            ..Default::default()
+        })),
+        ..alloc("victim", &system(), "n0", "running")
+    };
+    let v = nodes(1).with_alloc(victim);
+    let j = Job {
+        priority: 50,
+        ..system()
+    };
+    let e = eval("system");
+    let input = EvalInput {
+        eval: &e,
+        job: Some(&j),
+        deployment: None,
+        params: SchedulerParams::of(&rsmad_scheduler::select::nomad_defaults(), None),
+        now: NOW,
+    };
+    let (p, o) = process(&v, &input, &Seeded::new(1)).unwrap();
+    assert_eq!(placed(&p), ["n0"]);
+    assert_eq!(p.place[0].placement.preempted, ["victim"]);
+    assert!(o.failed_tg_allocs.is_empty());
+    // With the Rust default (preemption off) the node stays full.
+    let (p, o) = run(&v, &j, 1);
+    assert!(p.place.is_empty());
+    assert_eq!(o.failed_tg_allocs.len(), 1);
+}

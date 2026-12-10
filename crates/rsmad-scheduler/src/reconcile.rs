@@ -68,6 +68,8 @@ pub enum StopReason {
     Canceled,
     /// Its node no longer passes the group's checks (system schedulers).
     NodeInfeasible,
+    /// Evicted to make room for a higher priority allocation (preemption).
+    Preempted,
 }
 
 /// An allocation to stop.

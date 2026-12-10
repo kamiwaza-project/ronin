@@ -468,3 +468,80 @@ fn a_full_node_does_not_stop_the_groups_other_nodes() {
     assert_eq!(p.failed["g"].coalesced_failures, 1);
     assert_eq!(p.queued["g"], 2);
 }
+
+/// A running allocation of job `job_id` at `priority` holding `cpu` MHz.
+fn low(id: &str, job_id: &str, cpu: i64, priority: i64) -> Allocation {
+    Allocation {
+        job: Some(Box::new(Job {
+            id: job_id.into(),
+            namespace: "default".into(),
+            priority,
+            ..Default::default()
+        })),
+        ..alloc(id, job_id, "n1", cpu, "running")
+    }
+}
+
+// req: SCH-003 (preemption: each victim once per plan, plan Q54)
+#[test]
+fn victims_are_not_evicted_twice() {
+    let v = MemView::new("global")
+        .with_node(node("n1"))
+        .with_alloc(low("v1", "low1", 500, 10))
+        .with_alloc(low("v2", "low2", 500, 10));
+    let j = Job {
+        priority: 50,
+        ..job(vec![group("g", 2, 500)])
+    };
+    let mut view = Overlay::new(&v);
+    let p = place_all(
+        &mut view,
+        &j,
+        &[place("g", 0), place("g", 1)],
+        &|_| false,
+        &|_| false,
+        &SchedulerParams {
+            preemption: Preemption {
+                service: true,
+                ..Preemption::default()
+            },
+            ..params()
+        },
+        &Seeded::new(1),
+    );
+    assert_eq!(nodes(&p), ["n1", "n1"]);
+    let mut victims: Vec<&str> = p
+        .allocs
+        .iter()
+        .flat_map(|a| a.placement.preempted.iter().map(String::as_str))
+        .collect();
+    assert_eq!(p.allocs[0].placement.preempted.len(), 1);
+    assert_eq!(p.allocs[1].placement.preempted.len(), 1);
+    victims.sort_unstable();
+    assert_eq!(victims, ["v1", "v2"]);
+    // The victims are gone from the plan's view of the cluster.
+    assert_eq!(view.allocs_by_node("n1").count(), 0);
+    // A third placement finds nothing left to evict: the plan's own
+    // placements are never victims.
+    let mut view = Overlay::new(&v);
+    let p = place_all(
+        &mut view,
+        &Job {
+            task_groups: Some(vec![group("g", 3, 500)]),
+            ..j.clone()
+        },
+        &[place("g", 0), place("g", 1), place("g", 2)],
+        &|_| false,
+        &|_| false,
+        &SchedulerParams {
+            preemption: Preemption {
+                service: true,
+                ..Preemption::default()
+            },
+            ..params()
+        },
+        &Seeded::new(1),
+    );
+    assert_eq!(p.allocs.len(), 2);
+    assert_eq!(p.queued["g"], 1);
+}

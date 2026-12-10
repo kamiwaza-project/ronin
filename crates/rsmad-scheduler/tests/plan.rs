@@ -35,6 +35,7 @@ fn every_stop_reason_has_a_description() {
         StopReason::Reschedule,
         StopReason::Canceled,
         StopReason::NodeInfeasible,
+        StopReason::Preempted,
     ];
     let texts: HashSet<&str> = all.iter().map(|r| stop_description(*r)).collect();
     assert_eq!(texts.len(), all.len());

@@ -23,7 +23,10 @@ use rsmad_structs::{Deployment, Evaluation, Job, PlanAnnotations};
 
 use crate::overlay::Overlay;
 use crate::place::{Placed, place_all};
-use crate::plan::{Blocked, EvalStatus, FollowUp, Outcome, Plan, PlannedStop, stop_description};
+use crate::plan::{
+    Blocked, EvalStatus, FollowUp, Outcome, Plan, PlannedAlloc, PlannedStop, alloc_stub,
+    stop_description,
+};
 use crate::random::Random;
 use crate::reconcile::{DEPLOYMENT_TERMINAL, Reconciled, StopReason, reconcile};
 use crate::select::SchedulerParams;
@@ -128,16 +131,10 @@ pub fn process<V: ClusterView>(
         job_version: input.job.map(|j| j.version),
         all_at_once: input.job.is_some_and(|j| j.all_at_once),
         stop,
+        annotations: eval
+            .annotate_plan
+            .then(|| annotations(view, &r, &placed.allocs)),
         place: placed.allocs,
-        annotations: eval.annotate_plan.then(|| PlanAnnotations {
-            desired_tg_updates: Some(
-                r.desired
-                    .iter()
-                    .map(|(g, d)| (g.clone(), Some(d.clone())))
-                    .collect(),
-            ),
-            preempted_allocs: None,
-        }),
         in_place: r.in_place,
         disconnect: r.disconnect,
         reconnect: r.reconnect,
@@ -231,6 +228,38 @@ fn tracks(r: &Reconciled, job: &Job, deployment: Option<&Deployment>, group: &st
                 .is_some_and(|g| g.contains_key(group))
     });
     created || running
+}
+
+/// `job plan` annotations: the reconciler's counts with each group's
+/// preemptions, and the preempted allocations (plan Q52).
+fn annotations<V: ClusterView>(
+    view: &V,
+    r: &Reconciled,
+    placed: &[PlannedAlloc],
+) -> PlanAnnotations {
+    let mut desired = r.desired.clone();
+    let mut stubs = Vec::new();
+    for a in placed.iter().filter(|a| !a.placement.preempted.is_empty()) {
+        let count = u64::try_from(a.placement.preempted.len()).unwrap_or(u64::MAX);
+        desired
+            .entry(a.place.group.clone())
+            .or_default()
+            .preemptions += count;
+        let node_id = &a.placement.node_id;
+        let node_name = view
+            .node(node_id)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        stubs.extend(
+            view.allocs_by_node(node_id)
+                .filter(|v| a.placement.preempted.contains(&v.id))
+                .map(|v| alloc_stub(v, &node_name)),
+        );
+    }
+    PlanAnnotations {
+        desired_tg_updates: Some(desired.into_iter().map(|(g, d)| (g, Some(d))).collect()),
+        preempted_allocs: (!stubs.is_empty()).then_some(stubs),
+    }
 }
 
 /// One follow-up per distinct time, in time order (plan Q21).

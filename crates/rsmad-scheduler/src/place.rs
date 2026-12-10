@@ -21,6 +21,9 @@
 //! failure adds to the same count. `queued` counts the unplaced allocations of every group of the
 //! job (Q22). The class eligibility and `EscapedComputedClass` for a
 //! blocked evaluation come from the failed placements only (Q23).
+//!
+//! The allocations a placement preempts are stopped in the overlay, so
+//! later placements of the plan neither use nor evict them again (Q54).
 
 use std::collections::HashMap;
 
@@ -110,6 +113,10 @@ pub fn place_all<V: ClusterView>(
             &mut seen,
         );
         if let Some(placement) = picked {
+            // Its victims are gone for the rest of the plan (plan Q54).
+            for victim in &placement.preempted {
+                view.stop(victim);
+            }
             planned
                 .entry(placement.node_id.clone())
                 .or_default()

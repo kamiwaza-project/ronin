@@ -9,7 +9,7 @@
 //! follow-up evaluations for delayed reschedules.
 
 use indexmap::IndexMap;
-use rsmad_structs::{AllocMetric, PlanAnnotations};
+use rsmad_structs::{AllocListStub, AllocMetric, Allocation, PlanAnnotations};
 
 use crate::reconcile::{NewDeployment, Place, StopReason};
 use crate::select::Placement;
@@ -156,5 +156,45 @@ pub fn stop_description(reason: StopReason) -> &'static str {
         StopReason::Reschedule => "stopped to be rescheduled",
         StopReason::Canceled => "canceled",
         StopReason::NodeInfeasible => "node no longer meets the job's constraints",
+        StopReason::Preempted => "preempted to make room for a higher priority allocation",
+    }
+}
+
+/// `alloc` as an `AllocListStub` (`job plan`'s `PreemptedAllocs`), on the
+/// node named `node_name`.
+#[must_use]
+pub fn alloc_stub(alloc: &Allocation, node_name: &str) -> AllocListStub {
+    AllocListStub {
+        id: alloc.id.clone(),
+        eval_id: alloc.eval_id.clone(),
+        name: alloc.name.clone(),
+        namespace: alloc.namespace.clone(),
+        node_id: alloc.node_id.clone(),
+        node_name: node_name.to_owned(),
+        job_id: alloc.job_id.clone(),
+        job_type: alloc
+            .job
+            .as_ref()
+            .map(|j| j.r#type.clone())
+            .unwrap_or_default(),
+        job_version: alloc.job.as_ref().map_or(0, |j| j.version),
+        task_group: alloc.task_group.clone(),
+        allocated_resources: alloc.allocated_resources.clone(),
+        desired_status: alloc.desired_status.clone(),
+        desired_description: alloc.desired_description.clone(),
+        desired_transition: alloc.desired_transition.clone(),
+        client_status: alloc.client_status.clone(),
+        client_description: alloc.client_description.clone(),
+        task_states: alloc.task_states.clone(),
+        deployment_status: alloc.deployment_status.clone(),
+        followup_eval_id: alloc.followup_eval_id.clone(),
+        next_allocation: alloc.next_allocation.clone(),
+        reschedule_tracker: alloc.reschedule_tracker.clone(),
+        preempted_allocations: alloc.preempted_allocations.clone(),
+        preempted_by_allocation: alloc.preempted_by_allocation.clone(),
+        create_index: alloc.create_index,
+        modify_index: alloc.modify_index,
+        create_time: alloc.create_time,
+        modify_time: alloc.modify_time,
     }
 }
