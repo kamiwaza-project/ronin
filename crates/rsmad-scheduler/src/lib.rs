@@ -53,6 +53,7 @@ pub mod overlay;
 pub mod place;
 pub mod plan;
 pub mod ports;
+pub mod preempt;
 pub mod random;
 pub mod reconcile;
 pub mod reconnect;
