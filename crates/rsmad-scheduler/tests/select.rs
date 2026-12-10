@@ -11,7 +11,7 @@
 
 use indexmap::IndexMap;
 use rsmad_scheduler::score::Algorithm;
-use rsmad_scheduler::select::{SchedulerParams, select};
+use rsmad_scheduler::select::{Preemption, SchedulerParams, nomad_defaults, select};
 use rsmad_scheduler::testing::{MemView, Seeded};
 use rsmad_structs::{
     Affinity, AllocMetric, AllocatedCpuResources, AllocatedMemoryResources, AllocatedResources,
@@ -84,6 +84,7 @@ fn params() -> SchedulerParams {
         algorithm: Algorithm::Binpack,
         oversubscription: false,
         node_limit: 100,
+        preemption: Preemption::default(),
     }
 }
 
@@ -1124,4 +1125,68 @@ fn select_tracked_reports_the_classes_it_saw() {
     );
     assert!(seen["v1:b"]);
     assert!(seen["v1:a"]);
+}
+
+// req: SCH-003 (PreemptionConfig per scheduler type)
+#[test]
+fn preemption_follows_the_configuration() {
+    let cfg = SchedulerConfiguration {
+        preemption_config: PreemptionConfig {
+            system_scheduler_enabled: false,
+            sys_batch_scheduler_enabled: true,
+            batch_scheduler_enabled: false,
+            service_scheduler_enabled: true,
+        },
+        ..Default::default()
+    };
+    let p = SchedulerParams::of(&cfg, None).preemption;
+    assert_eq!(
+        p,
+        Preemption {
+            system: false,
+            sysbatch: true,
+            batch: false,
+            service: true,
+        }
+    );
+    assert!(!p.allows("system"));
+    assert!(p.allows("sysbatch"));
+    assert!(!p.allows("batch"));
+    assert!(p.allows("service"));
+    assert!(p.allows(""), "an empty type is service");
+    assert!(!p.allows("other"));
+    let only_batch = Preemption {
+        batch: true,
+        ..Preemption::default()
+    };
+    assert!(only_batch.allows("batch"));
+    assert!(!only_batch.allows("service"));
+    let only_system = Preemption {
+        system: true,
+        ..Preemption::default()
+    };
+    assert!(only_system.allows("system"));
+    assert!(!only_system.allows("sysbatch"));
+}
+
+// req: SCH-003 (documented scheduler configuration defaults)
+#[test]
+fn the_documented_defaults() {
+    let cfg = nomad_defaults();
+    assert_eq!(cfg.scheduler_algorithm, "binpack");
+    assert_eq!(cfg.node_limit_for_feasibility_checks, 100);
+    assert!(!cfg.memory_oversubscription_enabled);
+    assert_eq!(
+        cfg.preemption_config,
+        PreemptionConfig {
+            system_scheduler_enabled: true,
+            sys_batch_scheduler_enabled: false,
+            batch_scheduler_enabled: false,
+            service_scheduler_enabled: false,
+        }
+    );
+    let p = SchedulerParams::of(&nomad_defaults(), None);
+    assert!(p.preemption.allows("system"));
+    assert!(!p.preemption.allows("batch"));
+    assert_eq!(p.algorithm, Algorithm::Binpack);
 }

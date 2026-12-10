@@ -555,6 +555,7 @@ fn run(v: &MemView, j: &Job, seed: u64) -> (Plan, Outcome) {
             algorithm: Algorithm::Binpack,
             oversubscription: false,
             node_limit: 100,
+            preemption: rsmad_scheduler::select::Preemption::default(),
         },
         now: NOW,
     };
@@ -729,6 +730,7 @@ fn system_plans_create_no_deployment() {
             algorithm: Algorithm::Binpack,
             oversubscription: false,
             node_limit: 100,
+            preemption: rsmad_scheduler::select::Preemption::default(),
         },
         now: NOW,
     };

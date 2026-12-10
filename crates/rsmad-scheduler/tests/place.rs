@@ -15,7 +15,7 @@ use rsmad_scheduler::overlay::Overlay;
 use rsmad_scheduler::place::{Placed, place_all};
 use rsmad_scheduler::reconcile::Place;
 use rsmad_scheduler::score::Algorithm;
-use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::select::{Preemption, SchedulerParams};
 use rsmad_scheduler::testing::{MemView, Seeded};
 use rsmad_scheduler::view::ClusterView;
 use rsmad_structs::{
@@ -137,6 +137,7 @@ fn params() -> SchedulerParams {
         algorithm: Algorithm::Binpack,
         oversubscription: false,
         node_limit: 100,
+        preemption: Preemption::default(),
     }
 }
 

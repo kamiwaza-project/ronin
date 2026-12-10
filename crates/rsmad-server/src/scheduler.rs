@@ -6,7 +6,7 @@
 //! for one that is `pending`, or `blocked` and released, it:
 //!
 //! 1. runs the scheduler ([`process`]) on the snapshot, with the job, the
-//!    job's latest deployment and the default scheduler configuration plus
+//!    job's latest deployment and the documented default scheduler configuration (`nomad_defaults`, plan Q49) plus
 //!    the job's node pool (the configuration is not in the state yet);
 //! 2. turns the plan into allocations ([`materialize`]) and, when there is
 //!    something to write, submits it to a [`PlanSink`] (the leader's plan
@@ -32,9 +32,9 @@ use rsmad_core::{Clock, IdGen, Rng};
 use rsmad_scheduler::generic::{EvalInput, Unsupported, process};
 use rsmad_scheduler::plan::{EvalStatus, Outcome, Plan};
 use rsmad_scheduler::random::Random;
-use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::select::{SchedulerParams, nomad_defaults};
 use rsmad_state::{Snapshot, State, StateReader, Table, WatchSet};
-use rsmad_structs::{Evaluation, Job, SchedulerConfiguration};
+use rsmad_structs::{Evaluation, Job};
 
 use crate::applier::PlanResult;
 use crate::eval_writes::{EvalWrites, eval_writes, followup_evals, followup_ids};
@@ -257,7 +257,7 @@ impl Processor for SchedulerProcessor {
 }
 
 /// Runs the scheduler for `eval` of `job` on `state` at `now`: with the
-/// job's latest deployment, the default scheduler configuration and the
+/// job's latest deployment, the documented default scheduler configuration (Q49) and the
 /// job's node pool (scheduler plan Q40).
 pub(crate) fn run_scheduler(
     state: &State,
@@ -282,7 +282,7 @@ pub(crate) fn run_scheduler(
         eval,
         job,
         deployment: deployment.map(AsRef::as_ref),
-        params: SchedulerParams::of(&SchedulerConfiguration::default(), pool.map(AsRef::as_ref)),
+        params: SchedulerParams::of(&nomad_defaults(), pool.map(AsRef::as_ref)),
         now,
     };
     process(&StateView::new(state, region), &input, &AgentRandom(rng))

@@ -15,7 +15,7 @@ use rsmad_scheduler::generic::{EvalInput, Unsupported, process};
 use rsmad_scheduler::plan::{EvalStatus, FollowUp, Outcome, Plan, stop_description};
 use rsmad_scheduler::reconcile::StopReason;
 use rsmad_scheduler::score::Algorithm;
-use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::select::{Preemption, SchedulerParams};
 use rsmad_scheduler::testing::{MemView, Seeded};
 use rsmad_structs::go::GoTime;
 use rsmad_structs::{
@@ -105,6 +105,7 @@ fn params() -> SchedulerParams {
         algorithm: Algorithm::Binpack,
         oversubscription: false,
         node_limit: 100,
+        preemption: Preemption::default(),
     }
 }
 

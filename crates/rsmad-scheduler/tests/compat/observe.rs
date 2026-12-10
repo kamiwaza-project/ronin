@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use indexmap::IndexMap;
 use rsmad_scheduler::generic::{EvalInput, process};
-use rsmad_scheduler::select::SchedulerParams;
+use rsmad_scheduler::select::{SchedulerParams, nomad_defaults};
 use rsmad_scheduler::testing::Seeded;
-use rsmad_structs::{AllocMetric, Evaluation, SchedulerConfiguration};
+use rsmad_structs::{AllocMetric, Evaluation};
 
 use super::recording::{Before, Run, Step};
 
@@ -153,7 +153,7 @@ pub fn observe_reference(step: &Step, run: &Run) -> Observed {
 }
 
 /// The scheduler parameters of the recorded cluster: its configuration
-/// (default when not recorded) with the job's node pool's overrides.
+/// (the documented defaults when not recorded) with the job's node pool's overrides.
 fn params(step: &Step) -> SchedulerParams {
     let pool_name = if step.job.node_pool.is_empty() {
         "default"
@@ -161,11 +161,12 @@ fn params(step: &Step) -> SchedulerParams {
         step.job.node_pool.as_str()
     };
     let pool = step.before.node_pools.iter().find(|p| p.name == pool_name);
+    let documented = nomad_defaults();
     SchedulerParams::of(
         step.before
             .scheduler_configuration
             .as_ref()
-            .unwrap_or(&SchedulerConfiguration::default()),
+            .unwrap_or(&documented),
         pool,
     )
 }

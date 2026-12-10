@@ -39,7 +39,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use rsmad_structs::{
     AllocMetric, AllocatedDeviceResource, AllocatedPortMapping, Allocation, Job, Node, NodePool,
-    NodeScoreMeta, SchedulerConfiguration, TaskGroup,
+    NodeScoreMeta, PreemptionConfig, SchedulerConfiguration, TaskGroup,
 };
 
 use crate::alloc::is_live;
@@ -71,6 +71,55 @@ pub struct SchedulerParams {
     pub oversubscription: bool,
     /// `NodeLimitForFeasibilityChecks`.
     pub node_limit: usize,
+    /// `PreemptionConfig`.
+    pub preemption: Preemption,
+}
+
+/// Which scheduler types may preempt (`PreemptionConfig`).
+#[allow(clippy::struct_excessive_bools)] // one switch per scheduler type, as on the wire
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Preemption {
+    /// `SystemSchedulerEnabled`.
+    pub system: bool,
+    /// `SysBatchSchedulerEnabled`.
+    pub sysbatch: bool,
+    /// `BatchSchedulerEnabled`.
+    pub batch: bool,
+    /// `ServiceSchedulerEnabled`.
+    pub service: bool,
+}
+
+impl Preemption {
+    /// Whether jobs of `job_type` may preempt; an empty type is `service`.
+    #[must_use]
+    pub fn allows(&self, job_type: &str) -> bool {
+        match job_type {
+            "system" => self.system,
+            "sysbatch" => self.sysbatch,
+            "batch" => self.batch,
+            "service" | "" => self.service,
+            _ => false,
+        }
+    }
+}
+
+/// The scheduler configuration a cluster has before an operator sets one
+/// (operator scheduler API docs): `binpack`, a node limit of 100, no memory
+/// oversubscription, preemption for system jobs only.
+#[must_use]
+pub fn nomad_defaults() -> SchedulerConfiguration {
+    SchedulerConfiguration {
+        scheduler_algorithm: "binpack".into(),
+        node_limit_for_feasibility_checks: i64::try_from(DEFAULT_NODE_LIMIT).unwrap_or(100),
+        memory_oversubscription_enabled: false,
+        preemption_config: PreemptionConfig {
+            system_scheduler_enabled: true,
+            sys_batch_scheduler_enabled: false,
+            batch_scheduler_enabled: false,
+            service_scheduler_enabled: false,
+        },
+        ..SchedulerConfiguration::default()
+    }
 }
 
 impl SchedulerParams {
@@ -95,6 +144,12 @@ impl SchedulerParams {
                 .ok()
                 .filter(|n| *n > 0)
                 .unwrap_or(DEFAULT_NODE_LIMIT),
+            preemption: Preemption {
+                system: cfg.preemption_config.system_scheduler_enabled,
+                sysbatch: cfg.preemption_config.sys_batch_scheduler_enabled,
+                batch: cfg.preemption_config.batch_scheduler_enabled,
+                service: cfg.preemption_config.service_scheduler_enabled,
+            },
         }
     }
 }
