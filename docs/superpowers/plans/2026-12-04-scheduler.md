@@ -789,3 +789,83 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 - An allocation present before the step and unchanged: neither a placement nor a stop (Task 39).
 - χ² with a node the reference never chose but rsmad did (a zero bin): no division by zero, merged with sparse bins (Task 40, `sparse_bins_are_merged`).
 - An empty `fixtures/sched/recorded/`: the suite passes and says so, so CI stays green until recordings arrive (Task 41).
+
+## M6: Preemption
+
+**Goal:** When an allocation fits on no node, a job whose type has preemption enabled may evict lower-priority allocations to make room (SCH-003): the scheduler picks the victims and the node, the plan evicts them, links victims and preemptor, and the victims' jobs get evaluations so they are placed again once there is room. `job plan` and `compat-sched` show the preemptions.
+
+**Still blocked (Q1):** the docs give no formula for which victims "fit most closely" or how a node with preemptions is ranked. As M2 did for scores, M6 keeps both in one module, `preempt.rs`, marked provisional; a protocol doc replaces them without touching the rest. Until then rsmad preempts by the documented rules (priority delta, lowest priority first) but may pick other victims than Nomad.
+
+**Behaviour sources (public docs):** preemption concepts ("only allocations from jobs with a priority delta of 10 or greater … are eligible"; "selected starting from the lowest priority, and scored according to how closely they fit the job's required capacity"; "Preempted allocations will have their DesiredStatus set to 'evict'"; the preemptor lists its victims, each victim names its preemptor; evicted allocations are "temporarily displaced until the cluster has capacity"; "Preemption is enabled by default for system jobs"; the `job plan` "Preemptions:" table), operator scheduler API (`PreemptionConfig`: `SystemSchedulerEnabled` default true, `SysBatchSchedulerEnabled`, `BatchSchedulerEnabled`, `ServiceSchedulerEnabled` default false), job `priority` (1…`job_max_priority`, default 50).
+
+### M6 Open Questions
+
+- **Q47 (provisional until Q1):** victim choice on one node: eligible allocations sorted by job priority ascending, then by how closely their resources match what is still missing (distance of their CPU, memory and disk, each as a fraction of the node's capacity, to the shortfall; smaller first), then by `CreateIndex` descending and ID; taken one by one until the ask fits; then any victim whose return still leaves room is dropped again, highest priority first. Node choice: among nodes that fit with preemption, the one whose victims have the lowest highest priority, then the fewest victims, then the least resources evicted, then the normal score.
+- **Q48:** eligible are live allocations on the node of other jobs (any namespace) whose job priority is at most the placing job's priority − 10; an allocation without its job is not eligible. The API's "can preempt any other jobs" is read as "enables preemption for this job type"; the delta rule always applies.
+- **Q49:** when no scheduler configuration is stored, the documented defaults apply: system preemption on, sysbatch, batch and service off, `binpack`, node limit 100, no memory oversubscription. Until now the server used the all-false Rust default; `nomad_defaults()` replaces it there and in `compat-sched`.
+- **Q50:** a victim gets `DesiredStatus` `evict`, `DesiredDescription` from `stop_description(StopReason::Preempted)` (provisional "preempted to make room for a higher priority allocation"), `PreemptedByAllocation` = the preemptor; the preemptor gets `PreemptedAllocations`. Each victim's job gets one `pending` evaluation (`TriggeredBy` provisional `preemption`, a constant), committed with the plan, so the reconciler places its replacement when there is room.
+- **Q51:** preemption is tried only after a placement fits on no node, among the nodes that passed feasibility but were exhausted. A pinned (system) placement tries only its node.
+- **Q52:** `DesiredTGUpdates.Preemptions` counts the victims on the placing group; `Annotations.PreemptedAllocs` lists the victims as `AllocListStub`s.
+- **Q53:** preemption frees whatever `Usage` counts: CPU, memory, disk, cores, ports and device instances.
+- **Q54:** no limit on victims per placement; an allocation evicted by one placement is not counted again by a later placement of the same plan, and a plan never evicts its own placements.
+
+### Task 43: Preemption settings and the documented defaults
+
+**Files:** Modify `crates/rsmad-scheduler/src/select.rs`; Modify `crates/rsmad-server/src/scheduler.rs`, `crates/rsmad-scheduler/tests/compat/observe.rs`; Test `tests/select.rs`.
+
+**Interfaces:**
+- Produces: `SchedulerParams.preemption: Preemption` with `pub struct Preemption { pub system: bool, pub sysbatch: bool, pub batch: bool, pub service: bool }` and `impl Preemption { pub fn allows(&self, job_type: &str) -> bool }` (`""` is service); `SchedulerParams::of` fills it from `cfg.preemption_config`; `pub fn nomad_defaults() -> SchedulerConfiguration` (Q49). The server's `run_scheduler` and `observe_rsmad` use `nomad_defaults()` when nothing is stored or recorded.
+
+- [ ] Step 1: tests `preemption_follows_the_configuration`, `the_documented_defaults` (system on, others off, binpack, limit 100, `SchedulerParams::of(&nomad_defaults(), None).preemption.allows("system")`). Run → FAIL.
+- [ ] Step 2: implement; update the struct literals of `SchedulerParams` in tests (`preemption: Preemption::default()`); run the crate's and the server's tests → PASS. Commit `feat(scheduler): preemption settings`.
+
+### Task 44: Choosing victims on a node
+
+**Files:** Create `crates/rsmad-scheduler/src/preempt.rs`; Test `tests/preempt.rs`.
+
+**Interfaces:**
+- Consumes: `capacity::{Capacity, Usage}`, `fit::fit`, `ask::Ask`, `alloc::is_live`.
+- Produces: `pub const PRIORITY_DELTA: i64 = 10`; `pub fn eligible(alloc: &Allocation, job: &Job) -> bool` (Q48); `pub fn victims<'a>(node: &Node, live: &[&'a Allocation], planned: &Usage, ask: &Ask, job: &Job, oversubscription: bool) -> Option<Vec<&'a Allocation>>` (Q47; `None` when even every eligible allocation is not enough; ports and devices checked through `ports`/`devices` assignment on the freed usage); `pub struct Cost { pub max_priority: i64, pub count: usize, pub freed: f64 }` with `pub fn cost(node: &Node, victims: &[&Allocation]) -> Cost` (ordering per Q47, `Ord` by `max_priority`, `count`, then `freed`).
+
+- [ ] Step 1: tests `only_lower_priority_by_ten_or_more_is_eligible` (priority 50 vs 40 → yes, 41 → no, own job → no, stopped → no, no job → no), `lowest_priority_goes_first`, `the_closest_fit_goes_first_within_a_priority` (shortfall 500 MHz: a 500 MHz victim before a 900 MHz one), `unneeded_victims_are_returned` (the documented example's shape: a smaller later victim makes an earlier one unnecessary), `ports_and_devices_are_freed_too`, `not_enough_even_with_everything`, `costs_order_nodes`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS. Commit `feat(scheduler): choose preemption victims`.
+
+### Task 45: Selection with preemption
+
+**Files:** Modify `crates/rsmad-scheduler/src/select.rs`; Test `tests/select.rs`.
+
+**Interfaces:**
+- Consumes: Tasks 43, 44.
+- Produces: `Placement.preempted: Vec<String>` (victim IDs; empty without preemption); `select_tracked` keeps the nodes that passed feasibility but were exhausted, and when no node fits and `params.preemption.allows(job type)`, it asks `victims` on each, takes the one with the lowest `cost` (then the normal score, Q47), and returns its placement with `preempted`. The metric stays that of the failed pass (Nomad shows no preemption metric). Victims already in `proposed`/`planned` as preempted by the plan are not live any more (Task 46 hides them).
+
+- [ ] Step 1: tests `a_full_cluster_preempts_when_enabled` (batch job, preemption on for batch: placed with one victim), `preemption_is_off_by_type`, `preemption_is_a_last_resort` (a node with room wins even with lower-priority allocations elsewhere), `the_cheapest_node_wins` (node A needs a priority-30 victim, node B a priority-10 one → B), `pinned_placements_preempt_on_their_node`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS (existing selection tests unchanged). Commit `feat(scheduler): select with preemption`.
+
+### Task 46: Preemptions in the plan
+
+**Files:** Modify `crates/rsmad-scheduler/src/place.rs`, `src/plan.rs` (`StopReason::Preempted` in `reconcile.rs` and its description), `src/generic.rs`; Test `tests/place.rs`, `tests/generic.rs`, `tests/system.rs`, `tests/plan.rs`.
+
+**Interfaces:**
+- Produces: `place_all` hides each placement's victims in the overlay (`view.stop`) so later placements neither use nor evict them again (Q54); `process` adds `DesiredTGUpdates.preemptions` per placing group and, with `annotate_plan`, `Annotations.PreemptedAllocs` (`AllocListStub`s of the victims from the view); `PlannedAlloc.placement.preempted` carries the IDs.
+
+- [ ] Step 1: tests `victims_are_not_evicted_twice` (two placements, two victims, each evicted once), `a_preempting_plan_is_annotated` (counts and stubs), `a_system_job_preempts_by_default` (system job, `nomad_defaults()`, full node with a low-priority batch allocation → placed, victim listed), `every_stop_reason_has_a_description` gains `Preempted`. Run → FAIL.
+- [ ] Step 2: implement; run → PASS, gates, mutation run on the M6 files. Commit `feat(scheduler): preemptions in the plan`.
+
+### Task 47: Evictions in the server and compat-sched
+
+**Files:** Modify `crates/rsmad-server/src/plan_request.rs`, `src/eval_writes.rs`, `src/scheduler.rs`; `crates/rsmad-scheduler/tests/compat/observe.rs`; Test `crates/rsmad-server/tests/plan_request.rs`, `tests/scheduler.rs`, `tests/job_plan.rs`, `crates/rsmad-scheduler/tests/compat_sched.rs`.
+
+**Interfaces:**
+- Consumes: Task 46.
+- Produces: `materialize` puts each victim into `stop` with `DesiredStatus` `evict`, the preempted description and `PreemptedByAllocation` = the preemptor's new ID, and sets the preemptor's `PreemptedAllocations` (Q50); `pub const TRIGGER_PREEMPTION: &str = "preemption"` (provisional) and `pub fn preemption_evals(eval: &Evaluation, plan: &Plan, state: &State, ids: &dyn IdGen, now: i64) -> Vec<Evaluation>` in `eval_writes.rs` (one `pending` evaluation per victim job, its type and priority from the job), added to `PlanRequest.evals`; the applier's `rebase_stop` keeps `PreemptedByAllocation` from the plan; `observe_rsmad` counts `placement.preempted`.
+
+- [ ] Step 1: tests `victims_are_evicted_and_linked`, `victim_jobs_get_an_evaluation` (two victims of one job → one evaluation), `a_preemption_commits_end_to_end` (processor with a sink: the victim is `evict` in the state, the preemptor placed), `job_plan_lists_preemptions`, `a_vanished_victim_rejects_the_node` (applier: the victim is gone, the preemptor no longer fits), `rsmad_counts_its_preemptions` (compat). Run → FAIL.
+- [ ] Step 2: implement; run → PASS, all gates, coverage baseline, mutation run on the M6 diff. Commit `feat(server): preemption evictions`.
+
+### M6 Review Focus
+
+- Two jobs ten priority levels apart on a full node: the higher one evicts the lower; jobs nine apart never preempt each other (Task 44).
+- A placement that fits somewhere without preemption: nothing is evicted, even if another node would be "better" (Task 45, `preemption_is_a_last_resort`).
+- Several placements in one plan on one full node: each victim is evicted once, and no placement evicts another placement of the same plan (Task 46).
+- A victim that vanished before the plan is applied: the applier drops the eviction, re-checks the preemptor's node without it, and rejects the node if it no longer fits (Task 47, via M7's applier).
+- A system job on a cluster with no stored scheduler configuration: preemption is on (documented default), not off (Task 43).
