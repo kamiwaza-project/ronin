@@ -28,6 +28,13 @@
 //! `NodeLimitForFeasibilityChecks`, but never less than the limit without
 //! them.
 //!
+//! Preemption: when no node fits and the job's type may preempt
+//! (`PreemptionConfig`), each feasible node that ran out of something is
+//! asked for victims ([`crate::preempt`]); the one whose victims cost
+//! least wins, then the best score (plan Q47, Q51). The placement lists
+//! its victims in [`Placement::preempted`]; the metric stays that of the
+//! failed pass.
+//!
 //! Metrics: the work (nodes evaluated, filtered and exhausted, and why)
 //! adds up over calls; the pool and datacenter counts and `ScoreMetaData`
 //! describe the latest call.
@@ -51,6 +58,7 @@ use crate::feasible::Feasibility;
 use crate::filters::{in_datacenters, in_pool};
 use crate::fit::fit;
 use crate::interp::resolve;
+use crate::preempt::{Cost, cost, victims};
 use crate::random::{Random, shuffle};
 use crate::score::{Algorithm, ScoreInput, Scores, score};
 use crate::view::ClusterView;
@@ -175,6 +183,8 @@ pub struct Placement {
     pub devices: Vec<(String, AllocatedDeviceResource)>,
     /// Its scores.
     pub scores: Scores,
+    /// The allocations it evicts (preemption), by ID; empty without.
+    pub preempted: Vec<String>,
 }
 
 impl Placement {
@@ -261,50 +271,22 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
     let mut feasible = Feasibility::new(view, job, group, proposed);
     let mut matcher = Matcher::default();
     let mut ranked: Vec<(Placement, f64)> = Vec::new();
-    for node in nodes {
-        if ranked.len() >= limit {
-            break;
+    // Feasible nodes that ran out of something, with what the plan holds
+    // there: the candidates for preemption.
+    let mut exhausted: Vec<(&Arc<Node>, Usage)> = Vec::new();
+    let place = |node: &Node, used: &Usage, matcher: &mut Matcher| {
+        if node.node_resources.is_none() {
+            return Err(DIM_RESOURCES.to_owned());
         }
-        if feasible.check(node).is_err() {
-            continue;
-        }
-        let planned_here = proposed
-            .iter()
-            .filter(|p| p.node_id == node.id && p.task_group == group.name)
-            .count();
-        let mut used = Usage::of(view.allocs_by_node(&node.id).map(AsRef::as_ref));
-        if let Some(held) = planned.get(&node.id) {
-            used.add(held);
-        }
-        let placed = if node.node_resources.is_none() {
-            Err(DIM_RESOURCES.to_owned())
-        } else {
-            fit(&Capacity::of(node), &used, &ask, params.oversubscription).and_then(|f| {
-                let ports = ports::assign(node, &used, &ask.ports, rng)?;
-                let devices = devices::assign(node, &used, &ask.devices, &mut matcher)?;
-                Ok((f, ports, devices))
-            })
-        };
-        let (f, ports, devices) = match placed {
-            Ok(p) => p,
-            Err(dimension) => {
-                metric.nodes_exhausted += 1;
-                bump(&mut metric.dimension_exhausted, &dimension);
-                bump(&mut metric.class_exhausted, &node.node_class);
-                continue;
-            }
-        };
-        let same_group_on_node = view
-            .allocs_by_job(&job.namespace, &job.id)
-            .filter(|a| is_live(a) && a.node_id == node.id && a.task_group == group.name)
-            .count()
-            + planned_here;
+        let f = fit(&Capacity::of(node), used, &ask, params.oversubscription)?;
+        let ports = ports::assign(node, used, &ask.ports, rng)?;
+        let devices = devices::assign(node, used, &ask.devices, matcher)?;
         let node_scores = score(
             &ScoreInput {
                 node,
                 fit: &f,
                 algorithm: params.algorithm,
-                same_group_on_node,
+                same_group_on_node: same_group_on_node(view, job, group, proposed, &node.id),
                 group_count: group.count,
                 previous_nodes: &previous_nodes,
                 affinities: &affinities,
@@ -313,10 +295,10 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
                 spread_totals: &spread_totals,
                 region: view.region(),
             },
-            &mut matcher,
+            matcher,
         );
         let total = node_scores.final_score();
-        ranked.push((
+        Ok((
             Placement {
                 node_id: node.id.clone(),
                 cpu_mhz: f.cpu_mhz,
@@ -327,9 +309,30 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
                 ports,
                 devices,
                 scores: node_scores,
+                preempted: Vec::new(),
             },
             total,
-        ));
+        ))
+    };
+    for node in nodes {
+        if ranked.len() >= limit {
+            break;
+        }
+        if feasible.check(node).is_err() {
+            continue;
+        }
+        let held = planned.get(&node.id).cloned().unwrap_or_default();
+        let mut used = Usage::of(view.allocs_by_node(&node.id).map(AsRef::as_ref));
+        used.add(&held);
+        match place(node, &used, &mut matcher) {
+            Ok(ranked_node) => ranked.push(ranked_node),
+            Err(dimension) => {
+                metric.nodes_exhausted += 1;
+                bump(&mut metric.dimension_exhausted, &dimension);
+                bump(&mut metric.class_exhausted, &node.node_class);
+                exhausted.push((node, held));
+            }
+        }
     }
     merge(metric, feasible.metric());
     for (class, ok) in feasible.class_eligibility() {
@@ -343,7 +346,72 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
             .map(|(p, total)| score_meta(p, *total))
             .collect(),
     );
-    ranked.into_iter().next().map(|(p, _)| p)
+    let best = ranked.into_iter().next().map(|(p, _)| p);
+    if best.is_some() || !params.preemption.allows(&job.r#type) {
+        return best;
+    }
+    preempt(&exhausted, view, job, &ask, params, |node, used| {
+        place(node, used, &mut matcher)
+    })
+}
+
+/// Places on the exhausted node whose victims cost least (then the best
+/// score), evicting them; `None` when preemption helps nowhere.
+fn preempt<V: ClusterView>(
+    exhausted: &[(&Arc<Node>, Usage)],
+    view: &V,
+    job: &Job,
+    ask: &Ask,
+    params: &SchedulerParams,
+    mut place: impl FnMut(&Node, &Usage) -> Result<(Placement, f64), String>,
+) -> Option<Placement> {
+    let mut best: Option<(Cost, f64, Placement)> = None;
+    for (node, held) in exhausted {
+        let live: Vec<&Allocation> = view
+            .allocs_by_node(&node.id)
+            .map(AsRef::as_ref)
+            .filter(|a| is_live(a))
+            .collect();
+        let Some(evicted) = victims(node, &live, held, ask, job, params.oversubscription) else {
+            continue;
+        };
+        let mut used = Usage::of(
+            live.iter()
+                .copied()
+                .filter(|a| !evicted.iter().any(|e| e.id == a.id)),
+        );
+        used.add(held);
+        let Ok((mut placement, total)) = place(node, &used) else {
+            continue;
+        };
+        let cost = cost(node, &evicted);
+        let better = best.as_ref().is_none_or(|(c, t, _)| {
+            cost < *c || (cost.partial_cmp(c) == Some(std::cmp::Ordering::Equal) && total > *t)
+        });
+        if better {
+            placement.preempted = evicted.iter().map(|a| a.id.clone()).collect();
+            best = Some((cost, total, placement));
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+/// The group's live allocations and placements in the plan on `node_id`.
+fn same_group_on_node<V: ClusterView>(
+    view: &V,
+    job: &Job,
+    group: &TaskGroup,
+    proposed: &[Proposed<'_>],
+    node_id: &str,
+) -> usize {
+    let planned = proposed
+        .iter()
+        .filter(|p| p.node_id == node_id && p.task_group == group.name)
+        .count();
+    view.allocs_by_job(&job.namespace, &job.id)
+        .filter(|a| is_live(a) && a.node_id == node_id && a.task_group == group.name)
+        .count()
+        + planned
 }
 
 /// A scored node, as placement metrics show it.

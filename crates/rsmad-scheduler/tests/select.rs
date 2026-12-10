@@ -1190,3 +1190,163 @@ fn the_documented_defaults() {
     assert!(!p.preemption.allows("batch"));
     assert_eq!(p.algorithm, Algorithm::Binpack);
 }
+
+/// A live allocation of job `low-{node}` at `priority`, using `memory` on
+/// `node`.
+fn low(node: &str, memory: i64, priority: i64) -> Allocation {
+    let mut a = busy(node, memory);
+    a.id = format!("low-{node}");
+    a.job_id = format!("low-{node}");
+    a.job = Some(Box::new(Job {
+        id: a.job_id.clone(),
+        namespace: "default".into(),
+        priority,
+        ..Default::default()
+    }));
+    a
+}
+
+fn urgent(kind: &str) -> Job {
+    Job {
+        priority: 50,
+        ..job(kind, 1)
+    }
+}
+
+fn preempting(batch: bool, service: bool) -> SchedulerParams {
+    SchedulerParams {
+        preemption: Preemption {
+            batch,
+            service,
+            ..Preemption::default()
+        },
+        ..params()
+    }
+}
+
+/// The node and victims of a placement of `j` on `v`, seeded with `seed`.
+fn placed_with_victims<V: rsmad_scheduler::view::ClusterView>(
+    v: &V,
+    j: &Job,
+    p: &SchedulerParams,
+    seed: u64,
+) -> Option<(String, Vec<String>)> {
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let mut m = AllocMetric::default();
+    select(
+        v,
+        j,
+        g,
+        &[],
+        &planned(),
+        None,
+        p,
+        &Seeded::new(seed),
+        &mut m,
+    )
+    .map(|p| (p.node_id, p.preempted))
+}
+
+// req: SCH-003 (preemption when no node fits)
+#[test]
+fn a_full_cluster_preempts_when_enabled() {
+    let v = MemView::new("global")
+        .with_node(node("n1", 1024))
+        .with_alloc(low("n1", 1024, 10));
+    let j = urgent("batch");
+    assert_eq!(
+        placed_with_victims(&v, &j, &preempting(true, false), 1),
+        Some(("n1".into(), vec!["low-n1".into()]))
+    );
+    assert_eq!(placed_with_victims(&v, &j, &params(), 1), None);
+    // Without a priority delta of ten: nothing to evict.
+    let near = Job {
+        priority: 19,
+        ..j.clone()
+    };
+    assert_eq!(
+        placed_with_victims(&v, &near, &preempting(true, false), 1),
+        None
+    );
+    // The placement takes what the victim held.
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let mut m = AllocMetric::default();
+    let p = select(
+        &v,
+        &j,
+        g,
+        &[],
+        &planned(),
+        None,
+        &preempting(true, false),
+        &Seeded::new(1),
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(p.memory_mb, 256);
+    assert!(p.scores.0.iter().any(|(k, _)| *k == "binpack"));
+    assert_eq!(m.nodes_exhausted, 1, "the failed pass stays in the metric");
+}
+
+// req: SCH-003 (PreemptionConfig per scheduler type)
+#[test]
+fn preemption_is_off_by_type() {
+    let v = MemView::new("global")
+        .with_node(node("n1", 1024))
+        .with_alloc(low("n1", 1024, 10));
+    assert_eq!(
+        placed_with_victims(&v, &urgent("batch"), &preempting(false, true), 1),
+        None
+    );
+    assert_eq!(
+        placed_with_victims(&v, &urgent("service"), &preempting(false, true), 1),
+        Some(("n1".into(), vec!["low-n1".into()]))
+    );
+}
+
+// req: SCH-003 (preemption only when nothing fits)
+#[test]
+fn preemption_is_a_last_resort() {
+    let v = MemView::new("global")
+        .with_node(node("full", 1024))
+        .with_alloc(low("full", 1024, 10))
+        .with_node(node("free", 1024));
+    for seed in 0..8 {
+        assert_eq!(
+            placed_with_victims(&v, &urgent("batch"), &preempting(true, false), seed),
+            Some(("free".into(), vec![])),
+            "seed {seed}"
+        );
+    }
+}
+
+// req: SCH-003 (preemption: the node with the cheapest victims)
+#[test]
+fn the_cheapest_node_wins() {
+    let v = MemView::new("global")
+        .with_node(node("a", 1024))
+        .with_alloc(low("a", 1024, 30))
+        .with_node(node("b", 1024))
+        .with_alloc(low("b", 1024, 10));
+    for seed in 0..8 {
+        assert_eq!(
+            placed_with_victims(&v, &urgent("batch"), &preempting(true, false), seed),
+            Some(("b".into(), vec!["low-b".into()])),
+            "seed {seed}"
+        );
+    }
+}
+
+// req: SCH-003 (preemption for a pinned placement)
+#[test]
+fn pinned_placements_preempt_on_their_node() {
+    let v = MemView::new("global")
+        .with_node(node("a", 1024))
+        .with_alloc(low("a", 1024, 10))
+        .with_node(node("b", 1024));
+    let pinned = rsmad_scheduler::overlay::Overlay::new(&v).only("a");
+    assert_eq!(
+        placed_with_victims(&pinned, &urgent("batch"), &preempting(true, false), 1),
+        Some(("a".into(), vec!["low-a".into()]))
+    );
+}

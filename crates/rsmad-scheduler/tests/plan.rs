@@ -62,6 +62,7 @@ fn placed() -> PlannedAlloc {
             ports: vec![],
             devices: vec![],
             scores: Scores::default(),
+            preempted: vec![],
         },
         metric: AllocMetric::default(),
         in_deployment: false,

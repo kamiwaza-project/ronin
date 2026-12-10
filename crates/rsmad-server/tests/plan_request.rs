@@ -127,6 +127,7 @@ fn placement(node: &str, cpu: i64) -> Placement {
         ports: vec![],
         devices: vec![],
         scores: Scores::default(),
+        preempted: vec![],
     }
 }
 
@@ -260,6 +261,7 @@ fn resources_split_per_task() {
             },
         )],
         scores: Scores::default(),
+        preempted: vec![],
     };
     let res = allocated_resources(&group, &p, 1000);
     let tasks = res.tasks.as_ref().unwrap();
