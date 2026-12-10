@@ -6,8 +6,9 @@
 //! for one that is `pending`, or `blocked` and released, it:
 //!
 //! 1. runs the scheduler ([`process`]) on the snapshot, with the job, the
-//!    job's latest deployment and the documented default scheduler configuration (`nomad_defaults`, plan Q49) plus
-//!    the job's node pool (the configuration is not in the state yet);
+//!    job's latest deployment and the documented default scheduler
+//!    configuration (`nomad_defaults`, plan Q49) plus the job's node pool
+//!    (the configuration is not in the state yet);
 //! 2. turns the plan into allocations ([`materialize`]) and, when there is
 //!    something to write, submits it to a [`PlanSink`] (the leader's plan
 //!    queue) and waits for the commit;

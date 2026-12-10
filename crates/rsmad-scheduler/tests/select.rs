@@ -1350,3 +1350,63 @@ fn pinned_placements_preempt_on_their_node() {
         Some(("a".into(), vec!["low-a".into()]))
     );
 }
+
+// req: SCH-003 (preemption: equal costs, the better score wins)
+#[test]
+fn equal_preemption_costs_go_by_score() {
+    // Both nodes evict the same kind of victim; on "b" a priority-45
+    // allocation (not eligible) holds CPU, so binpack scores "b" higher.
+    let mut held = busy("b", 0);
+    held.id = "held".into();
+    held.job = Some(Box::new(Job {
+        id: "other".into(),
+        namespace: "default".into(),
+        priority: 45,
+        ..Default::default()
+    }));
+    held.allocated_resources
+        .as_mut()
+        .unwrap()
+        .tasks
+        .as_mut()
+        .unwrap()["t"]
+        .as_mut()
+        .unwrap()
+        .cpu
+        .cpu_shares = 3000;
+    let v = MemView::new("global")
+        .with_node(node("a", 1024))
+        .with_alloc(low("a", 1024, 10))
+        .with_node(node("b", 1024))
+        .with_alloc(low("b", 1024, 10))
+        .with_alloc(held);
+    for seed in 0..8 {
+        assert_eq!(
+            placed_with_victims(&v, &urgent("batch"), &preempting(true, false), seed),
+            Some(("b".into(), vec!["low-b".into()])),
+            "seed {seed}"
+        );
+    }
+}
+
+// req: SCH-003 (preemption: a full tie keeps the node checked first)
+#[test]
+fn a_preemption_tie_keeps_the_node_checked_first() {
+    let empty = MemView::new("global")
+        .with_node(node("a", 1024))
+        .with_node(node("b", 1024));
+    let full = empty
+        .clone()
+        .with_alloc(low("a", 1024, 10))
+        .with_alloc(low("b", 1024, 10));
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..8 {
+        // Without allocations the first node checked wins the tie too.
+        let first = run(&empty, &urgent("batch"), &params(), seed).0.unwrap();
+        let (node, _) =
+            placed_with_victims(&full, &urgent("batch"), &preempting(true, false), seed).unwrap();
+        assert_eq!(node, first, "seed {seed}");
+        seen.insert(node);
+    }
+    assert_eq!(seen.len(), 2, "seeds should reach both nodes");
+}

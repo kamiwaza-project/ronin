@@ -12,6 +12,7 @@ use indexmap::IndexMap;
 use rsmad_scheduler::ask::{Ask, DeviceAsk, PortAsk};
 use rsmad_scheduler::capacity::Usage;
 use rsmad_scheduler::preempt::{Cost, PRIORITY_DELTA, cost, eligible, victims};
+use rsmad_scheduler::testing::Seeded;
 use rsmad_structs::{
     AllocatedCpuResources, AllocatedDeviceResource, AllocatedMemoryResources, AllocatedPortMapping,
     AllocatedResources, AllocatedSharedResources, AllocatedTaskResources, Allocation, Job, Node,
@@ -119,7 +120,7 @@ fn pick(
     job: &Job,
 ) -> Option<Vec<String>> {
     let live: Vec<&Allocation> = live.iter().collect();
-    victims(n, &live, planned, ask, job, false).map(|v| ids(&v))
+    victims(n, &live, planned, ask, job, false, &Seeded::new(1)).map(|v| ids(&v))
 }
 
 // req: SCH-003 (preemption: priority delta of 10 or more)
@@ -343,4 +344,46 @@ fn costs_order_nodes() {
     assert!(one_low < two_low, "then the fewest victims");
     assert!(one_low < one_big, "then the least evicted");
     assert_eq!(cost(&n, &[]).max_priority, 0);
+    // A node without resources: nothing to measure against.
+    assert_eq!(cost(&Node::default(), &[&a10]).freed, 0.0);
+}
+
+// req: SCH-003 (preemption: what is still missing is measured after each pick)
+#[test]
+fn the_shortfall_shrinks_with_each_victim() {
+    // 1100 MHz, all used; 700 asked. The priority-10 victim goes first and
+    // leaves 400 missing: the 400 MHz victim fits that exactly. Measured
+    // against the whole ask instead, the 100 and 300 MHz ones would go.
+    let live = [
+        alloc("a", "a", 10, 300),
+        alloc("c", "c", 20, 400),
+        alloc("d", "d", 20, 100),
+        alloc("e", "e", 20, 300),
+    ];
+    assert_eq!(
+        pick(
+            &node(1100),
+            &live,
+            &Usage::default(),
+            &cpu_ask(700),
+            &placing(50)
+        ),
+        Some(vec!["a".into(), "c".into()])
+    );
+}
+
+// req: SCH-003 (preemption: cost sums CPU, memory and disk fractions)
+#[test]
+fn cost_counts_memory_and_disk() {
+    let n = node(1000);
+    let mut v = alloc("v", "a", 10, 100);
+    let res = v.allocated_resources.as_mut().unwrap();
+    res.shared.disk_mb = 2500;
+    res.tasks.as_mut().unwrap()["t"]
+        .as_mut()
+        .unwrap()
+        .memory
+        .memory_mb = 512;
+    let c = cost(&n, &[&v]);
+    assert!((c.freed - (0.1 + 0.5 + 0.25)).abs() < 1e-9, "{c:?}");
 }

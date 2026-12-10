@@ -15,8 +15,7 @@
 //! the node's capacity) lie closest to what is still missing, then the
 //! newest (`CreateIndex`) and by ID; once the ask fits, every victim whose
 //! return still leaves room is given back, highest priority first. Nodes
-//! are ranked by [`Cost`]. Ports are checked for static ports only: a
-//! dynamic port is drawn when the placement is made.
+//! are ranked by [`Cost`].
 
 use std::cmp::Ordering;
 
@@ -47,7 +46,7 @@ pub fn eligible(alloc: &Allocation, job: &Job) -> bool {
 
 /// The allocations among `live` (the node's allocations) to evict so that
 /// `ask` of `job` fits on `node`, next to `planned` (what the plan already
-/// placed there). Empty when it fits as it is; `None` when even evicting
+/// placed there); `rng` draws dynamic ports. Empty when it fits as it is; `None` when even evicting
 /// every eligible allocation is not enough. See the module docs.
 #[must_use]
 pub fn victims<'a>(
@@ -57,6 +56,7 @@ pub fn victims<'a>(
     ask: &Ask,
     job: &Job,
     oversubscription: bool,
+    rng: &dyn Random,
 ) -> Option<Vec<&'a Allocation>> {
     node.node_resources.as_ref()?;
     let cap = Capacity::of(node);
@@ -67,7 +67,7 @@ pub fn victims<'a>(
                 .filter(|a| !evicted.iter().any(|e| e.id == a.id)),
         );
         used.add(planned);
-        fits(node, &cap, &used, ask, oversubscription)
+        fits(node, &cap, &used, ask, oversubscription, rng)
     };
     let mut candidates: Vec<&'a Allocation> =
         live.iter().copied().filter(|a| eligible(a, job)).collect();
@@ -75,7 +75,11 @@ pub fn victims<'a>(
         return None;
     }
     let mut chosen: Vec<&'a Allocation> = Vec::new();
-    while !fits_without(&chosen) {
+    // Evicting every candidate fits, so this ends with a fit.
+    for _ in 0..candidates.len() {
+        if fits_without(&chosen) {
+            break;
+        }
         let mut used = Usage::of(
             live.iter()
                 .copied()
@@ -83,12 +87,9 @@ pub fn victims<'a>(
         );
         used.add(planned);
         let missing = shortfall(&cap, &used, ask);
-        let next = candidates
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| order(&cap, &missing, a, b))
-            .map(|(i, _)| i)?;
-        chosen.push(candidates.swap_remove(next));
+        // Best last.
+        candidates.sort_by(|a, b| order(&cap, &missing, b, a));
+        chosen.extend(candidates.pop());
     }
     // Give back what is not needed, highest priority first.
     let mut by_priority = chosen.clone();
@@ -143,27 +144,19 @@ pub fn cost(node: &Node, victims: &[&Allocation]) -> Cost {
     }
 }
 
-/// Whether `ask` fits on `node` next to `used`: resources, static ports
-/// and devices.
-fn fits(node: &Node, cap: &Capacity, used: &Usage, ask: &Ask, oversubscription: bool) -> bool {
-    let static_ports: Vec<_> = ask
-        .ports
-        .iter()
-        .filter(|p| p.value.is_some())
-        .cloned()
-        .collect();
+/// Whether `ask` fits on `node` next to `used`: resources, ports and
+/// devices.
+fn fits(
+    node: &Node,
+    cap: &Capacity,
+    used: &Usage,
+    ask: &Ask,
+    oversubscription: bool,
+    rng: &dyn Random,
+) -> bool {
     fit(cap, used, ask, oversubscription).is_ok()
-        && ports::assign(node, used, &static_ports, &NoDraws).is_ok()
+        && ports::assign(node, used, &ask.ports, rng).is_ok()
         && devices::assign(node, used, &ask.devices, &mut Matcher::default()).is_ok()
-}
-
-/// Static ports draw nothing.
-struct NoDraws;
-
-impl Random for NoDraws {
-    fn next_u64(&self) -> u64 {
-        0
-    }
 }
 
 /// CPU, memory and disk still missing for `ask`, as fractions of `cap`.

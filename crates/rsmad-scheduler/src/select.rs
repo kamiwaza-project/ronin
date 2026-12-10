@@ -119,13 +119,13 @@ pub fn nomad_defaults() -> SchedulerConfiguration {
     SchedulerConfiguration {
         scheduler_algorithm: "binpack".into(),
         node_limit_for_feasibility_checks: i64::try_from(DEFAULT_NODE_LIMIT).unwrap_or(100),
-        memory_oversubscription_enabled: false,
         preemption_config: PreemptionConfig {
             system_scheduler_enabled: true,
             sys_batch_scheduler_enabled: false,
             batch_scheduler_enabled: false,
             service_scheduler_enabled: false,
         },
+        // No memory oversubscription: the default.
         ..SchedulerConfiguration::default()
     }
 }
@@ -350,7 +350,7 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
     if best.is_some() || !params.preemption.allows(&job.r#type) {
         return best;
     }
-    preempt(&exhausted, view, job, &ask, params, |node, used| {
+    preempt(&exhausted, view, job, &ask, params, rng, |node, used| {
         place(node, used, &mut matcher)
     })
 }
@@ -363,6 +363,7 @@ fn preempt<V: ClusterView>(
     job: &Job,
     ask: &Ask,
     params: &SchedulerParams,
+    rng: &dyn Random,
     mut place: impl FnMut(&Node, &Usage) -> Result<(Placement, f64), String>,
 ) -> Option<Placement> {
     let mut best: Option<(Cost, f64, Placement)> = None;
@@ -372,16 +373,20 @@ fn preempt<V: ClusterView>(
             .map(AsRef::as_ref)
             .filter(|a| is_live(a))
             .collect();
-        let Some(evicted) = victims(node, &live, held, ask, job, params.oversubscription) else {
-            continue;
-        };
-        let mut used = Usage::of(
-            live.iter()
-                .copied()
-                .filter(|a| !evicted.iter().any(|e| e.id == a.id)),
-        );
-        used.add(held);
-        let Ok((mut placement, total)) = place(node, &used) else {
+        // A node whose victims make room takes the placement.
+        let Some((evicted, (mut placement, total))) =
+            victims(node, &live, held, ask, job, params.oversubscription, rng).and_then(
+                |evicted| {
+                    let mut used = Usage::of(
+                        live.iter()
+                            .copied()
+                            .filter(|a| !evicted.iter().any(|e| e.id == a.id)),
+                    );
+                    used.add(held);
+                    place(node, &used).ok().map(|p| (evicted, p))
+                },
+            )
+        else {
             continue;
         };
         let cost = cost(node, &evicted);
