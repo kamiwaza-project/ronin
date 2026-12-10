@@ -11,10 +11,13 @@
 //!   ([`node_takes`]); a node that fails loses all its new allocations,
 //!   and the result names it with the reason and carries the state index
 //!   as `refresh_index`, so the worker plans again on fresher state;
-//! - with `all_at_once`, any rejection rejects the whole plan;
+//! - with `all_at_once`, any rejection rejects the whole plan; otherwise
+//!   the evictions of a rejected node's new allocations (preemption) are
+//!   dropped with them;
 //! - stops, in-place updates and marks apply to the allocation as the
 //!   latest state has it, not to the worker's older copy: a stop sets the
-//!   desired status and description (and `lost`); an update sets the job,
+//!   desired status and description (and `lost`, and the preemptor of an
+//!   eviction); an update sets the job,
 //!   `unknown` on a still live allocation, and a follow-up ID. Those of
 //!   allocations the state no longer has are dropped, and so are updates
 //!   of allocations no longer meant to run. Eligibility and drains are not
@@ -109,10 +112,16 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
             plan.cancel_deployment = None;
             plan.evals.clear();
         } else {
+            let mut dropped: HashSet<String> = HashSet::new();
             for (node_id, list) in &mut plan.upsert {
                 if rejected.iter().any(|(n, _)| n == node_id) {
+                    dropped.extend(list.iter().filter(|a| is_new(a)).map(|a| a.id.clone()));
                     list.retain(|a| !is_new(a));
                 }
+            }
+            // No eviction without its preemptor.
+            for list in plan.stop.values_mut() {
+                list.retain(|a| !dropped.contains(&a.preempted_by_allocation));
             }
         }
     }
@@ -140,6 +149,8 @@ fn rebase_stop(state: &State, planned: &Allocation) -> Option<Allocation> {
     if planned.client_status == CLIENT_LOST {
         CLIENT_LOST.clone_into(&mut a.client_status);
     }
+    a.preempted_by_allocation
+        .clone_from(&planned.preempted_by_allocation);
     a.modify_time = planned.modify_time;
     Some(a)
 }

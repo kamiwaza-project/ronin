@@ -201,3 +201,92 @@ fn writes_carry_the_snapshot_index() {
     assert_eq!(w.update.snapshot_index, 33);
     assert_eq!(w.create[0].snapshot_index, 33);
 }
+
+// req: SCH-003 (preempted jobs are evaluated again, plan Q50)
+#[test]
+fn victim_jobs_get_an_evaluation() {
+    use rsmad_scheduler::plan::{Plan, PlannedAlloc};
+    use rsmad_scheduler::reconcile::Place;
+    use rsmad_scheduler::score::Scores;
+    use rsmad_scheduler::select::Placement;
+    use rsmad_server::eval_writes::{TRIGGER_PREEMPTION, preemption_evals};
+    use rsmad_structs::{Allocation, Job};
+
+    let low = Job {
+        id: "low".into(),
+        namespace: "batchy".into(),
+        r#type: "batch".into(),
+        priority: 20,
+        job_modify_index: 4,
+        ..Default::default()
+    };
+    let victim = |id: &str, job: &str| Allocation {
+        id: id.into(),
+        namespace: "batchy".into(),
+        job_id: job.into(),
+        node_id: "n1".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        ..Default::default()
+    };
+    let mut store = rsmad_state::StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_job(low);
+    txn.upsert_alloc(victim("v1", "low"));
+    txn.upsert_alloc(victim("v2", "low"));
+    // Its job is gone: nothing to evaluate.
+    txn.upsert_alloc(victim("v3", "purged"));
+    let s = txn.commit();
+    let placing = |preempted: &[&str]| PlannedAlloc {
+        place: Place {
+            group: "g".into(),
+            name: "web.g[0]".into(),
+            index: 0,
+            canary: false,
+            previous: None,
+            reschedule: false,
+            node: None,
+        },
+        placement: Placement {
+            node_id: "n1".into(),
+            cpu_mhz: 0,
+            memory_mb: 0,
+            disk_mb: 0,
+            cores: vec![],
+            memory_max_mb: 0,
+            ports: vec![],
+            devices: vec![],
+            scores: Scores::default(),
+            preempted: preempted.iter().map(|s| (*s).to_string()).collect(),
+        },
+        metric: AllocMetric::default(),
+        in_deployment: false,
+    };
+    let plan = Plan {
+        place: vec![
+            placing(&["v1", "v3"]),
+            placing(&["v2", "gone"]),
+            placing(&[]),
+        ],
+        ..Plan::default()
+    };
+    let evals = preemption_evals(&plan, &s, &SeqIdGen::default(), NOW);
+    assert_eq!(
+        evals,
+        vec![Evaluation {
+            id: id(1),
+            namespace: "batchy".into(),
+            job_id: "low".into(),
+            r#type: "batch".into(),
+            priority: 20,
+            job_modify_index: 4,
+            status: "pending".into(),
+            triggered_by: TRIGGER_PREEMPTION.into(),
+            create_time: NOW,
+            modify_time: NOW,
+            ..Default::default()
+        }]
+    );
+    assert_eq!(TRIGGER_PREEMPTION, "preemption");
+    assert!(preemption_evals(&Plan::default(), &s, &SeqIdGen::default(), NOW).is_empty());
+}

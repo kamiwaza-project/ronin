@@ -15,7 +15,8 @@
 //!    reaches the result's `refresh_index` (at most [`REFRESH_WAIT`]) and
 //!    starts over, at most [`MAX_PLANS`] plans in all; then fails;
 //! 4. writes the evaluation's outcome ([`eval_writes`]). Follow-up
-//!    evaluations go with the plan whose allocations point to them.
+//!    evaluations go with the plan whose allocations point to them, and so
+//!    do the evaluations of the jobs it preempts.
 //!
 //! Plans and evaluation writes carry the delivery's token: the leader takes
 //! them only from the evaluation's current delivery.
@@ -37,7 +38,7 @@ use rsmad_state::{Snapshot, State, StateReader, Table, WatchSet};
 use rsmad_structs::{Evaluation, Job};
 
 use crate::applier::PlanResult;
-use crate::eval_writes::{EvalWrites, eval_writes, followup_evals, followup_ids};
+use crate::eval_writes::{EvalWrites, eval_writes, followup_evals, followup_ids, preemption_evals};
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 use crate::plan_request::{PlanRequest, materialize};
 use crate::view::StateView;
@@ -165,6 +166,9 @@ impl SchedulerProcessor {
             );
             token.clone_into(&mut request.eval_token);
             request.evals = followup_evals(&eval, kind, &outcome, &followups, now);
+            request
+                .evals
+                .extend(preemption_evals(&plan, &snapshot, &*self.ids, now));
             if !request.is_empty() {
                 let (result, _) = self.sink.submit(request).await?;
                 if let Some(refresh) = result.refresh_index {

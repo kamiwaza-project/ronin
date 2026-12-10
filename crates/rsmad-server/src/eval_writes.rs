@@ -13,11 +13,15 @@
 //! committed with the plan whose allocations point to them
 //! ([`followup_evals`]), so a lost evaluation write cannot orphan them.
 //!
+//! Each job whose allocations a plan preempts gets one `pending`
+//! evaluation, committed with the plan ([`preemption_evals`]).
+//!
 //! The follow-ups' `TriggeredBy` strings are not documented; they are
 //! provisional and kept in the constants below (plan Q34).
 
 use rsmad_core::IdGen;
-use rsmad_scheduler::plan::Outcome;
+use rsmad_scheduler::plan::{Outcome, Plan};
+use rsmad_state::State;
 use rsmad_structs::Evaluation;
 use rsmad_structs::go::GoTime;
 
@@ -30,6 +34,9 @@ pub const TRIGGER_RESCHEDULE_LATER: &str = "alloc-failure";
 /// Triggered by: the next batch of a system job's update (provisional,
 /// plan Q34).
 pub const TRIGGER_ROLLING_UPDATE: &str = "rolling-update";
+/// Triggered by: allocations evicted by preemption (provisional, plan
+/// Q50).
+pub const TRIGGER_PREEMPTION: &str = "preemption";
 /// Status description of a blocked evaluation (docs).
 pub const DESC_BLOCKED: &str = "created to place remaining allocations";
 
@@ -126,6 +133,46 @@ pub fn followup_evals(
             ..child(eval, EVAL_PENDING, trigger, now)
         })
         .collect()
+}
+
+/// One `pending` evaluation per job whose allocations `plan` preempts,
+/// in the order first preempted, with the job's type and priority (plan
+/// Q50). Victims or jobs `state` no longer has are skipped. They are
+/// committed with the plan, so the victims' jobs place their
+/// replacements when there is room.
+#[must_use]
+pub fn preemption_evals(plan: &Plan, state: &State, ids: &dyn IdGen, now: i64) -> Vec<Evaluation> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut out = Vec::new();
+    let victims = plan
+        .place
+        .iter()
+        .flat_map(|p| &p.placement.preempted)
+        .filter_map(|id| state.alloc(id));
+    for v in victims {
+        let key = (v.namespace.as_str(), v.job_id.as_str());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let Some(job) = state.job(key.0, key.1) else {
+            continue;
+        };
+        out.push(Evaluation {
+            id: ids.generate().to_string(),
+            namespace: job.namespace.clone(),
+            job_id: job.id.clone(),
+            r#type: job.r#type.clone(),
+            priority: job.priority,
+            job_modify_index: job.job_modify_index,
+            status: EVAL_PENDING.to_owned(),
+            triggered_by: TRIGGER_PREEMPTION.to_owned(),
+            create_time: now,
+            modify_time: now,
+            ..Default::default()
+        });
+    }
+    out
 }
 
 /// A new evaluation of `eval`'s job that follows it.

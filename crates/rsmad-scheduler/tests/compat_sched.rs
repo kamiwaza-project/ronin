@@ -560,3 +560,58 @@ fn the_suite_reads_directories() {
     );
     assert!(load_deviations(&dir.join("none.toml")).unwrap().is_empty());
 }
+
+// req: SCH-004 (rsmad's preemptions are counted like the reference's)
+#[test]
+fn rsmad_counts_its_preemptions() {
+    let r = load(&data("binpack.json")).unwrap();
+    let mut s = r.steps[0].clone();
+    let low = rsmad_structs::Job {
+        id: "low".into(),
+        namespace: "default".into(),
+        priority: 10,
+        ..Default::default()
+    };
+    s.before.allocations = s
+        .before
+        .nodes
+        .iter()
+        .map(|n| rsmad_structs::Allocation {
+            job_id: "low".into(),
+            client_status: "running".into(),
+            job: Some(Box::new(low.clone())),
+            allocated_resources: Some(Box::new(rsmad_structs::AllocatedResources {
+                tasks: Some(indexmap::IndexMap::from([(
+                    "t".to_string(),
+                    Some(rsmad_structs::AllocatedTaskResources {
+                        cpu: rsmad_structs::AllocatedCpuResources {
+                            cpu_shares: 1000,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                )])),
+                ..Default::default()
+            })),
+            ..alloc(&format!("v-{}", n.id), &n.id, "run")
+        })
+        .collect();
+    // Off by default for service jobs: nothing fits.
+    let ours = observe_rsmad(&s, 1).unwrap();
+    assert_eq!(ours.groups["g"], counts(0, 0, 1));
+    s.before.scheduler_configuration = Some(rsmad_structs::SchedulerConfiguration {
+        preemption_config: rsmad_structs::PreemptionConfig {
+            service_scheduler_enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let ours = observe_rsmad(&s, 1).unwrap();
+    assert_eq!(
+        ours.groups["g"],
+        GroupCounts {
+            preempted: 1,
+            ..counts(1, 0, 0)
+        }
+    );
+}

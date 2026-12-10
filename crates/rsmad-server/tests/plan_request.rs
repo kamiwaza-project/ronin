@@ -574,3 +574,48 @@ fn without_a_job_only_stops_and_marks_remain() {
     let ids: Vec<&str> = r.upsert.values().flatten().map(|a| a.id.as_str()).collect();
     assert_eq!(ids.len(), 3, "{ids:?}");
 }
+
+// req: SCH-003 (preemption: victims are evicted and linked, plan Q50)
+#[test]
+fn victims_are_evicted_and_linked() {
+    let j = job();
+    let low = Job {
+        id: "low".into(),
+        priority: 10,
+        ..job()
+    };
+    let victim = Allocation {
+        id: "v1".into(),
+        job_id: "low".into(),
+        ..old("v1", "n1", &low)
+    };
+    let s = state(vec![victim.clone()]);
+    let mut p = plan();
+    let mut placed = planned("n1");
+    placed.placement.preempted = vec!["v1".into(), "gone".into()];
+    p.place.push(placed);
+    let r = run(&s, &j, &p, &[]);
+    let [a] = upserts(&r, "n1") else {
+        panic!("{:?}", r.upsert)
+    };
+    assert_eq!(a.id, id(1));
+    assert_eq!(a.preempted_allocations, Some(vec!["v1".to_string()]));
+    let [v] = r.stop["n1"].as_slice() else {
+        panic!("{:?}", r.stop)
+    };
+    assert_eq!(v.id, "v1");
+    assert_eq!(v.desired_status, "evict");
+    assert_eq!(
+        v.desired_description,
+        stop_description(StopReason::Preempted)
+    );
+    assert_eq!(v.preempted_by_allocation, id(1));
+    assert_eq!(v.client_status, "running");
+    assert_eq!(v.modify_time, NOW);
+    // A placement without victims lists none.
+    let mut p = plan();
+    p.place.push(planned("n2"));
+    let r = run(&s, &j, &p, &[]);
+    assert_eq!(upserts(&r, "n2")[0].preempted_allocations, None);
+    assert!(r.stop.is_empty());
+}

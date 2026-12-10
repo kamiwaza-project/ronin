@@ -820,3 +820,49 @@ async fn the_agents_randomness_is_used() {
     }
     assert!(chosen.len() > 1, "{chosen:?}");
 }
+
+// req: SCH-003 (a system job preempts by default, end to end, plan Q49, Q50)
+#[tokio::test]
+async fn a_preemption_commits_end_to_end() {
+    let low = Job {
+        id: "low".into(),
+        r#type: "batch".into(),
+        priority: 20,
+        ..job("batch", 1, 1000)
+    };
+    let victim = Allocation {
+        id: "victim".into(),
+        job_id: "low".into(),
+        task_group: "g".into(),
+        job: Some(Box::new(low.clone())),
+        ..other("victim", "n1", 1000)
+    };
+    let mut st = store(&["n1"], Some(job("system", 1, 100)), vec![victim]);
+    {
+        let mut txn = st.txn(11).unwrap();
+        txn.upsert_job(low);
+        txn.commit();
+    }
+    let sink = Sink::new(st, Mode::Apply);
+    let e = Evaluation {
+        r#type: "system".into(),
+        ..eval("pending")
+    };
+    run_eval(&sink, e).await.unwrap();
+    let s = sink.snapshot();
+    let placed = job_allocs(&s);
+    let [a] = placed.as_slice() else {
+        panic!("{placed:?}")
+    };
+    assert_eq!(a.preempted_allocations, Some(vec!["victim".to_string()]));
+    let v = s.alloc("victim").unwrap();
+    assert_eq!(v.desired_status, "evict");
+    assert_eq!(v.preempted_by_allocation, a.id);
+    let evals: Vec<_> = s
+        .evals_by_job("default", "low")
+        .filter(|e| e.triggered_by == "preemption" && e.status == "pending")
+        .collect();
+    assert_eq!(evals.len(), 1);
+    assert_eq!(evals[0].r#type, "batch");
+    assert_eq!(evals[0].priority, 20);
+}

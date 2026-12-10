@@ -324,3 +324,77 @@ fn updates_rebase_on_the_latest_allocation() {
     assert_eq!(upserts[1].followup_eval_id, "f1");
     assert_eq!(upserts[1].client_status, "failed");
 }
+
+fn evicted(a: Allocation, by: &str) -> Allocation {
+    Allocation {
+        desired_status: "evict".into(),
+        desired_description: "preempted".into(),
+        preempted_by_allocation: by.into(),
+        ..a
+    }
+}
+
+fn preempting(a: Allocation, victims: &[&str]) -> Allocation {
+    Allocation {
+        preempted_allocations: Some(victims.iter().map(|v| (*v).to_string()).collect()),
+        ..a
+    }
+}
+
+// req: STS-4, SCH-003 (an eviction is committed with its link)
+#[test]
+fn an_eviction_keeps_its_preemptor() {
+    let s = state(vec![alloc("v", "n1", 800)]);
+    let req = request(
+        vec![preempting(alloc("b", "n1", 800), &["v"])],
+        vec![evicted(alloc("v", "n1", 800), "b")],
+    );
+    let r = apply(&s, req.clone());
+    assert_eq!(r.committed, req);
+    let v = &r.committed.stop["n1"][0];
+    assert_eq!(
+        (
+            v.desired_status.as_str(),
+            v.preempted_by_allocation.as_str()
+        ),
+        ("evict", "b")
+    );
+}
+
+// req: STS-4, SCH-003 (a vanished victim: the node is checked without it)
+#[test]
+fn a_vanished_victim_rejects_the_node() {
+    // The victim is gone, and another allocation took its room.
+    let s = state(vec![alloc("racer", "n1", 800)]);
+    let req = request(
+        vec![preempting(alloc("b", "n1", 800), &["v"])],
+        vec![evicted(alloc("v", "n1", 800), "b")],
+    );
+    let r = apply(&s, req);
+    assert!(r.committed.upsert.is_empty());
+    assert!(r.committed.stop.is_empty());
+    assert_eq!(r.rejected, [("n1".to_string(), "cpu".to_string())]);
+}
+
+// req: STS-4, SCH-003 (no eviction without its preemptor)
+#[test]
+fn a_rejected_preemptor_evicts_nothing() {
+    // The victim frees 500, but another 500 arrived since the plan was
+    // made; `plain`'s stop on another node stays.
+    let s = state(vec![
+        alloc("v", "n1", 500),
+        alloc("racer", "n1", 500),
+        alloc("plain", "n2", 100),
+    ]);
+    let req = request(
+        vec![preempting(alloc("b", "n1", 800), &["v"])],
+        vec![
+            evicted(alloc("v", "n1", 500), "b"),
+            stopped(alloc("plain", "n2", 100)),
+        ],
+    );
+    let r = apply(&s, req);
+    assert!(r.committed.upsert.is_empty());
+    assert_eq!(ids(&r.committed.stop), ["plain"]);
+    assert_eq!(r.rejected, [("n1".to_string(), "cpu".to_string())]);
+}

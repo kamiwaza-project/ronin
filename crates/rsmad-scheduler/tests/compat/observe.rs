@@ -209,7 +209,9 @@ pub fn observe_rsmad(step: &Step, seed: u64) -> Result<Observed, String> {
         .collect();
     let mut obs = Observed::default();
     for p in &plan.place {
-        obs.groups.entry(p.place.group.clone()).or_default().placed += 1;
+        let counts = obs.groups.entry(p.place.group.clone()).or_default();
+        counts.placed += 1;
+        counts.preempted += p.placement.preempted.len() as u64;
         obs.nodes.push(name_of(&names, &p.placement.node_id));
     }
     for s in &plan.stop {

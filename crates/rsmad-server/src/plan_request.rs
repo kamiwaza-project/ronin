@@ -9,6 +9,10 @@
 //!   placement's metric, its deployment (the plan's new one, else the job
 //!   version's latest) and, for a reschedule, the previous allocation's
 //!   reschedule events plus one for this reschedule;
+//! - a placement's victims (preemption) are stopped with `DesiredStatus`
+//!   `evict`, the preempted description and `PreemptedByAllocation` set to
+//!   the new allocation, which lists them in `PreemptedAllocations` (plan
+//!   Q50);
 //! - a stop is the allocation with `DesiredStatus` `stop`, its
 //!   `DesiredDescription`, and `ClientStatus` `lost` when lost;
 //! - an in-place update is the allocation with the new job; a disconnect
@@ -25,7 +29,8 @@ use indexmap::IndexMap;
 use rsmad_core::IdGen;
 use rsmad_scheduler::alloc::is_live;
 use rsmad_scheduler::capacity::Capacity;
-use rsmad_scheduler::plan::{Plan, PlannedAlloc};
+use rsmad_scheduler::plan::{Plan, PlannedAlloc, stop_description};
+use rsmad_scheduler::reconcile::StopReason;
 use rsmad_scheduler::reschedule::Policy;
 use rsmad_scheduler::select::Placement;
 use rsmad_state::State;
@@ -41,6 +46,8 @@ use crate::deployments::DEPLOYMENT_RUNNING;
 pub const DESIRED_RUN: &str = "run";
 /// Desired status: stop.
 pub const DESIRED_STOP: &str = "stop";
+/// Desired status: evicted by preemption.
+pub const DESIRED_EVICT: &str = "evict";
 /// Client status: not started yet.
 pub const CLIENT_PENDING: &str = "pending";
 /// Client status: its node is gone.
@@ -198,7 +205,23 @@ pub fn materialize(
             .map(|d| d.id.clone())
             .or_else(|| latest_deployment(state, job));
         for p in &plan.place {
-            let a = new_alloc(state, eval, job, p, deployment_id.as_deref(), ids, now);
+            let mut a = new_alloc(state, eval, job, p, deployment_id.as_deref(), ids, now);
+            let victims: Vec<Allocation> = p
+                .placement
+                .preempted
+                .iter()
+                .filter_map(|id| existing(id))
+                .collect();
+            if !victims.is_empty() {
+                a.preempted_allocations = Some(victims.iter().map(|v| v.id.clone()).collect());
+            }
+            for mut v in victims {
+                DESIRED_EVICT.clone_into(&mut v.desired_status);
+                stop_description(StopReason::Preempted).clone_into(&mut v.desired_description);
+                v.preempted_by_allocation.clone_from(&a.id);
+                v.modify_time = now;
+                r.stop.entry(v.node_id.clone()).or_default().push(v);
+            }
             r.upsert.entry(a.node_id.clone()).or_default().push(a);
         }
         for id in &plan.in_place {

@@ -202,3 +202,61 @@ fn plan_writes_nothing() {
     odd.r#type = "foo".into();
     assert!(plan_job(&s, &odd, "global", NOW, &SeededRng::new(1)).is_err());
 }
+
+// req: SCH-006 (job plan lists preemptions)
+#[test]
+fn job_plan_lists_preemptions() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(9).unwrap();
+    txn.upsert_node(node());
+    let low = Job {
+        id: "low".into(),
+        r#type: "batch".into(),
+        priority: 10,
+        ..job(1, 1000)
+    };
+    txn.upsert_alloc(Allocation {
+        id: "victim".into(),
+        name: "low.g[0]".into(),
+        namespace: "default".into(),
+        job_id: "low".into(),
+        task_group: "g".into(),
+        node_id: "n1".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        job: Some(Box::new(low.clone())),
+        allocated_resources: Some(Box::new(rsmad_structs::AllocatedResources {
+            tasks: Some(IndexMap::from([(
+                "t".to_string(),
+                Some(rsmad_structs::AllocatedTaskResources {
+                    cpu: rsmad_structs::AllocatedCpuResources {
+                        cpu_shares: 1000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )])),
+            ..Default::default()
+        })),
+        create_index: 6,
+        ..Default::default()
+    });
+    txn.upsert_job(low);
+    let s = txn.commit();
+    let sys = Job {
+        r#type: "system".into(),
+        ..job(1, 100)
+    };
+    let r = plan_job(&s, &sys, "global", NOW, &SeededRng::new(1)).unwrap();
+    assert_eq!(updates(&r).preemptions, 1);
+    let stubs = r.annotations.unwrap().preempted_allocs.unwrap();
+    assert_eq!(stubs.len(), 1);
+    assert_eq!(
+        (
+            stubs[0].id.as_str(),
+            stubs[0].job_id.as_str(),
+            stubs[0].node_name.as_str()
+        ),
+        ("victim", "low", "n1")
+    );
+}
