@@ -150,6 +150,10 @@ fn string_maps_flatten() {
             field(DIFF_EDITED, "Meta[b]", "2", "3"),
         ]
     );
+    assert_eq!(
+        fields_of(&json!({"Env": {"foo": "bar"}}), &json!({"Env": null})),
+        [field(DIFF_DELETED, "Env[foo]", "bar", "")]
+    );
 }
 
 // req: SCH-006 (lists inside a block flatten by index)
@@ -645,4 +649,43 @@ mod jobs {
         let d = job_diff(Some(&job(1)), &job(1), Some(&none));
         assert_eq!(d.task_groups.unwrap()[0].updates, None);
     }
+}
+
+// req: SCH-006 (a null map entry is absent)
+#[test]
+fn null_entries_are_absent() {
+    assert_eq!(
+        fields_of(&json!({"Meta": {"a": null}}), &json!({"Meta": {"a": "1"}})),
+        [field(DIFF_ADDED, "Meta[a]", "", "1")]
+    );
+}
+
+// req: SCH-006 (a value that changes its kind goes and comes)
+#[test]
+fn a_changed_kind_is_deleted_and_added() {
+    let (fields, objects) = diff_fields(
+        Some(&json!({"X": "a"})),
+        Some(&json!({"X": {"B": "c"}})),
+        &[],
+    );
+    assert_eq!(fields, [field(DIFF_DELETED, "X", "a", "")]);
+    assert_eq!(
+        (objects[0].name.as_str(), objects[0].r#type.as_str()),
+        ("X", DIFF_ADDED)
+    );
+}
+
+// req: SCH-006 (same-named objects of one type sort by their contents)
+#[test]
+fn same_objects_sort_by_contents() {
+    let (_, objects) = diff_fields(
+        Some(&json!({})),
+        Some(&json!({"Constraints": [{"RTarget": "b"}, {"RTarget": "a"}]})),
+        &[],
+    );
+    let targets: Vec<&str> = objects
+        .iter()
+        .map(|o| o.fields.as_ref().unwrap()[0].new.as_str())
+        .collect();
+    assert_eq!(targets, ["a", "b"]);
 }

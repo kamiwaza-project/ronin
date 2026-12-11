@@ -251,7 +251,7 @@ fn side_type(old: bool, new: bool, fields: &[FieldDiff], objects: &[ObjectDiff])
 enum Kind<'a> {
     Absent,
     Scalar(String),
-    Object(&'a Map<String, Value>),
+    Object,
     Scalars(Vec<String>),
     Objects(&'a [Value]),
 }
@@ -261,7 +261,7 @@ fn kind(v: Option<&Value>) -> Kind<'_> {
     match v {
         None | Some(Value::Null) => Kind::Absent,
         Some(Value::Object(m)) if m.is_empty() => Kind::Absent,
-        Some(Value::Object(m)) => Kind::Object(m),
+        Some(Value::Object(_)) => Kind::Object,
         Some(Value::Array(a)) if a.iter().any(Value::is_object) => Kind::Objects(a),
         Some(Value::Array(a)) => Kind::Scalars(a.iter().map(render).collect()),
         Some(v) => Kind::Scalar(render(v)),
@@ -314,30 +314,26 @@ fn entry(
     fields: &mut Vec<FieldDiff>,
     objects: &mut Vec<ObjectDiff>,
 ) {
+    if FLAT_MAPS.contains(&key) {
+        // Anything but a map counts as an empty one.
+        let empty = Map::new();
+        let (o, n) = (as_map(old, &empty), as_map(new, &empty));
+        let mut names: Vec<&String> = o.keys().chain(n.keys()).collect();
+        names.sort();
+        names.dedup();
+        for k in names {
+            let text = |m: &Map<String, Value>| m.get(k).map(render).unwrap_or_default();
+            fields.extend(field(&format!("{key}[{k}]"), &text(o), &text(n)));
+        }
+        return;
+    }
     match (kind(old), kind(new)) {
         (Kind::Absent, Kind::Absent) => {}
         (Kind::Scalar(o), Kind::Scalar(n)) => fields.extend(field(key, &o, &n)),
         (Kind::Absent, Kind::Scalar(n)) => fields.extend(field(key, "", &n)),
         (Kind::Scalar(o), Kind::Absent) => fields.extend(field(key, &o, "")),
-        (o @ (Kind::Absent | Kind::Object(_)), n @ (Kind::Absent | Kind::Object(_)))
-            if FLAT_MAPS.contains(&key) =>
-        {
-            let empty = Map::new();
-            let map = |k: &Kind<'_>| match k {
-                Kind::Object(m) => (*m).clone(),
-                _ => empty.clone(),
-            };
-            let (o, n) = (map(&o), map(&n));
-            let mut names: Vec<&String> = o.keys().chain(n.keys()).collect();
-            names.sort();
-            names.dedup();
-            for k in names {
-                let text = |m: &Map<String, Value>| m.get(k).map(render).unwrap_or_default();
-                fields.extend(field(&format!("{key}[{k}]"), &text(&o), &text(&n)));
-            }
-        }
-        (o @ (Kind::Absent | Kind::Object(_)), n @ (Kind::Absent | Kind::Object(_))) => {
-            let present = |k: &Kind<'_>, v| matches!(k, Kind::Object(_)).then_some(v).flatten();
+        (o @ (Kind::Absent | Kind::Object), n @ (Kind::Absent | Kind::Object)) => {
+            let present = |k: &Kind<'_>, v| matches!(k, Kind::Object).then_some(v).flatten();
             objects.extend(object(key, present(&o, old), present(&n, new)));
         }
         (o @ (Kind::Absent | Kind::Scalars(_)), n @ (Kind::Absent | Kind::Scalars(_))) => {
