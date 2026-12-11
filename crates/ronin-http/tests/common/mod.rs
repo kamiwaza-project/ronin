@@ -31,10 +31,15 @@ const TIME_STRINGS: &[&str] = &[
     "FinishedAt",
     "LastRestart",
     "RequireProgressBy",
+    "Timestamp",
+    "UpdateTime",
 ];
 /// What a `time.Time` placeholder becomes: not Go's zero time, which
 /// encodes as `null`.
 pub const SOME_TIME: &str = "2026-01-01T00:00:00Z";
+/// What an `<addr>` becomes: the recorded node's HTTP address, whose host
+/// its list stub shows (`nodes.toml`, `list`).
+pub const SOME_ADDR: &str = "10.89.5.2:4646";
 /// What any other `<time>` becomes: the same time in Unix nanoseconds, not
 /// 0, which a field left out when zero would drop.
 pub const SOME_TIME_NANOS: i64 = 1_767_225_600_000_000_000;
@@ -70,8 +75,8 @@ pub fn index_of(placeholder: &str) -> u64 {
 }
 
 /// `v` with its placeholders replaced: `<index:N>` by N, `<uuid:N>` by a
-/// fixed UUID, `<time>` by [`SOME_TIME_NANOS`] or [`SOME_TIME`], `<volatile>`
-/// by 0.
+/// fixed UUID, `<time>` by [`SOME_TIME_NANOS`] or [`SOME_TIME`], `<addr>` by
+/// [`SOME_ADDR`], a `<volatile>` `AllocationTime` by 0.
 pub fn concrete(v: &Value) -> Value {
     fn walk(v: &Value, key: &str) -> Value {
         match v {
@@ -86,8 +91,11 @@ pub fn concrete(v: &Value) -> Value {
                     json!(SOME_TIME_NANOS)
                 }
             }
+            // An address: the recorded node's, whose stub shows its host.
+            Value::String(s) if s == "<addr>" => json!(SOME_ADDR),
             // Scheduler timings the recording leaves out.
-            Value::String(s) if s == "<volatile>" => json!(0),
+            // (a duration; the volatile strings stay as they are).
+            Value::String(s) if s == "<volatile>" && key == "AllocationTime" => json!(0),
             Value::String(s) if s.starts_with("<index:") => json!(index_of(s)),
             Value::String(s) if s.starts_with("<uuid:") => {
                 let n: u64 = s[6..s.len() - 1].parse().unwrap();
@@ -101,6 +109,42 @@ pub fn concrete(v: &Value) -> Value {
 
 fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> T {
     serde_json::from_value(v.clone()).unwrap()
+}
+
+/// Known deviations from the recordings, by JSON pointer below a node:
+/// left out of decoding and of the comparison, each with its reason.
+pub const NODE_DEVIATIONS: &[(&str, &str)] = &[(
+    "/NodeResources/Processors/Topology/Nodes",
+    "a raw bitmap on msgpack, a number list in the API JSON; the mapping is \
+     not documented (plan Q18)",
+)];
+
+/// `v` without the value at `pointer` (`/a/b/c`), if there is one.
+pub fn remove_pointer(v: &mut Value, pointer: &str) {
+    let Some((parent, key)) = pointer.rsplit_once('/') else {
+        return;
+    };
+    let target = if parent.is_empty() {
+        Some(v)
+    } else {
+        v.pointer_mut(parent)
+    };
+    if let Some(Value::Object(m)) = target {
+        m.remove(key);
+    }
+}
+
+/// `v` (a node, or a list of nodes) without the [`NODE_DEVIATIONS`].
+pub fn without_node_deviations(v: &mut Value) {
+    let nodes: Vec<&mut Value> = match v {
+        Value::Array(a) => a.iter_mut().collect(),
+        other => vec![other],
+    };
+    for node in nodes {
+        for (pointer, _) in NODE_DEVIATIONS {
+            remove_pointer(node, pointer);
+        }
+    }
 }
 
 /// A write into a transaction.
@@ -171,10 +215,36 @@ impl Recorded {
         self.at(d.modify_index, Box::new(move |t| t.upsert_deployment(d)))
     }
 
-    /// The node at `pointer` in `step`.
+    /// The node at `pointer` in `step` (without [`NODE_DEVIATIONS`]).
     pub fn node(self, step: &str, pointer: &str) -> Self {
-        let node: Node = decode(&self.object(step, pointer));
+        let mut v = self.object(step, pointer);
+        without_node_deviations(&mut v);
+        let node: Node = decode(&v);
         self.at(node.modify_index, Box::new(move |t| t.upsert_node(node)))
+    }
+
+    /// The node at `pointer` in `step`, committed at `index` instead of its
+    /// own `ModifyIndex` (for a table index the recording shows without
+    /// the write that set it).
+    pub fn node_at(self, step: &str, pointer: &str, index: u64) -> Self {
+        let mut v = self.object(step, pointer);
+        without_node_deviations(&mut v);
+        let node: Node = decode(&v);
+        self.at(index, Box::new(move |t| t.upsert_node(node)))
+    }
+
+    /// The allocations table at `index`, with no allocation in it.
+    pub fn allocs_table_at(self, index: u64) -> Self {
+        self.at(
+            index,
+            Box::new(|t| {
+                t.upsert_alloc(Allocation {
+                    id: "placeholder".into(),
+                    ..Default::default()
+                });
+                t.delete_alloc("placeholder");
+            }),
+        )
     }
 
     /// A ready node named as the allocation (or stub) at `pointer` in
@@ -260,6 +330,17 @@ pub async fn text(r: Response) -> String {
 /// (the index as the recorded placeholder's number), and the body with the
 /// placeholders replaced (or the text of an error).
 pub async fn matches_recording(r: Response, scenario: &str, step: &str) {
+    matches_recording_except(r, scenario, step, |_| {}).await;
+}
+
+/// As [`matches_recording`], with `except` applied to both bodies first
+/// (for named, known deviations).
+pub async fn matches_recording_except(
+    r: Response,
+    scenario: &str,
+    step: &str,
+    except: impl Fn(&mut Value),
+) {
     let want = recorded(scenario, step);
     assert_eq!(
         u64::from(r.status().as_u16()),
@@ -286,7 +367,10 @@ pub async fn matches_recording(r: Response, scenario: &str, step: &str) {
     if let Some(error) = want["body"].get("text") {
         assert_eq!(body, error.as_str().unwrap(), "{step}: text");
     } else {
-        let got: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(got, concrete(&want["body"]), "{step}: body");
+        let mut got: Value = serde_json::from_str(&body).unwrap();
+        let mut expected = concrete(&want["body"]);
+        except(&mut got);
+        except(&mut expected);
+        assert_eq!(got, expected, "{step}: body");
     }
 }

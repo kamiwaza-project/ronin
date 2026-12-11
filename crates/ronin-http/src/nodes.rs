@@ -1,0 +1,123 @@
+//! The node reads (public nodes API docs; jobs HTTP API plan Q12, Q14,
+//! Q16, Q17).
+//!
+//! Nodes have no namespace. The list filters by ID prefix, by ID; a stub's
+//! `Address` is the host of the node's HTTP address (as recorded), and
+//! with `resources` it carries the node's resources, with `os` its OS name.
+//! A node's allocations are full allocations, as recorded.
+
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
+use indexmap::IndexMap;
+use ronin_state::Table;
+use ronin_structs::{Allocation, Node, NodeListStub};
+use serde::Deserialize;
+
+use crate::Api;
+use crate::evals::no_filter;
+use crate::reads::read_index;
+use crate::response::{ApiError, json_read};
+
+/// The node attribute `os=true` adds to a stub (provisional, plan Q17).
+pub const ATTR_OS_NAME: &str = "os.name";
+
+/// The query parameters of the node list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NodeQuery {
+    /// Only nodes whose ID starts with this.
+    #[serde(default)]
+    pub prefix: String,
+    /// Whether stubs carry the node's resources.
+    #[serde(default)]
+    pub resources: bool,
+    /// Whether stubs carry the node's OS name.
+    #[serde(default)]
+    pub os: bool,
+    /// A filter expression: refused until supported (plan Q16).
+    pub filter: Option<String>,
+}
+
+/// The list stub of `node`.
+#[must_use]
+pub fn node_stub(node: &Node, resources: bool, os: bool) -> NodeListStub {
+    let address = node
+        .http_addr
+        .rsplit_once(':')
+        .map_or(node.http_addr.as_str(), |(host, _)| host);
+    let os_name = node
+        .attributes
+        .as_ref()
+        .and_then(|a| a.get(ATTR_OS_NAME))
+        .filter(|_| os)
+        .map(|name| IndexMap::from([(ATTR_OS_NAME.to_owned(), name.clone())]));
+    NodeListStub {
+        address: address.to_owned(),
+        attributes: os_name,
+        create_index: node.create_index,
+        datacenter: node.datacenter.clone(),
+        drain: node.drain,
+        drivers: node.drivers.clone(),
+        host_volumes: node.host_volumes.clone(),
+        id: node.id.clone(),
+        last_drain: node.last_drain.clone(),
+        modify_index: node.modify_index,
+        name: node.name.clone(),
+        node_class: node.node_class.clone(),
+        node_pool: node.node_pool.clone(),
+        node_resources: node.node_resources.clone().filter(|_| resources),
+        reserved_resources: node.reserved_resources.clone().filter(|_| resources),
+        scheduling_eligibility: node.scheduling_eligibility.clone(),
+        status: node.status.clone(),
+        status_description: node.status_description.clone(),
+        version: node
+            .attributes
+            .as_ref()
+            .and_then(|a| a.get("nomad.version"))
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+
+/// `GET /v1/nodes`: the nodes whose ID starts with `prefix`, as stubs.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+pub async fn list(
+    State(api): State<Api>,
+    Query(q): Query<NodeQuery>,
+) -> Result<Response, ApiError> {
+    no_filter(q.filter.as_ref())?;
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Nodes]);
+    let stubs: Vec<NodeListStub> = state
+        .nodes_by_prefix(&q.prefix)
+        .map(|n| node_stub(n, q.resources, q.os))
+        .collect();
+    Ok(json_read(index, &stubs))
+}
+
+/// `GET /v1/node/:node_id`: the node.
+///
+/// # Errors
+/// [`ApiError::NotFound`] when there is none with that ID.
+pub async fn read(
+    State(api): State<Api>,
+    Path(node_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Nodes]);
+    let node = state.node(&node_id).ok_or(ApiError::NotFound {
+        what: "node",
+        index,
+    })?;
+    Ok(json_read(index, node.as_ref()))
+}
+
+/// `GET /v1/node/:node_id/allocations`: the allocations placed on the
+/// node, in full.
+pub async fn allocations(State(api): State<Api>, Path(node_id): Path<String>) -> Response {
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Allocs]);
+    let allocs: Vec<&Allocation> = state.allocs_by_node(&node_id).map(AsRef::as_ref).collect();
+    json_read(index, &allocs)
+}

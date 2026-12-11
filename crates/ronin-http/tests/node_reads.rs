@@ -1,0 +1,150 @@
+//! The node reads (API-001…004; recorded scenario `nodes.toml`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+mod common;
+
+use common::{Recorded, get, matches_recording, text, without_node_deviations};
+
+/// As `matches_recording`, without the named node deviations.
+async fn matches_node_recording(r: axum::response::Response, step: &str) {
+    common::matches_recording_except(r, "nodes", step, without_node_deviations).await;
+}
+use serde_json::Value;
+
+/// Before any job: the registered node, and the allocations table as it
+/// stood (index 1).
+fn registered() -> Recorded {
+    Recorded::new("nodes").node("read", "").allocs_table_at(1)
+}
+
+fn node_id() -> String {
+    Recorded::new("nodes")
+        .object("read", "/ID")
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+// req: API-002 (the recorded node list)
+#[tokio::test]
+async fn the_recorded_list() {
+    matches_node_recording(get(registered().build().0, "/v1/nodes").await, "list").await;
+}
+
+// req: API-004 (the recorded node list with resources)
+#[tokio::test]
+async fn the_recorded_list_with_resources() {
+    let r = get(registered().build().0, "/v1/nodes?resources=true").await;
+    matches_node_recording(r, "list-with-resources").await;
+}
+
+// req: API-002 (the recorded node)
+#[tokio::test]
+async fn the_recorded_node() {
+    let r = get(registered().build().0, &format!("/v1/node/{}", node_id())).await;
+    matches_node_recording(r, "read").await;
+}
+
+// req: API-002 (the recorded node after it was marked ineligible)
+#[tokio::test]
+async fn the_recorded_ineligible_node() {
+    let state = Recorded::new("nodes").node("read-ineligible", "").build();
+    let r = get(state.0, &format!("/v1/node/{}", node_id())).await;
+    matches_node_recording(r, "read-ineligible").await;
+}
+
+// req: API-003 (the recorded 404, when the nodes table stood at 8)
+#[tokio::test]
+async fn the_recorded_missing_node() {
+    let state = Recorded::new("nodes").node_at("read", "", 8).build();
+    let r = get(state.0, "/v1/node/00000000-0000-0000-0000-000000000000").await;
+    matches_recording(r, "nodes", "read-missing").await;
+}
+
+// req: API-002 (the recorded empty allocations of the node)
+#[tokio::test]
+async fn the_recorded_empty_allocations() {
+    let r = get(
+        registered().build().0,
+        &format!("/v1/node/{}/allocations", node_id()),
+    )
+    .await;
+    matches_recording(r, "nodes", "allocations-empty").await;
+}
+
+// req: API-002 (the recorded allocations of the node: full allocations)
+#[tokio::test]
+async fn the_recorded_allocations() {
+    let state = Recorded::new("nodes")
+        .node("read", "")
+        .alloc("allocations-running", "/0")
+        .build();
+    let r = get(state.0, &format!("/v1/node/{}/allocations", node_id())).await;
+    matches_recording(r, "nodes", "allocations-running").await;
+}
+
+// req: API-004 (os adds the OS name to the stubs)
+#[tokio::test]
+async fn os_adds_the_os_name() {
+    let (_, mut store) = registered().build();
+    let mut node = store
+        .reader()
+        .snapshot()
+        .nodes()
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    node.attributes
+        .get_or_insert_with(Default::default)
+        .insert("os.name".into(), "fedora".into());
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_node(node);
+    txn.commit();
+    let list = |uri: &str| {
+        let api = common::api(&store);
+        let uri = uri.to_owned();
+        async move { serde_json::from_str::<Value>(&text(get(api, &uri).await).await).unwrap() }
+    };
+    assert!(list("/v1/nodes").await[0].get("Attributes").is_none());
+    let with = list("/v1/nodes?os=true").await;
+    assert_eq!(
+        with[0]["Attributes"],
+        serde_json::json!({"os.name": "fedora"})
+    );
+    let prefixed = list(&format!("/v1/nodes?prefix={}", &node_id()[..4])).await;
+    assert_eq!(prefixed.as_array().unwrap().len(), 1);
+    assert_eq!(list("/v1/nodes?prefix=ffff").await, serde_json::json!([]));
+}
+
+// req: API-004 (node reads report the nodes table; a node's allocations
+// the allocations table)
+#[tokio::test]
+async fn node_reads_report_their_table() {
+    let (_, mut store) = registered().build();
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_job(ronin_structs::Job {
+        id: "j".into(),
+        namespace: "default".into(),
+        ..Default::default()
+    });
+    txn.commit();
+    let id = node_id();
+    for (uri, index) in [
+        ("/v1/nodes".to_owned(), "3"),
+        (format!("/v1/node/{id}"), "3"),
+        ("/v1/node/nope".to_owned(), "3"),
+        (format!("/v1/node/{id}/allocations"), "1"),
+    ] {
+        let r = get(common::api(&store), &uri).await;
+        assert_eq!(r.headers()["x-nomad-index"], index, "{uri}");
+    }
+    let r = get(common::api(&store), "/v1/nodes?filter=x").await;
+    assert_eq!(r.status(), axum::http::StatusCode::BAD_REQUEST);
+}

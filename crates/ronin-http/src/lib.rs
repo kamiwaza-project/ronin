@@ -19,6 +19,7 @@
 pub mod allocs;
 pub mod evals;
 pub mod jobs;
+pub mod nodes;
 pub mod reads;
 pub mod response;
 
@@ -54,6 +55,9 @@ pub fn router(api: Api) -> Router {
             "/v1/evaluation/{eval_id}/allocations",
             get(evals::allocations),
         )
+        .route("/v1/nodes", get(nodes::list))
+        .route("/v1/node/{node_id}", get(nodes::read))
+        .route("/v1/node/{node_id}/allocations", get(nodes::allocations))
         .route("/v1/jobs", get(reads::list))
         .route("/v1/job/{job_id}", get(reads::job))
         .route("/v1/job/{job_id}/versions", get(reads::versions))
