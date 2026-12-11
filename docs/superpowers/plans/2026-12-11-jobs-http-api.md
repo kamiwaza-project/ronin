@@ -296,7 +296,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 - Test helper `common::recorded_state() -> (Api, StateStore)`. It builds the state at the moment of the recorded reads:
   1. Take the JSON objects from the recorded bodies: the `read` job, `versions` `Versions`, the `summary` body, `evaluations[0]`, `deployment`, and `allocations-running[0]`. The last is a stub; decode it as an `Allocation` (shared keys) and set its `job` to the read job.
   2. Add one ready node whose `ID` and `Name` are the stub's `NodeID` and `NodeName`.
-  3. Replace `"<index:N>"` with `N` (as a number), `"<uuid:N>"` with a fixed UUID per N, and `"<time>"` with 0. In fields of Go type `time.Time` (`RequireProgressBy`), use `"1970-01-01T00:00:00Z"` instead.
+  3. Replace `"<index:N>"` with `N` (as a number), `"<uuid:N>"` with a fixed UUID per N, and `"<time>"` with 0. In fields of Go type `time.Time` (`StartedAt`, `FinishedAt`, `LastRestart`, `RequireProgressBy`), use `"2026-01-01T00:00:00Z"` instead, a time that is not Go's zero time (which encodes as `null`).
   4. Commit each object in a transaction at its own `ModifyIndex`, in ascending order, so the table indexes are Nomad's.
 - Test helper `common::matches_recording(response, step)`. It asserts:
   - the status;
