@@ -133,13 +133,14 @@ pub async fn read(
     let eval = state.eval(&eval_id).ok_or(ApiError::NotFound {
         what: "eval",
         index,
+        known_leader: api.known_leader(),
     })?;
     let mut eval = eval.as_ref().clone();
     if q.related {
         let list = related(&state, &eval);
         eval.related_evals = (!list.is_empty()).then_some(list);
     }
-    Ok(json_read(index, &eval))
+    Ok(json_read(index, api.known_leader(), &eval))
 }
 
 /// `GET /v1/evaluation/:eval_id/allocations`: the evaluation's
@@ -151,7 +152,7 @@ pub async fn allocations(State(api): State<Api>, Path(eval_id): Path<String>) ->
         .allocs_by_eval(&eval_id)
         .map(|a| stub(a, false))
         .collect();
-    json_read(index, &stubs)
+    json_read(index, api.known_leader(), &stubs)
 }
 
 /// The evaluations a list or count covers.
@@ -178,7 +179,7 @@ pub async fn list(
     let state = api.reader.snapshot();
     let index = read_index(&state, &[Table::Evals]);
     let evals: Vec<&Evaluation> = listed(&state, &q).collect();
-    Ok(json_read(index, &evals))
+    Ok(json_read(index, api.known_leader(), &evals))
 }
 
 /// `GET /v1/evaluations/count`: how many evaluations the list would hold.
@@ -195,8 +196,8 @@ pub async fn count(
     let body = EvalCount {
         count: u64::try_from(listed(&state, &q).count()).unwrap_or(u64::MAX),
         index,
-        known_leader: true,
+        known_leader: api.known_leader(),
         ..EvalCount::default()
     };
-    Ok(json_read(index, &body))
+    Ok(json_read(index, api.known_leader(), &body))
 }

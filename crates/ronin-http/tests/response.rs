@@ -41,7 +41,7 @@ async fn a_write_carries_its_index() {
 // req: API-004 (reads carry X-Nomad-Index and X-Nomad-KnownLeader)
 #[tokio::test]
 async fn a_read_carries_the_leader_header() {
-    let r = json_read(3, &json!([]));
+    let r = json_read(3, true, &json!([]));
     assert_eq!(header(&r, "x-nomad-index"), Some("3"));
     assert_eq!(header(&r, "x-nomad-knownleader"), Some("true"));
     assert_eq!(header(&r, "content-type"), Some("application/json"));
@@ -53,6 +53,7 @@ async fn not_found_is_plain_text_with_headers() {
     let r = axum::response::IntoResponse::into_response(ApiError::NotFound {
         what: "job",
         index: 5,
+        known_leader: true,
     });
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(
@@ -166,7 +167,8 @@ fn errors_display_their_text() {
     assert_eq!(
         ApiError::NotFound {
             what: "job",
-            index: 1
+            index: 1,
+            known_leader: true
         }
         .to_string(),
         "job not found"

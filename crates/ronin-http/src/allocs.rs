@@ -66,7 +66,7 @@ pub async fn list(
         .filter(|a| q.namespace == NAMESPACE_ANY || a.namespace == q.namespace)
         .map(|a| stub(a, q.resources))
         .collect();
-    Ok(json_read(index, &stubs))
+    Ok(json_read(index, api.known_leader(), &stubs))
 }
 
 /// `GET /v1/allocation/:alloc_id`: the allocation.
@@ -82,6 +82,7 @@ pub async fn read(
     let alloc = state.alloc(&alloc_id).ok_or(ApiError::NotFound {
         what: "alloc",
         index,
+        known_leader: api.known_leader(),
     })?;
-    Ok(json_read(index, alloc.as_ref()))
+    Ok(json_read(index, api.known_leader(), alloc.as_ref()))
 }

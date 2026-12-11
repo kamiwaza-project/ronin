@@ -28,12 +28,17 @@ pub fn json_write<T: Serialize>(index: u64, body: &T) -> Response {
     r
 }
 
-/// A read's answer: as [`json_write`], with `X-Nomad-KnownLeader: true`.
-pub fn json_read<T: Serialize>(index: u64, body: &T) -> Response {
+/// A read's answer: as [`json_write`], with `X-Nomad-KnownLeader` saying
+/// whether a leader is known.
+pub fn json_read<T: Serialize>(index: u64, known_leader: bool, body: &T) -> Response {
     let mut r = json_write(index, body);
     r.headers_mut()
-        .insert(HEADER_KNOWN_LEADER, HeaderValue::from_static("true"));
+        .insert(HEADER_KNOWN_LEADER, leader_header(known_leader));
     r
+}
+
+fn leader_header(known: bool) -> HeaderValue {
+    HeaderValue::from_static(if known { "true" } else { "false" })
 }
 
 /// 500: work for the request failed off the async runtime (provisional
@@ -53,6 +58,8 @@ pub enum ApiError {
         what: &'static str,
         /// The state index of the read.
         index: u64,
+        /// Whether a leader is known.
+        known_leader: bool,
     },
     /// 500: the request failed validation.
     #[error("{}", multierror(.0))]
@@ -66,15 +73,19 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, index) = match &self {
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, None),
-            Self::NotFound { index, .. } => (StatusCode::NOT_FOUND, Some(*index)),
+            Self::NotFound {
+                index,
+                known_leader,
+                ..
+            } => (StatusCode::NOT_FOUND, Some((*index, *known_leader))),
             Self::Invalid(_) | Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, None),
         };
         let mut r = (status, self.to_string()).into_response();
         let headers = r.headers_mut();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(TEXT_PLAIN));
-        if let Some(index) = index {
+        if let Some((index, known_leader)) = index {
             headers.insert(HEADER_INDEX, HeaderValue::from(index));
-            headers.insert(HEADER_KNOWN_LEADER, HeaderValue::from_static("true"));
+            headers.insert(HEADER_KNOWN_LEADER, leader_header(known_leader));
         }
         r
     }

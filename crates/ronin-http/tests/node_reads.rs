@@ -118,7 +118,7 @@ async fn os_adds_the_os_name() {
         with[0]["Attributes"],
         serde_json::json!({"os.name": "fedora"})
     );
-    let prefixed = list(&format!("/v1/nodes?prefix={}", &node_id()[..4])).await;
+    let prefixed = list(&format!("/v1/nodes?prefix={}", &node_id()[..8])).await;
     assert_eq!(prefixed.as_array().unwrap().len(), 1);
     assert_eq!(list("/v1/nodes?prefix=ffff").await, serde_json::json!([]));
 }
@@ -147,4 +147,27 @@ async fn node_reads_report_their_table() {
     }
     let r = get(common::api(&store), "/v1/nodes?filter=x").await;
     assert_eq!(r.status(), axum::http::StatusCode::BAD_REQUEST);
+}
+
+// req: API-002 (a stub's Address is the host of the node's HTTP address,
+// also for IPv6)
+#[tokio::test]
+async fn the_address_is_the_host() {
+    for (http, address) in [
+        ("10.0.0.1:4646", "10.0.0.1"),
+        ("[fd00::1]:4646", "fd00::1"),
+        ("fd00::1", "fd00::1"),
+        ("10.0.0.1", "10.0.0.1"),
+        ("", ""),
+    ] {
+        let node = ronin_structs::Node {
+            http_addr: http.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            ronin_http::nodes::node_stub(&node, false, false).address,
+            address,
+            "{http}"
+        );
+    }
 }

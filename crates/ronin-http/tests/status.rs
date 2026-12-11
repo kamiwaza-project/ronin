@@ -49,3 +49,44 @@ async fn no_leader_is_an_empty_string() {
     let r = get(api("", &[]), "/v1/status/peers").await;
     assert_eq!(text(r).await, "[]");
 }
+
+// req: API-004 (reads say whether a leader is known)
+#[tokio::test]
+async fn reads_say_whether_a_leader_is_known() {
+    for (leader, known) in [(SOME_ADDR, "true"), ("", "false")] {
+        for uri in ["/v1/jobs", "/v1/job/nope", "/v1/evaluations/count"] {
+            let r = get(api(leader, &[]), uri).await;
+            assert_eq!(r.headers()["x-nomad-knownleader"], known, "{uri}");
+            if uri.ends_with("count") {
+                let body: serde_json::Value = serde_json::from_str(&text(r).await).unwrap();
+                assert_eq!(body["KnownLeader"].to_string(), known);
+            }
+        }
+    }
+}
+
+// req: API-004 (an index is never 0: a table nothing wrote to reads 1)
+#[tokio::test]
+async fn an_unwritten_table_reads_index_one() {
+    for uri in ["/v1/jobs", "/v1/job/nope", "/v1/allocations"] {
+        let r = get(api(SOME_ADDR, &[]), uri).await;
+        assert_eq!(r.headers()["x-nomad-index"], "1", "{uri}");
+    }
+}
+
+// req: API-009 (the status routes report the cluster's own addresses)
+#[tokio::test]
+async fn status_reports_the_clusters_addresses() {
+    let r = get(
+        api("10.0.0.9:4647", &["10.0.0.9:4647", "10.0.0.8:4647"]),
+        "/v1/status/leader",
+    )
+    .await;
+    assert_eq!(text(r).await, "\"10.0.0.9:4647\"");
+    let r = get(
+        api("10.0.0.9:4647", &["10.0.0.9:4647", "10.0.0.8:4647"]),
+        "/v1/status/peers",
+    )
+    .await;
+    assert_eq!(text(r).await, r#"["10.0.0.9:4647","10.0.0.8:4647"]"#);
+}

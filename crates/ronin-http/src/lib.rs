@@ -47,6 +47,14 @@ pub struct Api {
     pub cluster: Arc<dyn ClusterStatus>,
 }
 
+impl Api {
+    /// Whether a leader is known (reads say so in `X-Nomad-KnownLeader`).
+    #[must_use]
+    pub fn known_leader(&self) -> bool {
+        !self.cluster.leader().is_empty()
+    }
+}
+
 /// The cluster's leader and servers, as the status routes report them
 /// (plan Q17); the agent implements it over Raft.
 pub trait ClusterStatus: Send + Sync + Debug {

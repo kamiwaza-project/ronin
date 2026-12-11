@@ -40,10 +40,7 @@ pub struct NodeQuery {
 /// The list stub of `node`.
 #[must_use]
 pub fn node_stub(node: &Node, resources: bool, os: bool) -> NodeListStub {
-    let address = node
-        .http_addr
-        .rsplit_once(':')
-        .map_or(node.http_addr.as_str(), |(host, _)| host);
+    let address = host(&node.http_addr);
     let os_name = node
         .attributes
         .as_ref()
@@ -78,6 +75,18 @@ pub fn node_stub(node: &Node, resources: bool, os: bool) -> NodeListStub {
     }
 }
 
+/// The host of an address: `[v6]:port` and `v4:port` lose the port (and
+/// the brackets); a bare IPv6 or host name stays as it is.
+fn host(addr: &str) -> &str {
+    if let Some(rest) = addr.strip_prefix('[') {
+        return rest.split_once(']').map_or(rest, |(h, _)| h);
+    }
+    match addr.split_once(':') {
+        Some((h, port)) if !port.contains(':') => h,
+        _ => addr,
+    }
+}
+
 /// `GET /v1/nodes`: the nodes whose ID starts with `prefix`, as stubs.
 ///
 /// # Errors
@@ -93,7 +102,7 @@ pub async fn list(
         .nodes_by_prefix(&q.prefix)
         .map(|n| node_stub(n, q.resources, q.os))
         .collect();
-    Ok(json_read(index, &stubs))
+    Ok(json_read(index, api.known_leader(), &stubs))
 }
 
 /// `GET /v1/node/:node_id`: the node.
@@ -109,8 +118,9 @@ pub async fn read(
     let node = state.node(&node_id).ok_or(ApiError::NotFound {
         what: "node",
         index,
+        known_leader: api.known_leader(),
     })?;
-    Ok(json_read(index, node.as_ref()))
+    Ok(json_read(index, api.known_leader(), node.as_ref()))
 }
 
 /// `GET /v1/node/:node_id/allocations`: the allocations placed on the
@@ -119,5 +129,5 @@ pub async fn allocations(State(api): State<Api>, Path(node_id): Path<String>) ->
     let state = api.reader.snapshot();
     let index = read_index(&state, &[Table::Allocs]);
     let allocs: Vec<&Allocation> = state.allocs_by_node(&node_id).map(AsRef::as_ref).collect();
-    json_read(index, &allocs)
+    json_read(index, api.known_leader(), &allocs)
 }

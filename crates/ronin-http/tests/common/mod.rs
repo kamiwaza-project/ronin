@@ -99,7 +99,9 @@ pub fn concrete(v: &Value) -> Value {
             Value::String(s) if s.starts_with("<index:") => json!(index_of(s)),
             Value::String(s) if s.starts_with("<uuid:") => {
                 let n: u64 = s[6..s.len() - 1].parse().unwrap();
-                json!(format!("00000000-0000-0000-0000-{n:012}"))
+                // Distinct from the first character on, so ID prefixes tell
+                // objects apart.
+                json!(format!("{n:08x}-0000-0000-0000-000000000000"))
             }
             other => other.clone(),
         }
@@ -310,7 +312,10 @@ pub fn api(store: &StateStore) -> Api {
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),
-        cluster: Arc::new(ronin_http::StaticCluster::default()),
+        cluster: Arc::new(ronin_http::StaticCluster {
+            leader: SOME_ADDR.into(),
+            peers: vec![SOME_ADDR.into()],
+        }),
     }
 }
 

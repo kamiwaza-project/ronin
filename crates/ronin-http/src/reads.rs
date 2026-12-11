@@ -47,10 +47,11 @@ pub struct ReadQuery {
     pub filter: Option<String>,
 }
 
-/// The index of a read of `tables` (plan Q7).
+/// The index of a read of `tables` (plan Q7), at least 1: an index of 0
+/// would tell a blocking client not to block (provisional).
 #[must_use]
 pub fn read_index(state: &ronin_state::State, tables: &[Table]) -> u64 {
-    state.max_index(tables)
+    state.max_index(tables).max(1)
 }
 
 /// `GET /v1/job/:job_id`: the job.
@@ -64,10 +65,12 @@ pub async fn job(
 ) -> Result<Response, ApiError> {
     let state = api.reader.snapshot();
     let index = read_index(&state, &[Table::Jobs]);
-    let job = state
-        .job(&q.namespace, &job_id)
-        .ok_or(ApiError::NotFound { what: "job", index })?;
-    Ok(json_read(index, job.as_ref()))
+    let job = state.job(&q.namespace, &job_id).ok_or(ApiError::NotFound {
+        what: "job",
+        index,
+        known_leader: api.known_leader(),
+    })?;
+    Ok(json_read(index, api.known_leader(), job.as_ref()))
 }
 
 /// `GET /v1/job/:job_id/versions`: the stored versions, newest first, and
@@ -87,7 +90,11 @@ pub async fn versions(
         .map(|j| j.as_ref().clone())
         .collect();
     if versions.is_empty() {
-        return Err(ApiError::NotFound { what: "job", index });
+        return Err(ApiError::NotFound {
+            what: "job",
+            index,
+            known_leader: api.known_leader(),
+        });
     }
     versions.reverse();
     let diffs = q.diffs.then(|| match q.diff_version {
@@ -112,10 +119,10 @@ pub async fn versions(
         versions: Some(versions),
         diffs,
         index,
-        known_leader: true,
+        known_leader: api.known_leader(),
         ..Default::default()
     };
-    Ok(json_read(index, &body))
+    Ok(json_read(index, api.known_leader(), &body))
 }
 
 /// `GET /v1/job/:job_id/summary`: the stored job summary.
@@ -131,8 +138,12 @@ pub async fn summary(
     let index = read_index(&state, &[Table::JobSummary]);
     let summary = state
         .job_summary(&q.namespace, &job_id)
-        .ok_or(ApiError::NotFound { what: "job", index })?;
-    Ok(json_read(index, summary.as_ref()))
+        .ok_or(ApiError::NotFound {
+            what: "job",
+            index,
+            known_leader: api.known_leader(),
+        })?;
+    Ok(json_read(index, api.known_leader(), summary.as_ref()))
 }
 
 /// The list stub of `job`, with its stored `summary` and, with `meta`, its
@@ -190,7 +201,7 @@ pub async fn list(
             job_stub(j, summary.map(AsRef::as_ref), q.meta)
         })
         .collect();
-    Ok(json_read(index, &stubs))
+    Ok(json_read(index, api.known_leader(), &stubs))
 }
 
 /// `GET /v1/job/:job_id/evaluations`: the job's evaluations.
@@ -205,7 +216,7 @@ pub async fn evaluations(
         .evals_by_job(&q.namespace, &job_id)
         .map(AsRef::as_ref)
         .collect();
-    json_read(index, &evals)
+    json_read(index, api.known_leader(), &evals)
 }
 
 /// `GET /v1/job/:job_id/allocations`: the allocations of the current job
@@ -228,7 +239,7 @@ pub async fn allocations(
         })
         .map(|a| stub(a, false))
         .collect();
-    json_read(index, &stubs)
+    json_read(index, api.known_leader(), &stubs)
 }
 
 /// `GET /v1/job/:job_id/deployment`: the job's newest deployment, or
@@ -244,11 +255,15 @@ pub async fn deployment(
     let state = api.reader.snapshot();
     let index = read_index(&state, &[Table::Deployment]);
     if state.job(&q.namespace, &job_id).is_none() {
-        return Err(ApiError::NotFound { what: "job", index });
+        return Err(ApiError::NotFound {
+            what: "job",
+            index,
+            known_leader: api.known_leader(),
+        });
     }
     let newest: Option<&Deployment> = state
         .deployments_by_job(&q.namespace, &job_id)
         .map(AsRef::as_ref)
         .max_by_key(|d| d.create_index);
-    Ok(json_read(index, &newest))
+    Ok(json_read(index, api.known_leader(), &newest))
 }
