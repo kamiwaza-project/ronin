@@ -1,15 +1,17 @@
 //! Job canonicalization: the defaults the servers fill into a submitted
 //! job (JS-004, the part this milestone needs; jobs HTTP API plan Q5).
 //!
-//! Defaults are filled into the submitted JSON before it is decoded: a key
-//! that is missing or `null` gets its default, a block that is missing gets
-//! the whole default block, and a value the job sets (an explicit `0`
-//! too) stays. The defaults and their sources:
+//! Defaults are filled into the submitted JSON before it is decoded. A
+//! `null` member counts as missing (outside a task's driver `Config`), as
+//! Go's decoder leaves a field unset on `null`. A key that is missing gets
+//! its default, a block that is missing gets the whole default block, and
+//! a value the job sets (an explicit `0` too) stays. The defaults and their sources:
 //!
 //! - recorded fixture `jobs.toml` (`register`, stored as in `versions`),
 //!   for service jobs: the job's namespace, node pool, priority, region,
 //!   type and datacenters; the job `Update` (`MaxParallel`, `Stagger`
-//!   only); the group's count, ephemeral disk, migrate, reschedule, restart
+//!   only; also for system jobs, whose pacing reads it, not for batch
+//!   jobs); the group's count, ephemeral disk, migrate, reschedule, restart
 //!   and update blocks; the task's kill timeout, logs, restart policy (the
 //!   group's) and workload identity;
 //! - public jobspec docs (2.1.x pages): restart and reschedule for batch
@@ -32,6 +34,7 @@ const HOUR: i64 = 60 * MINUTE;
 /// When `raw` does not decode as a job.
 pub fn canonicalize(raw: &Value) -> Result<Job, serde_json::Error> {
     let mut job = raw.clone();
+    strip_nulls(&mut job);
     if let Value::Object(j) = &mut job {
         fill(
             j,
@@ -45,16 +48,18 @@ pub fn canonicalize(raw: &Value) -> Result<Job, serde_json::Error> {
             }),
         );
         let job_update = j.get("Update").cloned();
-        fill_block(
-            j,
-            "Update",
-            &json!({"MaxParallel": 1, "Stagger": 30 * SECOND}),
-        );
         let kind = j
             .get("Type")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        if matches!(kind.as_str(), "service" | "system") {
+            fill_block(
+                j,
+                "Update",
+                &json!({"MaxParallel": 1, "Stagger": 30 * SECOND}),
+            );
+        }
         for group in objects(j, "TaskGroups") {
             canonical_group(group, &kind, job_update.as_ref());
         }
@@ -158,6 +163,24 @@ fn objects<'a>(
         _ => &mut [],
     };
     list.iter_mut().filter_map(Value::as_object_mut)
+}
+
+/// Drops every `null` object member, so it counts as missing, as Go's
+/// decoder leaves a field unset on `null`; a task's driver `Config` is the
+/// driver's and stays as given.
+fn strip_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            for (key, x) in m.iter_mut() {
+                if key != "Config" {
+                    strip_nulls(x);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_nulls),
+        _ => {}
+    }
 }
 
 /// Sets each key of `defaults` that `target` lacks or has as `null`.

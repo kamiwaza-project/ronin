@@ -214,3 +214,39 @@ fn a_non_object_is_an_error() {
         .is_err()
     );
 }
+
+// req: JS-003 (null is the same as a missing key, as Go clients send it)
+#[test]
+fn null_values_are_missing() {
+    let j = job(&json!({
+        "ID": "n", "Name": null, "ParentID": null, "Stop": null, "AllAtOnce": null,
+        "TaskGroups": [{
+            "Name": "g", "Meta": null,
+            "Tasks": [{"Name": "t", "Driver": "exec", "User": null,
+                       "Config": {"command": "/bin/true", "args": null}}]
+        }]
+    }));
+    assert_eq!((j.name.as_str(), j.stop), ("", false));
+    let t = &j.task_groups.unwrap()[0].tasks.clone().unwrap()[0];
+    let config = t.config.as_ref().unwrap();
+    assert!(
+        config.contains_key("args"),
+        "config is the driver's: kept as given"
+    );
+}
+
+// req: JS-004 (the job update strategy: service and system jobs only)
+#[test]
+fn only_service_and_system_jobs_get_an_update_strategy() {
+    for kind in ["batch", "sysbatch"] {
+        assert_eq!(
+            job(&batch(kind)).update,
+            rsmad_structs::UpdateStrategy::default(),
+            "{kind}"
+        );
+    }
+    for kind in ["service", "system"] {
+        let u = job(&batch(kind)).update;
+        assert_eq!((u.max_parallel, u.stagger), (1, 30 * SECOND), "{kind}");
+    }
+}
