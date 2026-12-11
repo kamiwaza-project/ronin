@@ -595,7 +595,8 @@ This is the first run of the agent and the first end-to-end `compat-api` check. 
   - It has no RPC or Serf listener yet. It still reports itself as leader and only peer at `<bind>:4647`, the address Nomad's status sample shows, so that clients reading `/v1/status/leader` see a leader.
   - Region `global`, datacenter `dc1`, node name the hostname. None of these show up in any route yet.
 - **Q22 (provisional):**
-  - At startup the agent prints one line to stderr: `ronin agent: HTTP API on http://<addr>` (`MSG_LISTENING`). The format is undocumented and no fixture covers it.
+  - At startup the agent prints two lines to stderr: `ronin agent: HTTP API on http://<addr>` (`MSG_LISTENING`), then that dev mode has no RPC listener and the reported leader address cannot be joined (`MSG_NO_RPC`, added after the final review). The format is undocumented and no fixture covers it.
+  - The reported leader is `<bound IP>:4647` as a socket address, so IPv6 reads `[::1]:4647`.
   - A port already in use exits with code 1 and the bind error.
   - SIGINT or SIGTERM stops accepting connections, lets requests in flight finish, and exits 0.
 

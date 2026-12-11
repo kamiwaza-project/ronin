@@ -34,6 +34,10 @@ pub const DEV_BIND: &str = "127.0.0.1";
 pub const DEFAULT_REGION: &str = "global";
 /// What the agent prints once it serves (provisional, plan Q22).
 pub const MSG_LISTENING: &str = "ronin agent: HTTP API on http://";
+/// What the agent prints next: a dev agent is no server peers can join
+/// (provisional, plan Q21, Q22).
+pub const MSG_NO_RPC: &str =
+    "ronin agent: dev mode without an RPC listener; the reported leader address cannot be joined";
 
 /// A running dev agent.
 #[derive(Debug)]
@@ -60,7 +64,7 @@ impl DevAgent {
             .await
             .and_then(|l| l.local_addr().map(|a| (l, a)))
             .with_context(|| format!("binding {bind}:{http_port}"))?;
-        let leader = format!("{bind}:{RPC_PORT}");
+        let leader = SocketAddr::new(http_addr.ip(), RPC_PORT).to_string();
         let api = Api {
             reader: StateStore::new().reader(),
             region: args
@@ -99,7 +103,8 @@ impl DevAgent {
 }
 
 /// Runs a dev agent for `args` on `http_port` with `rng` until `shutdown`
-/// completes; prints [`MSG_LISTENING`] and the address once it serves.
+/// completes; prints [`MSG_LISTENING`] with the address and [`MSG_NO_RPC`]
+/// once it serves.
 /// Returns the exit code: 0, or 1 when it could not start or failed.
 pub async fn run_until(
     args: &AgentArgs,
@@ -110,11 +115,10 @@ pub async fn run_until(
     exit_code(
         async {
             let agent = DevAgent::start(args, http_port, rng).await?;
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "{MSG_LISTENING}{}",
-                agent.http_addr
-            );
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
+            let _ = writeln!(err, "{MSG_NO_RPC}");
+            drop(err);
             shutdown.await;
             agent.stop().await
         }

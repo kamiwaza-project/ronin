@@ -73,3 +73,44 @@ async fn stops_on_shutdown() {
         "the listener is closed"
     );
 }
+
+// req: API-001 (a request in flight when shutdown comes still completes)
+#[tokio::test]
+async fn shutdown_lets_requests_in_flight_finish() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, api(), async {
+        stopped.await.ok();
+    }));
+    let body = r#"{"Job": {"ID": "x", "TaskGroups": [{"Name": "g", "Tasks": [{"Name": "t", "Driver": "raw_exec"}]}]}}"#;
+    let (head, tail) = body.split_at(10);
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!(
+            "POST /v1/job/x/plan HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{head}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    // Let the server start reading the request, then shut down mid-body.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    stop.send(()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // serve waits for the request: an agent that returned here would exit
+    // and cut it off.
+    assert!(
+        !server.is_finished(),
+        "serve returned with a request in flight"
+    );
+    s.write_all(tail.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    let done = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    done.expect("serve returns after the drain")
+        .unwrap()
+        .unwrap();
+}

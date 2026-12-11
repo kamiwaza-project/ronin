@@ -89,6 +89,19 @@ async fn bind_and_region_are_used() {
     agent.stop().await.unwrap();
 }
 
+// req: API-009 (the reported leader is a valid address, also for IPv6)
+#[tokio::test]
+async fn the_leader_is_a_valid_address() {
+    let args = AgentArgs {
+        bind: Some("::1".into()),
+        ..dev()
+    };
+    let agent = DevAgent::start(&args, 0, rng()).await.unwrap();
+    let leader = request(agent.http_addr, "GET", "/v1/status/leader", "").await;
+    assert_eq!(body(&leader), "\"[::1]:4647\"");
+    agent.stop().await.unwrap();
+}
+
 // req: ARC-1 (a taken port is an error, not a hang)
 #[tokio::test]
 async fn a_taken_port_is_an_error() {
@@ -126,14 +139,16 @@ fn the_binary_prints_its_address_and_stops_on_sigterm() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    BufReader::new(child.stderr.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    reader.read_line(&mut line).unwrap();
     assert_eq!(
         line.trim_end(),
         "ronin agent: HTTP API on http://127.0.0.1:4646"
     );
+    let mut second = String::new();
+    reader.read_line(&mut second).unwrap();
+    assert_eq!(second.trim_end(), ronin::agent::MSG_NO_RPC);
     let killed = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
