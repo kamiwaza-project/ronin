@@ -1410,3 +1410,25 @@ fn a_preemption_tie_keeps_the_node_checked_first() {
     }
     assert_eq!(seen.len(), 2, "seeds should reach both nodes");
 }
+
+// req: SCH-003 (preemption scores no more nodes than the node limit)
+#[test]
+fn preemption_stops_at_the_node_limit() {
+    // A batch job scores two nodes; "c" evicts the cheapest victim, but
+    // when it is checked last the first two nodes already decide.
+    let v = MemView::new("global")
+        .with_node(node("a", 1024))
+        .with_alloc(low("a", 1024, 30))
+        .with_node(node("b", 1024))
+        .with_alloc(low("b", 1024, 30))
+        .with_node(node("c", 1024))
+        .with_alloc(low("c", 1024, 10));
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..16 {
+        let (node, _) =
+            placed_with_victims(&v, &urgent("batch"), &preempting(true, false), seed).unwrap();
+        seen.insert(node);
+    }
+    assert!(seen.contains("c"), "c wins when checked early: {seen:?}");
+    assert!(seen.len() > 1, "c is not always within the limit: {seen:?}");
+}

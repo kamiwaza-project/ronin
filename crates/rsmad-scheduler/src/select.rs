@@ -30,8 +30,9 @@
 //!
 //! Preemption: when no node fits and the job's type may preempt
 //! (`PreemptionConfig`), each feasible node that ran out of something is
-//! asked for victims ([`crate::preempt`]); the one whose victims cost
-//! least wins, then the best score (plan Q47, Q51). The placement lists
+//! asked for victims ([`crate::preempt`]), until the node limit of them
+//! make room; the one whose victims cost least wins, then the best score
+//! (plan Q47, Q51). The placement lists
 //! its victims in [`Placement::preempted`]; the metric stays that of the
 //! failed pass.
 //!
@@ -350,15 +351,25 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
     if best.is_some() || !params.preemption.allows(&job.r#type) {
         return best;
     }
-    preempt(&exhausted, view, job, &ask, params, rng, |node, used| {
-        place(node, used, &mut matcher)
-    })
+    preempt(
+        &exhausted,
+        limit,
+        view,
+        job,
+        &ask,
+        params,
+        rng,
+        |node, used| place(node, used, &mut matcher),
+    )
 }
 
 /// Places on the exhausted node whose victims cost least (then the best
-/// score), evicting them; `None` when preemption helps nowhere.
+/// score), evicting them, among the first `limit` nodes where victims make
+/// room; `None` when preemption helps nowhere.
+#[allow(clippy::too_many_arguments)] // the selection's state, passed through
 fn preempt<V: ClusterView>(
     exhausted: &[(&Arc<Node>, Usage)],
+    limit: usize,
     view: &V,
     job: &Job,
     ask: &Ask,
@@ -367,7 +378,11 @@ fn preempt<V: ClusterView>(
     mut place: impl FnMut(&Node, &Usage) -> Result<(Placement, f64), String>,
 ) -> Option<Placement> {
     let mut best: Option<(Cost, f64, Placement)> = None;
+    let mut scored = 0;
     for (node, held) in exhausted {
+        if scored >= limit {
+            break;
+        }
         let live: Vec<&Allocation> = view
             .allocs_by_node(&node.id)
             .map(AsRef::as_ref)
@@ -389,6 +404,7 @@ fn preempt<V: ClusterView>(
         else {
             continue;
         };
+        scored += 1;
         let cost = cost(node, &evicted);
         let better = best.as_ref().is_none_or(|(c, t, _)| {
             cost < *c || (cost.partial_cmp(c) == Some(std::cmp::Ordering::Equal) && total > *t)

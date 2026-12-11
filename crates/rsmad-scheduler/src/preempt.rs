@@ -18,6 +18,7 @@
 //! are ranked by [`Cost`].
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use rsmad_structs::{Allocation, Job, Node};
 
@@ -60,14 +61,25 @@ pub fn victims<'a>(
 ) -> Option<Vec<&'a Allocation>> {
     node.node_resources.as_ref()?;
     let cap = Capacity::of(node);
-    let fits_without = |evicted: &[&Allocation]| {
+    let used_without = |evicted: &[&Allocation]| {
+        let gone: HashSet<&str> = evicted.iter().map(|a| a.id.as_str()).collect();
         let mut used = Usage::of(
             live.iter()
                 .copied()
-                .filter(|a| !evicted.iter().any(|e| e.id == a.id)),
+                .filter(|a| !gone.contains(a.id.as_str())),
         );
         used.add(planned);
-        fits(node, &cap, &used, ask, oversubscription, rng)
+        used
+    };
+    let fits_without = |evicted: &[&Allocation]| {
+        fits(
+            node,
+            &cap,
+            &used_without(evicted),
+            ask,
+            oversubscription,
+            rng,
+        )
     };
     let mut candidates: Vec<&'a Allocation> =
         live.iter().copied().filter(|a| eligible(a, job)).collect();
@@ -75,21 +87,19 @@ pub fn victims<'a>(
         return None;
     }
     let mut chosen: Vec<&'a Allocation> = Vec::new();
-    // Evicting every candidate fits, so this ends with a fit.
+    // Evicting every candidate fits, so this ends with a fit; bounded, as
+    // dynamic ports are drawn anew on each check.
     for _ in 0..candidates.len() {
         if fits_without(&chosen) {
             break;
         }
-        let mut used = Usage::of(
-            live.iter()
-                .copied()
-                .filter(|a| !chosen.iter().any(|e| e.id == a.id)),
-        );
-        used.add(planned);
-        let missing = shortfall(&cap, &used, ask);
-        // Best last.
-        candidates.sort_by(|a, b| order(&cap, &missing, b, a));
-        chosen.extend(candidates.pop());
+        let missing = shortfall(&cap, &used_without(&chosen), ask);
+        let next = candidates
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| order(&cap, &missing, a, b))
+            .map(|(i, _)| i);
+        chosen.extend(next.map(|i| candidates.swap_remove(i)));
     }
     // Give back what is not needed, highest priority first.
     let mut by_priority = chosen.clone();
