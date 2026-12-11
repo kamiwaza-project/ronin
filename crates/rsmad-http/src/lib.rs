@@ -13,6 +13,7 @@
 //!
 //! Blocking queries, ACL tokens and request forwarding come later.
 
+pub mod jobs;
 pub mod response;
 
 use std::sync::Arc;

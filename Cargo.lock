@@ -1987,10 +1987,12 @@ dependencies = [
  "jiff",
  "rsmad-core",
  "rsmad-state",
+ "rsmad-structs",
  "rsmad-testkit",
  "serde",
  "serde_json",
  "tokio",
+ "toml",
  "tower",
 ]
 

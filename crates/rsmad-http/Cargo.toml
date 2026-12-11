@@ -12,6 +12,7 @@ publish.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 rsmad-core.workspace = true
 rsmad-state.workspace = true
+rsmad-structs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
@@ -19,6 +20,7 @@ serde_json.workspace = true
 http-body-util = "0.1.5"
 jiff.workspace = true
 rsmad-testkit.workspace = true
+toml.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 tower = { version = "0.5.3", features = ["util"] }
 
