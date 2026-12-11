@@ -16,8 +16,8 @@ use rsmad_server::applier::{PlanQueue, PlanResult, apply};
 use rsmad_server::plan_request::PlanRequest;
 use rsmad_state::{Snapshot, StateStore};
 use rsmad_structs::{
-    AllocatedCpuResources, AllocatedResources, AllocatedTaskResources, Allocation, Job, Node,
-    NodeCpuResources, NodeMemoryResources, NodeResources,
+    AllocatedCpuResources, AllocatedResources, AllocatedTaskResources, Allocation, Evaluation, Job,
+    Node, NodeCpuResources, NodeMemoryResources, NodeResources,
 };
 
 fn node(id: &str, status: &str) -> Node {
@@ -397,4 +397,107 @@ fn a_rejected_preemptor_evicts_nothing() {
     assert!(r.committed.upsert.is_empty());
     assert_eq!(ids(&r.committed.stop), ["plain"]);
     assert_eq!(r.rejected, [("n1".to_string(), "cpu".to_string())]);
+}
+
+fn of_job(a: Allocation, namespace: &str, job: &str) -> Allocation {
+    Allocation {
+        namespace: namespace.into(),
+        job_id: job.into(),
+        ..a
+    }
+}
+
+fn job_eval(namespace: &str, job: &str, triggered_by: &str) -> Evaluation {
+    Evaluation {
+        id: format!("{triggered_by}-{namespace}-{job}"),
+        namespace: namespace.into(),
+        job_id: job.into(),
+        status: "pending".into(),
+        triggered_by: triggered_by.into(),
+        ..Default::default()
+    }
+}
+
+// req: STS-4, SCH-003 (no preemption evaluation without an eviction)
+#[test]
+fn a_dropped_eviction_takes_its_evaluation_along() {
+    // `b` is rejected on n1, so `v` of job "low" stays; `c` evicts `w` of
+    // job "kept" on n2. Only "kept" (in its own namespace) is evaluated
+    // again; other evaluations stay.
+    let s = state(vec![
+        of_job(alloc("v", "n1", 500), "default", "low"),
+        alloc("racer", "n1", 500),
+        of_job(alloc("w", "n2", 500), "default", "kept"),
+    ]);
+    let mut req = request(
+        vec![
+            preempting(alloc("b", "n1", 800), &["v"]),
+            preempting(alloc("c", "n2", 800), &["w"]),
+        ],
+        vec![
+            evicted(of_job(alloc("v", "n1", 500), "default", "low"), "b"),
+            evicted(of_job(alloc("w", "n2", 500), "default", "kept"), "c"),
+        ],
+    );
+    req.evals = vec![
+        job_eval("default", "low", "preemption"),
+        job_eval("default", "kept", "preemption"),
+        job_eval("other", "kept", "preemption"),
+        job_eval("default", "web", "alloc-failure"),
+    ];
+    let r = apply(&s, req);
+    assert_eq!(ids(&r.committed.stop), ["w"]);
+    let evals: Vec<&str> = r.committed.evals.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        evals,
+        ["preemption-default-kept", "alloc-failure-default-web"]
+    );
+}
+
+// req: STS-4, SCH-003 (a victim is evicted once, by its first preemptor)
+#[test]
+fn a_victim_already_evicted_keeps_its_first_preemptor() {
+    // Another plan evicted `v` for `a` after this plan was made: `b` still
+    // fits, but neither evicts `v` again nor lists it.
+    let s = state(vec![evicted(
+        of_job(alloc("v", "n1", 800), "default", "low"),
+        "a",
+    )]);
+    let mut req = request(
+        vec![preempting(alloc("b", "n1", 800), &["v"])],
+        vec![evicted(
+            of_job(alloc("v", "n1", 800), "default", "low"),
+            "b",
+        )],
+    );
+    req.evals = vec![job_eval("default", "low", "preemption")];
+    let r = apply(&s, req);
+    assert!(r.rejected.is_empty());
+    assert!(r.committed.stop.is_empty());
+    assert!(r.committed.evals.is_empty());
+    let b = &r.committed.upsert["n1"][0];
+    assert_eq!((b.id.as_str(), &b.preempted_allocations), ("b", &None));
+}
+
+// req: STS-4, SCH-003 (a preemptor lists only the victims it evicts)
+#[test]
+fn a_preemptor_lists_only_the_victims_it_evicts() {
+    // `x` was evicted for `a` meanwhile; `y` is still evicted for `b`.
+    let s = state(vec![
+        evicted(alloc("x", "n1", 400), "a"),
+        alloc("y", "n1", 400),
+    ]);
+    let req = request(
+        vec![preempting(alloc("b", "n1", 800), &["x", "y"])],
+        vec![
+            evicted(alloc("x", "n1", 400), "b"),
+            evicted(alloc("y", "n1", 400), "b"),
+        ],
+    );
+    let r = apply(&s, req);
+    assert_eq!(ids(&r.committed.stop), ["y"]);
+    assert_eq!(
+        r.committed.upsert["n1"][0].preempted_allocations,
+        Some(vec!["y".to_string()])
+    );
 }

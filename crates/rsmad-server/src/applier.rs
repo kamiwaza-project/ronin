@@ -14,6 +14,11 @@
 //! - with `all_at_once`, any rejection rejects the whole plan; otherwise
 //!   the evictions of a rejected node's new allocations (preemption) are
 //!   dropped with them;
+//! - an eviction of an allocation the latest state no longer runs (another
+//!   plan evicted or stopped it) is dropped, so a victim keeps its first
+//!   preemptor; a new allocation lists only the victims the plan still
+//!   evicts for it, and a `preemption` evaluation is kept only while the
+//!   plan still evicts an allocation of its job;
 //! - stops, in-place updates and marks apply to the allocation as the
 //!   latest state has it, not to the worker's older copy: a stop sets the
 //!   desired status and description (and `lost`, and the preemptor of an
@@ -34,6 +39,7 @@ use rsmad_scheduler::verify::node_takes;
 use rsmad_state::State;
 use rsmad_structs::Allocation;
 
+use crate::eval_writes::TRIGGER_PREEMPTION;
 use crate::leader::NODE_READY;
 use crate::plan_request::{CLIENT_LOST, CLIENT_UNKNOWN, DESIRED_RUN, PlanRequest};
 
@@ -127,6 +133,7 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
     }
     plan.stop.retain(|_, l| !l.is_empty());
     plan.upsert.retain(|_, l| !l.is_empty());
+    keep_preemptions_in_step(&mut plan);
     let refresh_index = (!rejected.is_empty()).then(|| state.index());
     PlanResult {
         committed: plan,
@@ -135,14 +142,47 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
     }
 }
 
+/// Lets preemptors list, and victims' jobs be evaluated for, only the
+/// evictions `plan` still commits.
+fn keep_preemptions_in_step(plan: &mut PlanRequest) {
+    let evictions: Vec<&Allocation> = plan
+        .stop
+        .values()
+        .flatten()
+        .filter(|a| !a.preempted_by_allocation.is_empty())
+        .collect();
+    for a in plan.upsert.values_mut().flatten() {
+        if let Some(victims) = &mut a.preempted_allocations {
+            victims.retain(|v| {
+                evictions
+                    .iter()
+                    .any(|e| &e.id == v && e.preempted_by_allocation == a.id)
+            });
+            if victims.is_empty() {
+                a.preempted_allocations = None;
+            }
+        }
+    }
+    plan.evals.retain(|e| {
+        e.triggered_by != TRIGGER_PREEMPTION
+            || evictions
+                .iter()
+                .any(|v| v.namespace == e.namespace && v.job_id == e.job_id)
+    });
+}
+
 fn is_new(a: &Allocation) -> bool {
     a.create_index == 0
 }
 
 /// The latest copy of a stopped allocation with the plan's stop applied;
-/// `None` when it is gone.
+/// `None` when it is gone, or for an eviction when it no longer runs.
 fn rebase_stop(state: &State, planned: &Allocation) -> Option<Allocation> {
-    let mut a = (**state.alloc(&planned.id)?).clone();
+    let current = state.alloc(&planned.id)?;
+    if !planned.preempted_by_allocation.is_empty() && current.desired_status != DESIRED_RUN {
+        return None;
+    }
+    let mut a = (**current).clone();
     a.desired_status.clone_from(&planned.desired_status);
     a.desired_description
         .clone_from(&planned.desired_description);
