@@ -10,10 +10,13 @@ use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use ronin_scheduler::diff::job_diff;
 use ronin_state::Table;
-use ronin_structs::{Job, JobVersionsResponse};
+use std::sync::Arc;
+
+use ronin_structs::{Job, JobListStub, JobSummary, JobVersionsResponse};
 use serde::Deserialize;
 
 use crate::Api;
+use crate::jobs::NAMESPACE_ANY;
 use crate::response::{ApiError, json_read};
 
 /// The query parameters of the jobs reads.
@@ -128,4 +131,55 @@ pub async fn summary(
         .job_summary(&q.namespace, &job_id)
         .ok_or(ApiError::NotFound { what: "job", index })?;
     Ok(json_read(index, summary.as_ref()))
+}
+
+/// The list stub of `job`, with its stored `summary` and, with `meta`, its
+/// `Meta`.
+#[must_use]
+pub fn job_stub(job: &Job, summary: Option<&JobSummary>, meta: bool) -> JobListStub {
+    JobListStub {
+        create_index: job.create_index,
+        datacenters: job.datacenters.clone(),
+        id: job.id.clone(),
+        job_modify_index: job.job_modify_index,
+        job_summary: summary.cloned().map(Box::new),
+        meta: if meta { job.meta.clone() } else { None },
+        modify_index: job.modify_index,
+        multiregion: job.multiregion.clone(),
+        name: job.name.clone(),
+        namespace: job.namespace.clone(),
+        node_pool: job.node_pool.clone(),
+        parameterized_job: job.parameterized_job.is_some(),
+        parent_id: job.parent_id.clone(),
+        periodic: job.periodic.is_some(),
+        priority: job.priority,
+        status: job.status.clone(),
+        status_description: job.status_description.clone(),
+        stop: job.stop,
+        submit_time: job.submit_time,
+        r#type: job.r#type.clone(),
+    }
+}
+
+/// `GET /v1/jobs`: the jobs of the namespace (every namespace with `*`)
+/// whose ID starts with `prefix`, as stubs, by namespace then ID.
+pub async fn list(State(api): State<Api>, Query(q): Query<ReadQuery>) -> Response {
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Jobs, Table::JobSummary]);
+    let jobs: Vec<&Arc<Job>> = if q.namespace == NAMESPACE_ANY {
+        state
+            .jobs()
+            .filter(|j| j.id.starts_with(&q.prefix))
+            .collect()
+    } else {
+        state.jobs_by_prefix(&q.namespace, &q.prefix).collect()
+    };
+    let stubs: Vec<JobListStub> = jobs
+        .into_iter()
+        .map(|j| {
+            let summary = state.job_summary(&j.namespace, &j.id);
+            job_stub(j, summary.map(AsRef::as_ref), q.meta)
+        })
+        .collect();
+    json_read(index, &stubs)
 }

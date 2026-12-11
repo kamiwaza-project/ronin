@@ -144,3 +144,108 @@ async fn a_summary_that_is_not_stored_is_missing() {
     assert_eq!(r.headers()["x-nomad-index"], "10");
     assert_eq!(text(r).await, "job not found");
 }
+
+// req: API-002 (the recorded job list)
+#[tokio::test]
+async fn the_recorded_list() {
+    let (api, _store) = recorded_state();
+    matches_recording(get(api, "/v1/jobs").await, "list").await;
+}
+
+// req: API-004 (the recorded list by prefix)
+#[tokio::test]
+async fn the_recorded_list_with_a_prefix() {
+    let (api, _store) = recorded_state();
+    matches_recording(get(api, "/v1/jobs?prefix=fixture-j").await, "list-prefix").await;
+}
+
+// req: API-004 (a prefix that matches no job)
+#[tokio::test]
+async fn a_prefix_that_matches_nothing_is_empty() {
+    let (api, _store) = recorded_state();
+    assert_eq!(
+        json(api, "/v1/jobs?prefix=nope").await,
+        serde_json::json!([])
+    );
+}
+
+/// The recorded state with a job `a` in `other` and `zz` in `default`.
+fn two_namespaces() -> ronin_state::StateStore {
+    let (_, mut store) = recorded_state();
+    let base = store
+        .reader()
+        .snapshot()
+        .job("default", "fixture-jobs")
+        .unwrap()
+        .as_ref()
+        .clone();
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_job(ronin_structs::Job {
+        id: "a".into(),
+        namespace: "other".into(),
+        ..base.clone()
+    });
+    txn.upsert_job(ronin_structs::Job {
+        id: "zz".into(),
+        meta: Some(indexmap::IndexMap::from([(
+            "team".to_string(),
+            "x".to_string(),
+        )])),
+        ..base
+    });
+    txn.commit();
+    store
+}
+
+fn ids(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|j| {
+            (
+                j["Namespace"].as_str().unwrap().to_owned(),
+                j["ID"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+// req: API-004 (namespaces: one, or every one with *)
+#[tokio::test]
+async fn the_wildcard_namespace_lists_every_namespace() {
+    let store = two_namespaces();
+    let pair = |ns: &str, id: &str| (ns.to_owned(), id.to_owned());
+    let one = json(common::api(&store), "/v1/jobs").await;
+    assert_eq!(
+        ids(&one),
+        [pair("default", "fixture-jobs"), pair("default", "zz")]
+    );
+    let all = json(common::api(&store), "/v1/jobs?namespace=*").await;
+    assert_eq!(
+        ids(&all),
+        [
+            pair("default", "fixture-jobs"),
+            pair("default", "zz"),
+            pair("other", "a")
+        ]
+    );
+    let other = json(common::api(&store), "/v1/jobs?namespace=*&prefix=a").await;
+    assert_eq!(ids(&other), [pair("other", "a")]);
+    // A job without a stored summary has none in its stub.
+    assert_eq!(other[0]["JobSummary"], Value::Null);
+}
+
+// req: API-004 (stubs carry Meta only when asked)
+#[tokio::test]
+async fn meta_only_when_asked() {
+    let store = two_namespaces();
+    let plain = json(common::api(&store), "/v1/jobs?prefix=zz").await;
+    assert!(plain[0].get("Meta").is_none());
+    let meta = json(common::api(&store), "/v1/jobs?prefix=zz&meta=true").await;
+    assert_eq!(meta[0]["Meta"]["team"], "x");
+    let periodic = &meta[0];
+    assert_eq!(
+        (&periodic["Periodic"], &periodic["ParameterizedJob"]),
+        (&Value::Bool(false), &Value::Bool(false))
+    );
+}
