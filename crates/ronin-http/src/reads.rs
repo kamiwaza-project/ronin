@@ -200,7 +200,7 @@ pub async fn evaluations(
 
 /// `GET /v1/job/:job_id/allocations`: the allocations of the current job
 /// (with `all` also of earlier jobs with the same ID), as stubs without
-/// their resources, as recorded.
+/// their resources and with the allocation's own node name, as recorded.
 pub async fn allocations(
     State(api): State<Api>,
     Path(job_id): Path<String>,
@@ -216,12 +216,9 @@ pub async fn allocations(
         .filter(|a| {
             q.all || current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c))
         })
-        .map(|a| {
-            let node = state.node(&a.node_id).map_or("", |n| n.name.as_str());
-            AllocListStub {
-                allocated_resources: None,
-                ..alloc_stub(a, node)
-            }
+        .map(|a| AllocListStub {
+            allocated_resources: None,
+            ..alloc_stub(a, &a.node_name)
         })
         .collect();
     json_read(index, &stubs)

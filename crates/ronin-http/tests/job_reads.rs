@@ -300,7 +300,10 @@ async fn the_recorded_allocations() {
     txn.delete_node(&node);
     txn.commit();
     let list = json(common::api(&store), "/v1/job/fixture-jobs/allocations").await;
-    assert_eq!(list[0]["NodeName"], "");
+    assert_eq!(
+        list[0]["NodeName"], "nomad-reference",
+        "the allocation's own node name"
+    );
 }
 
 // req: API-002 (job allocation stubs carry no resources)
