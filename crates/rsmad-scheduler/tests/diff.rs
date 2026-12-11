@@ -478,7 +478,9 @@ mod jobs {
                 "Status",
                 "StatusDescription",
                 "Stable",
-                "SubmitTime"
+                "SubmitTime",
+                "VersionTag",
+                "NomadTokenID"
             ]
         );
         let stored = Job {
@@ -490,6 +492,8 @@ mod jobs {
             status_description: "x".into(),
             stable: true,
             submit_time: 7,
+            nomad_token_id: "accessor".into(),
+            version_tag: Some(Box::default()),
             ..job(1)
         };
         let d = job_diff(Some(&stored), &job(1), None);
@@ -704,4 +708,63 @@ fn same_objects_sort_by_contents() {
         .map(|o| o.fields.as_ref().unwrap()[0].new.as_str())
         .collect();
     assert_eq!(targets, ["a", "b"]);
+}
+
+// req: SCH-006 (a list of empty values is no list)
+#[test]
+fn empty_values_in_a_list_are_absent() {
+    assert_eq!(
+        diff_fields(
+            Some(&json!({"Datacenters": [""]})),
+            Some(&json!({"Datacenters": []})),
+            &[]
+        ),
+        (vec![], vec![])
+    );
+    let (_, objects) = diff_fields(
+        Some(&json!({"Datacenters": ["", "a"]})),
+        Some(&json!({"Datacenters": ["b"]})),
+        &[],
+    );
+    assert_eq!(
+        objects[0].fields,
+        Some(vec![
+            field(DIFF_ADDED, "Datacenters", "", "b"),
+            field(DIFF_DELETED, "Datacenters", "a", ""),
+        ])
+    );
+}
+
+// req: SCH-006 (two changed blocks: a stable order, the same on every run)
+#[test]
+fn changed_blocks_keep_their_order() {
+    let c = |r: &str| json!({"LTarget": "${attr.kernel.name}", "Operand": "=", "RTarget": r});
+    let old = json!({"Constraints": [c("b"), c("a")]});
+    let new = json!({"Constraints": [c("d"), c("c")]});
+    let (_, objects) = diff_fields(Some(&old), Some(&new), &[]);
+    let summary: Vec<(String, String)> = objects
+        .iter()
+        .map(|o| {
+            let rt = o
+                .fields
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|f| f.name == "RTarget")
+                .unwrap();
+            (o.r#type.clone(), format!("{}{}", rt.old, rt.new))
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (DIFF_ADDED.to_string(), "c".to_string()),
+            (DIFF_ADDED.to_string(), "d".to_string()),
+            (DIFF_DELETED.to_string(), "a".to_string()),
+            (DIFF_DELETED.to_string(), "b".to_string()),
+        ]
+    );
+    for _ in 0..3 {
+        assert_eq!(diff_fields(Some(&old), Some(&new), &[]).1, objects);
+    }
 }

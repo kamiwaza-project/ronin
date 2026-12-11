@@ -48,7 +48,8 @@ pub const DIFF_EDITED: &str = "Edited";
 pub const DIFF_NONE: &str = "None";
 
 /// The job fields registration sets itself, which a diff does not compare
-/// (Q58; the fields `job plan` ignores when it picks the version).
+/// (Q58): those registration fills in, and those other server calls set
+/// (`VersionTag` by job tagging, `NomadTokenID`).
 pub const REGISTRATION_FIELDS: &[&str] = &[
     "Version",
     "CreateIndex",
@@ -58,6 +59,8 @@ pub const REGISTRATION_FIELDS: &[&str] = &[
     "StatusDescription",
     "Stable",
     "SubmitTime",
+    "VersionTag",
+    "NomadTokenID",
 ];
 
 /// Annotation: the change places new allocations.
@@ -388,6 +391,10 @@ fn object(name: &str, old: Option<&Value>, new: Option<&Value>) -> Option<Object
 }
 
 fn scalar_set(name: &str, old: &[String], new: &[String]) -> Option<ObjectDiff> {
+    // Empty values are absent.
+    let present =
+        |l: &[String]| -> Vec<String> { l.iter().filter(|v| !v.is_empty()).cloned().collect() };
+    let (old, new) = (present(old), present(new));
     let mut fields: Vec<FieldDiff> = new
         .iter()
         .filter(|v| !old.contains(v))
