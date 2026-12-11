@@ -37,7 +37,7 @@ fn submitted(name: &str) -> Value {
 }
 
 fn job(raw: &Value) -> Job {
-    canonicalize(raw).unwrap()
+    canonicalize(raw, "global").unwrap()
 }
 
 /// Keys registration sets itself, left out of the comparison.
@@ -202,15 +202,23 @@ fn missing_resources_get_the_documented_defaults() {
 // req: JS-004 (what is not a job is a decoding error)
 #[test]
 fn a_non_object_is_an_error() {
-    assert!(canonicalize(&json!("job")).is_err());
-    assert!(canonicalize(&json!({"TaskGroups": "x"})).is_err());
-    assert!(canonicalize(&json!({"TaskGroups": [{"Tasks": 3}]})).is_err());
+    assert!(canonicalize(&json!("job"), "global").is_err());
+    // Values of the wrong type are no zeros: they stay, and fail to decode.
+    assert!(canonicalize(&json!({"Priority": "high"}), "global").is_err());
+    let resources =
+        json!({"TaskGroups": [{"Name": "g", "Tasks": [{"Name": "t", "Resources": 5}]}]});
+    assert!(canonicalize(&resources, "global").is_err());
+    assert!(canonicalize(&json!({"TaskGroups": "x"}), "global").is_err());
+    assert!(canonicalize(&json!({"TaskGroups": [{"Tasks": 3}]}), "global").is_err());
     // Blocks that are no objects stay as they are, and fail to decode.
     assert!(
-        canonicalize(&json!({
-            "Update": 5,
-            "TaskGroups": [{"Name": "g", "RestartPolicy": 7, "Tasks": [{"Name": "t"}]}]
-        }))
+        canonicalize(
+            &json!({
+                "Update": 5,
+                "TaskGroups": [{"Name": "g", "RestartPolicy": 7, "Tasks": [{"Name": "t"}]}]
+            }),
+            "global"
+        )
         .is_err()
     );
 }
@@ -249,4 +257,38 @@ fn only_service_and_system_jobs_get_an_update_strategy() {
         let u = job(&batch(kind)).update;
         assert_eq!((u.max_parallel, u.stagger), (1, 30 * SECOND), "{kind}");
     }
+}
+
+// req: JS-004 (zeros the docs give defaults for: job priority, datacenters,
+// task CPU and memory)
+#[test]
+fn documented_zeros_fall_back_to_defaults() {
+    let j = job(&json!({
+        "ID": "z", "Priority": 0, "Datacenters": [],
+        "TaskGroups": [{"Name": "g", "Tasks": [
+            {"Name": "zero", "Resources": {"CPU": 0, "MemoryMB": 0}},
+            {"Name": "cores", "Resources": {"Cores": 2, "CPU": 0}}
+        ]}]
+    }));
+    assert_eq!(j.priority, 50);
+    assert_eq!(j.datacenters, Some(vec!["*".to_string()]));
+    let tasks = j.task_groups.unwrap()[0].tasks.clone().unwrap();
+    let zero = tasks[0].resources.as_ref().unwrap();
+    assert_eq!((zero.cpu, zero.memory_mb), (100, 300));
+    let cores = tasks[1].resources.as_ref().unwrap();
+    assert_eq!(
+        (cores.cpu, cores.cores, cores.memory_mb),
+        (0, 2, 300),
+        "reserved cores replace the CPU share"
+    );
+}
+
+// req: JS-004 (a job without a region runs in the servers' region)
+#[test]
+fn the_region_is_the_servers() {
+    let raw = json!({"ID": "r", "TaskGroups": [{"Name": "g"}]});
+    assert_eq!(canonicalize(&raw, "eu").unwrap().region, "eu");
+    let mut set = raw.clone();
+    set["Region"] = json!("us");
+    assert_eq!(canonicalize(&set, "eu").unwrap().region, "us");
 }

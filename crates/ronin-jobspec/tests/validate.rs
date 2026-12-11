@@ -14,7 +14,7 @@ use ronin_jobspec::validate::{INVALID_TYPE, validate};
 use serde_json::{Value, json};
 
 fn problems(raw: &Value) -> Vec<String> {
-    validate(&canonicalize(raw).unwrap())
+    validate(&canonicalize(raw, "global").unwrap())
 }
 
 // req: JS-004 (the recorded invalid job: only its missing groups)

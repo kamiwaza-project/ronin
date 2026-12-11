@@ -97,7 +97,7 @@ fn node() -> Node {
 /// and its one running allocation.
 fn api() -> (Api, StateStore) {
     let raw: Value = serde_json::from_str(&request_body("register")).unwrap();
-    let mut job = canonicalize(&raw["Job"]).unwrap();
+    let mut job = canonicalize(&raw["Job"], "global").unwrap();
     job.create_index = 4;
     job.modify_index = 5;
     job.job_modify_index = 4;
@@ -324,4 +324,29 @@ async fn an_unknown_type_is_a_500() {
         body_text(r).await,
         "1 error occurred:\n\t* Invalid job type: cron\n\n"
     );
+}
+
+// req: API-003 (a namespace that is no string is a malformed job)
+#[tokio::test]
+async fn a_namespace_that_is_no_string_is_a_400() {
+    let mut body: Value = serde_json::from_str(&request_body("plan-scale-up")).unwrap();
+    body["Job"]["Namespace"] = json!(5);
+    let r = send(api().0, "POST", PLAN, &body.to_string()).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_text(r).await, ERR_BAD_BODY);
+}
+
+// req: API-004 (the wildcard namespace names no namespace to plan in)
+#[tokio::test]
+async fn the_wildcard_namespace_plans_in_the_default_one() {
+    let r = send(
+        api().0,
+        "POST",
+        &format!("{PLAN}?namespace=*"),
+        &request_body("plan-scale-up"),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
+    assert_eq!(got["Diff"]["Type"], "Edited", "the stored job in default");
 }

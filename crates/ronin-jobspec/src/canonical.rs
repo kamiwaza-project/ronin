@@ -18,6 +18,12 @@
 //!   jobs (sysbatch restarts as batch, provisional), no reschedule for
 //!   system and sysbatch jobs, and task resources (100 MHz, 300 MB).
 //!
+//! A few zeros fall back to their default too, where the docs say so or
+//! give a default a zero cannot mean: a job priority of 0 (docs: "will
+//! fallback to `job_default_priority`", 50 by default), empty datacenters
+//! (`["*"]`), and a task's CPU (unless it reserves cores, which replace
+//! it) and memory. A missing region is the servers' region.
+//!
 //! Migrate and the group update apply to service jobs only (provisional);
 //! a group update starts from the keys the job's `Update` sets.
 
@@ -28,11 +34,12 @@ const SECOND: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 
-/// The job in `raw` (its submitted JSON) with the defaults filled in.
+/// The job in `raw` (its submitted JSON) with the defaults filled in, for
+/// servers in `region`.
 ///
 /// # Errors
 /// When `raw` does not decode as a job.
-pub fn canonicalize(raw: &Value) -> Result<Job, serde_json::Error> {
+pub fn canonicalize(raw: &Value, region: &str) -> Result<Job, serde_json::Error> {
     let mut job = raw.clone();
     strip_nulls(&mut job);
     if let Value::Object(j) = &mut job {
@@ -41,12 +48,12 @@ pub fn canonicalize(raw: &Value) -> Result<Job, serde_json::Error> {
             &json!({
                 "Namespace": "default",
                 "NodePool": "default",
-                "Priority": 50,
-                "Region": "global",
+                "Region": region,
                 "Type": "service",
-                "Datacenters": ["*"],
             }),
         );
+        fill_zero(j, "Priority", &json!(50));
+        fill_zero(j, "Datacenters", &json!(["*"]));
         let job_update = j.get("Update").cloned();
         let kind = j
             .get("Type")
@@ -139,7 +146,13 @@ fn canonical_group(group: &mut Map<String, Value>, kind: &str, job_update: Optio
             "Identity",
             &json!({"Audience": ["nomadproject.io"], "Name": "default"}),
         );
-        fill_block(task, "Resources", &json!({"CPU": 100, "MemoryMB": 300}));
+        fill_block(task, "Resources", &json!({}));
+        if let Some(Value::Object(resources)) = task.get_mut("Resources") {
+            if is_zero(resources.get("Cores")) {
+                fill_zero(resources, "CPU", &json!(100));
+            }
+            fill_zero(resources, "MemoryMB", &json!(300));
+        }
     }
 }
 
@@ -180,6 +193,24 @@ fn strip_nulls(v: &mut Value) {
         }
         Value::Array(a) => a.iter_mut().for_each(strip_nulls),
         _ => {}
+    }
+}
+
+/// Sets `key` of `target` to `default` when it is missing, `0` or `[]`: for
+/// the values whose docs say a zero falls back to the default.
+fn fill_zero(target: &mut Map<String, Value>, key: &str, default: &Value) {
+    if is_zero(target.get(key)) {
+        target.insert(key.to_owned(), default.clone());
+    }
+}
+
+/// Whether `v` is missing, `0` or `[]`.
+fn is_zero(v: Option<&Value>) -> bool {
+    match v {
+        None => true,
+        Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+        Some(Value::Array(a)) => a.is_empty(),
+        Some(_) => false,
     }
 }
 

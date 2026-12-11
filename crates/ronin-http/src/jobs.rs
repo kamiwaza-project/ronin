@@ -28,6 +28,11 @@ pub struct PlanBody {
     pub policy_override: bool,
 }
 
+/// The `namespace` query value that means every namespace; it names none
+/// to plan in, so the job's own or `default` applies (provisional, plan
+/// Q1).
+pub const NAMESPACE_ANY: &str = "*";
+
 /// 400: the body is no JSON, or not a plan request (provisional text, plan
 /// Q3).
 pub const ERR_BAD_BODY: &str = "failed to parse request body";
@@ -39,8 +44,8 @@ pub const PLAN_ID_MISMATCH: &str = "Job ID does not match";
 /// `POST`/`PUT /v1/job/:job_id/plan`: what the scheduler would do with the
 /// submitted job, without writing (SCH-006).
 ///
-/// The job is canonicalized (an empty namespace is the query's) and
-/// validated first; see the module docs of [`crate::response`] for the
+/// The job is canonicalized (an empty namespace is the query's, unless
+/// that is `*`) and validated first; scheduling runs on a blocking thread; see the module docs of [`crate::response`] for the
 /// error answers.
 ///
 /// # Errors
@@ -59,15 +64,17 @@ pub async fn plan(
         return Err(ApiError::BadRequest(PLAN_NO_JOB.to_owned()));
     };
     if let Value::Object(j) = &mut raw_job {
-        let unset = j
-            .get("Namespace")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty);
-        if unset {
+        // A namespace of another type stays, and fails to decode.
+        let unset = match j.get("Namespace") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(ns)) => ns.is_empty(),
+            Some(_) => false,
+        };
+        if unset && scope.namespace != NAMESPACE_ANY {
             j.insert("Namespace".to_owned(), Value::String(scope.namespace));
         }
     }
-    let job = canonicalize(&raw_job).map_err(|_| bad_body())?;
+    let job = canonicalize(&raw_job, &api.region).map_err(|_| bad_body())?;
     if job.id != job_id {
         return Err(ApiError::BadRequest(PLAN_ID_MISMATCH.to_owned()));
     }
@@ -75,9 +82,14 @@ pub async fn plan(
     if !problems.is_empty() {
         return Err(ApiError::Invalid(problems));
     }
-    let state = api.reader.snapshot();
     let now = i64::try_from(api.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
-    plan_job(&state, &job, request.diff, &api.region, now, &*api.rng)
-        .map(|response| json_write(response.index, &response))
-        .map_err(ApiError::from)
+    // Scheduling is CPU-bound: off the async workers.
+    tokio::task::spawn_blocking(move || {
+        let state = api.reader.snapshot();
+        plan_job(&state, &job, request.diff, &api.region, now, &*api.rng)
+    })
+    .await
+    .map_err(ApiError::from)
+    .and_then(|planned| planned.map_err(ApiError::from))
+    .map(|response| json_write(response.index, &response))
 }

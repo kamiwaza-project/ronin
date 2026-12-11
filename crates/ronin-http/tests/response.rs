@@ -153,3 +153,40 @@ async fn an_unsupported_type_is_invalid() {
     ));
     assert_eq!(e, ApiError::Invalid(vec!["Invalid job type: cron".into()]));
 }
+
+fn is_error<E: std::error::Error>(_: &E) {}
+
+// req: API-003 (API errors are errors with their answer's text)
+#[test]
+fn errors_display_their_text() {
+    let bad = ApiError::BadRequest("nope".into());
+    is_error(&bad);
+    assert_eq!(bad.to_string(), "nope");
+    assert_eq!(
+        ApiError::NotFound {
+            what: "job",
+            index: 1
+        }
+        .to_string(),
+        "job not found"
+    );
+    assert_eq!(
+        ApiError::Invalid(vec!["a".into()]).to_string(),
+        "1 error occurred:\n\t* a\n\n"
+    );
+}
+
+// req: API-003 (work that fails off the runtime is a 500)
+#[tokio::test]
+async fn a_failed_task_is_a_500() {
+    let failed = tokio::task::spawn_blocking(|| panic!("boom"))
+        .await
+        .unwrap_err();
+    let r = axum::response::IntoResponse::into_response(ApiError::from(failed));
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        header(&r, "content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(text(r).await, ronin_http::response::ERR_INTERNAL);
+}

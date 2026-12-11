@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use ronin_jobspec::validate::INVALID_TYPE;
 use ronin_scheduler::generic::Unsupported;
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinError;
 
 /// The index header of reads and writes.
 pub const HEADER_INDEX: &str = "x-nomad-index";
@@ -32,12 +33,18 @@ pub fn json_read<T: Serialize>(index: u64, body: &T) -> Response {
     r
 }
 
-/// Why a request failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 500: work for the request failed off the async runtime (provisional
+/// text).
+pub const ERR_INTERNAL: &str = "internal error";
+
+/// Why a request failed; its `Display` is the answer's body text (ARC-5).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
     /// 400: the request is malformed.
+    #[error("{0}")]
     BadRequest(String),
     /// 404 `{what} not found`, at the state index `index`.
+    #[error("{what} not found")]
     NotFound {
         /// What was looked for (`job`, `alloc`, …).
         what: &'static str,
@@ -45,21 +52,21 @@ pub enum ApiError {
         index: u64,
     },
     /// 500: the request failed validation.
+    #[error("{}", multierror(.0))]
     Invalid(Vec<String>),
+    /// 500: the server failed to answer ([`ERR_INTERNAL`]).
+    #[error("{ERR_INTERNAL}")]
+    Internal,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, text, index) = match self {
-            Self::BadRequest(text) => (StatusCode::BAD_REQUEST, text, None),
-            Self::NotFound { what, index } => (
-                StatusCode::NOT_FOUND,
-                format!("{what} not found"),
-                Some(index),
-            ),
-            Self::Invalid(errors) => (StatusCode::INTERNAL_SERVER_ERROR, multierror(&errors), None),
+        let (status, index) = match &self {
+            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, None),
+            Self::NotFound { index, .. } => (StatusCode::NOT_FOUND, Some(*index)),
+            Self::Invalid(_) | Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, None),
         };
-        let mut r = (status, text).into_response();
+        let mut r = (status, self.to_string()).into_response();
         let headers = r.headers_mut();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(TEXT_PLAIN));
         if let Some(index) = index {
@@ -67,6 +74,13 @@ impl IntoResponse for ApiError {
             headers.insert(HEADER_KNOWN_LEADER, HeaderValue::from_static("true"));
         }
         r
+    }
+}
+
+/// Blocking work that did not finish (it panicked or was cancelled).
+impl From<JoinError> for ApiError {
+    fn from(_: JoinError) -> Self {
+        Self::Internal
     }
 }
 
