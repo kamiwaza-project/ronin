@@ -510,6 +510,22 @@ mod jobs {
         assert_eq!(g.r#type, DIFF_EDITED);
     }
 
+    // req: SCH-006 (a count that stays the same forces nothing)
+    #[test]
+    fn a_new_group_of_zero_forces_nothing() {
+        let mut new = job(1);
+        new.task_groups.as_mut().unwrap().push(group("h", 0, None));
+        let d = job_diff(Some(&job(1)), &new, None);
+        let h = &d.task_groups.as_ref().unwrap()[1];
+        let count = h
+            .fields
+            .iter()
+            .flatten()
+            .find(|f| f.name == "Count")
+            .unwrap();
+        assert_eq!((count.new.as_str(), count.annotations.clone()), ("0", None));
+    }
+
     // req: SCH-006 (a task says what its change forces)
     #[test]
     fn task_annotations() {

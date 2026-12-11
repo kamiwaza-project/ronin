@@ -22,8 +22,9 @@
 //!   `Name` in a task; groups and tasks are matched by name and always
 //!   listed, unchanged ones as `None` (Q58);
 //! - a group's `Count` forces create when it grows and destroy when it
-//!   shrinks; an added task forces create, a deleted one destroy, an
-//!   edited one a create/destroy update (Q59);
+//!   shrinks (nothing for an added or deleted group of 0); an added task
+//!   forces create, a deleted one destroy, an edited one a create/destroy
+//!   update (Q59);
 //! - a group's `Updates` are its planned `DesiredTGUpdates`, non-zero and
 //!   sorted by key (Q60).
 
@@ -159,11 +160,11 @@ fn group_diff(
         diff_fields(wire(old).as_ref(), wire(new).as_ref(), &["Name", "Tasks"]);
     for f in fields.iter_mut().filter(|f| f.name == "Count") {
         let count = |v: &str| v.parse::<i64>().unwrap_or(0);
-        let forced = match count(&f.new).cmp(&count(&f.old)) {
-            Ordering::Greater => FORCES_CREATE,
-            _ => FORCES_DESTROY,
+        f.annotations = match count(&f.new).cmp(&count(&f.old)) {
+            Ordering::Greater => Some(vec![FORCES_CREATE.to_owned()]),
+            Ordering::Less => Some(vec![FORCES_DESTROY.to_owned()]),
+            Ordering::Equal => None,
         };
-        f.annotations = Some(vec![forced.to_owned()]);
     }
     let tasks: Vec<TaskDiff> = by_name(
         old.and_then(|g| g.tasks.as_deref()),
