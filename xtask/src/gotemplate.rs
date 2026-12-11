@@ -139,11 +139,15 @@ impl Go for GoCommand {
             .stderr(Stdio::piped())
             .spawn()
             .context("running go (is the Go toolchain installed? use the dev image)")?;
-        child
+        // A harness that exits before reading all its input closes the pipe.
+        // Its exit status and stderr say why, so they decide; an input it
+        // did not get makes it fail or answer with invalid JSON, which
+        // `generate` rejects.
+        let _ = child
             .stdin
             .take()
             .context("go stdin")?
-            .write_all(input.as_bytes())?;
+            .write_all(input.as_bytes());
         let output = child.wait_with_output()?;
         if !output.status.success() {
             bail!(
@@ -359,6 +363,13 @@ mod tests {
         );
         let err = script("bad-go", "echo oops >&2; exit 3")
             .run(dir.path(), "[]")
+            .unwrap_err();
+        assert_eq!(err.to_string(), "go harness failed: oops");
+        // A harness that fails before reading its input: the failure is
+        // reported, not the broken pipe of an input larger than the pipe.
+        let big = "x".repeat(1 << 20);
+        let err = script("early-go", "echo oops >&2; exit 3")
+            .run(dir.path(), &big)
             .unwrap_err();
         assert_eq!(err.to_string(), "go harness failed: oops");
     }
