@@ -39,7 +39,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H1 | HTTP foundation | `Api`, `router`, JSON and error responses, `region`/`namespace` query params, write meta headers | — |
 | H2 | Job canonicalization and validation | `ronin_jobspec::canonical::{canonicalize, validate}` for the defaults the fixtures and the jobspec docs pin (JS-004 subset) | — (the rest of JS-004 needs the jobspec corpus) |
 | H3 | `job plan` route | `POST`/`PUT /v1/job/:job_id/plan`, parity with `plan-scale-up` | — |
-| H4 | Reads | `GET /v1/jobs`, `/v1/job/:id`, `/versions`, `/summary`, `/evaluations`, `/allocations`, `/deployment`, plus 404s; blocking queries later | list ordering (http-api.md open item) |
+| H4 | Reads | `GET /v1/jobs`, `/v1/job/:id`, `/versions`, `/summary`, `/evaluations`, `/allocations`, `/deployment`, plus 404s; blocking queries, `filter` and pagination later | — (list order provisional, Q8) |
 | H5 | Agent | the `ronin` binary serves the router on `:4646` next to the server runtime; `compat-api` records the jobs scenario against ronin | `ronin-config`, Raft wiring |
 | H6 | Writes | `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate` | FSM message types (protocol gap) |
 
@@ -233,3 +233,139 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
 - **The canonicalized registered job and the canonicalized plan job are compared field by field.** Any default the two paths fill differently shows up as diff noise. `the_recorded_plan` pins it with `Fields: null` at the job level.
 - **A plan never writes:** the state index is unchanged after the request (`plan_job` is pure; assert it in `the_recorded_plan`).
+
+---
+
+## H4: Reads
+
+**Goal:** the jobs read routes answer like Nomad 2.0.7 for the recorded `jobs` steps: `list`, `list-prefix`, `read`, `read-missing`, `versions`, `summary`, `evaluations`, `allocations-running` and `deployment`. The match covers bodies and headers. The state is built from the recorded objects themselves.
+
+**Behaviour sources:**
+- Recorded `jobs.json`. Its index placeholders show that a read's `X-Nomad-Index` is the index of the tables it reads, not the state index. For example:
+  - `read` and `read-missing` report the jobs table;
+  - `list` reports the higher of jobs and job summaries, because a stub carries its summary;
+  - `evaluations` reports evals, `allocations` allocs, `deployment` deployments, and `summary` job summaries.
+- `docs/protocol/http-api.md` (stubs, 404 text, read headers).
+- The public jobs API docs for the query parameters: `prefix`, `namespace` (`*` for all), `meta`, `all`, `diffs` and `diff_version`.
+
+### H4 Open Questions
+
+- **Q7 (read index):** `X-Nomad-Index` (and a body's `Index`) is `State::max_index` over the tables the route reads:
+
+  | Route | Tables |
+  |---|---|
+  | job, 404 | `Jobs` |
+  | versions | `JobVersion` |
+  | summary | `JobSummary` |
+  | list | `Jobs` and `JobSummary` |
+  | evaluations | `Evals` |
+  | allocations | `Allocs` |
+  | deployment | `Deployment` |
+
+  The fixture pins each of these.
+- **Q8 (order, provisional; http-api.md open item):** lists follow the state's iteration order. Jobs are listed by namespace, then ID; a job's evaluations, allocations and versions by their own index order. Versions are listed newest first (provisional; no source shows two). The recorded lists hold one item each, so nothing pins the order; the protocol team should record lists of two.
+- **Q9 (provisional):**
+  - A job with no stored summary: the stub's `JobSummary` is `null`, and `/summary` is 404 `job not found`.
+  - A job without a deployment: `/deployment` is 200 with body `null`.
+  - `/summary` and `/deployment` of a missing job are 404 `job not found`.
+  - `/evaluations` and `/allocations` of a missing job are `[]`. The docs do not say otherwise.
+
+  Nothing maintains job summaries yet; registration (H6) and the FSM write them. The read only serves what is stored.
+- **Q10 (query parameters):**
+  - `prefix` filters job IDs. `namespace` defaults to `default`, and `*` lists every namespace.
+  - `meta=true` adds each job's `Meta` to its stub.
+  - `all=true` adds the allocations of an earlier job with the same ID, meaning allocations whose job has another `CreateIndex` (docs). Without it, only the current job's allocations are listed.
+  - `diffs=true` fills `Diffs`. Each version is diffed with the next older one, and the oldest has none, so `Diffs` holds one entry fewer than `Versions`. With `diff_version=N`, each other version is diffed against version N instead. Both are provisional. Diffs use `job_diff` without `Updates`; the docs' sample shows `"Updates": null`.
+  - `index`, `wait`, `stale`, `filter`, `per_page`, `next_token` and `reverse` are accepted and ignored until blocking queries and pagination land.
+
+### Task 6: The recorded state and the job routes
+
+**Files:**
+- Create `crates/ronin-http/src/reads.rs`; modify `src/lib.rs` (routes) and `src/jobs.rs`.
+- Test `crates/ronin-http/tests/common/mod.rs` (the recorded state, shared by Tasks 6–8) and `tests/job_reads.rs`.
+
+**Interfaces:**
+- Produces:
+  - `GET /v1/job/{job_id}` gives the job, `json_read(index, &job)`, or `ApiError::NotFound { what: "job", index }`.
+  - `GET /v1/job/{job_id}/versions` gives `JobVersionsResponse { versions, diffs, index, known_leader: true, .. }` (generated type).
+  - `GET /v1/job/{job_id}/summary` gives the stored `JobSummary`.
+  - The read query is `pub struct ReadQuery { #[serde(flatten)] scope: Scope, prefix, meta, all, diffs, diff_version }` in `reads.rs`.
+  - `pub fn read_index(state: &State, tables: &[Table]) -> u64` per Q7.
+- Test helper `common::recorded_state() -> (Api, StateStore)`. It builds the state at the moment of the recorded reads:
+  1. Take the JSON objects from the recorded bodies: the `read` job, `versions` `Versions`, the `summary` body, `evaluations[0]`, `deployment`, and `allocations-running[0]`. The last is a stub; decode it as an `Allocation` (shared keys) and set its `job` to the read job.
+  2. Add one ready node whose `ID` and `Name` are the stub's `NodeID` and `NodeName`.
+  3. Replace `"<index:N>"` with `N` (as a number), `"<uuid:N>"` with a fixed UUID per N, and `"<time>"` with 0. In fields of Go type `time.Time` (`RequireProgressBy`), use `"1970-01-01T00:00:00Z"` instead.
+  4. Commit each object in a transaction at its own `ModifyIndex`, in ascending order, so the table indexes are Nomad's.
+- Test helper `common::matches_recording(response, step)`. It asserts:
+  - the status;
+  - the same set of headers (`content-type`, `x-nomad-index`, `x-nomad-knownleader`), with the index header equal to the recorded placeholder's `N`;
+  - a body equal to the recorded one after the same placeholder replacement. For a 404, the text.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_job`;
+  - `the_recorded_missing_job`;
+  - `the_recorded_versions`;
+  - `the_recorded_summary`;
+  - `versions_with_diffs`: a second stored version with count 2; `?diffs=true` gives one diff with `Count` `Edited`; `?diffs=true&diff_version=0` diffs version 1 against version 0;
+  - `a_job_in_another_namespace_is_missing_here`: `?namespace=other` gives 404;
+  - `a_summary_that_is_not_stored_is_missing` (Q9).
+
+  Run `./dev cargo test -p ronin-http` → FAIL.
+- [ ] **Step 2: implement.**
+- [ ] **Step 3: run → PASS, gates, coverage baseline.**
+- [ ] **Step 4: commit** `feat(http): job read routes`.
+
+### Task 7: The job list
+
+**Files:** Modify `crates/ronin-http/src/reads.rs` and `src/lib.rs`; Test `tests/job_reads.rs`.
+
+**Interfaces:**
+- Consumes: Task 6.
+- Produces:
+  - `GET /v1/jobs` gives `Vec<JobListStub>`, read with `json_read`.
+  - `pub fn job_stub(job: &Job, summary: Option<&JobSummary>, meta: bool) -> JobListStub`. `ParameterizedJob` and `Periodic` are whether the job has those blocks. `JobSummary` is the stored one. `Meta` is filled only with `meta`. Every other field is copied.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_list`;
+  - `the_recorded_list_with_a_prefix`;
+  - `a_prefix_that_matches_nothing_is_empty`;
+  - `the_wildcard_namespace_lists_every_namespace` (two jobs in two namespaces, ordered by namespace, then ID);
+  - `meta_only_when_asked`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): job list`.
+
+### Task 8: A job's evaluations, allocations and deployment
+
+**Files:** Modify `crates/ronin-http/src/reads.rs` and `src/lib.rs`; Test `tests/job_reads.rs`.
+
+**Interfaces:**
+- Consumes: Task 6; `ronin_scheduler::plan::alloc_stub(alloc, node_name)` (the node's name, `""` when the node is gone).
+- Produces:
+  - `GET /v1/job/{job_id}/evaluations` gives `Vec<Evaluation>`.
+  - `GET /v1/job/{job_id}/allocations` gives `Vec<AllocListStub>`, honouring `all` (Q10).
+  - `GET /v1/job/{job_id}/deployment` gives the job's deployment with the highest `CreateIndex`, or `null` (Q9).
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_evaluations`;
+  - `the_recorded_allocations`;
+  - `the_recorded_deployment`;
+  - `allocations_of_an_earlier_job_only_with_all`;
+  - `a_job_without_a_deployment_reads_null`;
+  - `the_newest_deployment_wins`;
+  - `lists_of_a_missing_job_are_empty`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.**
+- [ ] **Step 3: run → PASS, all gates, coverage baseline, and a mutation run on `reads.rs`.**
+- [ ] **Step 4: commit** `feat(http): job evaluations, allocations and deployment`.
+
+### H4 Review Focus
+
+- **The read index:** a route whose header names the wrong table still passes a single-route test if the indexes happen to coincide. `recorded_state` commits every object at its own index, so the tables differ (jobs 2, summary 4, evals 3, allocs 4, deployment 2), and each `the_recorded_*` test pins its route's table (Task 6).
+- **A job that was purged and registered again under the same ID:** `/allocations` lists only the new job's allocations unless `all=true` (Task 8, `allocations_of_an_earlier_job_only_with_all`).
+- **`?namespace=*` on a single-job route:** `*` names no job, so 404, not the first match in any namespace (Task 6). Add the case to `a_job_in_another_namespace_is_missing_here`.
+- **A stub whose node is gone:** `NodeName` is `""`, and nothing panics (Task 8; add it to `the_recorded_allocations` as a second request after deleting the node).
+- **A version list with one version and `diffs=true`:** `Diffs` is `[]`, not `null`, matching an empty list of differences (Task 6, `versions_with_diffs`; provisional, Q10).
+
