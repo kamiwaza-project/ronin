@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::allocs::stub;
+use crate::evals::no_filter;
 use crate::jobs::NAMESPACE_ANY;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -42,6 +43,8 @@ pub struct ReadQuery {
     pub diffs: bool,
     /// The version every other one is diffed against.
     pub diff_version: Option<u64>,
+    /// A filter expression: refused until supported (plan Q16).
+    pub filter: Option<String>,
 }
 
 /// The index of a read of `tables` (plan Q7).
@@ -162,7 +165,14 @@ pub fn job_stub(job: &Job, summary: Option<&JobSummary>, meta: bool) -> JobListS
 
 /// `GET /v1/jobs`: the jobs of the namespace (every namespace with `*`)
 /// whose ID starts with `prefix`, as stubs, by namespace then ID.
-pub async fn list(State(api): State<Api>, Query(q): Query<ReadQuery>) -> Response {
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+pub async fn list(
+    State(api): State<Api>,
+    Query(q): Query<ReadQuery>,
+) -> Result<Response, ApiError> {
+    no_filter(q.filter.as_ref())?;
     let state = api.reader.snapshot();
     let index = read_index(&state, &[Table::Jobs, Table::JobSummary]);
     let jobs: Vec<&Arc<Job>> = if q.namespace == NAMESPACE_ANY {
@@ -180,7 +190,7 @@ pub async fn list(State(api): State<Api>, Query(q): Query<ReadQuery>) -> Respons
             job_stub(j, summary.map(AsRef::as_ref), q.meta)
         })
         .collect();
-    json_read(index, &stubs)
+    Ok(json_read(index, &stubs))
 }
 
 /// `GET /v1/job/:job_id/evaluations`: the job's evaluations.

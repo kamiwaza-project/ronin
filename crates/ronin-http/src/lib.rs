@@ -17,6 +17,7 @@
 //! Blocking queries, ACL tokens and request forwarding come later.
 
 pub mod allocs;
+pub mod evals;
 pub mod jobs;
 pub mod reads;
 pub mod response;
@@ -46,6 +47,13 @@ pub fn router(api: Api) -> Router {
     Router::new()
         .route("/v1/allocations", get(allocs::list))
         .route("/v1/allocation/{alloc_id}", get(allocs::read))
+        .route("/v1/evaluations", get(evals::list))
+        .route("/v1/evaluations/count", get(evals::count))
+        .route("/v1/evaluation/{eval_id}", get(evals::read))
+        .route(
+            "/v1/evaluation/{eval_id}/allocations",
+            get(evals::allocations),
+        )
         .route("/v1/jobs", get(reads::list))
         .route("/v1/job/{job_id}", get(reads::job))
         .route("/v1/job/{job_id}/versions", get(reads::versions))

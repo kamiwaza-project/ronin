@@ -103,6 +103,10 @@ async fn the_wildcard_namespace_lists_every_namespace() {
     let api = || common::api(&store);
     assert_eq!(count(text(get(api(), "/v1/allocations").await).await), 1);
     assert_eq!(
+        count(text(get(api(), "/v1/allocations?namespace=").await).await),
+        1
+    );
+    assert_eq!(
         count(text(get(api(), "/v1/allocations?namespace=other").await).await),
         1
     );
