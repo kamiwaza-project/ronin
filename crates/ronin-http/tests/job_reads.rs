@@ -249,3 +249,173 @@ async fn meta_only_when_asked() {
         (&Value::Bool(false), &Value::Bool(false))
     );
 }
+
+// req: API-002 (the recorded evaluations of the job)
+#[tokio::test]
+async fn the_recorded_evaluations() {
+    let (api, _store) = recorded_state();
+    matches_recording(
+        get(api, "/v1/job/fixture-jobs/evaluations").await,
+        "evaluations",
+    )
+    .await;
+}
+
+// req: API-002 (the recorded allocations of the job; a gone node)
+#[tokio::test]
+async fn the_recorded_allocations() {
+    let (api, mut store) = recorded_state();
+    matches_recording(
+        get(api, "/v1/job/fixture-jobs/allocations").await,
+        "allocations-running",
+    )
+    .await;
+    let node = store
+        .reader()
+        .snapshot()
+        .allocs()
+        .next()
+        .unwrap()
+        .node_id
+        .clone();
+    let mut txn = store.txn(10).unwrap();
+    txn.delete_node(&node);
+    txn.commit();
+    let list = json(common::api(&store), "/v1/job/fixture-jobs/allocations").await;
+    assert_eq!(list[0]["NodeName"], "");
+}
+
+// req: API-002 (job allocation stubs carry no resources)
+#[tokio::test]
+async fn allocation_stubs_carry_no_resources() {
+    let (_, mut store) = recorded_state();
+    let mut alloc = store
+        .reader()
+        .snapshot()
+        .allocs()
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    alloc.allocated_resources = Some(Box::default());
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_alloc(alloc);
+    txn.commit();
+    let list = json(common::api(&store), "/v1/job/fixture-jobs/allocations").await;
+    assert!(list[0].get("AllocatedResources").is_none());
+}
+
+// req: API-004 (allocations of an earlier job with the same ID)
+#[tokio::test]
+async fn allocations_of_an_earlier_job_only_with_all() {
+    let (_, mut store) = recorded_state();
+    let current = store
+        .reader()
+        .snapshot()
+        .allocs()
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    let mut old_job = current.job.clone().unwrap();
+    old_job.create_index = 0;
+    let earlier = ronin_structs::Allocation {
+        id: "00000000-0000-0000-0000-0000000000ee".into(),
+        job: Some(old_job),
+        ..current
+    };
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_alloc(earlier);
+    txn.commit();
+    let count = |v: Value| v.as_array().unwrap().len();
+    assert_eq!(
+        count(json(common::api(&store), "/v1/job/fixture-jobs/allocations").await),
+        1
+    );
+    assert_eq!(
+        count(
+            json(
+                common::api(&store),
+                "/v1/job/fixture-jobs/allocations?all=true"
+            )
+            .await
+        ),
+        2
+    );
+}
+
+// req: API-002 (the recorded deployment of the job)
+#[tokio::test]
+async fn the_recorded_deployment() {
+    let (api, _store) = recorded_state();
+    matches_recording(
+        get(api, "/v1/job/fixture-jobs/deployment").await,
+        "deployment",
+    )
+    .await;
+}
+
+// req: API-002 (a job without a deployment)
+#[tokio::test]
+async fn a_job_without_a_deployment_reads_null() {
+    let (_, mut store) = recorded_state();
+    let id = store
+        .reader()
+        .snapshot()
+        .deployments()
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    let mut txn = store.txn(10).unwrap();
+    txn.delete_deployment(&id);
+    txn.commit();
+    let r = get(common::api(&store), "/v1/job/fixture-jobs/deployment").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["x-nomad-index"], "10");
+    assert_eq!(text(r).await, "null");
+}
+
+// req: API-002 (the newest deployment of the job)
+#[tokio::test]
+async fn the_newest_deployment_wins() {
+    let (_, mut store) = recorded_state();
+    let old = store
+        .reader()
+        .snapshot()
+        .deployments()
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    let newer = ronin_structs::Deployment {
+        id: "ffffffff-0000-0000-0000-000000000000".into(),
+        create_index: 10,
+        ..old.clone()
+    };
+    let older_id_sorts_later = ronin_structs::Deployment {
+        id: "zzzzzzzz-0000-0000-0000-000000000000".into(),
+        create_index: 1,
+        ..old
+    };
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_deployment(newer);
+    txn.upsert_deployment(older_id_sorts_later);
+    txn.commit();
+    let d = json(common::api(&store), "/v1/job/fixture-jobs/deployment").await;
+    assert_eq!(d["ID"], "ffffffff-0000-0000-0000-000000000000");
+}
+
+// req: API-002 (lists of a job that is not there)
+#[tokio::test]
+async fn lists_of_a_missing_job_are_empty() {
+    for route in ["evaluations", "allocations"] {
+        let (api, _store) = recorded_state();
+        let list = json(api, &format!("/v1/job/nope/{route}")).await;
+        assert_eq!(list, serde_json::json!([]), "{route}");
+    }
+    let (api, _store) = recorded_state();
+    let r = get(api, "/v1/job/nope/deployment").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(text(r).await, "job not found");
+}

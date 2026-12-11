@@ -47,6 +47,9 @@ pub fn router(api: Api) -> Router {
         .route("/v1/job/{job_id}", get(reads::job))
         .route("/v1/job/{job_id}/versions", get(reads::versions))
         .route("/v1/job/{job_id}/summary", get(reads::summary))
+        .route("/v1/job/{job_id}/evaluations", get(reads::evaluations))
+        .route("/v1/job/{job_id}/allocations", get(reads::allocations))
+        .route("/v1/job/{job_id}/deployment", get(reads::deployment))
         .route("/v1/job/{job_id}/plan", post(jobs::plan).put(jobs::plan))
         .with_state(api)
 }

@@ -12,7 +12,10 @@ use ronin_scheduler::diff::job_diff;
 use ronin_state::Table;
 use std::sync::Arc;
 
-use ronin_structs::{Job, JobListStub, JobSummary, JobVersionsResponse};
+use ronin_scheduler::plan::alloc_stub;
+use ronin_structs::{
+    AllocListStub, Deployment, Evaluation, Job, JobListStub, JobSummary, JobVersionsResponse,
+};
 use serde::Deserialize;
 
 use crate::Api;
@@ -182,4 +185,66 @@ pub async fn list(State(api): State<Api>, Query(q): Query<ReadQuery>) -> Respons
         })
         .collect();
     json_read(index, &stubs)
+}
+
+/// `GET /v1/job/:job_id/evaluations`: the job's evaluations.
+pub async fn evaluations(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(q): Query<ReadQuery>,
+) -> Response {
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Evals]);
+    let evals: Vec<&Evaluation> = state
+        .evals_by_job(&q.namespace, &job_id)
+        .map(AsRef::as_ref)
+        .collect();
+    json_read(index, &evals)
+}
+
+/// `GET /v1/job/:job_id/allocations`: the allocations of the current job
+/// (with `all` also of earlier jobs with the same ID), as stubs without
+/// their resources, as recorded.
+pub async fn allocations(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(q): Query<ReadQuery>,
+) -> Response {
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Allocs]);
+    let current = state.job(&q.namespace, &job_id).map(|j| j.create_index);
+    let stubs: Vec<AllocListStub> = state
+        .allocs_by_job(&q.namespace, &job_id)
+        .filter(|a| q.all || a.job.as_ref().map(|j| j.create_index) == current)
+        .map(|a| {
+            let node = state.node(&a.node_id).map_or("", |n| n.name.as_str());
+            AllocListStub {
+                allocated_resources: None,
+                ..alloc_stub(a, node)
+            }
+        })
+        .collect();
+    json_read(index, &stubs)
+}
+
+/// `GET /v1/job/:job_id/deployment`: the job's newest deployment, or
+/// `null` (plan Q9).
+///
+/// # Errors
+/// [`ApiError::NotFound`] when the namespace has no such job.
+pub async fn deployment(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(q): Query<ReadQuery>,
+) -> Result<Response, ApiError> {
+    let state = api.reader.snapshot();
+    let index = read_index(&state, &[Table::Deployment]);
+    if state.job(&q.namespace, &job_id).is_none() {
+        return Err(ApiError::NotFound { what: "job", index });
+    }
+    let newest: Option<&Deployment> = state
+        .deployments_by_job(&q.namespace, &job_id)
+        .map(AsRef::as_ref)
+        .max_by_key(|d| d.create_index);
+    Ok(json_read(index, &newest))
 }
