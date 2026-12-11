@@ -34,6 +34,7 @@ Each milestone ends in working, tested code and gets its own detailed plan when 
 | M6 | Preemption | priority-based preemption and its score, `SchedulerConfiguration.PreemptionConfig` (SCH-003) | **protocol doc** | Q1 |
 | M7 | Server wiring | `Processor` implementation for the worker pool, plan queue and applier re-checking feasibility (STS-4), `job plan` annotations (SCH-006) | M1–M6, plan types | FSM message types (memory: protocol gaps) for committing plans |
 | M8 | Equivalence | `compat-sched` harness and the scenario corpus at parity (SCH-004), χ² comparison where Nomad is non-deterministic | **recorded corpus** | Q2 |
+| M9 | `job plan` diff | `JobDiff` of the stored and the submitted job with field annotations and the groups' `Updates` (SCH-006) | recorded `plan-scale-up` fixture, public job plan API and CLI docs | — (rules beyond the samples provisional, Q55–Q60) |
 
 Shared interfaces fixed now (later milestones build on them):
 
@@ -599,7 +600,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### M7 Open Questions
 
-- **Q32:** the `job plan` `Diff` (field-level rules, `forces create` annotations, the `Updates` map) is documented only by samples. M7 returns `Diff: null`; the diff needs a protocol doc and its own task later.
+- **Q32:** the `job plan` `Diff` (field-level rules, `forces create` annotations, the `Updates` map) is documented only by samples. M7 returns `Diff: null`; M9 builds it from the fixture and the docs' samples, with the rest provisional (Q55–Q60).
 - **Q33:** `job plan` schedules the submitted job as the next version (stored version + 1) when it differs from the stored job in any field registration does not set itself (`Version`, the indexes, `Status`, `StatusDescription`, `Stable`, `SubmitTime`), otherwise as the stored version; a new job is version 0. This reproduces the fixture (`count` 1 → 2: `Place 1`, `InPlaceUpdate 1`). The job must arrive canonicalized as registration would store it.
 - **Q34:** the `TriggeredBy` of follow-up evaluations is not documented. M7 keeps two provisional constants in `eval_writes.rs`: `TRIGGER_RESCHEDULE_LATER = "alloc-failure"` (delayed reschedules) and `TRIGGER_ROLLING_UPDATE = "rolling-update"` (system pacing, Q25); the protocol team supplies the real strings.
 - **Q35:** after a run the original evaluation is written `complete` with `FailedTGAllocs`, `QueuedAllocations`, `StatusDescription` "" and, when blocked, `BlockedEval`; the blocked evaluation is `blocked`, `queued-allocs`, "created to place remaining allocations", with `PreviousEval`, `ClassEligibility` and `EscapedComputedClass` (docs sample). Follow-ups are `pending` with `WaitUntil` and `PreviousEval`; delayed allocations get `FollowupEvalID`. The worker reads the evaluation from its snapshot, not the broker's copy: one that is `pending`, or `blocked` and released, is run; any other (or a missing one) is acked untouched (final review C1, I1). The update and the blocked evaluation carry the run's `SnapshotIndex` (C2); follow-ups are committed with the plan whose allocations point to them (I4); plans and evaluation writes carry the delivery token and are refused unless it is the evaluation's current delivery (I2).
@@ -869,3 +870,146 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 - Several placements in one plan on one full node: each victim is evicted once, and no placement evicts another placement of the same plan (Task 46).
 - A victim that vanished before the plan is applied: the applier drops the eviction, re-checks the preemptor's node without it, and rejects the node if it no longer fits (Task 47, via M7's applier).
 - A system job on a cluster with no stored scheduler configuration: preemption is on (documented default), not off (Task 43).
+
+---
+
+## M9: `job plan` diff
+
+**Goal:** `job plan` with `Diff: true` returns the `JobDiff` between the stored job and the submitted one, as Nomad does (SCH-006): changed fields with old and new values, changed blocks as objects, every group and task with its change type, the annotations that say what a change forces, and per group the `Updates` the scheduler plans. With `Diff: false` it stays `null`.
+
+**Behaviour sources:**
+- The recorded fixture `plan-scale-up` (`fixtures/api/recorded/jobs.json`, count 1 → 2). Its `Diff` is the parity test:
+  - The job: `Type` `Edited`, `ID`, `Fields` and `Objects` `null`.
+  - Group `g`: `Edited`, one field `Count` `"1"` → `"2"` `Edited` with `["forces create"]`, `Objects` `null`, and `Updates` `{"create": 1, "in-place update": 1}`, without the zero counts.
+  - Task `t`: unchanged, but listed with `Type` `None`, `Annotations`, `Fields` and `Objects` all `null`.
+- The public job API (Create Job Plan, List Job Versions samples):
+  - Type values `Added` and `Edited`.
+  - Field shape: `{"Type":"Added","Old":"","New":"docker","Name":"Driver","Annotations":null}`, and `KillTimeout` `"5000000000"`, i.e. durations in nanoseconds as strings.
+  - Map entries as fields named `Env[foo]`.
+  - Job objects named `Datacenters`, `Constraint` and `Update`.
+  - An added task `["forces create"]`; an added group `Updates` `{"create": 1}`.
+- The `job plan` CLI docs:
+  - Summaries `(7 create, 1 in-place update)` and `(3 create/destroy update)`.
+  - `Count: "1" => "8" (forces create)`.
+  - An edited task `(forces create/destroy update)` whose changed `Config` key reads `image: "redis:2.8" => "redis:7"`.
+  - Verbose blocks `Config`, `Resources` and `Service`.
+
+The docs do not give the general rules. Q55–Q60 fix them provisionally, all in one module, `diff.rs`. A protocol doc then replaces them there without touching the rest.
+
+### M9 Open Questions
+
+- **Q55 (values):**
+  - A field's value is its wire JSON scalar rendered as text: a string as is, a number in decimal (durations are nanoseconds already), a bool as `true`/`false`.
+  - A missing key, `null` or `""` is absent and renders `""`. `0` and `false` are values.
+  - Field `Type`: `Added` when only the new value is present, `Deleted` when only the old one is, `Edited` when both are and differ. Unchanged fields are left out, since the API has no verbose switch.
+- **Q56 (shapes):**
+  - A JSON object under a key is an object named by that key (`Update`, `Resources`, `Config`, `EphemeralDisk`), diffed recursively.
+  - The string maps `Meta` and `Env` are flattened into fields `Meta[k]` / `Env[k]` of their parent.
+  - At the job, group or task level, an array of scalars is an object named by the key with one field per element of the same name, compared as sets: `Datacenters` → fields `Datacenters` `Added` or `Deleted`.
+  - Inside a nested object, an array of scalars is flattened into fields `key[i]`, as for `Config.args`.
+  - An array of objects gives one object per element, named in the singular: `Constraints`→`Constraint`, `Affinities`→`Affinity`, `Spreads`→`Spread`, `Services`→`Service`, `Checks`→`Check`, `Networks`→`Network`, `Templates`→`Template`, `Artifacts`→`Artifact`, `VolumeMounts`→`VolumeMount`, `ScalingPolicies`→`ScalingPolicy`. Any other key ending in `s` drops the `s`.
+  - Elements are matched by equality: what only the old job has is `Deleted` with all its fields, what only the new job has is `Added`. There is no `Edited` element.
+  - An object is `Edited` when anything in it changed. Unchanged objects are left out.
+- **Q57 (order and nulls):**
+  - Fields are sorted by `Name`; objects by `Name`, then the order of their JSON text.
+  - Groups and tasks are sorted by name.
+  - Empty `Fields`/`Objects`/`Tasks`/`TaskGroups` lists, and an empty `Updates`, are `null`. An absent `Annotations` is `null`.
+- **Q58 (what is compared):**
+  - At the job level, leave out `ID` (it is `JobDiff.ID`), `TaskGroups` (diffed as groups), and the fields registration sets itself, exactly those `job_plan::registered` clears: `Version`, `CreateIndex`, `ModifyIndex`, `JobModifyIndex`, `Status`, `StatusDescription`, `Stable`, `SubmitTime`.
+  - In a group, leave out `Name` and `Tasks`; in a task, `Name`.
+  - Groups and tasks are matched by name.
+  - The job is `Added` when nothing is stored, otherwise `Edited` or `None`.
+  - A group or task is `Added`, `Deleted`, `Edited` or `None`, and every one of them is listed, `None` too (the fixture lists its unchanged task).
+- **Q59 (annotations):**
+  - A group's `Count` field: `forces create` when it grows (fixture), `forces destroy` when it shrinks.
+  - A task: `Added` → `forces create` (docs), `Deleted` → `forces destroy`, `Edited` → `forces create/destroy update` (docs). Under Q12 any task change is destructive.
+  - No other field is annotated.
+- **Q60 (`Updates`):**
+  - The group's planned `DesiredTGUpdates`, non-zero counts only, under the keys `create` (`Place`), `in-place update` (`InPlaceUpdate`) and `create/destroy update` (`DestructiveUpdate`), which are documented, and provisionally `destroy` (`Stop`), `migrate`, `canary` and `ignore`.
+  - `Preemptions`, `Reconnect`, `Disconnect`, `RescheduleNow` and `RescheduleLater` are not listed.
+  - Keys are sorted, as a Go map is encoded.
+  - The same `JobDiff` also serves `GET /v1/job/:id/versions?diffs=true` later. That endpoint is not part of M9.
+
+### Task 48: Field and object diff
+
+**Files:** Create `crates/rsmad-scheduler/src/diff.rs` (register `pub mod diff;` in `lib.rs`); Test `crates/rsmad-scheduler/tests/diff.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub const DIFF_ADDED: &str = "Added"`, `DIFF_DELETED` (`"Deleted"`), `DIFF_EDITED` (`"Edited"`) and `DIFF_NONE` (`"None"`).
+  - `pub fn diff_fields(old: Option<&serde_json::Value>, new: Option<&serde_json::Value>, skip: &[&str]) -> (Vec<FieldDiff>, Vec<ObjectDiff>)`: the fields and objects of two JSON objects by Q55–Q57, leaving out the keys in `skip`. `None` stands for an absent side, used for added and deleted groups and tasks.
+  - `pub fn diff_type(fields: &[FieldDiff], objects: &[ObjectDiff]) -> DiffType`: `Edited` when either is non-empty, else `None`.
+
+- [ ] Step 1: write the tests (`// req: SCH-006 (...)` each). They use `serde_json::json!` inputs:
+  - `scalars_render_as_text`: `{"Count":1}` vs `{"Count":2}` gives one field `Count` `"1"`→`"2"` `Edited`. A bool and a string render the same way. A duration `5000000000` stays `"5000000000"`.
+  - `absent_and_empty_are_the_same`: `""`, `null` and a missing key make no field. `"" → "docker"` is `Added` with `Old` `""`, the other way round `Deleted`. `0 → 1` is `Edited`.
+  - `unchanged_fields_are_left_out`.
+  - `nested_objects_are_objects`: `{"Update":{"MaxParallel":1}}` vs `{"Update":{"MaxParallel":2}}` gives an object `Update` `Edited` with the field `MaxParallel`. An object only on the new side is `Added` with all its non-absent fields.
+  - `string_maps_flatten`: `Meta`/`Env` `{"foo":"bar"}` added gives the field `Env[foo]` `Added` `"bar"` (the docs' sample).
+  - `config_arrays_flatten_by_index`: `Config.args` `["-c","sleep 1"]`→`["-c","sleep 2"]` gives the object `Config` with the field `args[1]` `Edited`.
+  - `scalar_lists_are_sets`: `Datacenters` `["a"]`→`["a","b"]` gives the object `Datacenters` `Edited` with one field `Datacenters` `Added` `"b"`.
+  - `object_lists_match_by_equality`: one `Constraints` element changed gives a `Constraint` `Deleted` and a `Constraint` `Added`, sorted by name and then JSON text. An unchanged element appears nowhere.
+  - `skipped_keys_are_ignored`.
+  - `diff_type_follows_the_contents`.
+
+  Run `./dev cargo test -p rsmad-scheduler --test diff` → FAIL (the module does not exist).
+- [ ] Step 2: implement by walking `serde_json::Map`s by key, with the singular table from Q56 as a `const` slice.
+- [ ] Step 3: run the crate's tests → PASS, clippy clean.
+- [ ] Step 4: commit `feat(scheduler): field and object diff`.
+
+### Task 49: Job, group and task diff
+
+**Files:** Modify `crates/rsmad-scheduler/src/diff.rs`; Test `crates/rsmad-scheduler/tests/diff.rs`.
+
+**Interfaces:**
+- Consumes: Task 48; `rsmad_structs::{Job, JobDiff, TaskGroupDiff, TaskDiff, DesiredUpdates}`.
+- Produces: `pub fn job_diff(old: Option<&Job>, new: &Job, updates: Option<&IndexMap<String, DesiredUpdates>>) -> JobDiff`.
+  - Serializes both jobs with `serde_json::to_value`, which is the wire form.
+  - Fills `JobDiff.ID` with `new.id`.
+  - Applies Q58 (skips and matching), Q59 (annotations) and Q60 (`Updates`, from the `DesiredTGUpdates` passed in; `None` gives `null` everywhere).
+
+- [ ] Step 1: write the tests:
+  - `the_recorded_scale_up`: the stored job at count 1, the new one at count 2, updates `g: Place 1, InPlaceUpdate 1`. `serde_json::to_value(job_diff(..))` equals the fixture's `Diff`, read from `fixtures/api/recorded/jobs.json` (step `plan-scale-up`, `response.body.Diff`).
+  - `a_new_job_is_added`: `Type` `Added`. The group is `Added` with `Updates` `{"create": n}`; the task is `Added` with `["forces create"]` and its fields `Added` (`Driver` `"raw_exec"`).
+  - `an_unchanged_job_is_none`: the job is `None`, and its group and task are `None` and listed.
+  - `registration_fields_are_not_compared`: `Version`, the indexes, `Status` and `SubmitTime` differ → `None`.
+  - `count_annotations`: count 2→1 gives `["forces destroy"]`.
+  - `task_annotations`: a changed `Config.command` gives the task `Edited` with `["forces create/destroy update"]`. A removed task is `Deleted` with `["forces destroy"]`.
+  - `a_renamed_group_is_deleted_and_added`: the old group is `Deleted` and its tasks `Deleted`; the new one is `Added` with `Updates` `{"create": n}`, its tasks `Added`.
+  - `missing_groups_and_tasks_are_null`: a job without `TaskGroups` gives `TaskGroups` `null`, and a group with `Tasks: null` gives `Tasks` `null`, with no panic.
+  - `updates_list_non_zero_counts_sorted`: `DestructiveUpdate 3, Ignore 1, Preemptions 2` gives `{"create/destroy update": 3, "ignore": 1}`.
+
+  Run → FAIL.
+- [ ] Step 2: implement.
+- [ ] Step 3: run → PASS. Run the gates and the mutation run on `diff.rs` (`-j 1`) → ≥ 85 %.
+- [ ] Step 4: commit `feat(scheduler): job plan diff`.
+
+### Task 50: `Diff` in `job plan`
+
+**Files:** Modify `crates/rsmad-server/src/job_plan.rs`; Test `crates/rsmad-server/tests/job_plan.rs`.
+
+**Interfaces:**
+- Consumes: Task 49.
+- Produces: `plan_job(state: &State, job: &Job, diff: bool, region: &str, now: i64, rng: &dyn Rng) -> Result<JobPlanResponse, Unsupported>`. With `diff` set, `Diff` is `job_diff(stored, job, annotations' DesiredTGUpdates)`; without it, `null`.
+  - The submitted job is diffed as it arrives, not with the planned version.
+  - `registered()` and Q58 must stay in step: Q58's skip list is the set of fields `registered()` clears, so name it once in `diff.rs` as `pub const REGISTRATION_FIELDS: &[&str]` and point `registered()`'s doc comment at it.
+  - Module docs: remove "the `Diff` is not built yet".
+  - Existing callers (only tests) pass `diff: false`, except the fixture test.
+
+- [ ] Step 1: write the tests:
+  - `the_recorded_scale_up_plan` additionally asserts `serde_json::to_value(r.diff)` equals the fixture's `Diff`.
+  - `no_diff_unless_asked` (`diff: false` → `None`).
+  - `a_new_job_diffs_as_added`.
+
+  Run → FAIL.
+- [ ] Step 2: implement.
+- [ ] Step 3: run → PASS. Run all gates and update the coverage baseline.
+- [ ] Step 4: commit `feat(server): job plan diff`.
+
+### M9 Review Focus
+
+- A job whose only change is a field registration sets itself, such as a resubmitted job with a new `SubmitTime` or `Version`: the diff is `None` everywhere, and no `forces` annotation appears (Task 49, `registration_fields_are_not_compared`).
+- A string field set to `""` where it was unset, or the reverse: no field appears, so the diff does not churn on defaulting (Task 48, `absent_and_empty_are_the_same`).
+- Two changed constraints in one list: two `Deleted` and two `Added` objects in a stable order, with the same output on every run (Task 48, `object_lists_match_by_equality`).
+- A group renamed: the old one is `Deleted`, the new one `Added` with `Updates` `create`, and its tasks are `Added` (Task 49, `a_renamed_group_is_deleted_and_added`).
+- A job with no `TaskGroups` at all, or a group with `Tasks: null`: `TaskGroups`/`Tasks` are `null`, and nothing panics (Task 49, `missing_groups_and_tasks_are_null`).
