@@ -113,6 +113,23 @@ fn state(with_job: bool) -> Snapshot {
     txn.commit()
 }
 
+/// The recorded `Diff` of `plan-scale-up`.
+fn recorded_diff() -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/recorded/jobs.json"
+    );
+    let all: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    all["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "plan-scale-up")
+        .unwrap()["response"]["body"]["Diff"]
+        .clone()
+}
+
 fn updates(r: &rsmad_structs::JobPlanResponse) -> DesiredUpdates {
     r.annotations
         .as_ref()
@@ -128,7 +145,7 @@ fn updates(r: &rsmad_structs::JobPlanResponse) -> DesiredUpdates {
 #[test]
 fn the_recorded_scale_up_plan() {
     let s = state(true);
-    let r = plan_job(&s, &job(2, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    let r = plan_job(&s, &job(2, 50), true, "global", NOW, &SeededRng::new(1)).unwrap();
     assert_eq!(
         updates(&r),
         DesiredUpdates {
@@ -140,7 +157,7 @@ fn the_recorded_scale_up_plan() {
     let a = r.annotations.as_ref().unwrap();
     assert_eq!(a.preempted_allocs, None);
     assert_eq!(r.created_evals, None);
-    assert!(r.diff.is_none());
+    assert_eq!(serde_json::to_value(&r.diff).unwrap(), recorded_diff());
     assert_eq!(r.failed_tg_allocs, None);
     assert_eq!(r.index, 9);
     assert_eq!(r.job_modify_index, 5);
@@ -159,7 +176,7 @@ fn an_unchanged_job_plans_nothing() {
         stable: true,
         ..job(1, 50)
     };
-    let r = plan_job(&s, &same, "global", NOW, &SeededRng::new(1)).unwrap();
+    let r = plan_job(&s, &same, false, "global", NOW, &SeededRng::new(1)).unwrap();
     assert_eq!(
         updates(&r),
         DesiredUpdates {
@@ -173,7 +190,7 @@ fn an_unchanged_job_plans_nothing() {
 #[test]
 fn a_new_job_places_its_count() {
     let s = state(false);
-    let r = plan_job(&s, &job(3, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    let r = plan_job(&s, &job(3, 50), false, "global", NOW, &SeededRng::new(1)).unwrap();
     assert_eq!(updates(&r).place, 3);
     assert_eq!(r.job_modify_index, 0);
     assert_eq!(r.failed_tg_allocs, None);
@@ -183,7 +200,7 @@ fn a_new_job_places_its_count() {
 #[test]
 fn failed_placements_are_reported() {
     let s = state(false);
-    let r = plan_job(&s, &job(1, 5000), "global", NOW, &SeededRng::new(1)).unwrap();
+    let r = plan_job(&s, &job(1, 5000), false, "global", NOW, &SeededRng::new(1)).unwrap();
     let failed = r.failed_tg_allocs.clone().unwrap();
     assert_eq!(failed["g"].as_ref().unwrap().nodes_exhausted, 1);
     assert_eq!(updates(&r).place, 1);
@@ -193,14 +210,14 @@ fn failed_placements_are_reported() {
 #[test]
 fn plan_writes_nothing() {
     let s = state(true);
-    let a = plan_job(&s, &job(2, 50), "global", NOW, &SeededRng::new(1)).unwrap();
-    let b = plan_job(&s, &job(2, 50), "global", NOW, &SeededRng::new(1)).unwrap();
+    let a = plan_job(&s, &job(2, 50), false, "global", NOW, &SeededRng::new(1)).unwrap();
+    let b = plan_job(&s, &job(2, 50), false, "global", NOW, &SeededRng::new(1)).unwrap();
     assert_eq!(a, b);
     assert_eq!(s.index(), 9);
     assert_eq!(s.job("default", "fixture-jobs").unwrap().version, 0);
     let mut odd = job(1, 50);
     odd.r#type = "foo".into();
-    assert!(plan_job(&s, &odd, "global", NOW, &SeededRng::new(1)).is_err());
+    assert!(plan_job(&s, &odd, false, "global", NOW, &SeededRng::new(1)).is_err());
 }
 
 // req: SCH-006 (job plan lists preemptions)
@@ -247,7 +264,7 @@ fn job_plan_lists_preemptions() {
         r#type: "system".into(),
         ..job(1, 100)
     };
-    let r = plan_job(&s, &sys, "global", NOW, &SeededRng::new(1)).unwrap();
+    let r = plan_job(&s, &sys, false, "global", NOW, &SeededRng::new(1)).unwrap();
     assert_eq!(updates(&r).preemptions, 1);
     let stubs = r.annotations.unwrap().preempted_allocs.unwrap();
     assert_eq!(stubs.len(), 1);
@@ -259,4 +276,26 @@ fn job_plan_lists_preemptions() {
         ),
         ("victim", "low", "n1")
     );
+}
+
+// req: SCH-006 (the diff only when asked for)
+#[test]
+fn no_diff_unless_asked() {
+    let s = state(true);
+    let r = plan_job(&s, &job(2, 50), false, "global", NOW, &SeededRng::new(1)).unwrap();
+    assert!(r.diff.is_none());
+}
+
+// req: SCH-006 (a new job diffs as added)
+#[test]
+fn a_new_job_diffs_as_added() {
+    let s = state(false);
+    let r = plan_job(&s, &job(3, 50), true, "global", NOW, &SeededRng::new(1)).unwrap();
+    let d = r.diff.unwrap();
+    assert_eq!(
+        (d.r#type.as_str(), d.id.as_str()),
+        ("Added", "fixture-jobs")
+    );
+    let g = &d.task_groups.unwrap()[0];
+    assert_eq!(g.updates, Some(IndexMap::from([("create".to_string(), 3)])));
 }

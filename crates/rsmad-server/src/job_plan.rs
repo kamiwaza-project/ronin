@@ -7,23 +7,27 @@
 //! indexes, `Status`, `StatusDescription`, `Stable`, `SubmitTime`), as the
 //! stored version when it does not, and as version 0 when there is none.
 //! The response carries the plan's `DesiredTGUpdates`, the failed
-//! placements and the stored job's `JobModifyIndex`; the `Diff` is not
-//! built yet (plan Q32).
+//! placements and the stored job's `JobModifyIndex`; when asked, the
+//! `Diff` of the stored and the submitted job with each group's planned
+//! `Updates` ([`job_diff`], plan Q32, Q55–Q60).
 
 use rsmad_core::Rng;
+use rsmad_scheduler::diff::job_diff;
 use rsmad_scheduler::generic::Unsupported;
 use rsmad_state::State;
 use rsmad_structs::{Evaluation, Job, JobPlanResponse};
 
 use crate::scheduler::run_scheduler;
 
-/// Plans `job` against `state` for the servers of `region` at `now`.
+/// Plans `job` against `state` for the servers of `region` at `now`; with
+/// `diff`, the response carries the job diff.
 ///
 /// # Errors
 /// [`Unsupported`] when no scheduler runs the job's type.
 pub fn plan_job(
     state: &State,
     job: &Job,
+    diff: bool,
     region: &str,
     now: i64,
     rng: &dyn Rng,
@@ -43,7 +47,15 @@ pub fn plan_job(
         ..Default::default()
     };
     let (plan, outcome) = run_scheduler(state, region, &eval, Some(&planned), now, rng)?;
+    let diff = diff.then(|| {
+        let updates = plan
+            .annotations
+            .as_ref()
+            .and_then(|a| a.desired_tg_updates.as_ref());
+        Box::new(job_diff(stored.map(AsRef::as_ref), job, updates))
+    });
     Ok(JobPlanResponse {
+        diff,
         annotations: plan.annotations.map(Box::new),
         failed_tg_allocs: (!outcome.failed_tg_allocs.is_empty()).then(|| {
             outcome
@@ -58,7 +70,8 @@ pub fn plan_job(
     })
 }
 
-/// `job` without the fields registration sets itself.
+/// `job` without the fields registration sets itself; the same fields as
+/// [`rsmad_scheduler::diff::REGISTRATION_FIELDS`], keep both in step.
 fn registered(job: &Job) -> Job {
     Job {
         version: 0,
