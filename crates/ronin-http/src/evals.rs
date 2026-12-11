@@ -40,14 +40,15 @@ pub struct EvalQuery {
     pub filter: Option<String>,
 }
 
-/// Refuses a list `filter` (plan Q16).
+/// Refuses a list `filter` (plan Q16); an empty one filters nothing.
 ///
 /// # Errors
-/// [`ApiError::BadRequest`] when there is one.
+/// [`ApiError::BadRequest`] when there is a non-empty one.
 pub fn no_filter(filter: Option<&String>) -> Result<(), ApiError> {
-    filter.map_or(Ok(()), |_| {
-        Err(ApiError::BadRequest(ERR_NO_FILTER.to_owned()))
-    })
+    match filter {
+        Some(f) if !f.is_empty() => Err(ApiError::BadRequest(ERR_NO_FILTER.to_owned())),
+        _ => Ok(()),
+    }
 }
 
 /// The answer of `GET /v1/evaluations/count` (as recorded).
