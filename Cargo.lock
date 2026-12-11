@@ -1984,8 +1984,12 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "http-body-util",
+ "indexmap",
  "jiff",
  "rsmad-core",
+ "rsmad-jobspec",
+ "rsmad-scheduler",
+ "rsmad-server",
  "rsmad-state",
  "rsmad-structs",
  "rsmad-testkit",

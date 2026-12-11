@@ -144,3 +144,12 @@ async fn unknown_routes_are_404() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
+
+// req: API-003 (a job type no scheduler runs fails validation)
+#[tokio::test]
+async fn an_unsupported_type_is_invalid() {
+    let e = ApiError::from(rsmad_scheduler::generic::Unsupported::JobType(
+        "cron".into(),
+    ));
+    assert_eq!(e, ApiError::Invalid(vec!["Invalid job type: cron".into()]));
+}

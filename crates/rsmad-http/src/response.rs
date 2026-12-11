@@ -5,6 +5,8 @@ use axum::Json;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use rsmad_jobspec::validate::INVALID_TYPE;
+use rsmad_scheduler::generic::Unsupported;
 use serde::{Deserialize, Serialize};
 
 /// The index header of reads and writes.
@@ -65,6 +67,14 @@ impl IntoResponse for ApiError {
             headers.insert(HEADER_KNOWN_LEADER, HeaderValue::from_static("true"));
         }
         r
+    }
+}
+
+/// A job type no scheduler runs fails validation, as [`INVALID_TYPE`].
+impl From<Unsupported> for ApiError {
+    fn from(u: Unsupported) -> Self {
+        let Unsupported::JobType(kind) = u;
+        Self::Invalid(vec![format!("{INVALID_TYPE}: {kind}")])
     }
 }
 

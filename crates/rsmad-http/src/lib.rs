@@ -11,6 +11,8 @@
 //!   request that fails validation (as Nomad answers);
 //! - `region` and `namespace` (default `default`) come from the query.
 //!
+//! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]).
+//!
 //! Blocking queries, ACL tokens and request forwarding come later.
 
 pub mod jobs;
@@ -19,6 +21,7 @@ pub mod response;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::routing::post;
 use rsmad_core::{Clock, Rng};
 use rsmad_state::StateReader;
 
@@ -37,5 +40,7 @@ pub struct Api {
 
 /// The `/v1` routes over `api`.
 pub fn router(api: Api) -> Router {
-    Router::new().with_state(api)
+    Router::new()
+        .route("/v1/job/{job_id}/plan", post(jobs::plan).put(jobs::plan))
+        .with_state(api)
 }

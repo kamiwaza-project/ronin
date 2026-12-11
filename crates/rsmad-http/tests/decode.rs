@@ -34,7 +34,7 @@ fn the_recorded_plan_body_decodes() {
     let body: PlanBody = serde_json::from_str(&scenario_body("plan-scale-up")).unwrap();
     assert!(body.diff);
     assert!(!body.policy_override);
-    let job = body.job.unwrap();
+    let job: rsmad_structs::Job = serde_json::from_value(body.job.unwrap()).unwrap();
     assert_eq!(
         (job.id.as_str(), job.r#type.as_str()),
         ("fixture-jobs", "service")
@@ -53,13 +53,15 @@ fn the_recorded_plan_body_decodes() {
 fn unknown_fields_are_ignored() {
     let body: PlanBody =
         serde_json::from_str(r#"{"Job":{"ID":"x","Bogus":1},"Other":true}"#).unwrap();
-    assert_eq!(body.job.unwrap().id, "x");
+    assert_eq!(body.job.unwrap()["ID"], "x");
 }
 
 // req: API-003 (a body without a job)
 #[test]
 fn a_missing_job_is_none() {
     let body: PlanBody = serde_json::from_str("{}").unwrap();
+    assert!(body.job.is_none());
+    let body: PlanBody = serde_json::from_str(r#"{"Job": null}"#).unwrap();
     assert!(body.job.is_none());
     assert!(!body.diff);
 }
