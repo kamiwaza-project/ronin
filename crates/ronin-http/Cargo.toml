@@ -20,14 +20,14 @@ ronin-structs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "net"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
 jiff.workspace = true
 ronin-testkit.workspace = true
 toml.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 
 [lints]

@@ -83,6 +83,21 @@ impl ClusterStatus for StaticCluster {
     }
 }
 
+/// Serves the routes over `api` on `listener` until `shutdown` completes;
+/// requests in flight then finish before it returns.
+///
+/// # Errors
+/// When accepting connections fails.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    api: Api,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router(api))
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
 /// The `/v1` routes over `api`.
 pub fn router(api: Api) -> Router {
     Router::new()
