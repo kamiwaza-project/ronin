@@ -11,17 +11,19 @@
 //!   request that fails validation (as Nomad answers);
 //! - `region` and `namespace` (default `default`) come from the query.
 //!
-//! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]).
+//! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]); the jobs
+//! reads in [`reads`].
 //!
 //! Blocking queries, ACL tokens and request forwarding come later.
 
 pub mod jobs;
+pub mod reads;
 pub mod response;
 
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::post;
+use axum::routing::{get, post};
 use ronin_core::{Clock, Rng};
 use ronin_state::StateReader;
 
@@ -41,6 +43,9 @@ pub struct Api {
 /// The `/v1` routes over `api`.
 pub fn router(api: Api) -> Router {
     Router::new()
+        .route("/v1/job/{job_id}", get(reads::job))
+        .route("/v1/job/{job_id}/versions", get(reads::versions))
+        .route("/v1/job/{job_id}/summary", get(reads::summary))
         .route("/v1/job/{job_id}/plan", post(jobs::plan).put(jobs::plan))
         .with_state(api)
 }
