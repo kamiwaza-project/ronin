@@ -299,3 +299,20 @@ fn a_new_job_diffs_as_added() {
     let g = &d.task_groups.unwrap()[0];
     assert_eq!(g.updates, Some(IndexMap::from([("create".to_string(), 3)])));
 }
+
+// req: SCH-006 (the version follows the diff: an empty map is no change)
+#[test]
+fn what_the_diff_ignores_keeps_the_version() {
+    let s = state(true);
+    let mut same = job(1, 50);
+    same.meta = Some(IndexMap::new());
+    let r = plan_job(&s, &same, true, "global", NOW, &SeededRng::new(1)).unwrap();
+    assert_eq!(r.diff.as_ref().unwrap().r#type, "None");
+    assert_eq!(
+        updates(&r),
+        DesiredUpdates {
+            ignore: 1,
+            ..DesiredUpdates::default()
+        }
+    );
+}
