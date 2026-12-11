@@ -1,0 +1,216 @@
+//! Job canonicalization (JS-004; recorded scenario `jobs.toml`: the
+//! `register` request and the stored job in `versions`; public jobspec
+//! docs for other job types).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use rsmad_jobspec::canonical::canonicalize;
+use rsmad_structs::Job;
+use serde_json::{Value, json};
+
+const SECOND: i64 = 1_000_000_000;
+
+fn fixtures(path: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/../../fixtures/api/{path}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// The `Job` of the scenario step `name`'s request body.
+fn submitted(name: &str) -> Value {
+    let scenario: toml::Value = toml::from_str(&fixtures("scenarios/jobs.toml")).unwrap();
+    let step = scenario["step"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"].as_str() == Some(name))
+        .unwrap();
+    let body: Value = serde_json::from_str(step["body"].as_str().unwrap()).unwrap();
+    body["Job"].clone()
+}
+
+fn job(raw: &Value) -> Job {
+    canonicalize(raw).unwrap()
+}
+
+/// Keys registration sets itself, left out of the comparison.
+const REGISTERED: &[&str] = &[
+    "CreateIndex",
+    "ModifyIndex",
+    "JobModifyIndex",
+    "SubmitTime",
+    "Status",
+    "Version",
+    "Stable",
+    "NomadTokenID",
+];
+
+// req: JS-004 (the recorded job is stored as canonicalized)
+#[test]
+fn the_recorded_job_canonicalizes_as_stored() {
+    let recorded: Value = serde_json::from_str(&fixtures("recorded/jobs.json")).unwrap();
+    let versions = recorded["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "versions")
+        .unwrap();
+    let mut stored = versions["response"]["body"]["Versions"][0].clone();
+    let mut ours = serde_json::to_value(job(&submitted("register"))).unwrap();
+    for key in REGISTERED {
+        stored.as_object_mut().unwrap().remove(*key);
+        ours.as_object_mut().unwrap().remove(*key);
+    }
+    assert_eq!(ours, stored);
+}
+
+fn batch(kind: &str) -> Value {
+    json!({
+        "ID": "b", "Name": "b", "Type": kind,
+        "TaskGroups": [{"Name": "g", "Tasks": [{"Name": "t", "Driver": "raw_exec"}]}]
+    })
+}
+
+// req: JS-004 (batch defaults from the restart and reschedule docs)
+#[test]
+fn batch_defaults() {
+    let j = job(&batch("batch"));
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let restart = g.restart_policy.as_ref().unwrap();
+    assert_eq!(
+        (
+            restart.attempts,
+            restart.delay,
+            restart.interval,
+            restart.mode.as_str()
+        ),
+        (3, 15 * SECOND, 24 * 3600 * SECOND, "fail")
+    );
+    let r = g.reschedule_policy.as_ref().unwrap();
+    assert_eq!(
+        (
+            r.attempts,
+            r.interval,
+            r.delay,
+            r.delay_function.as_str(),
+            r.unlimited
+        ),
+        (1, 24 * 3600 * SECOND, 5 * SECOND, "constant", false)
+    );
+    assert!(g.update.is_none());
+    assert!(g.migrate.is_none());
+    let t = &g.tasks.as_ref().unwrap()[0];
+    assert_eq!(t.restart_policy.as_ref(), Some(restart));
+}
+
+// req: JS-004 (reschedule does not apply to system or sysbatch jobs)
+#[test]
+fn system_jobs_get_no_reschedule_policy() {
+    for kind in ["system", "sysbatch"] {
+        let j = job(&batch(kind));
+        let g = &j.task_groups.as_ref().unwrap()[0];
+        assert!(g.reschedule_policy.is_none(), "{kind}");
+        assert!(g.update.is_none(), "{kind}");
+    }
+    let system = job(&batch("system"));
+    let restart = system.task_groups.unwrap()[0]
+        .restart_policy
+        .clone()
+        .unwrap();
+    assert_eq!((restart.attempts, restart.interval), (2, 1800 * SECOND));
+    let sysbatch = job(&batch("sysbatch"));
+    let restart = sysbatch.task_groups.unwrap()[0]
+        .restart_policy
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (restart.attempts, restart.interval),
+        (3, 24 * 3600 * SECOND)
+    );
+}
+
+// req: JS-004 (values the job sets are kept; only missing keys are filled)
+#[test]
+fn set_values_are_kept() {
+    let j = job(&json!({
+        "ID": "s", "Name": "s", "Priority": 70, "Region": "eu",
+        "Update": {"MaxParallel": 3},
+        "TaskGroups": [{
+            "Name": "g",
+            "RestartPolicy": {"Attempts": 0},
+            "EphemeralDisk": {"SizeMB": 10},
+            "Update": {"Canary": 1},
+            "Tasks": [{
+                "Name": "t", "Driver": "exec", "KillTimeout": SECOND,
+                "Resources": {"CPU": 500},
+                "LogConfig": {"MaxFiles": 2},
+                "Identity": {"Name": "mine"}
+            }]
+        }]
+    }));
+    assert_eq!(
+        (j.priority, j.region.as_str(), j.r#type.as_str()),
+        (70, "eu", "service")
+    );
+    assert_eq!((j.update.max_parallel, j.update.stagger), (3, 30 * SECOND));
+    let g = &j.task_groups.as_ref().unwrap()[0];
+    let restart = g.restart_policy.as_ref().unwrap();
+    assert_eq!((restart.attempts, restart.delay), (0, 15 * SECOND));
+    assert_eq!(g.ephemeral_disk.as_ref().unwrap().size_mb, 10);
+    let u = g.update.as_ref().unwrap();
+    assert_eq!(
+        (u.canary, u.max_parallel, u.health_check.as_str()),
+        (1, 3, "checks")
+    );
+    let t = &g.tasks.as_ref().unwrap()[0];
+    assert_eq!(t.kill_timeout, SECOND);
+    let res = t.resources.as_ref().unwrap();
+    assert_eq!((res.cpu, res.memory_mb), (500, 300));
+    let logs = t.log_config.as_ref().unwrap();
+    assert_eq!((logs.max_files, logs.max_file_size_mb), (2, 10));
+    assert_eq!(t.identity.as_ref().unwrap().name, "mine");
+    assert_eq!(t.restart_policy.as_ref().unwrap().attempts, 0);
+}
+
+// req: JS-004 (a missing count is 1; an explicit 0 stays)
+#[test]
+fn a_missing_count_is_one_and_an_explicit_zero_stays() {
+    let j = job(&json!({
+        "ID": "c", "Name": "c",
+        "TaskGroups": [{"Name": "a"}, {"Name": "b", "Count": 0}, {"Name": "c", "Count": null}]
+    }));
+    let counts: Vec<i64> = j.task_groups.unwrap().iter().map(|g| g.count).collect();
+    assert_eq!(counts, [1, 0, 1]);
+}
+
+// req: JS-004 (documented resource defaults)
+#[test]
+fn missing_resources_get_the_documented_defaults() {
+    let j = job(&batch("service"));
+    let t = &j.task_groups.unwrap()[0].tasks.clone().unwrap()[0];
+    let res = t.resources.as_ref().unwrap();
+    assert_eq!((res.cpu, res.memory_mb), (100, 300));
+}
+
+// req: JS-004 (what is not a job is a decoding error)
+#[test]
+fn a_non_object_is_an_error() {
+    assert!(canonicalize(&json!("job")).is_err());
+    assert!(canonicalize(&json!({"TaskGroups": "x"})).is_err());
+    assert!(canonicalize(&json!({"TaskGroups": [{"Tasks": 3}]})).is_err());
+    // Blocks that are no objects stay as they are, and fail to decode.
+    assert!(
+        canonicalize(&json!({
+            "Update": 5,
+            "TaskGroups": [{"Name": "g", "RestartPolicy": 7, "Tasks": [{"Name": "t"}]}]
+        }))
+        .is_err()
+    );
+}

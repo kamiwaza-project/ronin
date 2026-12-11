@@ -2003,6 +2003,11 @@ version = "0.1.0"
 [[package]]
 name = "rsmad-jobspec"
 version = "0.1.0"
+dependencies = [
+ "rsmad-structs",
+ "serde_json",
+ "toml",
+]
 
 [[package]]
 name = "rsmad-network"

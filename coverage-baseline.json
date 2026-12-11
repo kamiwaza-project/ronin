@@ -69,8 +69,8 @@
       "branch": null
     },
     "rsmad-jobspec": {
-      "line": null,
-      "branch": null
+      "line": 100.0,
+      "branch": 100.0
     },
     "rsmad-network": {
       "line": null,
