@@ -61,8 +61,8 @@
       "branch": null
     },
     "rsmad-http": {
-      "line": null,
-      "branch": null
+      "line": 100.0,
+      "branch": 100.0
     },
     "rsmad-identity": {
       "line": null,

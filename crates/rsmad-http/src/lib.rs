@@ -1,5 +1,40 @@
-//! HTTP API server for /v1 with blocking queries.
+//! The `/v1` HTTP API (spec 04 §1; `docs/protocol/http-api.md`).
 //!
-//! Skeleton crate (spec Phase 0). Its contents are specified in
-//! `docs/spec/04-compatibility.md#1-http-api-v1` and are implemented once the clean-room protocol
-//! documents for this area exist (`docs/spec/02-clean-room.md`).
+//! [`router`] serves the routes over an [`Api`]: the state to read, the
+//! region the servers run in, and the injected clock and randomness. The
+//! conventions every route shares live in [`response`]:
+//!
+//! - success bodies are JSON (`application/json`); writes carry
+//!   `X-Nomad-Index`, reads also `X-Nomad-KnownLeader: true`;
+//! - errors are plain text: 400 for a malformed request, 404 `… not found`
+//!   with both index headers, and 500 with Go's multierror text for a
+//!   request that fails validation (as Nomad answers);
+//! - `region` and `namespace` (default `default`) come from the query.
+//!
+//! Blocking queries, ACL tokens and request forwarding come later.
+
+pub mod response;
+
+use std::sync::Arc;
+
+use axum::Router;
+use rsmad_core::{Clock, Rng};
+use rsmad_state::StateReader;
+
+/// What the routes work with.
+#[derive(Debug, Clone)]
+pub struct Api {
+    /// The state the routes read.
+    pub reader: StateReader,
+    /// The region the servers run in.
+    pub region: String,
+    /// Wall-clock time.
+    pub clock: Arc<dyn Clock>,
+    /// Randomness for scheduling (`job plan`).
+    pub rng: Arc<dyn Rng>,
+}
+
+/// The `/v1` routes over `api`.
+pub fn router(api: Api) -> Router {
+    Router::new().with_state(api)
+}
