@@ -419,3 +419,83 @@ async fn lists_of_a_missing_job_are_empty() {
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(text(r).await, "job not found");
 }
+
+/// The index a read of `uri` reports after `write` committed at index 10.
+async fn index_after(
+    uri: &str,
+    write: impl FnOnce(&mut ronin_state::Txn<'_>, &ronin_state::State),
+) -> String {
+    let (_, mut store) = recorded_state();
+    let before = store.reader().snapshot();
+    let mut txn = store.txn(10).unwrap();
+    write(&mut txn, &before);
+    txn.commit();
+    let r = get(common::api(&store), uri).await;
+    r.headers()["x-nomad-index"].to_str().unwrap().to_owned()
+}
+
+fn job_of(s: &ronin_state::State) -> ronin_structs::Job {
+    s.job("default", "fixture-jobs").unwrap().as_ref().clone()
+}
+
+// req: API-004 (each read reports the index of the tables it reads)
+#[tokio::test]
+async fn each_read_reports_its_tables() {
+    let job = "/v1/job/fixture-jobs";
+    // The job and its 404: the jobs table only.
+    assert_eq!(index_after(job, |t, s| t.upsert_job(job_of(s))).await, "10");
+    assert_eq!(
+        index_after(job, |t, s| t.upsert_job_version(job_of(s))).await,
+        "2"
+    );
+    assert_eq!(
+        index_after("/v1/job/nope", |t, s| t.upsert_job(job_of(s))).await,
+        "10"
+    );
+    // Versions: the versions table only.
+    let versions = &format!("{job}/versions");
+    assert_eq!(
+        index_after(versions, |t, s| t.upsert_job_version(job_of(s))).await,
+        "10"
+    );
+    assert_eq!(
+        index_after(versions, |t, s| t.upsert_job(job_of(s))).await,
+        "2"
+    );
+    // Allocations: the allocations table only.
+    let allocs = &format!("{job}/allocations");
+    let alloc = |s: &ronin_state::State| s.allocs().next().unwrap().as_ref().clone();
+    assert_eq!(
+        index_after(allocs, |t, s| t.upsert_alloc(alloc(s))).await,
+        "10"
+    );
+    assert_eq!(
+        index_after(allocs, |t, s| t.upsert_job_summary(
+            s.job_summary("default", "fixture-jobs")
+                .unwrap()
+                .as_ref()
+                .clone()
+        ))
+        .await,
+        "4"
+    );
+    // The list: jobs and summaries, both.
+    assert_eq!(
+        index_after("/v1/jobs", |t, s| t.upsert_job(job_of(s))).await,
+        "10"
+    );
+    assert_eq!(
+        index_after("/v1/jobs", |t, s| t.upsert_job_summary(
+            s.job_summary("default", "fixture-jobs")
+                .unwrap()
+                .as_ref()
+                .clone()
+        ))
+        .await,
+        "10"
+    );
+    assert_eq!(
+        index_after("/v1/jobs", |t, s| t.upsert_alloc(alloc(s))).await,
+        "4"
+    );
+}

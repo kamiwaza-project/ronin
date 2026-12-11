@@ -263,7 +263,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   | deployment | `Deployment` |
 
   The fixture pins each of these.
-- **Q8 (order, provisional; http-api.md open item):** lists follow the state's iteration order. Jobs are listed by namespace, then ID; a job's evaluations, allocations and versions by their own index order. Versions are listed newest first (provisional; no source shows two). The recorded lists hold one item each, so nothing pins the order; the protocol team should record lists of two.
+- **Q8 (order, provisional; http-api.md open item):** lists follow the state's iteration order. Jobs are listed by namespace, then ID; a job's evaluations and allocations by ID, as the state indexes them. Versions are listed newest first (provisional; no source shows two). The recorded lists hold one item each, so nothing pins the order; the protocol team should record lists of two.
 - **Q9 (provisional):**
   - A job with no stored summary: the stub's `JobSummary` is `null`, and `/summary` is 404 `job not found`.
   - A job without a deployment: `/deployment` is 200 with body `null`.
@@ -277,6 +277,8 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - `all=true` adds the allocations of an earlier job with the same ID, meaning allocations whose job has another `CreateIndex` (docs). Without it, only the current job's allocations are listed.
   - `diffs=true` fills `Diffs`. Each version is diffed with the next older one, and the oldest has none, so `Diffs` holds one entry fewer than `Versions`. With `diff_version=N`, each other version is diffed against version N instead. Both are provisional. Diffs use `job_diff` without `Updates`; the docs' sample shows `"Updates": null`.
   - `index`, `wait`, `stale`, `filter`, `per_page`, `next_token` and `reverse` are accepted and ignored until blocking queries and pagination land.
+
+- **Q11 (open, for the protocol team):** boolean query parameters (`meta`, `all`, `diffs`) accept only `true` and `false`; another value such as `1` is a 400. Whether Nomad also accepts `1`, `t` or `TRUE` is not recorded, so a lenient parser could diverge just as well. Record one request with `?all=1`.
 
 ### Task 6: The recorded state and the job routes
 
@@ -363,7 +365,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
 ### H4 Review Focus
 
-- **The read index:** a route whose header names the wrong table still passes a single-route test if the indexes happen to coincide. `recorded_state` commits every object at its own index, so the tables differ (jobs 2, summary 4, evals 3, allocs 4, deployment 2), and each `the_recorded_*` test pins its route's table (Task 6).
+- **The read index:** a route whose header names the wrong table still passes a single-route test if the indexes happen to coincide. `recorded_state` commits every object at its own index (jobs 2, versions 2, deployment 2, evals 3, summary 4, allocs 4). Equal indexes cannot tell their tables apart, so `each_read_reports_its_tables` writes one table at a fresh index per route and checks the header (added after the final review).
 - **A job that was purged and registered again under the same ID:** `/allocations` lists only the new job's allocations unless `all=true` (Task 8, `allocations_of_an_earlier_job_only_with_all`).
 - **`?namespace=*` on a single-job route:** `*` names no job, so 404, not the first match in any namespace (Task 6). Add the case to `a_job_in_another_namespace_is_missing_here`.
 - **A stub whose node is gone:** `NodeName` is `""`, and nothing panics (Task 8; add it to `the_recorded_allocations` as a second request after deleting the node).
