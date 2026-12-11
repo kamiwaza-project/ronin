@@ -22,7 +22,9 @@ pub mod jobs;
 pub mod nodes;
 pub mod reads;
 pub mod response;
+pub mod status;
 
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use axum::Router;
@@ -41,6 +43,36 @@ pub struct Api {
     pub clock: Arc<dyn Clock>,
     /// Randomness for scheduling (`job plan`).
     pub rng: Arc<dyn Rng>,
+    /// The cluster's leader and servers.
+    pub cluster: Arc<dyn ClusterStatus>,
+}
+
+/// The cluster's leader and servers, as the status routes report them
+/// (plan Q17); the agent implements it over Raft.
+pub trait ClusterStatus: Send + Sync + Debug {
+    /// The leader's RPC address, `""` when there is no leader.
+    fn leader(&self) -> String;
+    /// The servers' RPC addresses.
+    fn peers(&self) -> Vec<String>;
+}
+
+/// A [`ClusterStatus`] that does not change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StaticCluster {
+    /// The leader's RPC address, `""` when there is none.
+    pub leader: String,
+    /// The servers' RPC addresses.
+    pub peers: Vec<String>,
+}
+
+impl ClusterStatus for StaticCluster {
+    fn leader(&self) -> String {
+        self.leader.clone()
+    }
+
+    fn peers(&self) -> Vec<String> {
+        self.peers.clone()
+    }
 }
 
 /// The `/v1` routes over `api`.
@@ -58,6 +90,8 @@ pub fn router(api: Api) -> Router {
         .route("/v1/nodes", get(nodes::list))
         .route("/v1/node/{node_id}", get(nodes::read))
         .route("/v1/node/{node_id}/allocations", get(nodes::allocations))
+        .route("/v1/status/leader", get(status::leader))
+        .route("/v1/status/peers", get(status::peers))
         .route("/v1/jobs", get(reads::list))
         .route("/v1/job/{job_id}", get(reads::job))
         .route("/v1/job/{job_id}/versions", get(reads::versions))
