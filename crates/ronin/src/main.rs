@@ -1,8 +1,12 @@
-//! The `ronin` binary: dispatches to the CLI (spec 03, ARC-1).
+//! The `ronin` binary: dispatches to the CLI or the agent (spec 03, ARC-1).
 
-use std::io::Write;
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+
 use std::process::ExitCode;
 
+// coverage-exempt: OS-specific glue (the process entry), tested only by the
+// system tests in tests/cli.rs and tests/agent.rs, which run the binary.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn main() -> ExitCode {
     let outcome = ronin_cli::run(
         std::env::args_os(),
@@ -11,9 +15,6 @@ fn main() -> ExitCode {
     );
     match outcome {
         ronin_cli::Outcome::Exit(code) => ExitCode::from(code),
-        ronin_cli::Outcome::Agent(_) => {
-            let _ = writeln!(std::io::stderr().lock(), "ronin agent: not built yet");
-            ExitCode::from(1)
-        }
+        ronin_cli::Outcome::Agent(args) => ExitCode::from(ronin::agent::run_agent(&args)),
     }
 }

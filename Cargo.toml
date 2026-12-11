@@ -24,6 +24,7 @@ ronin-state = { path = "crates/ronin-state" }
 ronin-scheduler = { path = "crates/ronin-scheduler" }
 ronin-server = { path = "crates/ronin-server" }
 ronin-jobspec = { path = "crates/ronin-jobspec" }
+ronin-http = { path = "crates/ronin-http" }
 
 # runtime
 anyhow = "1.0.104"
