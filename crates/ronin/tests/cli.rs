@@ -30,3 +30,18 @@ fn unknown_command_fails_with_exit_code_1() {
         .code(1)
         .stderr(predicate::str::contains("nope"));
 }
+
+// req: ARC-1 (the agent command; only -dev, and not built yet)
+#[test]
+fn agent_command_line() {
+    ronin()
+        .arg("agent")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(ronin_cli::ERR_NOT_DEV));
+    ronin()
+        .args(["agent", "-dev"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("not built yet"));
+}
