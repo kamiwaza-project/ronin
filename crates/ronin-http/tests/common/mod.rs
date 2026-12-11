@@ -1,6 +1,6 @@
-//! The state of the recorded `jobs` scenario at its reads, built from the
-//! recorded objects (jobs HTTP API plan, Task 6), and the comparison of a
-//! response with its recording.
+//! The state of a recorded scenario at one of its reads, built from the
+//! recorded objects themselves (jobs HTTP API plan, Tasks 6 and 9), and
+//! the comparison of a response with its recording.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +18,7 @@ use axum::http::Request;
 use axum::response::Response;
 use http_body_util::BodyExt;
 use ronin_http::{Api, router};
-use ronin_state::StateStore;
+use ronin_state::{StateStore, Txn};
 use ronin_structs::{Allocation, Deployment, Evaluation, Job, JobSummary, Node};
 use ronin_testkit::{FakeClock, SeededRng};
 use serde_json::{Value, json};
@@ -32,25 +32,27 @@ const TIME_STRINGS: &[&str] = &[
     "LastRestart",
     "RequireProgressBy",
 ];
-/// What a `time.Time` placeholder becomes.
+/// What a `time.Time` placeholder becomes: not Go's zero time, which
+/// encodes as `null`.
 pub const SOME_TIME: &str = "2026-01-01T00:00:00Z";
 
-fn recording() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/api/recorded/jobs.json"
+/// The recording of `scenario`.
+fn recording(scenario: &str) -> Value {
+    let path = format!(
+        "{}/../../fixtures/api/recorded/{scenario}.json",
+        env!("CARGO_MANIFEST_DIR")
     );
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The recorded response of the step `name`.
-pub fn recorded(name: &str) -> Value {
-    recording()["steps"]
+/// The recorded response of `step` in `scenario`.
+pub fn recorded(scenario: &str, step: &str) -> Value {
+    recording(scenario)["steps"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
-        .unwrap_or_else(|| panic!("no step {name}"))["response"]
+        .find(|s| s["name"] == step)
+        .unwrap_or_else(|| panic!("no step {scenario}/{step}"))["response"]
         .clone()
 }
 
@@ -96,74 +98,133 @@ fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> T {
 }
 
 /// A write into a transaction.
-type Write = Box<dyn FnOnce(&mut ronin_state::Txn<'_>)>;
+type Write = Box<dyn FnOnce(&mut Txn<'_>)>;
 
-/// The state at the recorded reads, every object committed at its own
-/// `ModifyIndex`, so each table's index is the recorded one.
-pub fn recorded_state() -> (Api, StateStore) {
-    let body = |step: &str| concrete(&recorded(step)["body"]);
-    let job: Job = decode(&body("read"));
-    let versions: Vec<Job> = decode(&body("versions")["Versions"]);
-    let summary: JobSummary = decode(&body("summary"));
-    let eval: Evaluation = decode(&body("evaluations")[0]);
-    let deployment: Deployment = decode(&body("deployment"));
-    let stub = body("allocations-running")[0].clone();
-    let mut alloc: Allocation = decode(&stub);
-    alloc.job = Some(Box::new(job.clone()));
-    let node = Node {
-        id: stub["NodeID"].as_str().unwrap().into(),
-        name: stub["NodeName"].as_str().unwrap().into(),
-        status: "ready".into(),
-        ..Default::default()
-    };
+/// The state of a scenario, from recorded objects, each committed at its
+/// own `ModifyIndex`, so each table's index is the recorded one.
+pub struct Recorded {
+    scenario: String,
+    writes: BTreeMap<u64, Vec<Write>>,
+}
 
-    let mut writes: BTreeMap<u64, Vec<Write>> = BTreeMap::new();
-    writes
-        .entry(1)
-        .or_default()
-        .push(Box::new(move |t| t.upsert_node(node)));
-    let at = job.modify_index;
-    writes
-        .entry(at)
-        .or_default()
-        .push(Box::new(move |t| t.upsert_job(job)));
-    for v in versions {
-        let at = v.modify_index;
-        writes
-            .entry(at)
-            .or_default()
-            .push(Box::new(move |t| t.upsert_job_version(v)));
-    }
-    let at = summary.modify_index;
-    writes
-        .entry(at)
-        .or_default()
-        .push(Box::new(move |t| t.upsert_job_summary(summary)));
-    let at = eval.modify_index;
-    writes
-        .entry(at)
-        .or_default()
-        .push(Box::new(move |t| t.upsert_eval(eval)));
-    let at = deployment.modify_index;
-    writes
-        .entry(at)
-        .or_default()
-        .push(Box::new(move |t| t.upsert_deployment(deployment)));
-    let at = alloc.modify_index;
-    writes
-        .entry(at)
-        .or_default()
-        .push(Box::new(move |t| t.upsert_alloc(alloc)));
-
-    let mut store = StateStore::new();
-    for (index, list) in writes {
-        let mut txn = store.txn(index).unwrap();
-        for write in list {
-            write(&mut txn);
+impl Recorded {
+    /// No objects yet, from the recording of `scenario`.
+    pub fn new(scenario: &str) -> Self {
+        Self {
+            scenario: scenario.to_owned(),
+            writes: BTreeMap::new(),
         }
-        txn.commit();
     }
-    (api(&store), store)
+
+    /// The object at `pointer` in the body of `step`, placeholders replaced.
+    pub fn object(&self, step: &str, pointer: &str) -> Value {
+        let body = concrete(&recorded(&self.scenario, step)["body"]);
+        body.pointer(pointer)
+            .unwrap_or_else(|| panic!("no {pointer} in {step}"))
+            .clone()
+    }
+
+    fn at(mut self, index: u64, write: Write) -> Self {
+        self.writes.entry(index).or_default().push(write);
+        self
+    }
+
+    /// The job at `pointer` in `step`.
+    pub fn job(self, step: &str, pointer: &str) -> Self {
+        let job: Job = decode(&self.object(step, pointer));
+        self.at(job.modify_index, Box::new(move |t| t.upsert_job(job)))
+    }
+
+    /// The job version at `pointer` in `step`.
+    pub fn version(self, step: &str, pointer: &str) -> Self {
+        let job: Job = decode(&self.object(step, pointer));
+        self.at(
+            job.modify_index,
+            Box::new(move |t| t.upsert_job_version(job)),
+        )
+    }
+
+    /// The job summary at `pointer` in `step`.
+    pub fn summary(self, step: &str, pointer: &str) -> Self {
+        let summary: JobSummary = decode(&self.object(step, pointer));
+        self.at(
+            summary.modify_index,
+            Box::new(move |t| t.upsert_job_summary(summary)),
+        )
+    }
+
+    /// The evaluation at `pointer` in `step`.
+    pub fn eval(self, step: &str, pointer: &str) -> Self {
+        let eval: Evaluation = decode(&self.object(step, pointer));
+        self.at(eval.modify_index, Box::new(move |t| t.upsert_eval(eval)))
+    }
+
+    /// The deployment at `pointer` in `step`.
+    pub fn deployment(self, step: &str, pointer: &str) -> Self {
+        let d: Deployment = decode(&self.object(step, pointer));
+        self.at(d.modify_index, Box::new(move |t| t.upsert_deployment(d)))
+    }
+
+    /// The node at `pointer` in `step`.
+    pub fn node(self, step: &str, pointer: &str) -> Self {
+        let node: Node = decode(&self.object(step, pointer));
+        self.at(node.modify_index, Box::new(move |t| t.upsert_node(node)))
+    }
+
+    /// A ready node named as the allocation (or stub) at `pointer` in
+    /// `step` says, at index 1.
+    pub fn node_of_alloc(self, step: &str, pointer: &str) -> Self {
+        let a = self.object(step, pointer);
+        let node = Node {
+            id: a["NodeID"].as_str().unwrap().into(),
+            name: a["NodeName"].as_str().unwrap().into(),
+            status: "ready".into(),
+            ..Default::default()
+        };
+        self.at(1, Box::new(move |t| t.upsert_node(node)))
+    }
+
+    /// The allocation (or stub) at `pointer` in `step`, with `job` as its
+    /// job when it carries none.
+    pub fn alloc_with_job(self, step: &str, pointer: &str, job: Option<Job>) -> Self {
+        let mut alloc: Allocation = decode(&self.object(step, pointer));
+        if alloc.job.is_none() {
+            alloc.job = job.map(Box::new);
+        }
+        self.at(alloc.modify_index, Box::new(move |t| t.upsert_alloc(alloc)))
+    }
+
+    /// The allocation at `pointer` in `step`.
+    pub fn alloc(self, step: &str, pointer: &str) -> Self {
+        self.alloc_with_job(step, pointer, None)
+    }
+
+    /// The state, and an [`Api`] over it.
+    pub fn build(self) -> (Api, StateStore) {
+        let mut store = StateStore::new();
+        for (index, list) in self.writes {
+            let mut txn = store.txn(index).unwrap();
+            for write in list {
+                write(&mut txn);
+            }
+            txn.commit();
+        }
+        (api(&store), store)
+    }
+}
+
+/// The state of the `jobs` scenario at its reads.
+pub fn recorded_state() -> (Api, StateStore) {
+    let r = Recorded::new("jobs");
+    let job: Job = decode(&r.object("read", ""));
+    r.job("read", "")
+        .version("versions", "/Versions/0")
+        .summary("summary", "")
+        .eval("evaluations", "/0")
+        .deployment("deployment", "")
+        .node_of_alloc("allocations-running", "/0")
+        .alloc_with_job("allocations-running", "/0", Some(job))
+        .build()
 }
 
 /// An [`Api`] over `store`.
@@ -189,11 +250,11 @@ pub async fn text(r: Response) -> String {
     String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
 }
 
-/// Asserts that `r` answers as the recorded step `step`: status, the read
-/// headers (the index as the recorded placeholder's number), and the body
-/// with the placeholders replaced (or the text of an error).
-pub async fn matches_recording(r: Response, step: &str) {
-    let want = recorded(step);
+/// Asserts that `r` answers as `step` of `scenario`: status, the headers
+/// (the index as the recorded placeholder's number), and the body with the
+/// placeholders replaced (or the text of an error).
+pub async fn matches_recording(r: Response, scenario: &str, step: &str) {
+    let want = recorded(scenario, step);
     assert_eq!(
         u64::from(r.status().as_u16()),
         want["status"].as_u64().unwrap(),

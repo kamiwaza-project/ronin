@@ -17,7 +17,7 @@ use serde_json::Value;
 #[tokio::test]
 async fn the_recorded_job() {
     let (api, _store) = recorded_state();
-    matches_recording(get(api, "/v1/job/fixture-jobs").await, "read").await;
+    matches_recording(get(api, "/v1/job/fixture-jobs").await, "jobs", "read").await;
 }
 
 // req: API-003 (the recorded 404)
@@ -26,6 +26,7 @@ async fn the_recorded_missing_job() {
     let (api, _store) = recorded_state();
     matches_recording(
         get(api, "/v1/job/fixture-does-not-exist").await,
+        "jobs",
         "read-missing",
     )
     .await;
@@ -35,14 +36,24 @@ async fn the_recorded_missing_job() {
 #[tokio::test]
 async fn the_recorded_versions() {
     let (api, _store) = recorded_state();
-    matches_recording(get(api, "/v1/job/fixture-jobs/versions").await, "versions").await;
+    matches_recording(
+        get(api, "/v1/job/fixture-jobs/versions").await,
+        "jobs",
+        "versions",
+    )
+    .await;
 }
 
 // req: API-002 (the recorded summary)
 #[tokio::test]
 async fn the_recorded_summary() {
     let (api, _store) = recorded_state();
-    matches_recording(get(api, "/v1/job/fixture-jobs/summary").await, "summary").await;
+    matches_recording(
+        get(api, "/v1/job/fixture-jobs/summary").await,
+        "jobs",
+        "summary",
+    )
+    .await;
 }
 
 async fn json(api: ronin_http::Api, uri: &str) -> Value {
@@ -149,14 +160,19 @@ async fn a_summary_that_is_not_stored_is_missing() {
 #[tokio::test]
 async fn the_recorded_list() {
     let (api, _store) = recorded_state();
-    matches_recording(get(api, "/v1/jobs").await, "list").await;
+    matches_recording(get(api, "/v1/jobs").await, "jobs", "list").await;
 }
 
 // req: API-004 (the recorded list by prefix)
 #[tokio::test]
 async fn the_recorded_list_with_a_prefix() {
     let (api, _store) = recorded_state();
-    matches_recording(get(api, "/v1/jobs?prefix=fixture-j").await, "list-prefix").await;
+    matches_recording(
+        get(api, "/v1/jobs?prefix=fixture-j").await,
+        "jobs",
+        "list-prefix",
+    )
+    .await;
 }
 
 // req: API-004 (a prefix that matches no job)
@@ -256,6 +272,7 @@ async fn the_recorded_evaluations() {
     let (api, _store) = recorded_state();
     matches_recording(
         get(api, "/v1/job/fixture-jobs/evaluations").await,
+        "jobs",
         "evaluations",
     )
     .await;
@@ -267,6 +284,7 @@ async fn the_recorded_allocations() {
     let (api, mut store) = recorded_state();
     matches_recording(
         get(api, "/v1/job/fixture-jobs/allocations").await,
+        "jobs",
         "allocations-running",
     )
     .await;
@@ -350,6 +368,7 @@ async fn the_recorded_deployment() {
     let (api, _store) = recorded_state();
     matches_recording(
         get(api, "/v1/job/fixture-jobs/deployment").await,
+        "jobs",
         "deployment",
     )
     .await;
