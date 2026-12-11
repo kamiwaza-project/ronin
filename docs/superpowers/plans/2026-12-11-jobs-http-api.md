@@ -40,8 +40,9 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H2 | Job canonicalization and validation | `ronin_jobspec::canonical::{canonicalize, validate}` for the defaults the fixtures and the jobspec docs pin (JS-004 subset) | — (the rest of JS-004 needs the jobspec corpus) |
 | H3 | `job plan` route | `POST`/`PUT /v1/job/:job_id/plan`, parity with `plan-scale-up` | — |
 | H4 | Reads | `GET /v1/jobs`, `/v1/job/:id`, `/versions`, `/summary`, `/evaluations`, `/allocations`, `/deployment`, plus 404s; blocking queries, `filter` and pagination later | — (list order provisional, Q8) |
-| H5 | Agent | the `ronin` binary serves the router on `:4646` next to the server runtime; `compat-api` records the jobs scenario against ronin | `ronin-config`, Raft wiring |
-| H6 | Writes | `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate` | FSM message types (protocol gap) |
+| H5 | More reads | allocations, evaluations, nodes and status reads, as recorded in `allocations.toml`, `evaluations.toml`, `nodes.toml` and `example-status.toml` | — (`filter` waits for API-005) |
+| H6 | Agent | the `ronin` binary serves the router on `:4646` next to the server runtime; `compat-api` records the jobs scenario against ronin | `docs/protocol/cli.md`, a config protocol doc, Raft wiring |
+| H7 | Writes | `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | FSM message types (protocol gap) |
 
 ## Open Questions
 
@@ -270,7 +271,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - `/summary` and `/deployment` of a missing job are 404 `job not found`.
   - `/evaluations` and `/allocations` of a missing job are `[]`. The docs do not say otherwise.
 
-  Nothing maintains job summaries yet; registration (H6) and the FSM write them. The read only serves what is stored.
+  Nothing maintains job summaries yet; registration (H7) and the FSM write them. The read only serves what is stored.
 - **Q10 (query parameters):**
   - `prefix` filters job IDs. `namespace` defaults to `default`, and `*` lists every namespace.
   - `meta=true` adds each job's `Meta` to its stub.
@@ -370,4 +371,169 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 - **`?namespace=*` on a single-job route:** `*` names no job, so 404, not the first match in any namespace (Task 6). Add the case to `a_job_in_another_namespace_is_missing_here`.
 - **A stub whose node is gone:** `NodeName` is `""`, and nothing panics (Task 8; add it to `the_recorded_allocations` as a second request after deleting the node).
 - **A version list with one version and `diffs=true`:** `Diffs` is `[]`, not `null`, matching an empty list of differences (Task 6, `versions_with_diffs`; provisional, Q10).
+
+---
+
+## H5: More reads
+
+**Goal:** answer like Nomad 2.0.7, bodies and headers, every recorded read of the other route groups:
+- **allocations:** `list`, `list-with-resources`, `list-prefix`, `read`, `read-missing`;
+- **evaluations:** `read`, `read-related`, `allocations`, `read-forced`, `list`, `count`, `read-missing`;
+- **nodes:** `list`, `list-with-resources`, `read`, `read-ineligible`, `allocations-empty`, `allocations-running`, `read-missing`;
+- **status:** `leader`, `peers`.
+
+The writes in those scenarios wait for H7. `evaluations.list-filtered` waits for the filter language (API-005).
+
+**Behaviour sources:**
+- The recordings: shapes, indexes and stub key counts.
+  - Alloc stubs have 26 keys, 27 with `resources=true`.
+  - Node stubs have 16 keys, 18 with `resources=true`.
+  - A node's allocations are full allocations; an evaluation's allocations are stubs.
+  - `/v1/evaluations/count` is `{Count, Index, KnownLeader, LastContact, NextToken}`.
+  - Status bodies are a JSON string (leader) and a list of strings (peers), with no index headers.
+  - The recorded allocation carries its own `NodeName`.
+- `docs/protocol/http-api.md`.
+- The public allocations, evaluations, nodes and status API docs, for the query parameters `prefix`, `resources`, `related`, `namespace` and `os`.
+
+### H5 Open Questions
+
+- **Q12 (read index, as Q7):**
+
+  | Route | Tables |
+  |---|---|
+  | allocation, allocation list, an evaluation's or a node's allocations | `Allocs` |
+  | evaluation, evaluation list, count | `Evals` |
+  | node, node list | `Nodes` |
+
+  Each 404 uses its route's tables. The recordings pin each one; `each_read_reports_its_tables` gets a case per route.
+- **Q13 (stub node name):** an allocation stub's `NodeName` is the allocation's own `NodeName`, which placement stores (`plan_request.rs`) and the recorded allocation carries. It is not the current node's name. This changes H4's stubs: a gone node keeps its allocations' node name. Task 9 updates `the_recorded_allocations`.
+- **Q14 (provisional):**
+  - `GET /v1/allocation/:id` and `GET /v1/evaluation/:id` find the object by ID in any namespace. The docs pass no namespace for them, and ACLs come later.
+  - Lists filter by the query namespace, `*` for all.
+  - Node routes have no namespace.
+  - Order is by ID, as the state indexes them. The recorded evaluation list holds two evaluations: the register one, then the forced one. This is consistent with both ID order and index order, because the placeholders hide the IDs. Record an evaluation list whose ID order differs from its index order to settle it.
+- **Q15 (provisional):** `related=true` fills `RelatedEvals` with stubs (`EvaluationStub`) of the evaluations linked to this one through `PreviousEval`, `NextEval` and `BlockedEval`, transitively, without the evaluation itself. Empty is omitted. The recording has none.
+- **Q16 (provisional):** `filter` is not supported until API-005. A list request with `filter` is a 400 `filter expressions are not supported` rather than an unfiltered list (`ERR_NO_FILTER`). `per_page` and `next_token` are ignored, as in H4.
+- **Q17 (status):** `Api` gains `cluster: Arc<dyn ClusterStatus>` with `fn leader(&self) -> String` (`""` when there is none) and `fn peers(&self) -> Vec<String>` (server RPC addresses). H6 implements it over Raft. Tests use a fixed implementation (`StaticCluster`). `os=true` on the node list adds `Attributes` with only `os.name` (docs; provisional key set).
+
+### Task 9: The recorded state for any scenario; stub node names
+
+**Files:**
+- Modify `crates/ronin-http/tests/common/mod.rs`, `src/reads.rs` (stub node name), `tests/job_reads.rs`.
+
+**Interfaces:**
+- Produces: `common::Recorded::new(scenario: &str) -> Recorded` with `job`, `version`, `summary`, `eval`, `alloc`, `deployment` and `node`, each `(self, step: &str, pointer: &str) -> Self`. Each takes the object at the JSON pointer of the step's response body, with the placeholders replaced. `fn build(self) -> (Api, StateStore)` commits each object at its own `ModifyIndex`, as before.
+  - `alloc` decodes full allocations and stubs alike.
+  - `node` also accepts an allocation's `NodeID`/`NodeName` through `node_of_alloc(step, pointer)`.
+  - `recorded_state()` becomes `Recorded::new("jobs")` with the same objects.
+  - `matches_recording(response, scenario, step)` takes the scenario.
+- The job allocation stubs use `alloc_stub(a, &a.node_name)` (Q13).
+
+- [ ] **Step 1: update the tests.**
+  - The gone-node case of `the_recorded_allocations` now expects the recorded node name.
+  - Run → FAIL. The other job read tests still pass through `Recorded`.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `test(http): recorded state for any scenario` (with the stub change, `fix(http): allocation stubs keep their node name` as its own commit).
+
+### Task 10: Allocations
+
+**Files:** Create `crates/ronin-http/src/allocs.rs`; modify `src/lib.rs`; Test `tests/alloc_reads.rs`.
+
+**Interfaces:**
+- Produces:
+  - `GET /v1/allocations` gives `Vec<AllocListStub>`. It takes `prefix` (allocation ID), `resources` (keep `AllocatedResources`) and `namespace`.
+  - `GET /v1/allocation/{alloc_id}` gives the allocation, or 404 `alloc not found`.
+  - `pub fn stub(alloc: &Allocation, resources: bool) -> AllocListStub`, which Task 9's job route reuses.
+- State, built with `Recorded::new("allocations")`: the `read` allocation (its `Job` is the job), and a node from the allocation.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_list`, `the_recorded_list_with_resources`, `the_recorded_list_with_a_prefix` (the `${alloc}` prefix is the allocation's ID);
+  - `the_recorded_allocation`, `the_recorded_missing_allocation`;
+  - `the_wildcard_namespace_lists_every_namespace`;
+  - an `each_read_reports_its_tables` case.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): allocation reads`.
+
+### Task 11: Evaluations
+
+**Files:** Create `crates/ronin-http/src/evals.rs`; modify `src/lib.rs`; Test `tests/eval_reads.rs`.
+
+**Interfaces:**
+- Produces:
+  - `GET /v1/evaluation/{eval_id}` gives the evaluation (with `related`, its `RelatedEvals`), or 404 `eval not found`.
+  - `GET /v1/evaluation/{eval_id}/allocations` gives `Vec<AllocListStub>` without resources.
+  - `GET /v1/evaluations` gives `Vec<Evaluation>` (`prefix`, `namespace`; `filter` per Q16).
+  - `GET /v1/evaluations/count` gives `EvalCountResponse` (generated, if the schema has it; otherwise a local struct with the recorded keys).
+  - `pub fn related(state: &State, eval: &Evaluation) -> Vec<EvaluationStub>` (Q15).
+- State, built with `Recorded::new("evaluations")`: the `read-forced` and `read` evaluations (both at their own indexes), and the allocation of `allocations`.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_evaluation`, `the_recorded_related_evaluation`, `the_recorded_forced_evaluation`;
+  - `the_recorded_allocations`, `the_recorded_list`, `the_recorded_count`, `the_recorded_missing_evaluation`;
+  - `related_follows_the_links` (a chain a → b → c through `NextEval` and `BlockedEval`: each lists the other two);
+  - `a_filter_is_not_supported_yet`;
+  - `each_read_reports_its_tables` cases.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): evaluation reads`.
+
+### Task 12: Nodes
+
+**Files:** Create `crates/ronin-http/src/nodes.rs`; modify `src/lib.rs`; Test `tests/node_reads.rs`.
+
+**Interfaces:**
+- Produces:
+  - `GET /v1/nodes` gives `Vec<NodeListStub>` (`prefix`, `resources`, `os`).
+  - `GET /v1/node/{node_id}` gives the node, or 404 `node not found`.
+  - `GET /v1/node/{node_id}/allocations` gives `Vec<Allocation>` (full allocations, as recorded).
+  - `pub fn node_stub(node: &Node, resources: bool, os: bool) -> NodeListStub`. `Drain` is whether the node has a drain strategy (http-api.md: JSON only).
+- State, built with `Recorded::new("nodes")`:
+  - for `read`, `list`, `list-with-resources` and `allocations-empty`: the `read` node;
+  - for `read-ineligible`: the `read-ineligible` node;
+  - for `allocations-running`: the allocation of `allocations-running`.
+
+  Each recorded step gets the state of its own moment (one `Recorded` per test).
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_list`, `the_recorded_list_with_resources`;
+  - `the_recorded_node`, `the_recorded_ineligible_node`, `the_recorded_missing_node`;
+  - `the_recorded_empty_allocations`, `the_recorded_allocations`;
+  - `os_adds_the_os_name`;
+  - `each_read_reports_its_tables` cases.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): node reads`.
+
+### Task 13: Status
+
+**Files:** Modify `crates/ronin-http/src/lib.rs` (`ClusterStatus`, `Api.cluster`) and every `Api { … }` in tests (`common::api`); create `src/status.rs`; Test `tests/status.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub trait ClusterStatus: Send + Sync + Debug { fn leader(&self) -> String; fn peers(&self) -> Vec<String>; }`;
+  - `pub struct StaticCluster { pub leader: String, pub peers: Vec<String> }`, which implements it;
+  - `GET /v1/status/leader` gives JSON `"<leader>"`;
+  - `GET /v1/status/peers` gives JSON `["…"]`;
+  - both `application/json`, with no index or leader headers.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_leader` and `the_recorded_peers`: the recorded `<addr>` is compared as "an address" (`ip:port`);
+  - `no_leader_is_an_empty_string`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.**
+- [ ] **Step 3: run → PASS, all gates, coverage baseline, and a mutation run on the new files.**
+- [ ] **Step 4: commit** `feat(http): status leader and peers`.
+
+### H5 Review Focus
+
+- **A stub's `NodeName` after its node is gone or renamed:** it is the allocation's own name (Q13). This must hold for the job, allocation-list and evaluation-allocation routes alike; one shared `stub` function (Task 10) keeps them in step.
+- **`GET /v1/evaluations?filter=…`:** a 400, never an unfiltered list that looks like a filtered one (Q16).
+- **A node's allocations are full allocations, an evaluation's are stubs:** a mix-up passes key-count checks only by accident. The recorded comparisons check every key (Tasks 11, 12).
+- **`related=true` on an evaluation whose links form a loop (`NextEval` back to itself or a cycle):** it terminates and lists each evaluation once (Task 11, `related_follows_the_links`; add a cycle).
+- **Status without a leader:** `""`, not an error status; the CLI and the UI poll it (Task 13).
 
