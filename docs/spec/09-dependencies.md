@@ -30,7 +30,7 @@ Versions are the latest stable releases from crates.io/npm as of **2026-10-15**.
 | Storage | redb | 4.4.0 |
 | State store | imbl / arc-swap | 7.0.2 / 1.9.2 |
 | Mux | yamux | 0.14.1 |
-| Serialization | serde / serde_json / serde_with / rmp-serde / rmpv / serde_path_to_error | 1.0.229 / 1.0.154 / 3.24.0 / 1.3.1 / 1.3.1 / 0.1.20 |
+| Serialization | serde / serde_json / serde_with / rmp-serde / rmpv / serde_path_to_error | 1.0.230 / 1.0.154 / 3.24.0 / 1.3.1 / 1.3.1 / 0.1.20 |
 | HCL | hcl-rs / hcl-edit | 0.19.9 / 0.9.8 |
 | Templates (UI) | askama | 0.16.1 |
 | Asset embed | rust-embed | 8.13.0 |
