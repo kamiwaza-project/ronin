@@ -16,11 +16,25 @@
 //!   fields `key[i]`; a list of objects gives one object per element,
 //!   named in the singular, matched by equality (Q56);
 //! - fields are sorted by name; objects by name, type, then JSON text;
-//!   empty lists are `null` (Q57).
+//!   empty lists are `null` (Q57);
+//! - [`job_diff`] leaves out `ID`, `TaskGroups` and
+//!   [`REGISTRATION_FIELDS`] at the job, `Name` and `Tasks` in a group and
+//!   `Name` in a task; groups and tasks are matched by name and always
+//!   listed, unchanged ones as `None` (Q58);
+//! - a group's `Count` forces create when it grows and destroy when it
+//!   shrinks; an added task forces create, a deleted one destroy, an
+//!   edited one a create/destroy update (Q59);
+//! - a group's `Updates` are its planned `DesiredTGUpdates`, non-zero and
+//!   sorted by key (Q60).
 
 use std::cmp::Ordering;
 
-use rsmad_structs::{DiffType, FieldDiff, ObjectDiff};
+use indexmap::IndexMap;
+use rsmad_structs::{
+    DesiredUpdates, DiffType, FieldDiff, Job, JobDiff, ObjectDiff, Task, TaskDiff, TaskGroup,
+    TaskGroupDiff,
+};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 /// Diff type: only the new side has it.
@@ -31,6 +45,40 @@ pub const DIFF_DELETED: &str = "Deleted";
 pub const DIFF_EDITED: &str = "Edited";
 /// Diff type: unchanged.
 pub const DIFF_NONE: &str = "None";
+
+/// The job fields registration sets itself, which a diff does not compare
+/// (Q58; the fields `job plan` ignores when it picks the version).
+pub const REGISTRATION_FIELDS: &[&str] = &[
+    "Version",
+    "CreateIndex",
+    "ModifyIndex",
+    "JobModifyIndex",
+    "Status",
+    "StatusDescription",
+    "Stable",
+    "SubmitTime",
+];
+
+/// Annotation: the change places new allocations.
+pub const FORCES_CREATE: &str = "forces create";
+/// Annotation: the change stops allocations.
+pub const FORCES_DESTROY: &str = "forces destroy";
+/// Annotation: the change replaces allocations.
+pub const FORCES_REPLACE: &str = "forces create/destroy update";
+
+/// One `DesiredTGUpdates` count.
+type Count = fn(&DesiredUpdates) -> u64;
+
+/// `Updates` keys by `DesiredTGUpdates` count (Q60).
+const UPDATE_KEYS: &[(&str, Count)] = &[
+    ("canary", |u| u.canary),
+    ("create", |u| u.place),
+    ("create/destroy update", |u| u.destructive_update),
+    ("destroy", |u| u.stop),
+    ("ignore", |u| u.ignore),
+    ("in-place update", |u| u.in_place_update),
+    ("migrate", |u| u.migrate),
+];
 
 /// String maps whose entries are fields of their parent (Q56).
 const FLAT_MAPS: &[&str] = &["Meta", "Env"];
@@ -63,6 +111,133 @@ pub fn diff_type(fields: &[FieldDiff], objects: &[ObjectDiff]) -> DiffType {
     .to_owned()
 }
 
+/// The diff of the stored job `old` (`None` when there is none) and `new`,
+/// with each group's `Updates` from `updates` (the plan's
+/// `DesiredTGUpdates`). See the module docs.
+#[must_use]
+pub fn job_diff(
+    old: Option<&Job>,
+    new: &Job,
+    updates: Option<&IndexMap<String, Option<DesiredUpdates>>>,
+) -> JobDiff {
+    let mut skip = vec!["ID", "TaskGroups"];
+    skip.extend(REGISTRATION_FIELDS);
+    let (fields, objects) = diff_fields(wire(old).as_ref(), wire(Some(new)).as_ref(), &skip);
+    let groups: Vec<TaskGroupDiff> = by_name(
+        old.and_then(|j| j.task_groups.as_deref()),
+        new.task_groups.as_deref(),
+        |g| &g.name,
+    )
+    .into_iter()
+    .map(|(name, o, n)| {
+        let planned = updates.and_then(|u| u.get(name)).and_then(Option::as_ref);
+        group_diff(name, o, n, planned)
+    })
+    .collect();
+    let groups_same = groups.iter().all(|g| g.r#type == DIFF_NONE);
+    let r#type = match old {
+        None => DIFF_ADDED.to_owned(),
+        Some(_) if groups_same => diff_type(&fields, &objects),
+        Some(_) => DIFF_EDITED.to_owned(),
+    };
+    JobDiff {
+        r#type,
+        id: new.id.clone(),
+        fields: non_empty(fields),
+        objects: non_empty(objects),
+        task_groups: non_empty(groups),
+    }
+}
+
+fn group_diff(
+    name: &str,
+    old: Option<&TaskGroup>,
+    new: Option<&TaskGroup>,
+    planned: Option<&DesiredUpdates>,
+) -> TaskGroupDiff {
+    let (mut fields, objects) =
+        diff_fields(wire(old).as_ref(), wire(new).as_ref(), &["Name", "Tasks"]);
+    for f in fields.iter_mut().filter(|f| f.name == "Count") {
+        let count = |v: &str| v.parse::<i64>().unwrap_or(0);
+        let forced = match count(&f.new).cmp(&count(&f.old)) {
+            Ordering::Greater => FORCES_CREATE,
+            _ => FORCES_DESTROY,
+        };
+        f.annotations = Some(vec![forced.to_owned()]);
+    }
+    let tasks: Vec<TaskDiff> = by_name(
+        old.and_then(|g| g.tasks.as_deref()),
+        new.and_then(|g| g.tasks.as_deref()),
+        |t| &t.name,
+    )
+    .into_iter()
+    .map(|(name, o, n)| task_diff(name, o, n))
+    .collect();
+    let mut r#type = side_type(old.is_some(), new.is_some(), &fields, &objects);
+    if r#type == DIFF_NONE && tasks.iter().any(|t| t.r#type != DIFF_NONE) {
+        DIFF_EDITED.clone_into(&mut r#type);
+    }
+    let updates: IndexMap<String, u64> = planned
+        .map(|u| {
+            UPDATE_KEYS
+                .iter()
+                .map(|(key, count)| ((*key).to_owned(), count(u)))
+                .filter(|(_, n)| *n > 0)
+                .collect()
+        })
+        .unwrap_or_default();
+    TaskGroupDiff {
+        r#type,
+        name: name.to_owned(),
+        fields: non_empty(fields),
+        objects: non_empty(objects),
+        tasks: non_empty(tasks),
+        updates: (!updates.is_empty()).then_some(updates),
+    }
+}
+
+fn task_diff(name: &str, old: Option<&Task>, new: Option<&Task>) -> TaskDiff {
+    let (fields, objects) = diff_fields(wire(old).as_ref(), wire(new).as_ref(), &["Name"]);
+    let r#type = side_type(old.is_some(), new.is_some(), &fields, &objects);
+    let forced = match r#type.as_str() {
+        DIFF_ADDED => Some(FORCES_CREATE),
+        DIFF_DELETED => Some(FORCES_DESTROY),
+        DIFF_EDITED => Some(FORCES_REPLACE),
+        _ => None,
+    };
+    TaskDiff {
+        r#type,
+        name: name.to_owned(),
+        fields: non_empty(fields),
+        objects: non_empty(objects),
+        annotations: forced.map(|f| vec![f.to_owned()]),
+    }
+}
+
+/// The wire form of `v`.
+fn wire<T: Serialize>(v: Option<&T>) -> Option<Value> {
+    v.and_then(|v| serde_json::to_value(v).ok())
+}
+
+/// The items of `old` and `new` paired by name, sorted by name.
+fn by_name<'a, T>(
+    old: Option<&'a [T]>,
+    new: Option<&'a [T]>,
+    name: impl Fn(&'a T) -> &'a String,
+) -> Vec<(&'a str, Option<&'a T>, Option<&'a T>)> {
+    let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
+    let mut names: Vec<&String> = old.iter().chain(new).map(&name).collect();
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|n| {
+            let find = |l: &'a [T]| l.iter().find(|x| name(x) == n);
+            (n.as_str(), find(old), find(new))
+        })
+        .collect()
+}
+
 /// `Added`, `Deleted` or the type of the contents.
 fn side_type(old: bool, new: bool, fields: &[FieldDiff], objects: &[ObjectDiff]) -> DiffType {
     match (old, new) {
@@ -81,12 +256,11 @@ enum Kind<'a> {
     Objects(&'a [Value]),
 }
 
+/// `""` and `[]` need no case: they give no field either.
 fn kind(v: Option<&Value>) -> Kind<'_> {
     match v {
         None | Some(Value::Null) => Kind::Absent,
-        Some(Value::String(s)) if s.is_empty() => Kind::Absent,
         Some(Value::Object(m)) if m.is_empty() => Kind::Absent,
-        Some(Value::Array(a)) if a.is_empty() => Kind::Absent,
         Some(Value::Object(m)) => Kind::Object(m),
         Some(Value::Array(a)) if a.iter().any(Value::is_object) => Kind::Objects(a),
         Some(Value::Array(a)) => Kind::Scalars(a.iter().map(render).collect()),

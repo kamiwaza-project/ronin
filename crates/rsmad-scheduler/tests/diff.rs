@@ -57,6 +57,14 @@ fn absent_and_empty_are_the_same() {
     assert!(fields_of(&json!({"User": ""}), &json!({"User": null})).is_empty());
     assert!(fields_of(&json!({}), &json!({"User": "", "Meta": {}, "Tags": []})).is_empty());
     assert_eq!(
+        diff_fields(
+            Some(&json!({"Update": null})),
+            Some(&json!({"Update": {}})),
+            &[]
+        ),
+        (vec![], vec![])
+    );
+    assert_eq!(
         fields_of(&json!({"Driver": ""}), &json!({"Driver": "docker"})),
         [field(DIFF_ADDED, "Driver", "", "docker")]
     );
@@ -266,4 +274,375 @@ fn diff_type_follows_the_contents() {
         objects: None,
     };
     assert_eq!(diff_type(&[], &[o]), DIFF_EDITED);
+}
+
+mod jobs {
+    use indexmap::IndexMap;
+    use rsmad_scheduler::diff::{
+        DIFF_ADDED, DIFF_DELETED, DIFF_EDITED, DIFF_NONE, REGISTRATION_FIELDS, job_diff,
+    };
+    use rsmad_structs::{DesiredUpdates, Job, JobDiff, Resources, Task, TaskGroup};
+    use serde_json::Value;
+
+    fn task(name: &str, command: &str) -> Task {
+        Task {
+            name: name.into(),
+            driver: "raw_exec".into(),
+            config: Some(IndexMap::from([(
+                "command".to_string(),
+                rsmad_codec::Value::str(command),
+            )])),
+            resources: Some(Box::new(Resources {
+                cpu: 50,
+                memory_mb: 32,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn group(name: &str, count: i64, tasks: Option<Vec<Task>>) -> TaskGroup {
+        TaskGroup {
+            name: name.into(),
+            count,
+            tasks,
+            ..Default::default()
+        }
+    }
+
+    /// The fixture's job (`fixture-jobs`) with group `g` at `count`.
+    fn job(count: i64) -> Job {
+        Job {
+            id: "fixture-jobs".into(),
+            name: "fixture-jobs".into(),
+            namespace: "default".into(),
+            r#type: "service".into(),
+            priority: 50,
+            datacenters: Some(vec!["*".into()]),
+            task_groups: Some(vec![group("g", count, Some(vec![task("t", "/bin/sh")]))]),
+            ..Default::default()
+        }
+    }
+
+    fn with_groups(groups: Option<Vec<TaskGroup>>) -> Job {
+        Job {
+            task_groups: groups,
+            ..job(1)
+        }
+    }
+
+    fn updates(group: &str, u: DesiredUpdates) -> IndexMap<String, Option<DesiredUpdates>> {
+        IndexMap::from([(group.to_string(), Some(u))])
+    }
+
+    fn recorded_diff() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/api/recorded/jobs.json"
+        );
+        let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        all["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "plan-scale-up")
+            .unwrap()["response"]["body"]["Diff"]
+            .clone()
+    }
+
+    /// A task's name, type and annotations.
+    type TaskSummary = (String, String, Option<Vec<String>>);
+
+    /// Each group's name, type and tasks.
+    fn types(d: &JobDiff) -> Vec<(String, String, Vec<TaskSummary>)> {
+        d.task_groups
+            .iter()
+            .flatten()
+            .map(|g| {
+                (
+                    g.name.clone(),
+                    g.r#type.clone(),
+                    g.tasks
+                        .iter()
+                        .flatten()
+                        .map(|t| (t.name.clone(), t.r#type.clone(), t.annotations.clone()))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    // req: SCH-006 (the diff matches the recorded plan)
+    #[test]
+    fn the_recorded_scale_up() {
+        let u = updates(
+            "g",
+            DesiredUpdates {
+                place: 1,
+                in_place_update: 1,
+                ..Default::default()
+            },
+        );
+        let d = job_diff(Some(&job(1)), &job(2), Some(&u));
+        assert_eq!(serde_json::to_value(&d).unwrap(), recorded_diff());
+    }
+
+    // req: SCH-006 (a new job diffs as added)
+    #[test]
+    fn a_new_job_is_added() {
+        let u = updates(
+            "g",
+            DesiredUpdates {
+                place: 3,
+                ..Default::default()
+            },
+        );
+        let d = job_diff(None, &job(3), Some(&u));
+        assert_eq!(d.r#type, DIFF_ADDED);
+        assert_eq!(d.id, "fixture-jobs");
+        assert!(
+            d.fields
+                .iter()
+                .flatten()
+                .any(|f| f.name == "Type" && f.new == "service")
+        );
+        assert!(d.objects.iter().flatten().any(|o| o.name == "Datacenters"));
+        let g = &d.task_groups.as_ref().unwrap()[0];
+        assert_eq!(g.r#type, DIFF_ADDED);
+        assert_eq!(g.updates, Some(IndexMap::from([("create".to_string(), 3)])));
+        let count = g
+            .fields
+            .iter()
+            .flatten()
+            .find(|f| f.name == "Count")
+            .unwrap();
+        assert_eq!(count.annotations, Some(vec!["forces create".to_string()]));
+        let t = &g.tasks.as_ref().unwrap()[0];
+        assert_eq!(
+            (t.r#type.as_str(), t.annotations.clone()),
+            (DIFF_ADDED, Some(vec!["forces create".to_string()]))
+        );
+        let driver = t
+            .fields
+            .iter()
+            .flatten()
+            .find(|f| f.name == "Driver")
+            .unwrap();
+        assert_eq!(
+            (driver.r#type.as_str(), driver.new.as_str()),
+            (DIFF_ADDED, "raw_exec")
+        );
+        assert!(t.fields.iter().flatten().all(|f| f.name != "Name"));
+    }
+
+    // req: SCH-006 (an unchanged job lists its groups and tasks as unchanged)
+    #[test]
+    fn an_unchanged_job_is_none() {
+        let mut j = job(1);
+        j.task_groups
+            .as_mut()
+            .unwrap()
+            .push(group("empty", 1, None));
+        let d = job_diff(Some(&j), &j, None);
+        assert_eq!(d.r#type, DIFF_NONE);
+        assert_eq!((d.fields.clone(), d.objects.clone()), (None, None));
+        assert_eq!(
+            types(&d),
+            [
+                ("empty".into(), DIFF_NONE.into(), vec![]),
+                (
+                    "g".into(),
+                    DIFF_NONE.into(),
+                    vec![("t".into(), DIFF_NONE.into(), None)]
+                ),
+            ]
+        );
+        let empty = &d.task_groups.as_ref().unwrap()[0];
+        assert_eq!((empty.tasks.clone(), empty.updates.clone()), (None, None));
+    }
+
+    // req: SCH-006 (fields registration sets are not compared)
+    #[test]
+    fn registration_fields_are_not_compared() {
+        assert_eq!(
+            REGISTRATION_FIELDS,
+            [
+                "Version",
+                "CreateIndex",
+                "ModifyIndex",
+                "JobModifyIndex",
+                "Status",
+                "StatusDescription",
+                "Stable",
+                "SubmitTime"
+            ]
+        );
+        let stored = Job {
+            version: 3,
+            create_index: 4,
+            modify_index: 5,
+            job_modify_index: 5,
+            status: "running".into(),
+            status_description: "x".into(),
+            stable: true,
+            submit_time: 7,
+            ..job(1)
+        };
+        let d = job_diff(Some(&stored), &job(1), None);
+        assert_eq!(d.r#type, DIFF_NONE);
+        assert_eq!(d.fields, None);
+    }
+
+    // req: SCH-006 (the count says what it forces)
+    #[test]
+    fn count_annotations() {
+        let d = job_diff(Some(&job(2)), &job(1), None);
+        let g = &d.task_groups.as_ref().unwrap()[0];
+        let count = &g.fields.as_ref().unwrap()[0];
+        assert_eq!(
+            (count.name.as_str(), count.annotations.clone()),
+            ("Count", Some(vec!["forces destroy".to_string()]))
+        );
+        assert_eq!(g.r#type, DIFF_EDITED);
+    }
+
+    // req: SCH-006 (a task says what its change forces)
+    #[test]
+    fn task_annotations() {
+        let old = with_groups(Some(vec![group(
+            "g",
+            1,
+            Some(vec![task("t", "/bin/sh"), task("gone", "/bin/sh")]),
+        )]));
+        let new = with_groups(Some(vec![group(
+            "g",
+            1,
+            Some(vec![task("t", "/bin/bash")]),
+        )]));
+        let d = job_diff(Some(&old), &new, None);
+        assert_eq!(d.r#type, DIFF_EDITED);
+        assert_eq!(
+            types(&d),
+            [(
+                "g".into(),
+                DIFF_EDITED.into(),
+                vec![
+                    (
+                        "gone".into(),
+                        DIFF_DELETED.into(),
+                        Some(vec!["forces destroy".to_string()])
+                    ),
+                    (
+                        "t".into(),
+                        DIFF_EDITED.into(),
+                        Some(vec!["forces create/destroy update".to_string()])
+                    ),
+                ]
+            )]
+        );
+        let t = &d.task_groups.as_ref().unwrap()[0].tasks.as_ref().unwrap()[1];
+        let config = &t.objects.as_ref().unwrap()[0];
+        assert_eq!(config.name, "Config");
+        assert_eq!(config.fields.as_ref().unwrap()[0].new, "/bin/bash");
+    }
+
+    // req: SCH-006 (a renamed group is removed and added)
+    #[test]
+    fn a_renamed_group_is_deleted_and_added() {
+        let old = job(2);
+        let mut new = job(2);
+        new.task_groups.as_mut().unwrap()[0].name = "h".into();
+        let u = updates(
+            "h",
+            DesiredUpdates {
+                place: 2,
+                ..Default::default()
+            },
+        );
+        let d = job_diff(Some(&old), &new, Some(&u));
+        let create = Some(vec!["forces create".to_string()]);
+        let destroy = Some(vec!["forces destroy".to_string()]);
+        assert_eq!(
+            types(&d),
+            [
+                (
+                    "g".into(),
+                    DIFF_DELETED.into(),
+                    vec![("t".into(), DIFF_DELETED.into(), destroy)]
+                ),
+                (
+                    "h".into(),
+                    DIFF_ADDED.into(),
+                    vec![("t".into(), DIFF_ADDED.into(), create)]
+                ),
+            ]
+        );
+        let groups = d.task_groups.as_ref().unwrap();
+        assert_eq!(groups[0].updates, None);
+        assert_eq!(
+            groups[1].updates,
+            Some(IndexMap::from([("create".to_string(), 2)]))
+        );
+    }
+
+    // req: SCH-006 (missing groups and tasks)
+    #[test]
+    fn missing_groups_and_tasks_are_null() {
+        let d = job_diff(Some(&with_groups(None)), &with_groups(None), None);
+        assert_eq!(
+            (d.r#type.as_str(), d.task_groups.clone()),
+            (DIFF_NONE, None)
+        );
+        let d = job_diff(
+            Some(&with_groups(None)),
+            &with_groups(Some(vec![group("g", 1, None)])),
+            None,
+        );
+        assert_eq!(types(&d), [("g".into(), DIFF_ADDED.into(), vec![])]);
+        assert_eq!(d.r#type, DIFF_EDITED);
+    }
+
+    // req: SCH-006 (Updates list the planned non-zero counts, sorted)
+    #[test]
+    fn updates_list_non_zero_counts_sorted() {
+        let u = updates(
+            "g",
+            DesiredUpdates {
+                canary: 1,
+                destructive_update: 3,
+                disconnect: 1,
+                ignore: 1,
+                in_place_update: 2,
+                migrate: 4,
+                place: 5,
+                preemptions: 2,
+                reconnect: 1,
+                reschedule_later: 1,
+                reschedule_now: 1,
+                stop: 6,
+            },
+        );
+        let d = job_diff(Some(&job(1)), &job(1), Some(&u));
+        let got: Vec<(String, u64)> = d.task_groups.unwrap()[0]
+            .updates
+            .clone()
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("canary".to_string(), 1),
+                ("create".to_string(), 5),
+                ("create/destroy update".to_string(), 3),
+                ("destroy".to_string(), 6),
+                ("ignore".to_string(), 1),
+                ("in-place update".to_string(), 2),
+                ("migrate".to_string(), 4),
+            ]
+        );
+        let none = updates("g", DesiredUpdates::default());
+        let d = job_diff(Some(&job(1)), &job(1), Some(&none));
+        assert_eq!(d.task_groups.unwrap()[0].updates, None);
+    }
 }

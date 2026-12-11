@@ -18,11 +18,11 @@ indexmap.workspace = true
 regex.workspace = true
 semver.workspace = true
 rsmad-structs.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-serde.workspace = true
 toml.workspace = true
 indexmap.workspace = true
 rsmad-scheduler = { path = ".", features = ["testing"] }
