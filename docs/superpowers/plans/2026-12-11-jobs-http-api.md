@@ -41,7 +41,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H3 | `job plan` route | `POST`/`PUT /v1/job/:job_id/plan`, parity with `plan-scale-up` | — |
 | H4 | Reads | `GET /v1/jobs`, `/v1/job/:id`, `/versions`, `/summary`, `/evaluations`, `/allocations`, `/deployment`, plus 404s; blocking queries, `filter` and pagination later | — (list order provisional, Q8) |
 | H5 | More reads | allocations, evaluations, nodes and status reads, as recorded in `allocations.toml`, `evaluations.toml`, `nodes.toml` and `example-status.toml` | — (`filter` waits for API-005) |
-| H6 | Agent | the `ronin` binary serves the router on `:4646` next to the server runtime; `compat-api` records the jobs scenario against ronin | `docs/protocol/cli.md`, a config protocol doc, Raft wiring |
+| H6 | Dev agent | `ronin agent -dev` serves the router on `127.0.0.1:4646` over an in-memory state; `compat-api` replays `example-status` against it | — (config files, non-dev agents, Raft and the client wait: `docs/protocol/cli.md`, a config protocol doc, FSM types) |
 | H7 | Writes | `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | FSM message types (protocol gap) |
 
 ## Open Questions
@@ -544,4 +544,150 @@ The writes in those scenarios wait for H7. `evaluations.list-filtered` waits for
 - **A node's allocations are full allocations, an evaluation's are stubs:** a mix-up passes key-count checks only by accident. The recorded comparisons check every key (Tasks 11, 12).
 - **`related=true` on an evaluation whose links form a loop (`NextEval` back to itself or a cycle):** it terminates and lists each evaluation once (Task 11, `related_follows_the_links`; add a cycle).
 - **Status without a leader:** `""`, not an error status; the CLI and the UI poll it (Task 13).
+
+---
+
+## H6: Dev agent
+
+**Goal:**
+- `ronin agent -dev` starts and serves the `/v1` routes on `127.0.0.1:4646` over an in-memory state.
+- It stops cleanly on SIGINT or SIGTERM.
+- `compat-api` replays the read-only `example-status` scenario against it and finds no difference from the Nomad recording.
+
+This is the first run of the agent and the first end-to-end `compat-api` check. Anything that needs writes, config files, Raft or a client stays out (see "Still blocked").
+
+**Behaviour sources (public docs, 2.1.x pages; the 2.0.7 fixtures win where they differ):**
+- The `agent` command page:
+  - `-dev` is "a pre-configured dual-role agent (client + server)".
+  - The flags `-bind` (as `bind_addr`), `-region`, `-dc` (as `datacenter`) and `-node` (as `name`).
+  - `-config` takes files or directories.
+  - "The agent runs until it receives an interrupt signal"; any stop signal makes the agent exit after committing its state.
+- The configuration page:
+  - `bind_addr` defaults to `0.0.0.0`, and "Dev mode (-dev) defaults to localhost".
+  - `ports { http = 4646, rpc = 4647, serf = 4648 }`.
+  - `region` defaults to `global`, `datacenter` to `dc1`, `name` to the hostname.
+  - `data_dir` is required outside dev mode.
+- The status API page: the leader is reported as an address with the RPC port (`"127.0.0.1:4647"`), and the peers as a list of such addresses.
+- Spec 03:
+  - ARC-1: one binary.
+  - ARC-3: tokio, multi-threaded.
+  - ARC-5: `anyhow` only in the binary crate.
+  - Layers: `ronin-cli` is at layer 3 and cannot reach `ronin-http`, so the agent's wiring lives in the `ronin` crate (layer 7), which gains a small library.
+- Spec 04, CLI-005: flag names as Nomad's, single-dash long flags (`-dev`) handled by a pre-parser.
+
+**Still blocked (not in H6):**
+- `-config` and every agent option without a flag: needs a config protocol doc (`ronin-config`).
+- Agents without `-dev` (`data_dir`, Raft, joining): needs Raft wiring and the FSM message types.
+- The client half of dev mode (Phase 2).
+- Scheduler workers: nothing creates evaluations until writes arrive (H7).
+- The full flag set and output format: needs `docs/protocol/cli.md`.
+
+### H6 Open Questions
+
+- **Q20 (provisional):**
+  - `ronin agent` accepts `-dev`, `-bind`, `-region`, `-dc` and `-node`.
+  - Without `-dev` it exits with code 1 and `only -dev agents are supported yet` (`ERR_NOT_DEV`).
+  - `-config` exits with code 1 and `-config is not supported yet` (`ERR_NO_CONFIG`).
+  - Any other flag is a usage error, as clap reports it.
+  - The pre-parser turns a single-dash long flag of the `agent` command (`-dev`, `-bind=x`, `-bind x`) into the double-dash form before clap sees it, and leaves every other argument alone.
+- **Q21 (provisional):**
+  - The dev agent binds the HTTP API to `<bind>:4646`, where `bind` defaults to `127.0.0.1`.
+  - It has no RPC or Serf listener yet. It still reports itself as leader and only peer at `<bind>:4647`, the address Nomad's status sample shows, so that clients reading `/v1/status/leader` see a leader.
+  - Region `global`, datacenter `dc1`, node name the hostname. None of these show up in any route yet.
+- **Q22 (provisional):**
+  - At startup the agent prints one line to stderr: `ronin agent: HTTP API on http://<addr>` (`MSG_LISTENING`). The format is undocumented and no fixture covers it.
+  - A port already in use exits with code 1 and the bind error.
+  - SIGINT or SIGTERM stops accepting connections, lets requests in flight finish, and exits 0.
+
+### Task 14: Serving the router
+
+**Files:** Modify `crates/ronin-http/src/lib.rs` and `Cargo.toml` (tokio `net`); Test `crates/ronin-http/tests/serve.rs`.
+
+**Interfaces:**
+- Produces: `pub async fn serve(listener: tokio::net::TcpListener, api: Api, shutdown: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()>`. It is `axum::serve` with graceful shutdown.
+
+- [ ] **Step 1: write the tests.** Each binds a listener on `127.0.0.1:0` and talks raw HTTP/1.1 over a `TcpStream` (no client crate):
+  - `serves_the_routes`: `GET /v1/status/leader` with `Connection: close` gives `200` and the JSON body.
+  - `stops_on_shutdown`: firing the shutdown future makes `serve` return `Ok`, and a new connection is refused.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): serve the API on a listener`.
+
+### Task 15: The `agent` command line
+
+**Files:** Modify `crates/ronin-cli/src/lib.rs`; Test in its `tests` module (as the existing CLI tests).
+
+**Interfaces:**
+- Produces:
+  - `pub struct AgentArgs { pub dev: bool, pub bind: Option<String>, pub region: Option<String>, pub dc: Option<String>, pub node: Option<String>, pub config: Vec<String> }`.
+  - `pub enum Outcome { Exit(u8), Agent(AgentArgs) }`.
+  - `pub fn run(args, out, err) -> Outcome`. `ronin version` and usage errors stay `Exit`. `ronin agent …` gives `Agent` after the Q20 checks; a failed check gives `Exit(1)` with its message on stderr.
+  - `pub fn single_dash(args: Vec<OsString>) -> Vec<OsString>` is the Q20 pre-parser.
+  - `crates/ronin/src/main.rs` matches on `Outcome`. Task 16 implements the agent call.
+
+- [ ] **Step 1: write the tests:**
+  - `agent_dev_parses`: `ronin agent -dev -bind=0.0.0.0 -region eu -dc dc2 -node n1` gives `Agent` with those values.
+  - `double_dash_works_too`.
+  - `only_dev_agents_are_supported` gives exit 1 and `ERR_NOT_DEV`.
+  - `config_is_not_supported` gives exit 1 and `ERR_NO_CONFIG`.
+  - `unknown_agent_flags_are_usage_errors`.
+  - `single_dash_leaves_other_arguments_alone`: it does not touch values that start with a dash after `--`, or the `version` command.
+  - The existing `version` tests still pass.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(cli): agent command line`.
+
+### Task 16: The dev agent
+
+**Files:**
+- Create `crates/ronin/src/lib.rs` and `crates/ronin/src/agent.rs`.
+- Modify `crates/ronin/src/main.rs` and `Cargo.toml`: `ronin-http`, `ronin-state`, `ronin-core`; tokio with `rt-multi-thread`, `net` and `signal`; `anyhow`.
+- Test `crates/ronin/tests/agent.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub struct DevAgent { pub http_addr: SocketAddr, … }` with `pub async fn start(args: &AgentArgs, http_port: u16) -> anyhow::Result<DevAgent>`. `http_port` is 4646 from `main`; tests pass 0.
+    - `start` builds the in-memory `StateStore`, an `Api` (`region`, `SystemClock`, the core RNG, and `StaticCluster { leader: "<bind>:4647", peers: [same] }`), binds, and spawns `serve`.
+    - `pub async fn stop(self) -> anyhow::Result<()>` shuts it down.
+  - `pub fn run_agent(args: AgentArgs) -> u8` is the binary's entry. It builds the multi-threaded runtime, starts the agent, prints `MSG_LISTENING`, waits for SIGINT or SIGTERM, stops, and returns 0. A start error prints it and returns 1.
+
+- [ ] **Step 1: write the tests:**
+  - `a_dev_agent_serves_the_api` (port 0): `/v1/status/leader` is `"127.0.0.1:4647"`, `/v1/status/peers` is `["127.0.0.1:4647"]`, `/v1/jobs` is `[]` with `X-Nomad-Index: 1` and `X-Nomad-KnownLeader: true`.
+  - `bind_and_region_are_used`: `-bind 127.0.0.2` (on Linux; skipped where loopback aliases are missing) and `-region eu` (a job planned without a region gets `eu` through `job plan`).
+  - `a_taken_port_is_an_error`.
+  - `stop_ends_the_agent`.
+  - `the_binary_prints_its_address_and_stops_on_sigterm`: `assert_cmd` runs `ronin agent -dev` with the binary's default port. The test is ignored by default (it needs port 4646 free) and runs in the compat step of Task 17.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates, coverage baseline (the `ronin` crate now has a library).
+- [ ] **Step 3: commit** `feat: dev agent`.
+
+### Task 17: `compat-api` against the dev agent
+
+**Files:** Create `devenv/scripts/compat-api.sh` and add `./dev compat-api` to `dev`; modify `.github/workflows/ci.yml` (one step in the existing test job, inside the dev image); test with `devenv/tests/dev.bats` (the new subcommand dispatches).
+
+**Interfaces:**
+- Produces `./dev compat-api [scenario …]`. The default is `example-status`, the only scenario a dev agent without writes can pass. It:
+  1. builds `ronin`;
+  2. starts `ronin agent -dev` in the background;
+  3. waits up to 10 s for `/v1/status/leader`;
+  4. runs `cargo xtask fixtures record --target http://127.0.0.1:4646 --out target/compat-api <scenarios>`;
+  5. then `cargo xtask fixtures diff fixtures/api/recorded/<name>.json target/compat-api/<name>.json` for each scenario;
+  6. stops the agent with SIGTERM and fails on any difference or a non-zero agent exit.
+- The scenarios that need writes are added to the default list as H7 makes them pass.
+
+- [ ] **Step 1:** write the bats test for the dispatch. Run `./dev compat-api` → FAIL (no subcommand).
+- [ ] **Step 2:** implement. Run `./dev compat-api` → `example-status` records, diffs clean, and the agent exits 0. Also run the ignored binary test of Task 16 from the script.
+- [ ] **Step 3:** run all gates and a mutation run on `crates/ronin/src/agent.rs`.
+- [ ] **Step 4: commit** `feat(devenv): compat-api against the dev agent`.
+
+### H6 Review Focus
+
+- **SIGTERM while a request is in flight:** the request finishes and the agent exits 0, without being killed mid-response (Task 14, `stops_on_shutdown`; extend it with a slow handler if serve's graceful path is not already exercised).
+- **`ronin agent -dev` with port 4646 taken:** a clear error and exit 1, no panic and no hang (Task 16).
+- **Single-dash pre-parsing on other commands:** `ronin version` and any future command's arguments are left alone. A value like `-bind -x` cannot become a flag (Task 15).
+- **`/v1/status/leader` advertises `:4647` with no RPC listener:** a client that tries RPC there fails. That is acceptable until Raft lands, but the startup message and Q21 must say so, so nobody mistakes the dev agent for a server peers can join.
+- **`compat-api` in CI:** the agent is always stopped, even when the diff fails (a `trap` in the script), so CI does not leave a process holding 4646 (Task 17).
 
