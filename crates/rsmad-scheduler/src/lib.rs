@@ -42,6 +42,7 @@ pub mod capacity;
 pub mod classify;
 pub mod constraint;
 pub mod devices;
+pub mod diff;
 pub mod distinct;
 pub mod feasible;
 pub mod filters;
