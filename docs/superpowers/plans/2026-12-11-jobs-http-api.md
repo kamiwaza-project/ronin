@@ -419,6 +419,11 @@ The writes in those scenarios wait for H7. `evaluations.list-filtered` waits for
 - **Q18 (open, for the protocol team; found in Task 12):** `NodeResources.Processors.Topology.Nodes` is a raw bitmap on the msgpack wire (schema evidence), but the API's node JSON shows `[0]`. That looks like the list of set NUMA nodes; a bitmap byte for node 0 would be `1`. The schema types it `[]byte`, so ronin encodes it as base64 and decodes no number list. Document the JSON form and how it maps to the bitmap. Until then the node parity tests leave out exactly this path, named in `tests/common::NODE_DEVIATIONS`.
 - **Q19 (from the recording, Task 12):** a node stub's `Address` is the host of the node's `HTTPAddr`, and its `Version` the `nomad.version` attribute.
 
+- **H5 review minors (2026-12-11):**
+  - A read's index is at least 1 (provisional); an index of 0 would tell a blocking client not to block.
+  - `X-Nomad-KnownLeader` and a body's `KnownLeader` follow `ClusterStatus`: `false` without a leader.
+  - A node stub's `Address` drops the port and the brackets (`[fd00::1]:4646` gives `fd00::1`); a bare IPv6 address or host name stays as it is (Q19).
+
 ### Task 9: The recorded state for any scenario; stub node names
 
 **Files:**
