@@ -5,6 +5,8 @@
 //! documents for this area exist (`docs/spec/02-clean-room.md`).
 //!
 //! So far: [`canonical`], the defaults the servers fill into a submitted
-//! job (JS-004, partly).
+//! job, and [`validate`], the problems that make them reject it (JS-004,
+//! partly).
 
 pub mod canonical;
+pub mod validate;
