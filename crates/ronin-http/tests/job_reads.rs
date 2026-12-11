@@ -499,3 +499,55 @@ async fn each_read_reports_its_tables() {
         "4"
     );
 }
+
+// req: API-004 (an empty namespace parameter is the default namespace)
+#[tokio::test]
+async fn an_empty_namespace_is_the_default() {
+    let (api, _store) = recorded_state();
+    let r = get(api, "/v1/job/fixture-jobs?namespace=").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let (api, _store) = recorded_state();
+    assert_eq!(
+        json(api, "/v1/jobs?namespace=")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+// req: API-004 (without all, a purged job lists no allocations at all)
+#[tokio::test]
+async fn a_purged_job_lists_no_allocations_without_all() {
+    let (_, mut store) = recorded_state();
+    let mut jobless = store
+        .reader()
+        .snapshot()
+        .allocs()
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    jobless.id = "00000000-0000-0000-0000-0000000000dd".into();
+    jobless.job = None;
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_alloc(jobless);
+    txn.delete_job("default", "fixture-jobs");
+    txn.commit();
+    let count = |v: Value| v.as_array().unwrap().len();
+    assert_eq!(
+        count(json(common::api(&store), "/v1/job/fixture-jobs/allocations").await),
+        0
+    );
+    assert_eq!(
+        count(
+            json(
+                common::api(&store),
+                "/v1/job/fixture-jobs/allocations?all=true"
+            )
+            .await
+        ),
+        2
+    );
+}

@@ -7,8 +7,11 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ronin_jobspec::validate::INVALID_TYPE;
 use ronin_scheduler::generic::Unsupported;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tokio::task::JoinError;
+
+/// The namespace a request without one works in.
+pub const DEFAULT_NAMESPACE: &str = "default";
 
 /// The index header of reads and writes.
 pub const HEADER_INDEX: &str = "x-nomad-index";
@@ -115,10 +118,24 @@ pub struct Scope {
     /// The region asked for, if any.
     pub region: Option<String>,
     /// The namespace; `default` when not given.
-    #[serde(default = "default_namespace")]
+    #[serde(default = "default_namespace", deserialize_with = "namespace")]
     pub namespace: String,
 }
 
-fn default_namespace() -> String {
-    "default".to_owned()
+/// The namespace when the query names none.
+pub(crate) fn default_namespace() -> String {
+    DEFAULT_NAMESPACE.to_owned()
+}
+
+/// A `namespace` query value; an empty one is the default namespace.
+///
+/// # Errors
+/// When the value is no string.
+pub(crate) fn namespace<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let ns = String::deserialize(d)?;
+    Ok(if ns.is_empty() {
+        default_namespace()
+    } else {
+        ns
+    })
 }

@@ -20,13 +20,13 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::jobs::NAMESPACE_ANY;
-use crate::response::{ApiError, json_read};
+use crate::response::{ApiError, default_namespace, json_read, namespace};
 
 /// The query parameters of the jobs reads.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ReadQuery {
     /// The namespace; `default` when not given, `*` for every namespace.
-    #[serde(default = "default_namespace")]
+    #[serde(default = "default_namespace", deserialize_with = "namespace")]
     pub namespace: String,
     /// Only jobs whose ID starts with this.
     #[serde(default)]
@@ -42,10 +42,6 @@ pub struct ReadQuery {
     pub diffs: bool,
     /// The version every other one is diffed against.
     pub diff_version: Option<u64>,
-}
-
-fn default_namespace() -> String {
-    "default".to_owned()
 }
 
 /// The index of a read of `tables` (plan Q7).
@@ -215,7 +211,11 @@ pub async fn allocations(
     let current = state.job(&q.namespace, &job_id).map(|j| j.create_index);
     let stubs: Vec<AllocListStub> = state
         .allocs_by_job(&q.namespace, &job_id)
-        .filter(|a| q.all || a.job.as_ref().map(|j| j.create_index) == current)
+        // Without `all`, only allocations of the current job: none when the
+        // job is gone.
+        .filter(|a| {
+            q.all || current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c))
+        })
         .map(|a| {
             let node = state.node(&a.node_id).map_or("", |n| n.name.as_str());
             AllocListStub {

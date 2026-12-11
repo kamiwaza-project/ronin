@@ -350,3 +350,18 @@ async fn the_wildcard_namespace_plans_in_the_default_one() {
     let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
     assert_eq!(got["Diff"]["Type"], "Edited", "the stored job in default");
 }
+
+// req: API-004 (an empty namespace parameter is the default namespace)
+#[tokio::test]
+async fn an_empty_namespace_plans_in_the_default_one() {
+    let r = send(
+        api().0,
+        "POST",
+        &format!("{PLAN}?namespace="),
+        &request_body("plan-scale-up"),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
+    assert_eq!(got["Diff"]["Type"], "Edited", "the stored job in default");
+}
