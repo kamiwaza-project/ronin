@@ -74,6 +74,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: cargo nextest run --workspace --locked
+      - name: compat-api against the dev agent (spec 08 §2)
+        run: devenv/scripts/compat-api.sh
       - name: Dev wrapper tests (DEV-010)
         run: bats devenv/tests
       - name: Dev image smoke test (DEV-010)

@@ -34,6 +34,7 @@ logged() {
     run "$WS/dev" --help
     [ "$status" -eq 0 ]
     [[ "$output" == *"image build|pull|verify"* ]]
+    [[ "$output" == *"compat-api [scenario...]"* ]]
     run "$WS/dev"
     [ "$status" -eq 2 ]
     run "$WS/dev" --bogus
@@ -103,6 +104,8 @@ logged() {
     [ "$(tail -n 1 "$LOG")" = bash ]
     run "$WS/dev" cov
     [ "$(tail -n 1 "$LOG")" = devenv/scripts/coverage.sh ]
+    run "$WS/dev" compat-api example-status
+    [ "$(tail -n 2 "$LOG" | tr '\n' ' ')" = "devenv/scripts/compat-api.sh example-status " ]
     run "$WS/dev" fuzz codec
     [ "$(tail -n 1 "$LOG")" = codec ]
     logged fuzz
