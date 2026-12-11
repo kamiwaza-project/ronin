@@ -45,7 +45,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
 ## Open Questions
 
-- **Q1 (provisional):** the request body of `job plan` is `{Job, Diff, PolicyOverride}` (public API docs). `PolicyOverride` is accepted and ignored, as Sentinel is Enterprise only. The `namespace` query parameter (default `default`) fills an empty `Job.Namespace`. The `region` query parameter is not compared with `Job.Region`.
+- **Q1 (provisional):** the request body of `job plan` is `{Job, Diff, PolicyOverride}` (public API docs). `PolicyOverride` is accepted and ignored, as Sentinel is Enterprise only. The `namespace` query parameter (default `default`) fills an empty `Job.Namespace`; `*` names no namespace, so `default` applies (decided 2026-12-11 with the review minors). A `Namespace` that is not a string is a malformed body (400). The `region` query parameter is not compared with `Job.Region`.
 - **Q2 (provisional, status codes unknown):**
   - A body without `Job` is answered `400` with `PLAN_NO_JOB = "Job must be specified"`.
   - A path ID that differs from `Job.ID` is answered `400` with `PLAN_ID_MISMATCH = "Job ID does not match"`.
@@ -73,6 +73,9 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
     - `Update` for batch, system and sysbatch.
     - `Migrate` for groups that are not service.
     - Every block not listed here.
+
+- **Q6 (open, for the protocol team):** whether a job without `Name` takes its `ID` as name. The `register-invalid` fixture (no `Name`, only `Missing job task groups` reported) fits both "Name defaults to ID" and "Name is not validated". Until it is recorded, a missing name stays empty, and shows as `Name: ""` in a plan diff.
+- **Q5 addendum (2026-12-11, review minors):** zeros fall back to the default where the docs say so or a zero cannot mean anything: `Priority` 0 → 50 (docs: "will fallback to `job_default_priority`"), `Datacenters` `[]` → `["*"]`, task `CPU` 0 → 100 unless the task reserves `Cores`, `MemoryMB` 0 → 300. A missing `Region` is the servers' region, not `global`.
 
 ## Review Focus
 
