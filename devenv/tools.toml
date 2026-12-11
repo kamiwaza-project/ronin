@@ -1,4 +1,4 @@
-# Pinned versions of every tool in the rsmad dev image (docs/spec/13-dev-environment.md, DEV-002).
+# Pinned versions of every tool in the ronin dev image (docs/spec/13-dev-environment.md, DEV-002).
 #
 # This file is the single source of truth: `./dev image build` turns each key into a
 # `--build-arg <KEY_UPPERCASE>=<value>` and `dev/tests/smoke.sh` checks that the image

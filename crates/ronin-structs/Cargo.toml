@@ -1,0 +1,25 @@
+[package]
+name = "ronin-structs"
+description = "Domain model: jobs, task groups, allocations, nodes, evaluations, deployments."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+ronin-codec.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+ronin-testkit.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

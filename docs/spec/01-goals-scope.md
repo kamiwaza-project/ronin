@@ -4,9 +4,9 @@
 
 | ID | Goal |
 |---|---|
-| G-1 | Existing Nomad users can point their tools (Go `api` SDK, `nomad` CLI, Terraform `nomad` provider, nomad-pack, Nomad Autoscaler, Levant, CI scripts) at rsmad without changing them. |
+| G-1 | Existing Nomad users can point their tools (Go `api` SDK, `nomad` CLI, Terraform `nomad` provider, nomad-pack, Nomad Autoscaler, Levant, CI scripts) at ronin without changing them. |
 | G-2 | Existing jobspecs run unchanged and produce equivalent placements, allocations and lifecycle behaviour. |
-| G-3 | Existing Go Nomad **clients** can register with rsmad servers, and rsmad clients with Go servers. This enables a rolling migration of the fleet. |
+| G-3 | Existing Go Nomad **clients** can register with ronin servers, and ronin clients with Go servers. This enables a rolling migration of the fleet. |
 | G-4 | Memory safety, predictable latency (no GC pauses), and a smaller resource footprint than Go Nomad (targets in §5). |
 | G-5 | Every line is tested. Coverage is measured and gated on every PR. |
 | G-6 | A fast, accessible, server-rendered UI with no SPA build chain. |
@@ -63,7 +63,7 @@ The **protocol team** (see [02](02-clean-room.md)) MUST confirm this inventory a
 - Core/CPU reservation (`resources.cores`), memory oversubscription (`memory_max`), devices.
 
 ### 3.4 Interfaces
-- HTTP API `/v1/*`, CLI, web UI, Prometheus/statsd metrics, OpenTelemetry tracing (an rsmad addition).
+- HTTP API `/v1/*`, CLI, web UI, Prometheus/statsd metrics, OpenTelemetry tracing (an ronin addition).
 
 ## 4. Platform matrix
 

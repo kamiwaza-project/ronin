@@ -7,13 +7,13 @@
 
 ## Context
 
-WIRE-003/006 require gossip interoperability with Go Nomad: rsmad servers and Go servers must share one Serf LAN pool, and regions must federate over the WAN pool, with interoperable encryption keys. Nomad 2.0.7 embeds hashicorp/memberlist v0.7.0 and serf v0.11.0.
+WIRE-003/006 require gossip interoperability with Go Nomad: ronin servers and Go servers must share one Serf LAN pool, and regions must federate over the WAN pool, with interoperable encryption keys. Nomad 2.0.7 embeds hashicorp/memberlist v0.7.0 and serf v0.11.0.
 
 The candidate was the `memberlist` crate 0.8.5 (with `serf` 0.5.2), a Rust port of both.
 
 ## Decision
 
-Implement memberlist and Serf in-house in `rsmad-gossip`, from `docs/protocol/gossip.md`. Do not use the `memberlist`/`serf` crates.
+Implement memberlist and Serf in-house in `ronin-gossip`, from `docs/protocol/gossip.md`. Do not use the `memberlist`/`serf` crates.
 
 ## Evidence
 
@@ -30,10 +30,10 @@ The prototype's dependencies are all small and maintained: `aes-gcm`, `weezl` (L
 
 ## Consequences
 
-- `rsmad-gossip` owns the protocol, including probing, suspicion, indirect pings, Serf intents, events, queries and keyring queries. Those were outside the spike; see the open items in `docs/protocol/gossip.md` §7.
-- The msgpack subset in rsmad-gossip must write the old spec (raw strings, alphabetical struct fields), as go-msgpack does. This finding also applies to the RPC codec spike (WIRE-007).
+- `ronin-gossip` owns the protocol, including probing, suspicion, indirect pings, Serf intents, events, queries and keyring queries. Those were outside the spike; see the open items in `docs/protocol/gossip.md` §7.
+- The msgpack subset in ronin-gossip must write the old spec (raw strings, alphabetical struct fields), as go-msgpack does. This finding also applies to the RPC codec spike (WIRE-007).
 - Interop tests against Go nodes from `spikes/gossip-memberlist/go-node` move into the Phase 1 compat suite; the reference-server join becomes a system test.
-- rsmad servers must publish Nomad's server tag set (`fixtures/wire/gossip/`). The `build` value is OQ-03.
+- ronin servers must publish Nomad's server tag set (`fixtures/wire/gossip/`). The `build` value is OQ-03.
 
 ## Alternatives considered
 

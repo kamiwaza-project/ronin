@@ -69,5 +69,5 @@ name = "evaluation"
 path = "/v1/evaluation/${eval}"
 ```
 
-The same scenarios replayed against rsmad and compared with `fixtures diff` form the `compat-api`
+The same scenarios replayed against ronin and compared with `fixtures diff` form the `compat-api`
 suite (`docs/spec/08-testing.md` §5).

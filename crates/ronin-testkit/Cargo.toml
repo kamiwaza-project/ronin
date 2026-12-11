@@ -1,0 +1,24 @@
+[package]
+name = "ronin-testkit"
+description = "Test-only helpers: fake clock, seeded RNG, sequential IDs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+jiff.workspace = true
+ronin-codec.workspace = true
+tar.workspace = true
+ronin-core.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

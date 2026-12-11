@@ -7,14 +7,14 @@
 
 ## Context
 
-Every Nomad RPC body, Raft log entry and snapshot record is msgpack written by go-msgpack v2. rsmad must read and write it so that Go clients, Go servers and Nomad snapshots interoperate. WIRE-007 asks for decode-then-re-encode to be byte-stable against captured fixtures.
+Every Nomad RPC body, Raft log entry and snapshot record is msgpack written by go-msgpack v2. ronin must read and write it so that Go clients, Go servers and Nomad snapshots interoperate. WIRE-007 asks for decode-then-re-encode to be byte-stable against captured fixtures.
 
 ## Decision
 
-Write the msgpack codec in-house in `rsmad-codec`:
+Write the msgpack codec in-house in `ronin-codec`:
 
-- a serde `Serializer`/`Deserializer` pair for typed structs in `rsmad-structs`, writing go-msgpack's rules (rpc.md §3): old-spec raw strings, smallest unsigned or signed integer form by the Rust field's signedness, float width by field type, struct fields in byte-wise sorted name order;
-- Go `map` fields deserialize into an order-preserving map, so a decoded value re-encodes byte-identically. Maps rsmad builds itself are written sorted;
+- a serde `Serializer`/`Deserializer` pair for typed structs in `ronin-structs`, writing go-msgpack's rules (rpc.md §3): old-spec raw strings, smallest unsigned or signed integer form by the Rust field's signedness, float width by field type, struct fields in byte-wise sorted name order;
+- Go `map` fields deserialize into an order-preserving map, so a decoded value re-encodes byte-identically. Maps ronin builds itself are written sorted;
 - a generic value type (as in the spike) for the framing layers, snapshots of unknown record types, and fixture tooling.
 
 Do not use `rmp-serde` or `rmpv` for the wire.
@@ -35,9 +35,9 @@ Do not use `rmp-serde` or `rmpv` for the wire.
 
 ## Consequences
 
-- WIRE-007 is restated: byte-stable modulo Go map entry order, which Go itself randomises; rsmad's own output is deterministic (spec 04).
-- `rsmad-structs` fields must declare signedness exactly as on the wire (`i64` vs `u64`), because it decides the encoding.
-- The capture tool (`capture.sh` plus the recording proxy) moves into `cargo xtask fixtures` in Phase 1. The corpus grows per method, and the round-trip test becomes a `rsmad-codec` test over `fixtures/wire/rpc/`.
+- WIRE-007 is restated: byte-stable modulo Go map entry order, which Go itself randomises; ronin's own output is deterministic (spec 04).
+- `ronin-structs` fields must declare signedness exactly as on the wire (`i64` vs `u64`), because it decides the encoding.
+- The capture tool (`capture.sh` plus the recording proxy) moves into `cargo xtask fixtures` in Phase 1. The corpus grows per method, and the round-trip test becomes a `ronin-codec` test over `fixtures/wire/rpc/`.
 - Not covered yet: TLS upgrade, streaming RPC, `time.Time` encoding, server-to-server forwarding (rpc.md §5).
 
 ## Alternatives considered

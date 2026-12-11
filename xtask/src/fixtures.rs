@@ -2,8 +2,8 @@
 //!
 //! The protocol team describes request sequences as TOML scenarios. `record`
 //! replays a scenario against a running agent (the reference Nomad binary, or
-//! rsmad) and writes the responses as normalised, deterministic JSON. `diff`
-//! compares two recordings structurally; that is how rsmad's behaviour is
+//! ronin) and writes the responses as normalised, deterministic JSON. `diff`
+//! compares two recordings structurally; that is how ronin's behaviour is
 //! checked against the reference.
 //!
 //! The tool holds no knowledge of any API: which fields are timestamps or

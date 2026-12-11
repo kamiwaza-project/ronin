@@ -10,7 +10,7 @@ The client agent integrates with Consul (service registration and checks, worklo
 
 ## Decision
 
-Write thin in-house clients in `rsmad-consul` and `rsmad-vault` on the workspace HTTP stack (`reqwest` 0.13 with rustls/aws-lc-rs). Each is a generic JSON call layer with typed wrappers for the endpoints below. The call layer handles the token header, blocking-query index/wait, errors, TLS and namespaces. Vault secrets are read and written by path, keeping the full response (`lease_id`, `renewable`, metadata). Do not depend on `rs-consul` or `vaultrs`.
+Write thin in-house clients in `ronin-consul` and `ronin-vault` on the workspace HTTP stack (`reqwest` 0.13 with rustls/aws-lc-rs). Each is a generic JSON call layer with typed wrappers for the endpoints below. The call layer handles the token header, blocking-query index/wait, errors, TLS and namespaces. Vault secrets are read and written by path, keeping the full response (`lease_id`, `renewable`, metadata). Do not depend on `rs-consul` or `vaultrs`.
 
 ## Evidence
 
@@ -46,7 +46,7 @@ Further findings:
 
 ## Consequences
 
-- `rsmad-consul` and `rsmad-vault` own their endpoint wrappers. Their tests run against the `consul` and `vault` compose profiles, and the spike's endpoint list becomes their first suite.
+- `ronin-consul` and `ronin-vault` own their endpoint wrappers. Their tests run against the `consul` and `vault` compose profiles, and the spike's endpoint list becomes their first suite.
 - No new dependencies beyond the workspace's `reqwest`, `serde_json` and `rustls`.
 - The Vault client is path-based, so consul-template's `secret`/`secrets` work against any engine.
 

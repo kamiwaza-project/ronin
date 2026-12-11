@@ -1,5 +1,5 @@
 #!/bin/sh
-# rsmad dev wrapper: runs every dev tool inside the pinned Podman image.
+# ronin dev wrapper: runs every dev tool inside the pinned Podman image.
 # Spec: docs/spec/13-dev-environment.md (DEV-004). Host prerequisite: Podman only.
 #
 # Usage: ./dev [--privileged] <command> [args...]

@@ -15,15 +15,15 @@ publish = false
 # Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
 [workspace.dependencies]
 # workspace crates
-rsmad-core = { path = "crates/rsmad-core" }
-rsmad-testkit = { path = "crates/rsmad-testkit" }
-rsmad-cli = { path = "crates/rsmad-cli" }
-rsmad-codec = { path = "crates/rsmad-codec" }
-rsmad-structs = { path = "crates/rsmad-structs" }
-rsmad-state = { path = "crates/rsmad-state" }
-rsmad-scheduler = { path = "crates/rsmad-scheduler" }
-rsmad-server = { path = "crates/rsmad-server" }
-rsmad-jobspec = { path = "crates/rsmad-jobspec" }
+ronin-core = { path = "crates/ronin-core" }
+ronin-testkit = { path = "crates/ronin-testkit" }
+ronin-cli = { path = "crates/ronin-cli" }
+ronin-codec = { path = "crates/ronin-codec" }
+ronin-structs = { path = "crates/ronin-structs" }
+ronin-state = { path = "crates/ronin-state" }
+ronin-scheduler = { path = "crates/ronin-scheduler" }
+ronin-server = { path = "crates/ronin-server" }
+ronin-jobspec = { path = "crates/ronin-jobspec" }
 
 # runtime
 anyhow = "1.0.104"

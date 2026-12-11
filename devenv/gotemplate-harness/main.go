@@ -1,5 +1,5 @@
 // Command gotemplate-harness renders test cases with Go's text/template, the
-// reference implementation for rsmad-gotemplate (docs/spec/06-client.md §7).
+// reference implementation for ronin-gotemplate (docs/spec/06-client.md §7).
 //
 // It reads a JSON array of cases on stdin and writes a JSON object mapping
 // each case name to its output and error text. `cargo xtask gotemplate-golden`

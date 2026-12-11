@@ -1873,39 +1873,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "rsmad"
+name = "ronin"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "predicates",
- "rsmad-cli",
+ "ronin-cli",
 ]
 
 [[package]]
-name = "rsmad-acl"
+name = "ronin-acl"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-api"
+name = "ronin-api"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-artifact"
+name = "ronin-artifact"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-cli"
+name = "ronin-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
 ]
 
 [[package]]
-name = "rsmad-client"
+name = "ronin-client"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-codec"
+name = "ronin-codec"
 version = "0.1.0"
 dependencies = [
  "flate2",
@@ -1917,21 +1917,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-config"
+name = "ronin-config"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-consul"
+name = "ronin-consul"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-core"
+name = "ronin-core"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "jiff",
  "proptest",
- "rsmad-testkit",
+ "ronin-testkit",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -1939,24 +1939,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-csi"
+name = "ronin-csi"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-drivers"
+name = "ronin-drivers"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-fsm"
+name = "ronin-fsm"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
  "proptest",
- "rsmad-codec",
- "rsmad-state",
- "rsmad-structs",
- "rsmad-testkit",
+ "ronin-codec",
+ "ronin-state",
+ "ronin-structs",
+ "ronin-testkit",
  "serde",
  "serde_json",
  "sha2",
@@ -1965,11 +1965,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-gossip"
+name = "ronin-gossip"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-gotemplate"
+name = "ronin-gotemplate"
 version = "0.1.0"
 dependencies = [
  "gotmpl",
@@ -1979,20 +1979,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-http"
+name = "ronin-http"
 version = "0.1.0"
 dependencies = [
  "axum",
  "http-body-util",
  "indexmap",
  "jiff",
- "rsmad-core",
- "rsmad-jobspec",
- "rsmad-scheduler",
- "rsmad-server",
- "rsmad-state",
- "rsmad-structs",
- "rsmad-testkit",
+ "ronin-core",
+ "ronin-jobspec",
+ "ronin-scheduler",
+ "ronin-server",
+ "ronin-state",
+ "ronin-structs",
+ "ronin-testkit",
  "serde",
  "serde_json",
  "tokio",
@@ -2001,28 +2001,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-identity"
+name = "ronin-identity"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-jobspec"
+name = "ronin-jobspec"
 version = "0.1.0"
 dependencies = [
- "rsmad-structs",
+ "ronin-structs",
  "serde_json",
  "toml",
 ]
 
 [[package]]
-name = "rsmad-network"
+name = "ronin-network"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-plugin-host"
+name = "ronin-plugin-host"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-raft"
+name = "ronin-raft"
 version = "0.1.0"
 dependencies = [
  "fjall",
@@ -2037,19 +2037,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-rpc"
+name = "ronin-rpc"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-scheduler"
+name = "ronin-scheduler"
 version = "0.1.0"
 dependencies = [
  "indexmap",
  "proptest",
  "regex",
- "rsmad-codec",
- "rsmad-scheduler",
- "rsmad-structs",
+ "ronin-codec",
+ "ronin-scheduler",
+ "ronin-structs",
  "semver",
  "serde",
  "serde_json",
@@ -2057,18 +2057,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-server"
+name = "ronin-server"
 version = "0.1.0"
 dependencies = [
  "croner",
  "indexmap",
  "jiff",
  "proptest",
- "rsmad-core",
- "rsmad-scheduler",
- "rsmad-state",
- "rsmad-structs",
- "rsmad-testkit",
+ "ronin-core",
+ "ronin-scheduler",
+ "ronin-state",
+ "ronin-structs",
+ "ronin-testkit",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -2077,62 +2077,62 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-state"
+name = "ronin-state"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
  "imbl",
  "proptest",
- "rsmad-codec",
- "rsmad-structs",
- "rsmad-testkit",
+ "ronin-codec",
+ "ronin-structs",
+ "ronin-testkit",
  "serde",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "rsmad-structs"
+name = "ronin-structs"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
  "jiff",
  "proptest",
- "rsmad-codec",
- "rsmad-testkit",
+ "ronin-codec",
+ "ronin-testkit",
  "serde",
  "serde_json",
  "toml",
 ]
 
 [[package]]
-name = "rsmad-sys"
+name = "ronin-sys"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-telemetry"
+name = "ronin-telemetry"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-template"
+name = "ronin-template"
 version = "0.1.0"
 
 [[package]]
-name = "rsmad-testkit"
+name = "ronin-testkit"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "jiff",
  "proptest",
- "rsmad-codec",
- "rsmad-core",
+ "ronin-codec",
+ "ronin-core",
  "tar",
  "tokio",
  "uuid",
 ]
 
 [[package]]
-name = "rsmad-ui"
+name = "ronin-ui"
 version = "0.1.0"
 dependencies = [
  "askama",
@@ -2153,7 +2153,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsmad-vault"
+name = "ronin-vault"
 version = "0.1.0"
 
 [[package]]
@@ -3123,8 +3123,8 @@ dependencies = [
  "flate2",
  "predicates",
  "regex",
- "rsmad-codec",
- "rsmad-testkit",
+ "ronin-codec",
+ "ronin-testkit",
  "serde",
  "serde_json",
  "sha2",

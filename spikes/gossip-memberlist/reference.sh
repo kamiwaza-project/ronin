@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NOMAD_IMAGE=$(sed -n 's/^ *image: \(docker.io\/hashicorp\/nomad:.*\)$/\1/p' "$ROOT/devenv/compose.yaml")
 DEV_IMAGE="$(sed -n 's/^image = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")@$(sed -n 's/^digest = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")"
-NET=rsmad-gossip-spike
+NET=ronin-gossip-spike
 
 podman network create "$NET" >/dev/null 2>&1 || true
 podman rm -f gossip-nomad gossip-rust >/dev/null 2>&1 || true
@@ -24,7 +24,7 @@ done
 NOMAD_IP=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' gossip-nomad)
 
 podman run -d --name gossip-rust --network "$NET" -v rsmad-target:/cache/target --entrypoint sh "$DEV_IMAGE" -c \
-  'ip=$(hostname -i | cut -d" " -f1); exec /cache/target/spike-gossip/debug/rsmad_node --name rust1.global \
+  'ip=$(hostname -i | cut -d" " -f1); exec /cache/target/spike-gossip/debug/ronin_node --name rust1.global \
      --bind 0.0.0.0:4648 --advertise "$ip:4648" --join '"$NOMAD_IP"':4648 --serf --secs 20 \
      --tag role=nomad --tag region=global --tag dc=dc1 --tag build=2.0.7 \
      --tag id=00000000-0000-4000-8000-000000000001 --tag rpc_addr="$ip" --tag port=4647 \

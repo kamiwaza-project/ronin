@@ -25,15 +25,15 @@ Common trait `TaskDriver` (fingerprint, start, wait, stop, destroy, inspect, sta
 | Driver | Implementation | Notes |
 |---|---|---|
 | `raw_exec` | `tokio::process` + cgroup v2 placement | `oom_score_adj`, `denied_host_uids/gids` |
-| `exec` | youki `libcontainer` (`default-features = false`, features `v2` + `libseccomp`): namespaces (mount, pid, ipc, uts, net via netns), `pivot_root` into a root built from `chroot_env`, cgroup v2 limits, seccomp default profile, capabilities allow-list, `no_new_privs` | ADR-0006. The task runs under a small rsmad init as PID 1 that forwards signals and reaps children (a plain PID 1 ignores SIGTERM). |
+| `exec` | youki `libcontainer` (`default-features = false`, features `v2` + `libseccomp`): namespaces (mount, pid, ipc, uts, net via netns), `pivot_root` into a root built from `chroot_env`, cgroup v2 limits, seccomp default profile, capabilities allow-list, `no_new_privs` | ADR-0006. The task runs under a small ronin init as PID 1 that forwards signals and reaps children (a plain PID 1 ignores SIGTERM). |
 | `docker` | `bollard` | Full config surface incl. auth helpers, `allowed_modes` (2.0.4), image GC, `pull_activity_timeout`, log collection, port maps, mounts (alloc logs **read-only**, 2.0.1), `pids_limit`, devices, `infra_image` for bridge networking. |
 | `java` | exec isolation + JVM args | |
 | `qemu` | process + QMP socket graceful shutdown | |
-| external | `rsmad-plugin-host` (go-plugin gRPC, `tonic`) | PLG-001/002 |
+| external | `ronin-plugin-host` (go-plugin gRPC, `tonic`) | PLG-001/002 |
 
 ## 5. Networking
 
-`rsmad-network`: bridge mode (`nomad` bridge, `bridge_network_subnet`, iptables/nftables rules equivalent to the CNI chain Nomad generates), user CNI configs (`cni_path`, `cni_config_dir`), port mapping (static/dynamic, `host_network`), DNS config, hostname. Netlink is accessed via `rtnetlink`/`netlink-packet-route`. Integration tests run in privileged CI VMs (see [08](08-testing.md#ci)).
+`ronin-network`: bridge mode (`nomad` bridge, `bridge_network_subnet`, iptables/nftables rules equivalent to the CNI chain Nomad generates), user CNI configs (`cni_path`, `cni_config_dir`), port mapping (static/dynamic, `host_network`), DNS config, hostname. Netlink is accessed via `rtnetlink`/`netlink-packet-route`. Integration tests run in privileged CI VMs (see [08](08-testing.md#ci)).
 
 ## 6. Consul / Connect / Vault
 
@@ -42,8 +42,8 @@ Common trait `TaskDriver` (fingerprint, start, wait, stop, destroy, inspect, sta
 
 ## 7. Templates
 
-- **TPL-001** `rsmad-gotemplate` implements Go `text/template` (parse, actions, pipelines, range/with/define/block, whitespace trimming, the built-in functions, and identical error messages for `-t` output). It wraps `gotmpl` (ADR-0012); conformance is a differential test against goldens from Go 1.27 (`fixtures/gotemplate`).
-- **TPL-002** `rsmad-template` implements the consul-template function set that Nomad exposes, including Nomad-specific functions (`nomadVar`, `nomadVarList`, `nomadService`, `nomadServices`), Consul (`key`, `keyOrDefault`, `ls`, `tree`, `service`, `services`, `connect`, `caRoots`, `caLeaf`), Vault (`secret`, `secrets`, `pkiCert`), and helpers (`env`, `file` with sandbox, `sockaddr`, `toJSON`, `parseJSON`, `split`, `join`, …).
+- **TPL-001** `ronin-gotemplate` implements Go `text/template` (parse, actions, pipelines, range/with/define/block, whitespace trimming, the built-in functions, and identical error messages for `-t` output). It wraps `gotmpl` (ADR-0012); conformance is a differential test against goldens from Go 1.27 (`fixtures/gotemplate`).
+- **TPL-002** `ronin-template` implements the consul-template function set that Nomad exposes, including Nomad-specific functions (`nomadVar`, `nomadVarList`, `nomadService`, `nomadServices`), Consul (`key`, `keyOrDefault`, `ls`, `tree`, `service`, `services`, `connect`, `caRoots`, `caLeaf`), Vault (`secret`, `secrets`, `pkiCert`), and helpers (`env`, `file` with sandbox, `sockaddr`, `toJSON`, `parseJSON`, `split`, `join`, …).
 - **TPL-003** Change modes (`noop`, `restart`, `signal`, `script`), `splay`, `wait`, `error_on_missing_key`, `once`, `run_on_first_render` (2.0.4) for `change_script`, and permissions/uid/gid.
 - **TPL-004** A conformance corpus compares rendered output against consul-template (MPL-2.0, may be run as a black box) for ≥ 500 template cases.
 

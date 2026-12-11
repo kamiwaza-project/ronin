@@ -10,9 +10,9 @@
 //! | `mutation-score` | 08 §3: minimum cargo-mutants score (COV-8) |
 //! | `ui-vendor` | 07 §1: vendored UI assets match `ui/vendor.lock` |
 //! | `fixtures` | 02 §3, 08 §5: record and diff black-box API fixtures |
-//! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `rsmad-gotemplate` |
+//! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `ronin-gotemplate` |
 //! | `schema-check` | 02 §3, 04 §4: captured objects against `docs/protocol/schema` |
-//! | `structs-gen` | 03 §2: `rsmad-structs` types from `docs/protocol/schema` |
+//! | `structs-gen` | 03 §2: `ronin-structs` types from `docs/protocol/schema` |
 
 pub mod coverage;
 pub mod exemptions;
@@ -33,7 +33,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(name = "xtask", about = "rsmad repository tooling")]
+#[command(name = "xtask", about = "ronin repository tooling")]
 struct Cli {
     /// Workspace root (defaults to the parent of the xtask crate).
     #[arg(long, global = true)]
@@ -83,7 +83,7 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         require: Vec<String>,
     },
-    /// Scan rsmad sources for long token runs shared with a reference corpus.
+    /// Scan ronin sources for long token runs shared with a reference corpus.
     Similarity {
         /// Corpus directory (e.g. a BUSL source checkout available only to this CI job).
         #[arg(long, env = "NOMAD_CORPUS_DIR")]
@@ -106,7 +106,7 @@ enum Command {
     },
     /// Verify vendored UI assets against ui/vendor.lock (refresh with devenv/scripts/ui-vendor.sh).
     UiVendor,
-    /// Generate (or check) Go text/template goldens for rsmad-gotemplate.
+    /// Generate (or check) Go text/template goldens for ronin-gotemplate.
     GotemplateGolden {
         /// Fail if the stored goldens differ instead of writing them.
         #[arg(long)]
@@ -114,7 +114,7 @@ enum Command {
     },
     /// Check every captured object against the wire schema.
     SchemaCheck,
-    /// Generate the rsmad-structs types from the wire schema.
+    /// Generate the ronin-structs types from the wire schema.
     StructsGen {
         /// Fail if the generated file is stale instead of writing it.
         #[arg(long)]
@@ -145,7 +145,7 @@ enum FixturesCommand {
     Diff {
         /// The expected recording (e.g. from the reference agent).
         expected: PathBuf,
-        /// The actual recording (e.g. from rsmad).
+        /// The actual recording (e.g. from ronin).
         actual: PathBuf,
     },
 }

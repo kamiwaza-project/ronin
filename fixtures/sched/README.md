@@ -1,7 +1,7 @@
 # Scheduler recordings (`compat-sched`)
 
-Recorded scheduling decisions of the reference Nomad 2.0.7 binary, replayed against rsmad's
-scheduler by `crates/rsmad-scheduler/tests/compat_sched.rs` (SCH-004, spec 08 §5). Like every
+Recorded scheduling decisions of the reference Nomad 2.0.7 binary, replayed against ronin's
+scheduler by `crates/ronin-scheduler/tests/compat_sched.rs` (SCH-004, spec 08 §5). Like every
 fixture here, they are recorded by the protocol team (spec 02, CR-2); the request that describes
 how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
 
@@ -39,12 +39,12 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
 
 Only the step's job is observed. Per step and group: placed allocations (new ones of the step's
 evaluation with desired status `run`), stopped ones (desired status turned `stop` or `evict`),
-preempted ones (the placements' `PreemptedAllocations`; rsmad has no preemption before M6) and
+preempted ones (the placements' `PreemptedAllocations`; ronin has no preemption before M6) and
 queued ones; for failed groups the metric fields `NodesEvaluated`, `NodesFiltered`,
 `NodesInPool`, `NodesAvailable`, `ClassFiltered`, `ConstraintFiltered`, `NodesExhausted`,
 `ClassExhausted`, `DimensionExhausted`, `QuotaExhausted` and `CoalescedFailures` (no scores, no
 `AllocationTime`). Nodes by name: exactly when `deterministic`, otherwise as a χ² homogeneity
-test over runs, one observation per run (its sorted node names), against rsmad runs with seeds
+test over runs, one observation per run (its sorted node names), against ronin runs with seeds
 1…N, passing at p ≥ 0.01.
 
 A step whose reference runs disagree on counts is unstable: printed, not judged; a recording

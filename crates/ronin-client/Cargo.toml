@@ -1,0 +1,12 @@
+[package]
+name = "ronin-client"
+description = "Client agent: fingerprinting, alloc and task runners, state DB."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

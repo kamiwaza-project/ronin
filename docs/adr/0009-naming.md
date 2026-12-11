@@ -1,6 +1,6 @@
 # ADR-0009: Binary name rsmad with NOMAD_* compatibility
 
-- Status: Accepted
+- Status: Superseded by [ADR-0015](0015-project-name-ronin.md) (the name is now `ronin`; the rest stands)
 - Date: 2026-10-15
 - Spec: [12-decisions.md](../spec/12-decisions.md)
 

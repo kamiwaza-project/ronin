@@ -5,11 +5,11 @@
 | ID | Requirement |
 |---|---|
 | RFT-001 | Use `openraft` **0.9.x** (latest stable, 0.9.25 at time of writing). Moving to 0.10 when it goes GA requires an ADR plus the full chaos suite passing. |
-| RFT-002 | `RaftNetwork` runs over `rsmad-rpc` as a dedicated stream type (mTLS when TLS is enabled). AppendEntries batches are size-bounded. Snapshot transfer is streamed and chunked. |
-| RFT-003 | `RaftLogStorage` uses `redb`. `RaftStateMachine` delegates to `rsmad-fsm`. Snapshots use the Nomad-compatible format (SNAP-*). |
+| RFT-002 | `RaftNetwork` runs over `ronin-rpc` as a dedicated stream type (mTLS when TLS is enabled). AppendEntries batches are size-bounded. Snapshot transfer is streamed and chunked. |
+| RFT-003 | `RaftLogStorage` uses `redb`. `RaftStateMachine` delegates to `ronin-fsm`. Snapshots use the Nomad-compatible format (SNAP-*). |
 | RFT-004 | Membership: `bootstrap_expect`, `server_join` (with cloud auto-join providers), `operator raft remove-peer`, `transfer-leadership`, and non-voters are implemented on openraft's membership API. Joint consensus is internal. External APIs show Nomad's peer/suffrage view. |
 | RFT-005 | Autopilot-equivalent: server health (last contact, last index, term), `cleanup_dead_servers`, `last_contact_threshold`, `max_trailing_logs`, `server_stabilization_time`, plus `/v1/operator/autopilot/{configuration,health}`. |
-| RFT-006 | Raft protocol version and the `raft_logstore`/`raft_boltdb` settings are accepted and ignored with an info log. Raft details in `/v1/agent/self` report `rsmad-redb`. |
+| RFT-006 | Raft protocol version and the `raft_logstore`/`raft_boltdb` settings are accepted and ignored with an info log. Raft details in `/v1/agent/self` report `ronin-redb`. |
 | RFT-007 | Linearizability is verified with a Jepsen-style history checker (see [08 §6](08-testing.md)). |
 
 ## 2. FSM
@@ -35,12 +35,12 @@
 | Keyring rotator | root key rotation, rekey, variables re-encryption | crypto KATs |
 | Event publisher | Topic/key filters, ACL filtering, buffer size, subscriber eviction | ordering, backpressure |
 
-## 4. Scheduler (`rsmad-scheduler`, pure crate)
+## 4. Scheduler (`ronin-scheduler`, pure crate)
 
 - **SCH-001** Schedulers: `service`, `batch` (generic), `system`, `sysbatch`. Shared **reconciler** computes place/stop/migrate/update/canary/disconnect/reconnect sets.
 - **SCH-002** Feasibility: drivers, constraints (all operators: `=`, `!=`, `>`, `>=`, `<`, `<=`, `regexp`, `set_contains(_any|_all)`, `version`, `semver`, `is_set`, `is_not_set`, `distinct_hosts`, `distinct_property`), host volumes, CSI, devices, network/ports, node pools, datacenters (glob), node class caching (computed class).
 - **SCH-003** Ranking: bin-pack and spread algorithms (`scheduler_algorithm`), affinities, spread blocks, job anti-affinity, node reschedule penalty, preemption scoring, `NodeLimitForFeasibilityChecks` (2.0.1), and limit-iterator semantics with seeded randomness.
-- **SCH-004** **Placement equivalence:** for the scenario corpus, rsmad and Nomad produce plans with the same *metrics*. Same counts of placed/stopped/preempted per group, constraint-filtered counts, and the same nodes when randomness is disabled or seeded via the test hook. Where Nomad itself is non-deterministic, we compare distributions statistically (χ² over 1k runs).
+- **SCH-004** **Placement equivalence:** for the scenario corpus, ronin and Nomad produce plans with the same *metrics*. Same counts of placed/stopped/preempted per group, constraint-filtered counts, and the same nodes when randomness is disabled or seeded via the test hook. Where Nomad itself is non-deterministic, we compare distributions statistically (χ² over 1k runs).
 - **SCH-005** Resources: CPU (MHz and `cores`), memory and `memory_max`, disk, networks/ports with dynamic ranges, devices with attribute constraints, NUMA (OSS subset).
 - **SCH-006** Annotations for `job plan` (diff + `DesiredTGUpdates`) match Nomad's output.
 - **SCH-007** The crate has no async, no I/O, and no clocks except an injected `now`. Target line coverage ≥ 95 % and mutation score ≥ 85 %.
@@ -49,7 +49,7 @@
 
 - **ACL-001** HCL/JSON policy language: namespace rules (`policy` + `capabilities`), `node`, `agent`, `operator`, `quota` (accepted), `host_volume`, `plugin`, and variables path rules. Wildcard namespace matching follows Nomad's precedence rules.
 - **ACL-002** Tokens (client/management, global/local, expiry/TTL), roles, policies, bootstrap (incl. reset index file), one-time tokens, `acl token self`.
-- **ACL-003** Auth methods: OIDC (auth-code + PKCE, used by UI and `rsmad login`) and JWT (static keys / JWKS / OIDC discovery), binding rules with selector + bind type (role/policy/management), claim mappings.
+- **ACL-003** Auth methods: OIDC (auth-code + PKCE, used by UI and `ronin login`) and JWT (static keys / JWKS / OIDC discovery), binding rules with selector + bind type (role/policy/management), claim mappings.
 - **ACL-004** Workload identity: per-task signed JWTs (keyring keys, EdDSA/RS256 as Nomad), `/.well-known/jwks.json`, `/.well-known/openid-configuration`, custom identities with `aud`, `ttl`, `change_mode`, extra claims per namespace (2.0.3).
 - **ACL-005** The ACL evaluator is a pure function with an exhaustive table test of `(policy set, request) → allow/deny` cross-checked against reference-binary fixtures.
 

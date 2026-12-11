@@ -6,7 +6,7 @@
 
 ## Context
 
-Nomad ≥ 1.7 is licensed under BUSL-1.1. rsmad is Apache-2.0 and must not be a derivative work, yet it needs wire- and API-level compatibility (D-02).
+Nomad ≥ 1.7 is licensed under BUSL-1.1. ronin is Apache-2.0 and must not be a derivative work, yet it needs wire- and API-level compatibility (D-02).
 
 ## Decision
 

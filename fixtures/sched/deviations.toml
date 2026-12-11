@@ -1,4 +1,4 @@
-# Known, accepted differences between rsmad's scheduler and the reference
+# Known, accepted differences between ronin's scheduler and the reference
 # Nomad 2.0.7 for recordings in recorded/*.json (SCH-004; scheduler plan
 # Q46). The compat-sched suite fails on differences not listed here, and on
 # listed ones that no longer happen. Each entry needs a reason.

@@ -1,6 +1,6 @@
 //! Clean-room similarity scanner (spec 02 §2, CR-4).
 //!
-//! Finds token runs of at least `min_tokens` that rsmad sources share with a
+//! Finds token runs of at least `min_tokens` that ronin sources share with a
 //! reference corpus, using winnowing fingerprints (Schleimer, Wilkerson, Aiken
 //! 2003) to find candidates and exact token comparison to measure each match.
 //!
@@ -151,9 +151,9 @@ impl AllowList {
 /// A shared token run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
-    /// rsmad file (relative to the workspace root).
+    /// ronin file (relative to the workspace root).
     pub file: String,
-    /// Line in the rsmad file where the run starts.
+    /// Line in the ronin file where the run starts.
     pub line: usize,
     /// Corpus file (relative to the corpus root).
     pub corpus_file: String,
@@ -274,7 +274,7 @@ fn compare(
     matches
 }
 
-/// Scans rsmad sources under `root` (crates/, xtask/) against `corpus`.
+/// Scans ronin sources under `root` (crates/, xtask/) against `corpus`.
 ///
 /// # Errors
 /// Fails if the corpus is missing or a file cannot be read.

@@ -59,7 +59,7 @@ fn start(id: &str, args: &[&str], seccomp_deny: &[&str]) -> Task {
 
     let mut spec = Spec::default();
     spec.set_root(Some(RootBuilder::default().path("rootfs").readonly(false).build().unwrap()));
-    spec.set_hostname(Some("rsmad-task".into()));
+    spec.set_hostname(Some("ronin-task".into()));
     spec.set_process(Some(
         ProcessBuilder::default()
             .args(args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
@@ -97,7 +97,7 @@ fn start(id: &str, args: &[&str], seccomp_deny: &[&str]) -> Task {
     spec.set_mounts(Some(mounts));
 
     let mut linux = spec.linux().clone().unwrap_or_else(|| LinuxBuilder::default().build().unwrap());
-    linux.set_cgroups_path(Some(PathBuf::from(format!("/rsmad-spike/{id}"))));
+    linux.set_cgroups_path(Some(PathBuf::from(format!("/ronin-spike/{id}"))));
     linux.set_resources(Some(
         LinuxResourcesBuilder::default()
             .memory(LinuxMemoryBuilder::default().limit(MEMORY_LIMIT).swap(MEMORY_LIMIT).build().unwrap())
@@ -154,7 +154,7 @@ impl Task {
     }
 
     fn cgroup_file(&self, name: &str) -> String {
-        std::fs::read_to_string(format!("/sys/fs/cgroup/rsmad-spike/{}/{name}", self.id)).unwrap_or_default()
+        std::fs::read_to_string(format!("/sys/fs/cgroup/ronin-spike/{}/{name}", self.id)).unwrap_or_default()
     }
 }
 
@@ -173,7 +173,7 @@ fn process_runs_isolated_with_limits_capabilities_and_no_new_privs() {
     assert!(matches!(status, WaitStatus::Exited(_, 0)), "{status:?}\n{out}");
     println!("{out}");
     assert!(out.contains("pid=1\n"), "own PID namespace: {out}");
-    assert!(out.contains("rsmad-task\n"), "own UTS namespace: {out}");
+    assert!(out.contains("ronin-task\n"), "own UTS namespace: {out}");
     assert!(out.contains("65534\n"), "unprivileged user: {out}");
     assert!(out.contains("NoNewPrivs:\t1"), "{out}");
     // Exactly the configured allow-list (CAP_NET_BIND_SERVICE = bit 10), also for a non-root user via ambient caps.
@@ -220,7 +220,7 @@ fn running_task_survives_agent_restart_and_can_be_signalled_and_exec_into() {
     assert_eq!(reloaded.pid(), Some(pid));
     assert_eq!(format!("{:?}", reloaded.status()), "Running");
 
-    // Exec into the running task (rsmad alloc exec).
+    // Exec into the running task (ronin alloc exec).
     let (mut reader, writer) = std::io::pipe().unwrap();
     let exec_pid = ContainerBuilder::new(task.id.clone(), SyscallType::Linux)
         .with_root_path(&state)
@@ -235,12 +235,12 @@ fn running_task_survives_agent_restart_and_can_be_signalled_and_exec_into() {
     let mut out = String::new();
     reader.read_to_string(&mut out).unwrap();
     assert!(matches!(exec_status, WaitStatus::Exited(_, 0)), "{exec_status:?}");
-    assert!(out.starts_with("rsmad-task\n"), "exec joins the task's namespaces: {out}");
+    assert!(out.starts_with("ronin-task\n"), "exec joins the task's namespaces: {out}");
     assert!(!out.contains("pid=1\n"), "{out}");
 
     // Finding: the task is PID 1 of its PID namespace, and the kernel drops
     // signals PID 1 has no handler for. `sleep` therefore ignores SIGTERM
-    // (Nomad's default kill_signal); rsmad needs a minimal init as PID 1 that
+    // (Nomad's default kill_signal); ronin needs a minimal init as PID 1 that
     // forwards signals, as Docker does with --init.
     reloaded.kill(Signal::try_from("SIGTERM").unwrap(), false).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -258,7 +258,7 @@ fn delete_removes_the_cgroup() {
     let task = start("cleanup", &["/bin/true"], &[]);
     let pid = task.container.pid().unwrap();
     let _ = waitpid(pid, None);
-    assert!(Path::new("/sys/fs/cgroup/rsmad-spike/cleanup").exists());
+    assert!(Path::new("/sys/fs/cgroup/ronin-spike/cleanup").exists());
     drop(task);
-    assert!(!Path::new("/sys/fs/cgroup/rsmad-spike/cleanup").exists());
+    assert!(!Path::new("/sys/fs/cgroup/ronin-spike/cleanup").exists());
 }

@@ -1,4 +1,4 @@
-# Phase 0 spike (ADR-0007): do rs-consul and vaultrs cover what the rsmad
+# Phase 0 spike (ADR-0007): do rs-consul and vaultrs cover what the ronin
 # client needs, compared with a thin reqwest client? Outside the product
 # workspace; runs on the host (starts Consul and Vault):
 #   spikes/consul-vault-clients/run.sh

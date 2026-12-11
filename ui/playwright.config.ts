@@ -1,4 +1,4 @@
-// Playwright configuration for the rsmad UI (docs/spec/07-ui.md §5).
+// Playwright configuration for the ronin UI (docs/spec/07-ui.md §5).
 // Run inside the dev image: ./dev e2e
 import { defineConfig, devices } from '@playwright/test';
 
@@ -21,7 +21,7 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
-    command: `cargo run -q -p rsmad-ui --example spike -- 127.0.0.1:${port}`,
+    command: `cargo run -q -p ronin-ui --example spike -- 127.0.0.1:${port}`,
     cwd: '..',
     url: `http://127.0.0.1:${port}/ui/spike`,
     reuseExistingServer: false,

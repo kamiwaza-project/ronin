@@ -14,19 +14,19 @@ fn frame(kind: u8, flags: u16, id: u32, payload: &[u8]) -> Vec<u8> {
     f
 }
 
-fn msgpack(entries: &[(&str, rsmad_codec::Value)]) -> Vec<u8> {
-    let map = rsmad_codec::Value::Map(
+fn msgpack(entries: &[(&str, ronin_codec::Value)]) -> Vec<u8> {
+    let map = ronin_codec::Value::Map(
         entries
             .iter()
-            .map(|(k, v)| (rsmad_codec::Value::str(k), v.clone()))
+            .map(|(k, v)| (ronin_codec::Value::str(k), v.clone()))
             .collect(),
     );
-    rsmad_codec::to_vec(&map).unwrap()
+    ronin_codec::to_vec(&map).unwrap()
 }
 
 /// A recorded version with one RPC call and a snapshot with two records.
 fn wire_corpus(root: &std::path::Path) {
-    use rsmad_codec::Value;
+    use ronin_codec::Value;
     let version = root.join("fixtures/wire/rpc/v1");
     std::fs::create_dir_all(version.join("conns")).unwrap();
     let mut request = vec![1u8];
@@ -217,7 +217,7 @@ fn gen_tree(base: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let schema = dir.path().join("docs/protocol/schema");
     std::fs::create_dir_all(&schema).unwrap();
-    std::fs::create_dir_all(dir.path().join("crates/rsmad-structs/src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("crates/ronin-structs/src")).unwrap();
     std::fs::write(schema.join("nomad-1.6.5.toml"), base).unwrap();
     std::fs::write(
         schema.join("nomad-2.0.7.toml"),
@@ -245,13 +245,13 @@ fn structs_gen_writes_and_checks() {
     structs_gen(&dir, false)
         .success()
         .stdout(predicate::str::contains(
-            "wrote crates/rsmad-structs/src/generated.rs (4 types)",
+            "wrote crates/ronin-structs/src/generated.rs (4 types)",
         ));
     structs_gen(&dir, true)
         .success()
         .stdout(predicate::str::contains("up to date (4 types)"));
     let code =
-        std::fs::read_to_string(dir.path().join("crates/rsmad-structs/src/generated.rs")).unwrap();
+        std::fs::read_to_string(dir.path().join("crates/ronin-structs/src/generated.rs")).unwrap();
     for expected in [
         "pub struct Job {",
         "pub tasks: Option<Vec<Task>>,",

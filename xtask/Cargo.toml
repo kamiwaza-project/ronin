@@ -11,8 +11,8 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
-rsmad-codec = { path = "../crates/rsmad-codec" }
-rsmad-testkit = { path = "../crates/rsmad-testkit" }
+ronin-codec = { path = "../crates/ronin-codec" }
+ronin-testkit = { path = "../crates/ronin-testkit" }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

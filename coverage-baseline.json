@@ -1,130 +1,130 @@
 {
   "crates": {
-    "rsmad": {
+    "ronin": {
       "line": 100.0,
       "branch": null
     },
-    "rsmad-acl": {
+    "ronin-acl": {
       "line": null,
       "branch": null
     },
-    "rsmad-api": {
+    "ronin-api": {
       "line": null,
       "branch": null
     },
-    "rsmad-artifact": {
+    "ronin-artifact": {
       "line": null,
       "branch": null
     },
-    "rsmad-cli": {
+    "ronin-cli": {
       "line": 97.18,
       "branch": 100.0
     },
-    "rsmad-client": {
+    "ronin-client": {
       "line": null,
       "branch": null
     },
-    "rsmad-codec": {
+    "ronin-codec": {
       "line": 97.83,
       "branch": 100.0
     },
-    "rsmad-config": {
+    "ronin-config": {
       "line": null,
       "branch": null
     },
-    "rsmad-consul": {
+    "ronin-consul": {
       "line": null,
       "branch": null
     },
-    "rsmad-core": {
+    "ronin-core": {
       "line": 99.68,
       "branch": 83.33
     },
-    "rsmad-csi": {
+    "ronin-csi": {
       "line": null,
       "branch": null
     },
-    "rsmad-drivers": {
+    "ronin-drivers": {
       "line": null,
       "branch": null
     },
-    "rsmad-fsm": {
+    "ronin-fsm": {
       "line": 100.0,
       "branch": 100.0
     },
-    "rsmad-gossip": {
+    "ronin-gossip": {
       "line": null,
       "branch": null
     },
-    "rsmad-gotemplate": {
+    "ronin-gotemplate": {
       "line": null,
       "branch": null
     },
-    "rsmad-http": {
+    "ronin-http": {
       "line": 100.0,
       "branch": 100.0
     },
-    "rsmad-identity": {
+    "ronin-identity": {
       "line": null,
       "branch": null
     },
-    "rsmad-jobspec": {
+    "ronin-jobspec": {
       "line": 100.0,
       "branch": 100.0
     },
-    "rsmad-network": {
+    "ronin-network": {
       "line": null,
       "branch": null
     },
-    "rsmad-plugin-host": {
+    "ronin-plugin-host": {
       "line": null,
       "branch": null
     },
-    "rsmad-raft": {
+    "ronin-raft": {
       "line": 98.64,
       "branch": 100.0
     },
-    "rsmad-rpc": {
+    "ronin-rpc": {
       "line": null,
       "branch": null
     },
-    "rsmad-scheduler": {
+    "ronin-scheduler": {
       "line": 99.97,
       "branch": 100.0
     },
-    "rsmad-server": {
+    "ronin-server": {
       "line": 99.61,
       "branch": 98.16
     },
-    "rsmad-state": {
+    "ronin-state": {
       "line": 100.0,
       "branch": 100.0
     },
-    "rsmad-structs": {
+    "ronin-structs": {
       "line": 97.74,
       "branch": 80.56
     },
-    "rsmad-sys": {
+    "ronin-sys": {
       "line": null,
       "branch": null
     },
-    "rsmad-telemetry": {
+    "ronin-telemetry": {
       "line": null,
       "branch": null
     },
-    "rsmad-template": {
+    "ronin-template": {
       "line": null,
       "branch": null
     },
-    "rsmad-testkit": {
+    "ronin-testkit": {
       "line": 100.0,
       "branch": 100.0
     },
-    "rsmad-ui": {
+    "ronin-ui": {
       "line": 99.51,
       "branch": 100.0
     },
-    "rsmad-vault": {
+    "ronin-vault": {
       "line": null,
       "branch": null
     },

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ADR-0007 spike: runs Consul 2.0.4 (ACLs on) and Vault 2.1.2 (dev) and checks
-# every endpoint the rsmad client needs through rs-consul/vaultrs and a thin
+# every endpoint the ronin client needs through rs-consul/vaultrs and a thin
 # reqwest client. Runs on the host because it starts containers:
 #   spikes/consul-vault-clients/run.sh
 set -euo pipefail
@@ -10,7 +10,7 @@ image() { sed -n "s/^ *image: \(docker.io\/hashicorp\/$1:.*\)$/\1/p" "$ROOT/deve
 CONSUL_IMAGE=$(image consul)
 VAULT_IMAGE=$(image vault)
 DEV_IMAGE="$(sed -n 's/^image = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")@$(sed -n 's/^digest = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")"
-NET=rsmad-cv-spike
+NET=ronin-cv-spike
 
 cleanup() { podman rm -f cv-consul cv-vault >/dev/null 2>&1 || true; }
 trap cleanup EXIT

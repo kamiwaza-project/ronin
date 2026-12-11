@@ -1,0 +1,83 @@
+//! The jobs routes (public jobs API docs; `docs/protocol/http-api.md`).
+
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
+use ronin_jobspec::canonical::canonicalize;
+use ronin_jobspec::validate::validate;
+use ronin_server::job_plan::plan_job;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::Api;
+use crate::response::{ApiError, Scope, json_write};
+
+/// The body of `job plan` (public API docs: `Job`, `Diff`,
+/// `PolicyOverride`); unknown fields are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PlanBody {
+    /// The job to plan, as submitted: [`canonicalize`] decodes it.
+    #[serde(rename = "Job")]
+    pub job: Option<Value>,
+    /// Whether to answer with the job diff.
+    #[serde(rename = "Diff")]
+    pub diff: bool,
+    /// Sentinel override: accepted and ignored (Enterprise only).
+    #[serde(rename = "PolicyOverride")]
+    pub policy_override: bool,
+}
+
+/// 400: the body is no JSON, or not a plan request (provisional text, plan
+/// Q3).
+pub const ERR_BAD_BODY: &str = "failed to parse request body";
+/// 400: the plan request has no job (provisional, plan Q2).
+pub const PLAN_NO_JOB: &str = "Job must be specified";
+/// 400: the job's ID is not the one in the path (provisional, plan Q2).
+pub const PLAN_ID_MISMATCH: &str = "Job ID does not match";
+
+/// `POST`/`PUT /v1/job/:job_id/plan`: what the scheduler would do with the
+/// submitted job, without writing (SCH-006).
+///
+/// The job is canonicalized (an empty namespace is the query's) and
+/// validated first; see the module docs of [`crate::response`] for the
+/// error answers.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed body, a missing job or another
+/// job ID than the path's; [`ApiError::Invalid`] for a job that fails
+/// validation.
+pub async fn plan(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let bad_body = || ApiError::BadRequest(ERR_BAD_BODY.to_owned());
+    let request: PlanBody = serde_json::from_slice(&body).map_err(|_| bad_body())?;
+    let Some(mut raw_job) = request.job else {
+        return Err(ApiError::BadRequest(PLAN_NO_JOB.to_owned()));
+    };
+    if let Value::Object(j) = &mut raw_job {
+        let unset = j
+            .get("Namespace")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty);
+        if unset {
+            j.insert("Namespace".to_owned(), Value::String(scope.namespace));
+        }
+    }
+    let job = canonicalize(&raw_job).map_err(|_| bad_body())?;
+    if job.id != job_id {
+        return Err(ApiError::BadRequest(PLAN_ID_MISMATCH.to_owned()));
+    }
+    let problems = validate(&job);
+    if !problems.is_empty() {
+        return Err(ApiError::Invalid(problems));
+    }
+    let state = api.reader.snapshot();
+    let now = i64::try_from(api.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
+    plan_job(&state, &job, request.diff, &api.region, now, &*api.rng)
+        .map(|response| json_write(response.index, &response))
+        .map_err(ApiError::from)
+}

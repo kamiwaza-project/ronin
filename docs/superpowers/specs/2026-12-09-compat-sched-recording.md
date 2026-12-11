@@ -2,9 +2,9 @@
 
 **To:** the protocol team (clean-room "dirty" side, spec 02 §2).
 **From:** the scheduler implementation (plan `docs/superpowers/plans/2026-12-04-scheduler.md`, M8).
-**Why:** SCH-004 asks that rsmad and Nomad 2.0.7 produce plans with the same metrics for a
+**Why:** SCH-004 asks that ronin and Nomad 2.0.7 produce plans with the same metrics for a
 scenario corpus. The harness that replays recordings is built
-(`crates/rsmad-scheduler/tests/compat_sched.rs`, format in `fixtures/sched/README.md`). It has
+(`crates/ronin-scheduler/tests/compat_sched.rs`, format in `fixtures/sched/README.md`). It has
 nothing to replay: there are no scheduler recordings yet (scheduler plan Q2, Q42).
 
 ## What we need
@@ -94,6 +94,6 @@ We can add to the list once the first recordings work end to end.
 
 ## How we use them
 
-`./dev cargo test -p rsmad-scheduler --test compat_sched` replays every file. Differences we
+`./dev cargo test -p ronin-scheduler --test compat_sched` replays every file. Differences we
 accept go to `fixtures/sched/deviations.toml` with a reason. See `fixtures/sched/README.md` for
 what is compared.

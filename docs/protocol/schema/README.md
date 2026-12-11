@@ -1,6 +1,6 @@
 # Wire schema
 
-Machine-readable facts about Nomad's wire types: type names, field names as they appear on the wire, Go types, omitempty behaviour and embedding. `rsmad-structs` is generated from these files (`cargo xtask structs-gen`), and every captured object in `fixtures/` is checked against them.
+Machine-readable facts about Nomad's wire types: type names, field names as they appear on the wire, Go types, omitempty behaviour and embedding. `ronin-structs` is generated from these files (`cargo xtask structs-gen`), and every captured object in `fixtures/` is checked against them.
 
 | File | Contents | Source (CR-1) |
 |---|---|---|

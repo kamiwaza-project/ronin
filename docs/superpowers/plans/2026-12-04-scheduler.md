@@ -1,23 +1,23 @@
-# Scheduler (`rsmad-scheduler`) Implementation Plan
+# Scheduler (`ronin-scheduler`) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the pure scheduler crate (SCH-001…007) in milestones, starting with node feasibility (M1, detailed below).
 
-**Architecture:** `rsmad-scheduler` is a pure, synchronous crate (ARC-2, SCH-007). It reads cluster state through its own `ClusterView` trait, because it sits in the same layer as `rsmad-state` and may not depend on it (`xtask/layers.toml`); `rsmad-server` implements the trait over `rsmad_state::State` with a newtype. Each milestone is a separate plan; this document fixes the cut and the shared interfaces, and details M1.
+**Architecture:** `ronin-scheduler` is a pure, synchronous crate (ARC-2, SCH-007). It reads cluster state through its own `ClusterView` trait, because it sits in the same layer as `ronin-state` and may not depend on it (`xtask/layers.toml`); `ronin-server` implements the trait over `ronin_state::State` with a newtype. Each milestone is a separate plan; this document fixes the cut and the shared interfaces, and details M1.
 
-**Tech Stack:** Rust 1.99 (edition 2024), `rsmad-structs` types, `regex` 1.13.1, `semver` 1.0.28 (both on the spec 09 list), `proptest` for property tests.
+**Tech Stack:** Rust 1.99 (edition 2024), `ronin-structs` types, `regex` 1.13.1, `semver` 1.0.28 (both on the spec 09 list), `proptest` for property tests.
 
 **Spec:** `docs/spec/05-server.md` §4 (SCH-001…007), `docs/spec/03-architecture.md` (ARC-2, STS-4, layers), `docs/spec/08-testing.md` (COV-3, `compat-sched`), `docs/spec/02-clean-room.md`.
 
 ## Global Constraints
 
 - Clean room (02 §2): implementation uses only `docs/`, public Nomad docs and fixtures; never Nomad source under BUSL. Wire-visible strings come from fixtures or public docs only.
-- SCH-007: no async, no I/O, no clock except an injected `now`, no randomness except an injected `rsmad_core::Rng`. `cargo xtask layers` forbids tokio, mio, hyper, reqwest, axum, tonic, redb, openraft, bollard in this crate.
-- COV-3: `rsmad-scheduler` needs ≥ 95 % line and ≥ 90 % branch coverage; SCH-007: mutation score ≥ 85 % (`cargo xtask mutants`).
+- SCH-007: no async, no I/O, no clock except an injected `now`, no randomness except an injected `ronin_core::Rng`. `cargo xtask layers` forbids tokio, mio, hyper, reqwest, axum, tonic, redb, openraft, bollard in this crate.
+- COV-3: `ronin-scheduler` needs ≥ 95 % line and ≥ 90 % branch coverage; SCH-007: mutation score ≥ 85 % (`cargo xtask mutants`).
 - Lints: clippy pedantic; library code must not use `unwrap`, `expect`, `panic!` or indexing; tests opt out with the usual `#![allow(...)]` header.
 - Every test carries `// req: SCH-00N (...)` for `cargo xtask trace`.
-- Gates before each commit: `./dev cargo fmt --all`, `./dev cargo clippy --workspace --all-targets`, `./dev cargo test -p rsmad-scheduler`, `./dev cargo xtask layers`, `./dev cargo machete`, `./dev typos`, `./dev cargo xtask trace`, `./dev cargo deny check`, `./dev cov` (update `coverage-baseline.json` for `rsmad-scheduler`).
+- Gates before each commit: `./dev cargo fmt --all`, `./dev cargo clippy --workspace --all-targets`, `./dev cargo test -p ronin-scheduler`, `./dev cargo xtask layers`, `./dev cargo machete`, `./dev typos`, `./dev cargo xtask trace`, `./dev cargo deny check`, `./dev cov` (update `coverage-baseline.json` for `ronin-scheduler`).
 - Conventional commits, no attribution lines.
 
 ## Milestones
@@ -39,8 +39,8 @@ Each milestone ends in working, tested code and gets its own detailed plan when 
 Shared interfaces fixed now (later milestones build on them):
 
 - `ClusterView` (Task 1) is the only way the crate reads state.
-- The scheduler's output is rsmad's own `Plan` type (M4); no plan struct is in the wire schema, and the plan applier lives in `rsmad-server` (M7).
-- Placement metrics are reported in `rsmad_structs::AllocMetric` (wire-visible in evaluations and allocations).
+- The scheduler's output is ronin's own `Plan` type (M4); no plan struct is in the wire schema, and the plan applier lives in `ronin-server` (M7).
+- Placement metrics are reported in `ronin_structs::AllocMetric` (wire-visible in evaluations and allocations).
 
 ## Open Questions (decisions or protocol work needed)
 
@@ -67,10 +67,10 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 1: `ClusterView` and its implementations
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/view.rs`, `crates/rsmad-scheduler/src/testing.rs`
-- Modify: `crates/rsmad-scheduler/src/lib.rs` (replace the skeleton docs; `pub mod view;` `#[cfg(any(test, feature = "testing"))] pub mod testing;`), `crates/rsmad-scheduler/Cargo.toml` (deps `rsmad-structs`, `rsmad-core`; feature `testing`; dev-dep on itself with `testing`)
-- Create: `crates/rsmad-server/src/view.rs`; Modify: `crates/rsmad-server/src/lib.rs`, `crates/rsmad-server/Cargo.toml` (dep `rsmad-scheduler`)
-- Test: `crates/rsmad-scheduler/tests/view.rs`, `crates/rsmad-server/tests/view.rs`
+- Create: `crates/ronin-scheduler/src/view.rs`, `crates/ronin-scheduler/src/testing.rs`
+- Modify: `crates/ronin-scheduler/src/lib.rs` (replace the skeleton docs; `pub mod view;` `#[cfg(any(test, feature = "testing"))] pub mod testing;`), `crates/ronin-scheduler/Cargo.toml` (deps `ronin-structs`, `ronin-core`; feature `testing`; dev-dep on itself with `testing`)
+- Create: `crates/ronin-server/src/view.rs`; Modify: `crates/ronin-server/src/lib.rs`, `crates/ronin-server/Cargo.toml` (dep `ronin-scheduler`)
+- Test: `crates/ronin-scheduler/tests/view.rs`, `crates/ronin-server/tests/view.rs`
 
 **Interfaces:**
 - Produces:
@@ -84,10 +84,10 @@ Shared interfaces fixed now (later milestones build on them):
       fn region(&self) -> &str;
   }
   ```
-  `rsmad_scheduler::testing::MemView { nodes: Vec<Node>, allocs: Vec<Allocation>, jobs: Vec<Job>, region: String }` (builder methods `with_node`, `with_alloc`, `with_job`). `rsmad_server::view::StateView<'a> { state: &'a State, region: &'a str }` implementing `ClusterView`.
+  `ronin_scheduler::testing::MemView { nodes: Vec<Node>, allocs: Vec<Allocation>, jobs: Vec<Job>, region: String }` (builder methods `with_node`, `with_alloc`, `with_job`). `ronin_server::view::StateView<'a> { state: &'a State, region: &'a str }` implementing `ClusterView`.
 
-- [ ] **Step 1:** Write `memview_answers_every_query` (two nodes, three allocs over two jobs; asserts `node("n1")`, `allocs_by_node("n1")` IDs, `allocs_by_job("default","web")` IDs, `job(...)`, `region()`), and in `rsmad-server/tests/view.rs` `state_view_matches_the_state` (same data through `StateStore`, same assertions).
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test view` and `-p rsmad-server --test view`. Expected: compile errors (types missing).
+- [ ] **Step 1:** Write `memview_answers_every_query` (two nodes, three allocs over two jobs; asserts `node("n1")`, `allocs_by_node("n1")` IDs, `allocs_by_job("default","web")` IDs, `job(...)`, `region()`), and in `ronin-server/tests/view.rs` `state_view_matches_the_state` (same data through `StateStore`, same assertions).
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test view` and `-p ronin-server --test view`. Expected: compile errors (types missing).
 - [ ] **Step 3:** Implement the trait, `MemView` (keeps insertion order) and `StateView` (delegates to `State::nodes`, `allocs_by_node`, `allocs_by_job`, `node`, `job`).
 - [ ] **Step 4:** Run both tests and `./dev cargo xtask layers`. Expected: PASS, `layers: ok`.
 - [ ] **Step 5:** Commit `feat(scheduler): cluster view`.
@@ -95,14 +95,14 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 2: Interpolation of constraint targets
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/interp.rs`
-- Test: `crates/rsmad-scheduler/tests/interp.rs`
+- Create: `crates/ronin-scheduler/src/interp.rs`
+- Test: `crates/ronin-scheduler/tests/interp.rs`
 
 **Interfaces:**
 - Produces: `pub fn resolve<'a>(target: &'a str, node: &'a Node, region: &'a str) -> Option<Cow<'a, str>>`: a target that is exactly `${...}` resolves the variable, `None` when the node lacks it; any other string is a literal. Variables (public interpolation docs): `${node.unique.id}`, `${node.unique.name}`, `${node.datacenter}`, `${node.class}`, `${node.pool}`, `${node.region}`, `${attr.<key>}` (from `Node.attributes`), `${meta.<key>}` (from `Node.meta`). `pub fn is_unique(target: &str) -> bool`: true for `${node.unique.*}`, `${attr.unique.*}`, `${meta.unique.*}` (class-unsafe, Task 7).
 
 - [ ] **Step 1:** Write `node_variables_resolve` (each variable above against a node with `id = "n1"`, `name = "web-1"`, `datacenter = "dc1"`, `node_class = "large"`, `node_pool = "prod"`, attributes `kernel.name = linux`, meta `rack = r1`, region `global`), `missing_attributes_resolve_to_none` (`${attr.nope}`, `${meta.nope}`, `${node.nope}`), `literals_are_themselves` (`"linux"`, `""`, `"${attr.x"` unterminated), `unique_targets_are_marked`.
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test interp`. Expected: FAIL (missing).
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test interp`. Expected: FAIL (missing).
 - [ ] **Step 3:** Implement `resolve` and `is_unique` in `interp.rs`.
 - [ ] **Step 4:** Run the test. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(scheduler): constraint target interpolation`.
@@ -110,8 +110,8 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 3: Constraint operators
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/constraint.rs`
-- Test: `crates/rsmad-scheduler/tests/constraint.rs`
+- Create: `crates/ronin-scheduler/src/constraint.rs`
+- Test: `crates/ronin-scheduler/tests/constraint.rs`
 
 **Interfaces:**
 - Consumes: `interp::resolve`.
@@ -119,7 +119,7 @@ Shared interfaces fixed now (later milestones build on them):
 - Operators (constraint docs): `=` (also the default when `operand` is empty), `!=`, `>`, `>=`, `<`, `<=`, `regexp` (RE2 via `regex`), `set_contains` and `set_contains_all` (all items), `set_contains_any`, `is_set`, `is_not_set`; `version` and `semver` fail until Task 4 adds them. Unknown operators fail. Ordering: numeric when both sides parse as `i64`, else when both parse as `f64`, else lexical. Sets: split on `,`, trim items (Q5). Missing left value: `!=` and `is_not_set` match; all others fail (Q4).
 
 - [ ] **Step 1:** Write `equality_and_default_operator`, `ordering_is_numeric_for_numbers_and_lexical_otherwise` (cases from Review Focus), `regexp_matches_and_invalid_patterns_fail` (`"^linux$"` matches `linux`; `"("` fails without panic; a second check reuses the cache, asserted via `Matcher::cached_patterns() == 1`), `sets_contain_all_or_any` (`"a,b,c"` vs `"a, c"` all = true; `"a,x"` all = false, any = true), `is_set_and_is_not_set`, `missing_attributes_match_only_not_equal_and_is_not_set`, `unknown_operators_fail`, `constraint_keys_join_the_three_fields`.
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test constraint`. Expected: FAIL.
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test constraint`. Expected: FAIL.
 - [ ] **Step 3:** Implement `Matcher` and `constraint_key`.
 - [ ] **Step 4:** Run the test. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(scheduler): constraint operators`.
@@ -127,16 +127,16 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 4: `version` and `semver` constraints
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/version.rs`
-- Modify: `Cargo.toml` (workspace dep `semver = "1.0.28"`), `crates/rsmad-scheduler/Cargo.toml`
-- Test: `crates/rsmad-scheduler/tests/version.rs`
+- Create: `crates/ronin-scheduler/src/version.rs`
+- Modify: `Cargo.toml` (workspace dep `semver = "1.0.28"`), `crates/ronin-scheduler/Cargo.toml`
+- Test: `crates/ronin-scheduler/tests/version.rs`
 
 **Interfaces:**
 - Produces: `pub struct VersionReq` with `pub fn parse_version(req: &str) -> Option<VersionReq>` and `pub fn parse_semver(req: &str) -> Option<VersionReq>`; `pub fn matches(&self, version: &str) -> bool`.
 - `version` (constraint docs): comma-separated clauses of `=`, `!=`, `>`, `>=`, `<`, `<=`, `~>` (Q5) over dotted numeric versions of any length (`5.15`, `1.2.3`), missing segments read as 0, optional `-prerelease`; a prerelease version never satisfies a clause without a prerelease. `semver`: SemVer 2.0 versions only (via `semver::Version::parse`), the same comparison operators, no `~>`; prereleases do satisfy non-prerelease clauses.
 
 - [ ] **Step 1:** Write `version_accepts_documented_examples` (`">= 0.1.0, < 0.2"`: `0.1.5` yes, `0.2.0` no; `"> 5.15"`: `5.15.1` yes), `pessimistic_operator_bounds` (`"~> 1.2"`: `1.9` yes, `2.0` no; `"~> 1.2.3"`: `1.2.9` yes, `1.3.0` no), `version_rejects_prereleases_semver_accepts_them` (`">= 1.0"` with `1.6.0-beta`), `semver_rejects_pessimistic_and_non_semver` (`"~> 1.0"` → `None`; version `"5.15"` does not match), `garbage_parses_to_none`. Add a proptest `clauses_agree_with_component_comparison` (random `a.b.c` pairs, each operator agrees with lexicographic comparison of the numeric triple).
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test version`. Expected: FAIL.
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test version`. Expected: FAIL.
 - [ ] **Step 3:** Implement the parser and comparison; add the `version` and `semver` operators to `Matcher::matches` (Task 3), caching each `VersionReq` by string, and extend `constraint.rs`'s tests with `version_operators_use_version_req`.
 - [ ] **Step 4:** Run the version and constraint tests. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(scheduler): version and semver constraints`.
@@ -144,14 +144,14 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 5: Node filters (readiness, pool, datacenter, drivers, host volumes)
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/filters.rs`
-- Test: `crates/rsmad-scheduler/tests/filters.rs`
+- Create: `crates/ronin-scheduler/src/filters.rs`
+- Test: `crates/ronin-scheduler/tests/filters.rs`
 
 **Interfaces:**
 - Produces: `pub fn ready(node: &Node) -> bool` (status `ready`, eligibility `eligible`, no `DrainStrategy`); `pub fn in_pool(job: &Job, node: &Node) -> bool` (job pool, `"default"` when empty); `pub fn in_datacenters(patterns: &[String], datacenter: &str) -> bool` (`*` matches any run of characters, no other metacharacters; empty list means `["*"]`); `pub fn missing_driver(group: &TaskGroup, node: &Node) -> Option<String>` (first task driver not `detected && healthy` in `Node.drivers`); `pub fn missing_host_volume(group: &TaskGroup, node: &Node) -> Option<String>` (first `type = "host"` volume request whose `source` is not in `Node.host_volumes`, or that needs write access to a read-only host volume).
 
 - [ ] **Step 1:** Write `only_ready_eligible_undrained_nodes_pass`, `jobs_default_to_the_default_pool`, `datacenter_globs` (`["*"]`, `[]`, `["dc1"]`, `["us-*-1"]` against `us-east-1` yes / `us-east-2` no / `eu-west-1` no), `drivers_must_be_detected_and_healthy`, `host_volumes_must_exist_and_be_writable_when_needed`.
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test filters`. Expected: FAIL.
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test filters`. Expected: FAIL.
 - [ ] **Step 3:** Implement the five functions.
 - [ ] **Step 4:** Run the test. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(scheduler): node filters`.
@@ -159,15 +159,15 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 6: `distinct_hosts` and `distinct_property`
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/distinct.rs`
-- Test: `crates/rsmad-scheduler/tests/distinct.rs`
+- Create: `crates/ronin-scheduler/src/distinct.rs`
+- Test: `crates/ronin-scheduler/tests/distinct.rs`
 
 **Interfaces:**
 - Consumes: `ClusterView`, `interp::resolve`.
 - Produces: `pub struct Proposed<'a> { pub node_id: &'a str, pub task_group: &'a str }` (placements already in the plan for this job); `pub struct Distinct` built by `Distinct::new<V: ClusterView>(view: &V, job: &Job, group: &TaskGroup, proposed: &[Proposed<'_>]) -> Distinct`; `pub fn allows(&self, node: &Node, region: &str) -> Result<(), DistinctViolation>` with `pub enum DistinctViolation { Hosts, Property(String /* constraint_key */) }`. Counts only allocations of this job that are desired to run and not client-terminal (`complete`, `failed`, `lost`), plus `proposed`. Job-level constraints count the whole job; group-level ones count the group (constraint docs). `distinct_property`'s `RTarget` is the allowed count, default 1; a non-numeric or < 1 value filters every node.
 
 - [ ] **Step 1:** Write `distinct_hosts_at_job_level_counts_every_group`, `distinct_hosts_at_group_level_counts_its_group`, `proposed_placements_count`, `distinct_property_allows_its_count_per_value` (`${meta.rack}` with `"2"`: third on `r1` refused), `stopped_allocations_do_not_count`, `nodes_without_the_property_are_refused`.
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test distinct`. Expected: FAIL.
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test distinct`. Expected: FAIL.
 - [ ] **Step 3:** Implement `Distinct`.
 - [ ] **Step 4:** Run the test. Expected: PASS.
 - [ ] **Step 5:** Commit `feat(scheduler): distinct hosts and properties`.
@@ -175,8 +175,8 @@ Shared interfaces fixed now (later milestones build on them):
 ### Task 7: Feasibility pipeline, class cache and metrics
 
 **Files:**
-- Create: `crates/rsmad-scheduler/src/feasible.rs`
-- Test: `crates/rsmad-scheduler/tests/feasible.rs`
+- Create: `crates/ronin-scheduler/src/feasible.rs`
+- Test: `crates/ronin-scheduler/tests/feasible.rs`
 
 **Interfaces:**
 - Consumes: Tasks 1–6 (`DistinctViolation::Hosts` maps to `Filtered::DistinctHosts`, `Property(k)` to `Filtered::DistinctProperty(k)`).
@@ -194,9 +194,9 @@ Shared interfaces fixed now (later milestones build on them):
 - Order of checks: ready, pool, datacenter (these set `NodesInPool` and per-datacenter `NodesAvailable` only for nodes that pass), then the class-cached checks (drivers, job + group + task constraints that use no unique target), then host volumes, unique constraints and `Distinct`. The cache key is `Node.computed_class`; an empty class is never cached. Metrics: every `check` adds 1 to `NodesEvaluated`; a filtered node adds 1 to `NodesFiltered`, to `ClassFiltered[node_class]` when filtered by a class-cached check, and to `ConstraintFiltered[constraint_key]` for constraint failures.
 
 - [ ] **Step 1:** Write `a_feasible_node_passes_every_check`, `each_filter_reports_its_reason` (table: one node per `Filtered` variant), `class_cache_skips_repeated_class_checks` (100 nodes of one class with a failing driver: the driver map is read once, asserted with `Feasibility::class_checks() == 1`), `unique_constraints_bypass_the_class_cache`, `metrics_count_evaluated_filtered_and_reasons` (asserts `NodesEvaluated`, `NodesFiltered`, `ClassFiltered`, `ConstraintFiltered`, `NodesInPool`, `NodesAvailable`).
-- [ ] **Step 2:** Run `./dev cargo test -p rsmad-scheduler --test feasible`. Expected: FAIL.
+- [ ] **Step 2:** Run `./dev cargo test -p ronin-scheduler --test feasible`. Expected: FAIL.
 - [ ] **Step 3:** Implement `Feasibility`.
-- [ ] **Step 4:** Run the crate's tests, then all gates from Global Constraints, then `./dev cargo xtask mutants -p rsmad-scheduler` (score ≥ 85 %). Expected: PASS; update `coverage-baseline.json`.
+- [ ] **Step 4:** Run the crate's tests, then all gates from Global Constraints, then `./dev cargo xtask mutants -p ronin-scheduler` (score ≥ 85 %). Expected: PASS; update `coverage-baseline.json`.
 - [ ] **Step 5:** Commit `feat(scheduler): feasibility checks`.
 
 ---
@@ -207,7 +207,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 **Behaviour sources (public docs):** `resources`, `network`, `device`, `ephemeral_disk`, client `reserved` and `min/max_dynamic_port`, `/v1/operator/scheduler`, scheduling concepts, `affinity` and `spread` pages. Facts used: ports are dynamic in `20000..=32000` by default; `cores` excludes `cpu`; `memory_max` counts only with `MemoryOversubscriptionEnabled`; `secrets` adds to memory; ephemeral disk is in MB; device names are `type`, `vendor/type` or `vendor/type/model` with `count` default 1; `SchedulerAlgorithm` is `binpack` (default) or `spread`; `NodeLimitForFeasibilityChecks` defaults to 100; scores shown are `binpack`, `job-anti-affinity`, `node-reschedule-penalty`, `node-affinity` and a final score; the node limit is 2 for batch, "a minimum of two or the log2 of the total number of nodes" for service, and the task group count up to the limit setting with affinity or spread.
 
-**Provisional (Q1):** the docs give no score formulas. M2 implements the formulas in Task 6 behind one module, `score.rs`, so a protocol doc can replace them without touching selection. Until then rsmad ranks sensibly but not like Nomad (SCH-004 node equality will not hold).
+**Provisional (Q1):** the docs give no score formulas. M2 implements the formulas in Task 6 behind one module, `score.rs`, so a protocol doc can replace them without touching selection. Until then ronin ranks sensibly but not like Nomad (SCH-004 node equality will not hold).
 
 ### M2 Open Questions
 
@@ -219,18 +219,18 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 8: Node capacity and current usage
 
-**Files:** Create `crates/rsmad-scheduler/src/capacity.rs`, `crates/rsmad-scheduler/src/alloc.rs`; Modify `distinct.rs` (use `alloc::is_live`), `lib.rs`; Test `crates/rsmad-scheduler/tests/capacity.rs`.
+**Files:** Create `crates/ronin-scheduler/src/capacity.rs`, `crates/ronin-scheduler/src/alloc.rs`; Modify `distinct.rs` (use `alloc::is_live`), `lib.rs`; Test `crates/ronin-scheduler/tests/capacity.rs`.
 
 **Interfaces:**
 - Produces: `alloc::is_live(a: &Allocation) -> bool` (desired `run`, client status not `complete`/`failed`/`lost`; replaces `distinct.rs`'s private copy). `pub struct Capacity { pub cpu_mhz: i64, pub memory_mb: i64, pub disk_mb: i64, pub cores: Vec<u16> }` with `Capacity::of(node: &Node) -> Capacity`: `NodeResources` minus `ReservedResources` (cpu shares, memory, disk; reservable cores minus reserved cores), never below 0; a node without `NodeResources` has zero capacity. `pub struct Usage { pub cpu_mhz: i64, pub memory_mb: i64, pub disk_mb: i64, pub cores: BTreeSet<u16>, pub ports: BTreeSet<(String /*host ip*/, u16)>, pub device_ids: BTreeSet<String> }` with `Usage::of<'a>(allocs: impl Iterator<Item = &'a Allocation>) -> Usage` summing the `AllocatedResources` (task cpu shares and reserved cores, task memory `memory_mb`, shared disk, shared ports by host IP, task network reserved and dynamic ports by IP, device instance IDs) of live allocations only.
 
-- [ ] Step 1: tests `capacity_subtracts_reservations` (8000 MHz, 16384 MB, 100000 MB disk, cores 0–7; reserved 500 MHz, 1024 MB, 5000 MB, cores 0–1 → 7500, 15360, 95000, cores 2–7), `nodes_without_resources_have_none`, `usage_sums_live_allocations_only` (two live, one stopped, one client-complete), `usage_collects_ports_cores_and_device_ids`. Run `./dev cargo test -p rsmad-scheduler --test capacity` → FAIL.
+- [ ] Step 1: tests `capacity_subtracts_reservations` (8000 MHz, 16384 MB, 100000 MB disk, cores 0–7; reserved 500 MHz, 1024 MB, 5000 MB, cores 0–1 → 7500, 15360, 95000, cores 2–7), `nodes_without_resources_have_none`, `usage_sums_live_allocations_only` (two live, one stopped, one client-complete), `usage_collects_ports_cores_and_device_ids`. Run `./dev cargo test -p ronin-scheduler --test capacity` → FAIL.
 - [ ] Step 2: implement; run → PASS; run the distinct tests → PASS.
 - [ ] Step 3: commit `feat(scheduler): node capacity and usage`.
 
 ### Task 9: A task group's demand
 
-**Files:** Create `crates/rsmad-scheduler/src/ask.rs`; Test `tests/ask.rs`.
+**Files:** Create `crates/ronin-scheduler/src/ask.rs`; Test `tests/ask.rs`.
 
 **Interfaces:**
 - Produces: `pub struct Ask { pub cpu_mhz: i64, pub cores: usize, pub memory_mb: i64, pub memory_max_mb: i64, pub disk_mb: i64, pub ports: Vec<PortAsk>, pub devices: Vec<DeviceAsk> }`, `pub struct PortAsk { pub label: String, pub value: Option<u16> /* static */, pub to: i64, pub host_network: String /* "default" when empty */ }`, `pub struct DeviceAsk { pub task: String, pub name: String, pub count: u64, pub constraints: Vec<Constraint>, pub affinities: Vec<Affinity> }`; `Ask::of(group: &TaskGroup) -> Ask`. Sum over all tasks (Q8): `cpu`, `cores`, `memory_mb + secrets_mb`, `memory_max_mb` (or `memory_mb` when unset); disk from `ephemeral_disk.size_mb`; ports from the group `networks` (first block) and task networks; a port with `value > 0` is static.
@@ -240,7 +240,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 10: Fit and exhaustion
 
-**Files:** Create `crates/rsmad-scheduler/src/fit.rs`; Test `tests/fit.rs`.
+**Files:** Create `crates/ronin-scheduler/src/fit.rs`; Test `tests/fit.rs`.
 
 **Interfaces:**
 - Consumes: `Capacity`, `Usage`, `Ask`.
@@ -251,10 +251,10 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 11: Port assignment
 
-**Files:** Create `crates/rsmad-scheduler/src/ports.rs`; Test `tests/ports.rs`.
+**Files:** Create `crates/ronin-scheduler/src/ports.rs`; Test `tests/ports.rs`.
 
 **Interfaces:**
-- Consumes: `Usage.ports`, `PortAsk`, `rsmad_core::Rng` (add `rsmad-core` to the crate).
+- Consumes: `Usage.ports`, `PortAsk`, `ronin_core::Rng` (add `ronin-core` to the crate).
 - Produces: `pub fn assign(node: &Node, used: &Usage, asks: &[PortAsk], rng: &dyn Rng) -> Result<Vec<AllocatedPortMapping>, String>`. Host networks: the node's `NodeResources.node_networks` addresses, matched by `alias` (empty alias is `default`). Reserved: `ReservedResources.networks.reserved_host_ports` on every address plus each address's own `reserved_ports` (comma list with `a-b` ranges). Static ports fail on collision (`network: port <label>`); dynamic ones are drawn uniformly (Q10) from `min_dynamic_port..=max_dynamic_port` (20000 and 32000 when 0), skipping used, reserved and already assigned ones; a missing host network fails with `network: host network <name>`.
 
 - [ ] Step 1: tests `static_ports_collide_with_used_and_reserved`, `dynamic_ports_avoid_used_reserved_and_each_other` (seeded `SeededRng`), `ranges_in_reserved_ports_parse` (`"22,80-82"`), `host_networks_are_matched_by_alias`, `an_exhausted_range_fails` (range of 2, three asks). Run → FAIL.
@@ -262,7 +262,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 12: Devices
 
-**Files:** Create `crates/rsmad-scheduler/src/devices.rs`; Modify `interp.rs` (device variables); Test `tests/devices.rs`.
+**Files:** Create `crates/ronin-scheduler/src/devices.rs`; Modify `interp.rs` (device variables); Test `tests/devices.rs`.
 
 **Interfaces:**
 - Produces: `interp::resolve_device(target: &str, device: &NodeDeviceResource) -> Option<String>` for `${device.type}`, `${device.vendor}`, `${device.model}` (the resource `name`), `${device.ids}` (comma list of healthy instance IDs), `${device.attr.<key>}` (plain value, Q9); `pub fn assign(node: &Node, used: &Usage, asks: &[DeviceAsk], matcher: &mut Matcher) -> Result<Vec<(String /* task */, AllocatedDeviceResource)>, String>`: a request matches a device group whose type, `vendor/type` or `vendor/type/name` equals its name and whose constraints hold; it takes `count` healthy unused instance IDs, lowest first; failure is `devices: <name>`.
@@ -272,7 +272,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 13: Scores (provisional, Q1)
 
-**Files:** Create `crates/rsmad-scheduler/src/score.rs`; Test `tests/score.rs`.
+**Files:** Create `crates/ronin-scheduler/src/score.rs`; Test `tests/score.rs`.
 
 **Interfaces:**
 - Produces: `pub enum Algorithm { Binpack, Spread }`; `pub struct ScoreInput<'a> { pub node: &'a Node, pub fit: &'a Fit, pub algorithm: Algorithm, pub same_group_on_node: usize, pub group_count: i64, pub previous_nodes: &'a [String], pub affinities: &'a [&'a Affinity], pub spreads: &'a [&'a Spread], pub spread_counts: &'a HashMap<String, usize> /* attribute value → live and proposed allocations of the job */, pub region: &'a str }`; `pub fn score(input: &ScoreInput<'_>, matcher: &mut Matcher) -> Scores`; `pub struct Scores(pub IndexMap<&'static str, f64>)` with `final_score(&self) -> f64` = mean of the non-zero scores, 0 when all are zero (consistent with the docs' `alloc status -verbose` example: 0.225, −0.6, 0, 1 → 0.208); scorers, each in `[-1, 1]`:
@@ -287,14 +287,14 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 14: Selection with node limits
 
-**Files:** Create `crates/rsmad-scheduler/src/select.rs`; Test `tests/select.rs`.
+**Files:** Create `crates/ronin-scheduler/src/select.rs`; Test `tests/select.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 7–13.
 - Produces: `pub struct SchedulerParams { pub algorithm: Algorithm, pub oversubscription: bool, pub node_limit: usize }` with `SchedulerParams::of(cfg: &SchedulerConfiguration, pool: Option<&NodePool>) -> SchedulerParams` (pool overrides, defaults `binpack`, `false`, 100); `pub struct Placement { pub node_id: String, pub cores: Vec<u16>, pub ports: Vec<AllocatedPortMapping>, pub devices: Vec<(String, AllocatedDeviceResource)>, pub scores: Scores }`; `pub fn select<V: ClusterView>(view: &V, job: &Job, group: &TaskGroup, proposed: &[Proposed<'_>], previous: Option<&Allocation>, params: &SchedulerParams, rng: &dyn Rng, metric: &mut AllocMetric) -> Option<Placement>`. Nodes are shuffled with `rng`, then checked in order: feasibility (M1), fit, ports, devices (failures add to `NodesExhausted`, `DimensionExhausted[dim]` and `ClassExhausted[node_class]`), then scored; scoring stops after `limit` fitting nodes, where `limit` is 2 for batch and sysbatch, `max(2, ceil(log2(nodes in pool)))` for service, and `min(group count, node_limit)` when the group, job or tasks have affinities or spreads. The best final score wins; ties keep the earlier node. `ScoreMetaData` lists every scored node, best first.
 
 - [ ] Step 1: tests `the_best_scored_node_wins`, `batch_scores_two_nodes`, `service_scores_log2_nodes`, `affinity_scores_up_to_the_group_count_and_the_limit`, `exhaustion_is_counted_by_dimension_and_class`, `no_fitting_node_returns_none_with_metrics`, `the_same_seed_picks_the_same_node`, `params_take_pool_overrides`. Run → FAIL.
-- [ ] Step 2: implement; run the crate's tests and all gates; run `./dev cargo mutants -p rsmad-scheduler -j 1` and `./dev cargo xtask mutation-score` (≥ 85 %); update `coverage-baseline.json`.
+- [ ] Step 2: implement; run the crate's tests and all gates; run `./dev cargo mutants -p ronin-scheduler -j 1` and `./dev cargo xtask mutation-score` (≥ 85 %); update `coverage-baseline.json`.
 - [ ] Step 3: commit `feat(scheduler): node selection`.
 
 ### M2 Review Focus
@@ -329,7 +329,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 15: Allocation names and indexes
 
-**Files:** Create `crates/rsmad-scheduler/src/names.rs`; Test `tests/names.rs`.
+**Files:** Create `crates/ronin-scheduler/src/names.rs`; Test `tests/names.rs`.
 
 **Interfaces:**
 - Produces: `pub fn alloc_name(job_id: &str, group: &str, index: usize) -> String` (`<job>.<group>[<index>]`, Q13); `pub fn alloc_index(name: &str) -> Option<usize>`; `pub struct Indexes` with `Indexes::of<'a>(names: impl Iterator<Item = &'a str>) -> Indexes`, `next(&mut self) -> usize` (lowest index not in use, then marks it used), `highest(&self, n: usize) -> Vec<usize>` (the `n` highest in use, for scale-down, Q14).
@@ -339,7 +339,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 16: Sorting a group's allocations
 
-**Files:** Create `crates/rsmad-scheduler/src/classify.rs`; Test `tests/classify.rs`.
+**Files:** Create `crates/ronin-scheduler/src/classify.rs`; Test `tests/classify.rs`.
 
 **Interfaces:**
 - Consumes: `ClusterView`, `alloc::is_live`.
@@ -350,7 +350,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 17: Reschedule policy
 
-**Files:** Create `crates/rsmad-scheduler/src/reschedule.rs`; Test `tests/reschedule.rs`.
+**Files:** Create `crates/ronin-scheduler/src/reschedule.rs`; Test `tests/reschedule.rs`.
 
 **Interfaces:**
 - Produces: `pub struct Policy { pub attempts: u32, pub interval: Duration, pub delay: Duration, pub function: DelayFunction, pub max_delay: Duration, pub unlimited: bool }`, `pub enum DelayFunction { Constant, Exponential, Fibonacci }`; `Policy::of(group: &TaskGroup, job_type: &str) -> Option<Policy>` (the group's `reschedule_policy`, else the documented default for `service` or `batch`; `None` for `system`, `sysbatch`, and for a disabled policy); `pub enum Reschedule { Now, Later(Timestamp), Never }`; `pub fn decide(alloc: &Allocation, policy: &Policy, now: Timestamp) -> Reschedule` — attempts are the `RescheduleTracker` events within `interval` before now (unlimited ignores them); the next delay is the function applied to the number of previous events (exponential `delay × 2^n`, fibonacci over the event sequence, capped by `max_delay`; constant `delay`); due at failure time (Q15) + delay; `force_reschedule` → `Now` whenever a policy exists.
@@ -360,7 +360,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 18: In-place or destructive updates
 
-**Files:** Create `crates/rsmad-scheduler/src/update.rs`; Test `tests/update.rs`.
+**Files:** Create `crates/ronin-scheduler/src/update.rs`; Test `tests/update.rs`.
 
 **Interfaces:**
 - Produces: `pub enum Change { None, InPlace, Destructive }`; `pub fn change(old: &Job, new: &Job, group: &str) -> Change`: `None` when the allocation's job version equals the job's; `InPlace` or `Destructive` per Q12, comparing the group (by name; a group missing in the old job is `Destructive`) with the in-place fields cleared, and the job's placement fields.
@@ -370,7 +370,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 19: Reconnecting allocations
 
-**Files:** Create `crates/rsmad-scheduler/src/reconnect.rs`; Test `tests/reconnect.rs`.
+**Files:** Create `crates/ronin-scheduler/src/reconnect.rs`; Test `tests/reconnect.rs`.
 
 **Interfaces:**
 - Produces: `pub enum Keep { Original, Replacement }`; `pub fn keep(original: &Allocation, replacement: &Allocation, strategy: &str) -> Keep`: `keep_original`; `keep_replacement`; `longest_running` (earliest `started_at` of its tasks still running, ties keep the original); `best_score` and unknown strategies (the default): the higher `norm_score` of the allocation's own node in its `Metrics.ScoreMetaData`, ties and missing scores keep the original.
@@ -380,7 +380,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 20: Rollouts and deployments
 
-**Files:** Create `crates/rsmad-scheduler/src/rollout.rs`; Test `tests/rollout.rs`.
+**Files:** Create `crates/ronin-scheduler/src/rollout.rs`; Test `tests/rollout.rs`.
 
 **Interfaces:**
 - Produces: `pub struct Rollout { pub canaries: usize /* to place now */, pub destructive: usize /* old allocations to replace now */, pub needs_deployment: bool }`; `pub fn plan(group: &TaskGroup, update: &UpdateStrategy, old: usize /* live allocations of older versions needing a destructive update */, new_placed: usize, new_unhealthy: usize, canaries_placed: usize, deployment: Option<&DeploymentState>, deployment_failed: bool) -> Rollout`. `max_parallel = 0`: everything now, no deployment. A failed deployment: nothing. Canaries wanted and not promoted: place `canary − canaries_placed`, no destructive updates. Otherwise destructive `min(old, max_parallel − new_unhealthy)`. `needs_deployment` when the group has a positive `max_parallel` and something changes (destructive updates or canaries).
@@ -390,7 +390,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 21: The job reconciler
 
-**Files:** Create `crates/rsmad-scheduler/src/reconcile.rs`; Test `tests/reconcile.rs`.
+**Files:** Create `crates/ronin-scheduler/src/reconcile.rs`; Test `tests/reconcile.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 15–20, `ClusterView`.
@@ -407,7 +407,7 @@ Shared interfaces fixed now (later milestones build on them):
   Order per group: a missing or stopped job stops every live allocation (`JobStopped`); lost → stop as lost + place a replacement (no reschedule attempt); disconnecting → `disconnect`, plus a replacement when `replace`; reconnecting → keep one of each pair (Task 19), stop the other (`ReconnectLoser`), `reconnect` the kept original; migrate → stop + place (`previous` set); failed → per `decide`: `Now` places a replacement (`reschedule: true`), `Later` adds `Delayed`, `Never` ignores; then updates: `InPlace` → `in_place`, destructive ones paced by Task 20 (stop + place with `previous`, canaries placed with `canary: true`); then count: batch counts complete allocations as done, service does not; place up to `count` with the lowest free indexes, stop the highest indexes above it (`Shrink`). A deployment of an older job version is canceled (`cancel_deployment`, Q16); a new one is created when Task 20 says so. `desired` counts each decision in the matching `DesiredUpdates` field.
 
 - [ ] Step 1: tests (each asserts `Reconciled` and `desired`): `a_new_job_places_count_allocations`, `a_stopped_or_purged_job_stops_everything`, `scaling_up_fills_gaps_and_down_stops_the_highest`, `lost_allocations_are_replaced_without_an_attempt`, `disconnected_allocations_go_unknown_and_get_a_replacement`, `reconnects_keep_one_of_each_pair`, `migrations_stop_and_replace`, `failures_reschedule_now_or_later_or_never`, `in_place_updates_touch_every_allocation`, `destructive_updates_roll_with_a_deployment`, `canaries_wait_for_promotion`, `a_newer_version_cancels_the_old_deployment`, `batch_counts_completed_allocations`. Run → FAIL.
-- [ ] Step 2: implement; run the crate's tests, all gates, `./dev sh -c 'CARGO_TARGET_DIR=/cache/target-mutants cargo mutants -p rsmad-scheduler --no-shuffle -j 1'` and `./dev cargo xtask mutation-score` (≥ 85 %); update `coverage-baseline.json`.
+- [ ] Step 2: implement; run the crate's tests, all gates, `./dev sh -c 'CARGO_TARGET_DIR=/cache/target-mutants cargo mutants -p ronin-scheduler --no-shuffle -j 1'` and `./dev cargo xtask mutation-score` (≥ 85 %); update `coverage-baseline.json`.
 - [ ] Step 3: commit `feat(scheduler): job reconciler`.
 
 ### M3 Review Focus
@@ -422,7 +422,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ## M4: Generic scheduler (`service`, `batch`)
 
-**Goal:** One function that runs an evaluation for a `service` or `batch` job end to end: reconcile (M3), place every new allocation with `select` (M2), and return rsmad's own `Plan` plus the evaluation's outcome (status, `FailedTGAllocs`, `QueuedAllocations`, blocked-evaluation data, delayed follow-ups, `job plan` annotations). Still pure (SCH-007): no IDs, no clock, no writes; the server (M7) turns the plan into allocations and Raft writes.
+**Goal:** One function that runs an evaluation for a `service` or `batch` job end to end: reconcile (M3), place every new allocation with `select` (M2), and return ronin's own `Plan` plus the evaluation's outcome (status, `FailedTGAllocs`, `QueuedAllocations`, blocked-evaluation data, delayed follow-ups, `job plan` annotations). Still pure (SCH-007): no IDs, no clock, no writes; the server (M7) turns the plan into allocations and Raft writes.
 
 **Behaviour sources (public docs):** `nomad eval status` / `eval list` (statuses `pending`, `complete`, `failed`, `blocked`, `canceled`; "Failed Placements" per task group with the placement metrics; queued allocations), `nomad job plan` (`DesiredTGUpdates` annotations), job `all_at_once`, group `ephemeral_disk.sticky` ("best-effort attempt to place the updated allocation on the same machine"), scheduling concepts page (blocked evaluations are re-run when cluster capacity changes; evaluations reference the plan).
 
@@ -437,7 +437,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 22: Plan overlay view
 
-**Files:** Create `crates/rsmad-scheduler/src/overlay.rs`; Test `tests/overlay.rs`.
+**Files:** Create `crates/ronin-scheduler/src/overlay.rs`; Test `tests/overlay.rs`.
 
 **Interfaces:**
 - Consumes: `ClusterView`.
@@ -448,7 +448,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 23: Class eligibility from selection
 
-**Files:** Modify `crates/rsmad-scheduler/src/feasible.rs`, `crates/rsmad-scheduler/src/select.rs`; Test `tests/feasible.rs`, `tests/select.rs`.
+**Files:** Modify `crates/ronin-scheduler/src/feasible.rs`, `crates/ronin-scheduler/src/select.rs`; Test `tests/feasible.rs`, `tests/select.rs`.
 
 **Interfaces:**
 - Produces: `Feasibility::class_eligibility(&self) -> IndexMap<String, bool>` (per computed class checked: `true` when any datacenter's class result was `Ok`; classes in first-seen order); `pub fn escapes(job: &Job, group: &TaskGroup) -> bool` in `feasible.rs` (a job, group or task constraint uses a unique target); `pub fn select_tracked<…>(same parameters as select, eligibility: &mut IndexMap<String, bool>) -> Option<Placement>` merging each class's eligibility with OR; `select` keeps its signature and delegates.
@@ -458,7 +458,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 24: Plan and outcome types
 
-**Files:** Create `crates/rsmad-scheduler/src/plan.rs`; Test `tests/plan.rs`.
+**Files:** Create `crates/ronin-scheduler/src/plan.rs`; Test `tests/plan.rs`.
 
 **Interfaces:**
 - Consumes: `reconcile::{Place, StopReason, NewDeployment}`, `select::Placement`.
@@ -479,7 +479,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 25: Placing the reconciler's allocations
 
-**Files:** Create `crates/rsmad-scheduler/src/place.rs`; Test `tests/place.rs`.
+**Files:** Create `crates/ronin-scheduler/src/place.rs`; Test `tests/place.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 22–24, `select::{select_tracked, SchedulerParams, Placement}`, `distinct::Proposed`, `capacity::Usage`, `random::Random`.
@@ -491,7 +491,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 26: The generic scheduler
 
-**Files:** Create `crates/rsmad-scheduler/src/generic.rs`; Test `tests/generic.rs`.
+**Files:** Create `crates/ronin-scheduler/src/generic.rs`; Test `tests/generic.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 22–25, `reconcile::reconcile`.
@@ -535,7 +535,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 27: Pinned placements
 
-**Files:** Modify `crates/rsmad-scheduler/src/reconcile.rs` (`Place`), `src/place.rs`; Test `tests/place.rs` (and the `Place` literals in `tests/plan.rs`).
+**Files:** Modify `crates/ronin-scheduler/src/reconcile.rs` (`Place`), `src/place.rs`; Test `tests/place.rs` (and the `Place` literals in `tests/plan.rs`).
 
 **Interfaces:**
 - Produces: `Place.node: Option<String>` ("the node it must run on; system schedulers"), `None` everywhere in M3. In `place_all`, a pinned place selects on `view.only(node)` with no sticky step and no fallback; a pinned place is tried even after its group failed (each node is independent), and its failures add to the group's one failed metric as `coalesced_failures` like Q20. Unpinned places keep M4's rules.
@@ -545,7 +545,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 28: Admitting a running allocation's node
 
-**Files:** Modify `crates/rsmad-scheduler/src/feasible.rs`; Test `tests/feasible.rs`.
+**Files:** Modify `crates/ronin-scheduler/src/feasible.rs`; Test `tests/feasible.rs`.
 
 **Interfaces:**
 - Produces: `Feasibility::admits(&mut self, node: &Node) -> bool`: pool, datacenter, driver, class and unique constraints and host volumes as in `check`, without the readiness and `distinct_*` steps; uses the class cache, and does not touch the metric.
@@ -555,7 +555,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 29: The system reconciler
 
-**Files:** Create `crates/rsmad-scheduler/src/system.rs`; Modify `src/reconcile.rs` (`StopReason::NodeInfeasible`), `src/plan.rs` (its description, provisional: "node no longer meets the job's constraints"); Test `tests/system.rs`, `tests/plan.rs` (add the variant to `every_stop_reason_has_a_description`).
+**Files:** Create `crates/ronin-scheduler/src/system.rs`; Modify `src/reconcile.rs` (`StopReason::NodeInfeasible`), `src/plan.rs` (its description, provisional: "node no longer meets the job's constraints"); Test `tests/system.rs`, `tests/plan.rs` (add the variant to `every_stop_reason_has_a_description`).
 
 **Interfaces:**
 - Consumes: Task 27's `Place.node`, Task 28's `admits`, `classify::classify`, `update::change`, `names::alloc_name`, `alloc::is_live`.
@@ -573,7 +573,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 30: `process` runs system jobs
 
-**Files:** Modify `crates/rsmad-scheduler/src/generic.rs` (module docs: "every scheduler"), `src/lib.rs`; Test `tests/system.rs`, `tests/generic.rs` (`system_jobs_are_unsupported` becomes `unknown_job_types_are_unsupported`).
+**Files:** Modify `crates/ronin-scheduler/src/generic.rs` (module docs: "every scheduler"), `src/lib.rs`; Test `tests/system.rs`, `tests/generic.rs` (`system_jobs_are_unsupported` becomes `unknown_job_types_are_unsupported`).
 
 **Interfaces:**
 - Consumes: Task 29.
@@ -613,7 +613,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 31: Verifying a node's new allocations
 
-**Files:** Create `crates/rsmad-scheduler/src/verify.rs`; Test `crates/rsmad-scheduler/tests/verify.rs`.
+**Files:** Create `crates/ronin-scheduler/src/verify.rs`; Test `crates/ronin-scheduler/tests/verify.rs`.
 
 **Interfaces:**
 - Produces: `pub fn node_takes(node: &Node, live: &[&Allocation], adding: &[&Allocation]) -> Result<(), String>`: `live` are the node's allocations that stay (non-live ones are ignored, like `Usage::of`); the error is the first problem: `"cpu"`, `"memory"`, `"disk"` (dimension exhausted, `fit::DIM_*`), `"cores"` (a core taken twice or beyond the node's), `"reserved port collision"`, `"device collision"`.
@@ -623,10 +623,10 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 32: Allocations from a plan
 
-**Files:** Create `crates/rsmad-server/src/plan_request.rs`; Test `crates/rsmad-server/tests/plan_request.rs`.
+**Files:** Create `crates/ronin-server/src/plan_request.rs`; Test `crates/ronin-server/tests/plan_request.rs`.
 
 **Interfaces:**
-- Consumes: `rsmad_scheduler::plan::{Plan, Outcome}`, `rsmad_core::{IdGen, Clock}`.
+- Consumes: `ronin_scheduler::plan::{Plan, Outcome}`, `ronin_core::{IdGen, Clock}`.
 - Produces:
   ```rust
   pub struct PlanRequest { pub eval_id: String, pub priority: i64, pub job: Option<Arc<Job>>, pub all_at_once: bool, pub snapshot_index: u64,
@@ -643,7 +643,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 33: Evaluation writes
 
-**Files:** Create `crates/rsmad-server/src/eval_writes.rs`; Test `crates/rsmad-server/tests/eval_writes.rs`.
+**Files:** Create `crates/ronin-server/src/eval_writes.rs`; Test `crates/ronin-server/tests/eval_writes.rs`.
 
 **Interfaces:**
 - Produces: `pub struct EvalWrites { pub update: Evaluation, pub create: Vec<Evaluation> }`; `pub fn followup_ids(outcome: &Outcome, ids: &dyn IdGen) -> Vec<(String, Vec<String>)>` (called before `materialize`); `pub fn eval_writes(eval: &Evaluation, job_type: &str, outcome: &Outcome, followups: &[(String, Vec<String>)], ids: &dyn IdGen, now: jiff::Timestamp) -> EvalWrites`; the trigger constants of Q34; `pub const TRIGGER_QUEUED_ALLOCS: &str = "queued-allocs"`.
@@ -654,7 +654,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 34: Plan queue and applier
 
-**Files:** Create `crates/rsmad-server/src/applier.rs`; Test `crates/rsmad-server/tests/applier.rs`.
+**Files:** Create `crates/ronin-server/src/applier.rs`; Test `crates/ronin-server/tests/applier.rs`.
 
 **Interfaces:**
 - Consumes: Task 31, Task 32's `PlanRequest`.
@@ -665,7 +665,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 35: The leader applies plans
 
-**Files:** Modify `crates/rsmad-server/src/leader.rs`, `runtime.rs`, `lib.rs`; Test `tests/leader.rs`, `tests/runtime.rs`.
+**Files:** Modify `crates/ronin-server/src/leader.rs`, `runtime.rs`, `lib.rs`; Test `tests/leader.rs`, `tests/runtime.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 33, 34.
@@ -676,10 +676,10 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 36: The scheduler processor
 
-**Files:** Create `crates/rsmad-server/src/scheduler.rs`; Modify `lib.rs`; Test `crates/rsmad-server/tests/scheduler.rs`.
+**Files:** Create `crates/ronin-server/src/scheduler.rs`; Modify `lib.rs`; Test `crates/ronin-server/tests/scheduler.rs`.
 
 **Interfaces:**
-- Consumes: Tasks 32–35, `StateView`, `rsmad_scheduler::generic::process`.
+- Consumes: Tasks 32–35, `StateView`, `ronin_scheduler::generic::process`.
 - Produces: `pub trait PlanSink: Send + Sync + Debug + 'static { fn submit(&self, plan: PlanRequest) -> BoxFuture<'_, Result<(PlanResult, u64), ProcessError>>; fn write_evals(&self, w: EvalWrites) -> BoxFuture<'_, Result<u64, ProcessError>>; }` (implemented for `LeaderHandle`); `pub struct SchedulerProcessor { … }` with `new(sink: Arc<dyn PlanSink>, reader: StateReader, ids: Arc<dyn IdGen>, clock: Arc<dyn Clock>, rng: Arc<dyn Rng>, region: String) -> Self`, implementing `Processor`.
 - Rules: job by `eval.namespace`/`eval.job_id`; deployment: the job's latest by `CreateIndex`; Q35 (not pending → nothing), Q38 (refresh and retry), Q40; `Unsupported` → the evaluation is written `failed` with the error as `StatusDescription`.
 
@@ -688,7 +688,7 @@ Shared interfaces fixed now (later milestones build on them):
 
 ### Task 37: `job plan`
 
-**Files:** Create `crates/rsmad-server/src/job_plan.rs`; Test `crates/rsmad-server/tests/job_plan.rs`.
+**Files:** Create `crates/ronin-server/src/job_plan.rs`; Test `crates/ronin-server/tests/job_plan.rs`.
 
 **Interfaces:**
 - Produces: `pub fn plan_job(state: &State, job: &Job, region: &str, now: i64, rng: &dyn Random) -> JobPlanResponse`: Q33 version; an evaluation `{namespace, job_id, type, priority, annotate_plan: true}` run through `process` at `now`; `Annotations` from the plan (`PreemptedAllocs: null`), `FailedTGAllocs` (`null` when empty), `Diff: null` (Q32), `CreatedEvals: null`, `JobModifyIndex` of the stored job (0 when new), `Index` = state index, `Warnings` "". Nothing is written.
@@ -706,18 +706,18 @@ Shared interfaces fixed now (later milestones build on them):
 
 ## M8: Placement equivalence (`compat-sched`)
 
-**Goal:** A `compat-sched` suite (spec 08) that replays recorded scheduler scenarios of the reference binary against rsmad's scheduler and reports parity per SCH-004: the same counts of placed, stopped and preempted allocations per group, the same filter and exhaustion metrics, the same nodes where the outcome does not depend on randomness, and the same node distribution (χ² over 1000 runs) where it does.
+**Goal:** A `compat-sched` suite (spec 08) that replays recorded scheduler scenarios of the reference binary against ronin's scheduler and reports parity per SCH-004: the same counts of placed, stopped and preempted allocations per group, the same filter and exhaustion metrics, the same nodes where the outcome does not depend on randomness, and the same node distribution (χ² over 1000 runs) where it does.
 
 **What stays blocked:** parity itself. No scheduler recordings exist (Q2), recording is the protocol team's work (spec 02, CR-2), and node choice among equal candidates depends on scores and the limit iterator (Q1). M8 builds the format, the harness, the comparison and the statistics, tested on hand-made data; the suite reports "no recordings" until `fixtures/sched/recorded/` has files.
 
-**Architecture:** a recording is self-contained: for each step it holds the state *before* the step as the reference returned it (nodes from `GET /v1/node/:id`, allocations, the stored job and its versions, deployments), the job as stored after registration, and what the reference did (the evaluation and the allocations it created or stopped). The harness builds a `MemView` from the pre-state, runs `generic::process`, and compares observations. Steps are independent, so a difference in step 1 does not cascade. Everything lives in `crates/rsmad-scheduler/tests/` (test-only code; `serde` and `serde_json` become dev-dependencies).
+**Architecture:** a recording is self-contained: for each step it holds the state *before* the step as the reference returned it (nodes from `GET /v1/node/:id`, allocations, the stored job and its versions, deployments), the job as stored after registration, and what the reference did (the evaluation and the allocations it created or stopped). The harness builds a `MemView` from the pre-state, runs `generic::process`, and compares observations. Steps are independent, so a difference in step 1 does not cascade. Everything lives in `crates/ronin-scheduler/tests/` (test-only code; `serde` and `serde_json` become dev-dependencies).
 
 ### M8 Open Questions
 
 - **Q42 (needs the protocol team, through you):** recordings need a reference cluster with several clients whose resources, classes, pools, datacenters, attributes and meta the scenario sets (client config), and a recorder that waits for the evaluation to finish and captures the pre-state, the job as stored, the evaluation and the allocations. M8 proposes the recording schema below and writes the request as `docs/superpowers/specs/2026-12-09-compat-sched-recording.md` for the protocol team; M8 does not record and does not edit `docs/protocol`.
 - **Q43:** the compared metrics are, per group: placed, stopped (by desired status `stop`/`evict`), preempted, queued; for failed groups the `AllocMetric` fields `NodesEvaluated`, `NodesFiltered`, `NodesInPool`, `NodesAvailable`, `ClassFiltered`, `ConstraintFiltered`, `NodesExhausted`, `ClassExhausted`, `DimensionExhausted`, `QuotaExhausted`, `CoalescedFailures`. Scores, `AllocationTime` and `ResourcesExhausted` are not compared (Q1, Q24).
-- **Q44:** node choice is compared by node name, exactly for steps the scenario marks `deterministic = true`, otherwise as a χ² homogeneity test of the two node-count histograms (rsmad runs with seeds 1…N, N = the recording's runs), bins with an expected count below 5 merged, passing at p ≥ 0.01.
-- **Q45:** the reference binary has no seeding hook, so "the same nodes when seeded" (SCH-004) can only hold rsmad against rsmad (M4's `same_seed_same_plan`); against the reference, node identity is compared only for deterministic steps.
+- **Q44:** node choice is compared by node name, exactly for steps the scenario marks `deterministic = true`, otherwise as a χ² homogeneity test of the two node-count histograms (ronin runs with seeds 1…N, N = the recording's runs), bins with an expected count below 5 merged, passing at p ≥ 0.01.
+- **Q45:** the reference binary has no seeding hook, so "the same nodes when seeded" (SCH-004) can only hold ronin against ronin (M4's `same_seed_same_plan`); against the reference, node identity is compared only for deterministic steps.
 - **Q46:** known, accepted differences go to `fixtures/sched/deviations.toml` (`scenario`, `step`, `field`, `reason`), like `fixtures/gotemplate/deviations.toml`; a listed difference is reported, not failed.
 
 **Recording schema (`fixtures/sched/recorded/<name>.json`, proposed):**
@@ -736,7 +736,7 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 ### Task 38: Recordings and the pre-state view
 
-**Files:** Create `crates/rsmad-scheduler/tests/compat/mod.rs`, `tests/compat/recording.rs`; Modify `crates/rsmad-scheduler/Cargo.toml` (dev-dependencies `serde`, `serde_json`); Create `tests/data/compat/binpack.json` (hand-made, two nodes, one step); Test `tests/compat_sched.rs` (`mod compat;`).
+**Files:** Create `crates/ronin-scheduler/tests/compat/mod.rs`, `tests/compat/recording.rs`; Modify `crates/ronin-scheduler/Cargo.toml` (dev-dependencies `serde`, `serde_json`); Create `tests/data/compat/binpack.json` (hand-made, two nodes, one step); Test `tests/compat_sched.rs` (`mod compat;`).
 
 **Interfaces:**
 - Produces: `#[derive(Deserialize)] struct Recording { scenario: String, deterministic: bool, runs: usize, steps: Vec<Step> }`, `struct Step { name, before: Before, job: Job, eval_type: String, runs: Vec<Run> }`, `struct Before { nodes: Vec<Node>, allocations: Vec<Allocation>, jobs: Vec<Job>, deployments: Vec<Deployment> }`, `struct Run { evaluation: Evaluation, allocations: Vec<Allocation> }` (serde names as in the schema); `fn load(path: &Path) -> Result<Recording, String>`; `impl Before { fn view(&self, job: &Job) -> MemView }` (nodes, allocations, the submitted job; region `global`).
@@ -750,9 +750,9 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 **Interfaces:**
 - Consumes: Task 38, `generic::{process, EvalInput}`, `testing::Seeded`.
-- Produces: `#[derive(PartialEq, Debug)] struct Observed { groups: BTreeMap<String, GroupCounts>, failed: BTreeMap<String, Metrics>, nodes: Vec<String> /* node names of placements, sorted */ }`, `struct GroupCounts { placed: u64, stopped: u64, preempted: u64, queued: i64 }`, `struct Metrics` (the Q43 fields); `fn observe_reference(before: &Before, run: &Run) -> Observed` (placements = run allocations absent from `before`; stops = present in both with desired status changed to `stop`/`evict`; node IDs mapped to names through `before.nodes`); `fn observe_rsmad(step: &Step, seed: u64) -> Observed` (runs `process` on `before.view(job)` with an evaluation of `eval_type`, `now` = the evaluation's `CreateTime`; preempted is 0 until M6).
+- Produces: `#[derive(PartialEq, Debug)] struct Observed { groups: BTreeMap<String, GroupCounts>, failed: BTreeMap<String, Metrics>, nodes: Vec<String> /* node names of placements, sorted */ }`, `struct GroupCounts { placed: u64, stopped: u64, preempted: u64, queued: i64 }`, `struct Metrics` (the Q43 fields); `fn observe_reference(before: &Before, run: &Run) -> Observed` (placements = run allocations absent from `before`; stops = present in both with desired status changed to `stop`/`evict`; node IDs mapped to names through `before.nodes`); `fn observe_ronin(step: &Step, seed: u64) -> Observed` (runs `process` on `before.view(job)` with an evaluation of `eval_type`, `now` = the evaluation's `CreateTime`; preempted is 0 until M6).
 
-- [ ] Step 1: tests `reference_placements_and_stops_are_counted`, `node_ids_become_names`, `rsmad_observes_its_plan` (the hand-made binpack step: one placement on the fuller node), `failed_groups_keep_the_compared_metrics_only` (scores and `AllocationTime` dropped). Run → FAIL.
+- [ ] Step 1: tests `reference_placements_and_stops_are_counted`, `node_ids_become_names`, `ronin_observes_its_plan` (the hand-made binpack step: one placement on the fuller node), `failed_groups_keep_the_compared_metrics_only` (scores and `AllocationTime` dropped). Run → FAIL.
 - [ ] Step 2: implement; run → PASS. Commit `test(scheduler): compat-sched observations`.
 
 ### Task 40: χ² homogeneity
@@ -771,11 +771,11 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 **Interfaces:**
 - Consumes: Tasks 38–40.
-- Produces: `struct Difference { scenario: String, step: String, field: String, reference: String, rsmad: String }`; `fn compare(rec: &Recording, deviations: &[Deviation]) -> Report` with `struct Report { passed: Vec<String>, failed: Vec<Difference>, accepted: Vec<Difference> }`: counts and metrics must match in every run (the reference's runs agree with each other, else the step is reported as non-deterministic in the recording); node choice per Q44; `fn suite(dir: &Path) -> Vec<Report>`.
+- Produces: `struct Difference { scenario: String, step: String, field: String, reference: String, ronin: String }`; `fn compare(rec: &Recording, deviations: &[Deviation]) -> Report` with `struct Report { passed: Vec<String>, failed: Vec<Difference>, accepted: Vec<Difference> }`: counts and metrics must match in every run (the reference's runs agree with each other, else the step is reported as non-deterministic in the recording); node choice per Q44; `fn suite(dir: &Path) -> Vec<Report>`.
 - Tests: `compat_sched_corpus` walks `fixtures/sched/recorded/*.json` (none → passes and prints "compat-sched: no recordings"), fails listing every unaccepted difference; `the_harness_catches_differences` runs `compare` on the hand-made files and on altered copies (a changed count, a changed metric, a skewed histogram, a listed deviation) and checks each is reported in the right list.
 
 - [ ] Step 1: tests above. Run → FAIL.
-- [ ] Step 2: implement; run → PASS, gates (`./dev cargo test -p rsmad-scheduler`, clippy, typos, trace). Commit `test(scheduler): compat-sched suite`.
+- [ ] Step 2: implement; run → PASS, gates (`./dev cargo test -p ronin-scheduler`, clippy, typos, trace). Commit `test(scheduler): compat-sched suite`.
 
 ### Task 42: The recording request
 
@@ -785,17 +785,17 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 ### M8 Review Focus
 
-- A recording whose reference runs disagree on counts (the reference itself was non-deterministic): reported as such, not as an rsmad failure (Task 41).
-- Node IDs differ between the reference and rsmad (UUID symbols): node choice is compared by name, never by ID (Task 39, `node_ids_become_names`).
+- A recording whose reference runs disagree on counts (the reference itself was non-deterministic): reported as such, not as an ronin failure (Task 41).
+- Node IDs differ between the reference and ronin (UUID symbols): node choice is compared by name, never by ID (Task 39, `node_ids_become_names`).
 - An allocation present before the step and unchanged: neither a placement nor a stop (Task 39).
-- χ² with a node the reference never chose but rsmad did (a zero bin): no division by zero, merged with sparse bins (Task 40, `sparse_bins_are_merged`).
+- χ² with a node the reference never chose but ronin did (a zero bin): no division by zero, merged with sparse bins (Task 40, `sparse_bins_are_merged`).
 - An empty `fixtures/sched/recorded/`: the suite passes and says so, so CI stays green until recordings arrive (Task 41).
 
 ## M6: Preemption
 
 **Goal:** When an allocation fits on no node, a job whose type has preemption enabled may evict lower-priority allocations to make room (SCH-003): the scheduler picks the victims and the node, the plan evicts them, links victims and preemptor, and the victims' jobs get evaluations so they are placed again once there is room. `job plan` and `compat-sched` show the preemptions.
 
-**Still blocked (Q1):** the docs give no formula for which victims "fit most closely" or how a node with preemptions is ranked. As M2 did for scores, M6 keeps both in one module, `preempt.rs`, marked provisional; a protocol doc replaces them without touching the rest. Until then rsmad preempts by the documented rules (priority delta, lowest priority first) but may pick other victims than Nomad.
+**Still blocked (Q1):** the docs give no formula for which victims "fit most closely" or how a node with preemptions is ranked. As M2 did for scores, M6 keeps both in one module, `preempt.rs`, marked provisional; a protocol doc replaces them without touching the rest. Until then ronin preempts by the documented rules (priority delta, lowest priority first) but may pick other victims than Nomad.
 
 **Behaviour sources (public docs):** preemption concepts ("only allocations from jobs with a priority delta of 10 or greater … are eligible"; "selected starting from the lowest priority, and scored according to how closely they fit the job's required capacity"; "Preempted allocations will have their DesiredStatus set to 'evict'"; the preemptor lists its victims, each victim names its preemptor; evicted allocations are "temporarily displaced until the cluster has capacity"; "Preemption is enabled by default for system jobs"; the `job plan` "Preemptions:" table), operator scheduler API (`PreemptionConfig`: `SystemSchedulerEnabled` default true, `SysBatchSchedulerEnabled`, `BatchSchedulerEnabled`, `ServiceSchedulerEnabled` default false), job `priority` (1…`job_max_priority`, default 50).
 
@@ -812,17 +812,17 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 ### Task 43: Preemption settings and the documented defaults
 
-**Files:** Modify `crates/rsmad-scheduler/src/select.rs`; Modify `crates/rsmad-server/src/scheduler.rs`, `crates/rsmad-scheduler/tests/compat/observe.rs`; Test `tests/select.rs`.
+**Files:** Modify `crates/ronin-scheduler/src/select.rs`; Modify `crates/ronin-server/src/scheduler.rs`, `crates/ronin-scheduler/tests/compat/observe.rs`; Test `tests/select.rs`.
 
 **Interfaces:**
-- Produces: `SchedulerParams.preemption: Preemption` with `pub struct Preemption { pub system: bool, pub sysbatch: bool, pub batch: bool, pub service: bool }` and `impl Preemption { pub fn allows(&self, job_type: &str) -> bool }` (`""` is service); `SchedulerParams::of` fills it from `cfg.preemption_config`; `pub fn nomad_defaults() -> SchedulerConfiguration` (Q49). The server's `run_scheduler` and `observe_rsmad` use `nomad_defaults()` when nothing is stored or recorded.
+- Produces: `SchedulerParams.preemption: Preemption` with `pub struct Preemption { pub system: bool, pub sysbatch: bool, pub batch: bool, pub service: bool }` and `impl Preemption { pub fn allows(&self, job_type: &str) -> bool }` (`""` is service); `SchedulerParams::of` fills it from `cfg.preemption_config`; `pub fn nomad_defaults() -> SchedulerConfiguration` (Q49). The server's `run_scheduler` and `observe_ronin` use `nomad_defaults()` when nothing is stored or recorded.
 
 - [ ] Step 1: tests `preemption_follows_the_configuration`, `the_documented_defaults` (system on, others off, binpack, limit 100, `SchedulerParams::of(&nomad_defaults(), None).preemption.allows("system")`). Run → FAIL.
 - [ ] Step 2: implement; update the struct literals of `SchedulerParams` in tests (`preemption: Preemption::default()`); run the crate's and the server's tests → PASS. Commit `feat(scheduler): preemption settings`.
 
 ### Task 44: Choosing victims on a node
 
-**Files:** Create `crates/rsmad-scheduler/src/preempt.rs`; Test `tests/preempt.rs`.
+**Files:** Create `crates/ronin-scheduler/src/preempt.rs`; Test `tests/preempt.rs`.
 
 **Interfaces:**
 - Consumes: `capacity::{Capacity, Usage}`, `fit::fit`, `ask::Ask`, `alloc::is_live`.
@@ -833,7 +833,7 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 ### Task 45: Selection with preemption
 
-**Files:** Modify `crates/rsmad-scheduler/src/select.rs`; Test `tests/select.rs`.
+**Files:** Modify `crates/ronin-scheduler/src/select.rs`; Test `tests/select.rs`.
 
 **Interfaces:**
 - Consumes: Tasks 43, 44.
@@ -844,7 +844,7 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 ### Task 46: Preemptions in the plan
 
-**Files:** Modify `crates/rsmad-scheduler/src/place.rs`, `src/plan.rs` (`StopReason::Preempted` in `reconcile.rs` and its description), `src/generic.rs`; Test `tests/place.rs`, `tests/generic.rs`, `tests/system.rs`, `tests/plan.rs`.
+**Files:** Modify `crates/ronin-scheduler/src/place.rs`, `src/plan.rs` (`StopReason::Preempted` in `reconcile.rs` and its description), `src/generic.rs`; Test `tests/place.rs`, `tests/generic.rs`, `tests/system.rs`, `tests/plan.rs`.
 
 **Interfaces:**
 - Produces: `place_all` hides each placement's victims in the overlay (`view.stop`) so later placements neither use nor evict them again (Q54); `process` adds `DesiredTGUpdates.preemptions` per placing group and, with `annotate_plan`, `Annotations.PreemptedAllocs` (`AllocListStub`s of the victims from the view); `PlannedAlloc.placement.preempted` carries the IDs.
@@ -854,13 +854,13 @@ Amended after the final review: `before` holds every allocation of the cluster, 
 
 ### Task 47: Evictions in the server and compat-sched
 
-**Files:** Modify `crates/rsmad-server/src/plan_request.rs`, `src/eval_writes.rs`, `src/scheduler.rs`; `crates/rsmad-scheduler/tests/compat/observe.rs`; Test `crates/rsmad-server/tests/plan_request.rs`, `tests/scheduler.rs`, `tests/job_plan.rs`, `crates/rsmad-scheduler/tests/compat_sched.rs`.
+**Files:** Modify `crates/ronin-server/src/plan_request.rs`, `src/eval_writes.rs`, `src/scheduler.rs`; `crates/ronin-scheduler/tests/compat/observe.rs`; Test `crates/ronin-server/tests/plan_request.rs`, `tests/scheduler.rs`, `tests/job_plan.rs`, `crates/ronin-scheduler/tests/compat_sched.rs`.
 
 **Interfaces:**
 - Consumes: Task 46.
-- Produces: `materialize` puts each victim into `stop` with `DesiredStatus` `evict`, the preempted description and `PreemptedByAllocation` = the preemptor's new ID, and sets the preemptor's `PreemptedAllocations` (Q50); `pub const TRIGGER_PREEMPTION: &str = "preemption"` (provisional) and `pub fn preemption_evals(eval: &Evaluation, plan: &Plan, state: &State, ids: &dyn IdGen, now: i64) -> Vec<Evaluation>` in `eval_writes.rs` (one `pending` evaluation per victim job, its type and priority from the job), added to `PlanRequest.evals`; the applier's `rebase_stop` keeps `PreemptedByAllocation` from the plan; `observe_rsmad` counts `placement.preempted`.
+- Produces: `materialize` puts each victim into `stop` with `DesiredStatus` `evict`, the preempted description and `PreemptedByAllocation` = the preemptor's new ID, and sets the preemptor's `PreemptedAllocations` (Q50); `pub const TRIGGER_PREEMPTION: &str = "preemption"` (provisional) and `pub fn preemption_evals(eval: &Evaluation, plan: &Plan, state: &State, ids: &dyn IdGen, now: i64) -> Vec<Evaluation>` in `eval_writes.rs` (one `pending` evaluation per victim job, its type and priority from the job), added to `PlanRequest.evals`; the applier's `rebase_stop` keeps `PreemptedByAllocation` from the plan; `observe_ronin` counts `placement.preempted`.
 
-- [ ] Step 1: tests `victims_are_evicted_and_linked`, `victim_jobs_get_an_evaluation` (two victims of one job → one evaluation), `a_preemption_commits_end_to_end` (processor with a sink: the victim is `evict` in the state, the preemptor placed), `job_plan_lists_preemptions`, `a_vanished_victim_rejects_the_node` (applier: the victim is gone, the preemptor no longer fits), `rsmad_counts_its_preemptions` (compat). Run → FAIL.
+- [ ] Step 1: tests `victims_are_evicted_and_linked`, `victim_jobs_get_an_evaluation` (two victims of one job → one evaluation), `a_preemption_commits_end_to_end` (processor with a sink: the victim is `evict` in the state, the preemptor placed), `job_plan_lists_preemptions`, `a_vanished_victim_rejects_the_node` (applier: the victim is gone, the preemptor no longer fits), `ronin_counts_its_preemptions` (compat). Run → FAIL.
 - [ ] Step 2: implement; run → PASS, all gates, coverage baseline, mutation run on the M6 diff. Commit `feat(server): preemption evictions`.
 
 ### M6 Review Focus
@@ -932,7 +932,7 @@ The docs do not give the general rules. Q55–Q60 fix them provisionally, all in
 
 ### Task 48: Field and object diff
 
-**Files:** Create `crates/rsmad-scheduler/src/diff.rs` (register `pub mod diff;` in `lib.rs`); Test `crates/rsmad-scheduler/tests/diff.rs`.
+**Files:** Create `crates/ronin-scheduler/src/diff.rs` (register `pub mod diff;` in `lib.rs`); Test `crates/ronin-scheduler/tests/diff.rs`.
 
 **Interfaces:**
 - Produces:
@@ -952,17 +952,17 @@ The docs do not give the general rules. Q55–Q60 fix them provisionally, all in
   - `skipped_keys_are_ignored`.
   - `diff_type_follows_the_contents`.
 
-  Run `./dev cargo test -p rsmad-scheduler --test diff` → FAIL (the module does not exist).
+  Run `./dev cargo test -p ronin-scheduler --test diff` → FAIL (the module does not exist).
 - [ ] Step 2: implement by walking `serde_json::Map`s by key, with the singular table from Q56 as a `const` slice.
 - [ ] Step 3: run the crate's tests → PASS, clippy clean.
 - [ ] Step 4: commit `feat(scheduler): field and object diff`.
 
 ### Task 49: Job, group and task diff
 
-**Files:** Modify `crates/rsmad-scheduler/src/diff.rs`; Test `crates/rsmad-scheduler/tests/diff.rs`.
+**Files:** Modify `crates/ronin-scheduler/src/diff.rs`; Test `crates/ronin-scheduler/tests/diff.rs`.
 
 **Interfaces:**
-- Consumes: Task 48; `rsmad_structs::{Job, JobDiff, TaskGroupDiff, TaskDiff, DesiredUpdates}`.
+- Consumes: Task 48; `ronin_structs::{Job, JobDiff, TaskGroupDiff, TaskDiff, DesiredUpdates}`.
 - Produces: `pub fn job_diff(old: Option<&Job>, new: &Job, updates: Option<&IndexMap<String, DesiredUpdates>>) -> JobDiff`.
   - Serializes both jobs with `serde_json::to_value`, which is the wire form.
   - Fills `JobDiff.ID` with `new.id`.
@@ -986,7 +986,7 @@ The docs do not give the general rules. Q55–Q60 fix them provisionally, all in
 
 ### Task 50: `Diff` in `job plan`
 
-**Files:** Modify `crates/rsmad-server/src/job_plan.rs`; Test `crates/rsmad-server/tests/job_plan.rs`.
+**Files:** Modify `crates/ronin-server/src/job_plan.rs`; Test `crates/ronin-server/tests/job_plan.rs`.
 
 **Interfaces:**
 - Consumes: Task 49.

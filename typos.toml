@@ -2,7 +2,7 @@
 extend-exclude = ["devenv/image.lock", "*.lock", "fixtures/**", "ui/vendor/**", "ui/package-lock.json"]
 
 [default.extend-words]
-# "rsmad" and Nomad domain terms
+# "ronin" and Nomad domain terms
 alloc = "alloc"
 allocs = "allocs"
 flate = "flate"

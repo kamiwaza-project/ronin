@@ -1,0 +1,202 @@
+//! Constraint operators (public `constraint` block docs).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use indexmap::IndexMap;
+use ronin_scheduler::constraint::{Matcher, constraint_key};
+use ronin_structs::{Constraint, Node};
+
+fn node(attrs: &[(&str, &str)]) -> Node {
+    Node {
+        id: "n1".into(),
+        attributes: Some(
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<IndexMap<_, _>>(),
+        ),
+        ..Default::default()
+    }
+}
+
+fn c(l: &str, op: &str, r: &str) -> Constraint {
+    Constraint {
+        l_target: l.into(),
+        operand: op.into(),
+        r_target: r.into(),
+    }
+}
+
+/// Whether `${attr.x} <op> <value>` holds on a node whose `x` is `attr`.
+fn holds(attr: &str, op: &str, value: &str) -> bool {
+    Matcher::default().matches(&c("${attr.x}", op, value), &node(&[("x", attr)]), "global")
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn equality_and_default_operator() {
+    assert!(holds("linux", "=", "linux"));
+    assert!(holds("linux", "", "linux"));
+    assert!(!holds("linux", "=", "windows"));
+    assert!(holds("linux", "!=", "windows"));
+    assert!(!holds("linux", "!=", "linux"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn ordering_is_numeric_for_numbers_and_lexical_otherwise() {
+    assert!(holds("10", ">", "9"));
+    assert!(!holds("9", ">", "10"));
+    assert!(holds("b", ">", "a10"));
+    assert!(holds("1.5", "<", "10"));
+    assert!(holds("2", ">=", "2"));
+    assert!(holds("2", "<=", "2"));
+    assert!(!holds("3", "<=", "2"));
+    assert!(holds("-1", "<", "0"));
+    // Mixed: lexical.
+    assert!(holds("10", "<", "9a"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn regexp_matches_and_invalid_patterns_fail() {
+    let mut m = Matcher::default();
+    let n = node(&[("x", "linux")]);
+    assert!(m.matches(&c("${attr.x}", "regexp", "^linux$"), &n, "global"));
+    assert!(m.matches(&c("${attr.x}", "regexp", "^linux$"), &n, "global"));
+    assert_eq!(m.cached_patterns(), 1);
+    assert!(!m.matches(&c("${attr.x}", "regexp", "^win"), &n, "global"));
+    assert!(!m.matches(&c("${attr.x}", "regexp", "("), &n, "global"));
+    assert!(!m.matches(&c("${attr.x}", "regexp", "("), &n, "global"));
+    assert_eq!(m.cached_patterns(), 3);
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn sets_contain_all_or_any() {
+    assert!(holds("a,b,c", "set_contains", "a, c"));
+    assert!(holds("a, b ,c", "set_contains_all", "c,a"));
+    assert!(!holds("a,b,c", "set_contains", "a,x"));
+    assert!(holds("a,b,c", "set_contains_any", "a,x"));
+    assert!(!holds("a,b,c", "set_contains_any", "x,y"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn is_set_and_is_not_set() {
+    let mut m = Matcher::default();
+    let n = node(&[("x", "1")]);
+    assert!(m.matches(&c("${attr.x}", "is_set", ""), &n, "global"));
+    assert!(!m.matches(&c("${attr.y}", "is_set", ""), &n, "global"));
+    assert!(m.matches(&c("${attr.y}", "is_not_set", ""), &n, "global"));
+    assert!(!m.matches(&c("${attr.x}", "is_not_set", ""), &n, "global"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn missing_attributes_match_only_not_equal_and_is_not_set() {
+    let mut m = Matcher::default();
+    let n = node(&[]);
+    for op in ["!=", "is_not_set"] {
+        assert!(m.matches(&c("${attr.x}", op, "v"), &n, "global"), "{op}");
+    }
+    for op in [
+        "=",
+        "",
+        ">",
+        ">=",
+        "<",
+        "<=",
+        "regexp",
+        "set_contains",
+        "set_contains_any",
+        "is_set",
+    ] {
+        assert!(!m.matches(&c("${attr.x}", op, "v"), &n, "global"), "{op}");
+    }
+    // A value that names a missing variable fails too.
+    let n = node(&[("x", "1")]);
+    assert!(!m.matches(&c("${attr.x}", "=", "${meta.y}"), &n, "global"));
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn unknown_operators_fail_and_distinct_ones_are_left_to_their_check() {
+    assert!(!holds("a", "==", "a"));
+    assert!(!holds("a", "nope", "a"));
+    assert!(holds("a", "distinct_hosts", "true"));
+    assert!(holds("a", "distinct_property", "1"));
+}
+
+// req: SCH-002 (constraint metrics)
+#[test]
+fn constraint_keys_join_the_three_fields() {
+    assert_eq!(
+        constraint_key(&c("${attr.kernel.name}", "=", "linux")),
+        "${attr.kernel.name} = linux"
+    );
+}
+
+// req: SCH-002 (constraint operators: version and semver)
+#[test]
+fn version_operators_use_version_req() {
+    assert!(holds("1.6.0", "version", ">= 1.0, < 2"));
+    assert!(!holds("1.6.0-beta", "version", ">= 1.0"));
+    assert!(holds("1.6.0-beta", "semver", ">= 1.0.0"));
+    assert!(!holds("5.15", "semver", ">= 1.0.0"));
+    assert!(!holds("1.6.0", "version", "garbage"));
+    let mut m = Matcher::default();
+    let n = node(&[("x", "1.2")]);
+    let ver = c("${attr.x}", "version", "~> 1.1");
+    assert!(m.matches(&ver, &n, "global"));
+    assert!(m.matches(&ver, &n, "global"));
+    assert_eq!(m.cached_versions(), 1);
+    // The same text as `semver` is another requirement.
+    assert!(!m.matches(&c("${attr.x}", "semver", "~> 1.1"), &n, "global"));
+    assert_eq!(m.cached_versions(), 2);
+}
+
+// req: SCH-002 (constraint operators)
+#[test]
+fn not_a_number_compares_lexically() {
+    assert!(holds("NaN", ">", "1"));
+    assert!(!holds("NaN", "<", "1.5"));
+}
+
+// req: SCH-005 (devices: units)
+#[test]
+fn quantities_compare_within_their_base_unit() {
+    let mut m = Matcher::default();
+    let cmp = |m: &mut Matcher, l: &str, op: &str, r: &str| m.compare(op, Some(l), Some(r));
+    assert!(cmp(&mut m, "11264 MiB", ">=", "2 GiB"));
+    assert!(cmp(&mut m, "1500 MiB", "<", "2 GiB"));
+    assert!(cmp(&mut m, "2048 MiB", "=", "2 GiB"));
+    assert!(cmp(&mut m, "1 GB", ">", "999 MB"));
+    assert!(cmp(&mut m, "1.5 GHz", ">", "1400 MHz"));
+    assert!(cmp(&mut m, "2 kW", ">=", "2000 W"));
+    assert!(cmp(&mut m, "10 MiB/s", ">", "1 MiB/s"));
+    assert!(cmp(&mut m, "1 GiB", "!=", "1 GB"));
+    assert!(cmp(&mut m, "1 GiB", ">=", "1024 MiB"));
+    assert!(cmp(&mut m, "1 GB", "<=", "1 GiB"));
+    assert!(!cmp(&mut m, "1 GiB", "<=", "1 GB"));
+    // Different base units do not compare.
+    assert!(!cmp(&mut m, "2 GHz", ">=", "1 GiB"));
+    assert!(!cmp(&mut m, "2 GHz", "=", "2 GiB"));
+    // Plain numbers still compare as numbers.
+    assert!(cmp(&mut m, "10", ">", "9"));
+}
+
+// req: SCH-005 (devices: units)
+#[test]
+fn quantity_equality_and_strict_order_are_exact() {
+    let mut m = Matcher::default();
+    assert!(!m.compare("=", Some("1 MiB"), Some("2 MiB")));
+    assert!(!m.compare("", Some("1 MiB"), Some("2 MiB")));
+    assert!(!m.compare("<", Some("1 GiB"), Some("1024 MiB")));
+    assert!(m.compare("<", Some("1 GB"), Some("1 GiB")));
+}

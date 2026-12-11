@@ -5,52 +5,52 @@
 exempt = ["xtask"]
 
 [layers]
-rsmad-core = 0
-rsmad-codec = 0
+ronin-core = 0
+ronin-codec = 0
 
-rsmad-structs = 1
-rsmad-sys = 1
-rsmad-gotemplate = 1
-rsmad-telemetry = 1
-rsmad-testkit = 1
+ronin-structs = 1
+ronin-sys = 1
+ronin-gotemplate = 1
+ronin-telemetry = 1
+ronin-testkit = 1
 
-rsmad-jobspec = 2
-rsmad-state = 2
-rsmad-scheduler = 2
-rsmad-acl = 2
-rsmad-identity = 2
-rsmad-config = 2
-rsmad-api = 2
+ronin-jobspec = 2
+ronin-state = 2
+ronin-scheduler = 2
+ronin-acl = 2
+ronin-identity = 2
+ronin-config = 2
+ronin-api = 2
 
-rsmad-fsm = 3
-rsmad-rpc = 3
-rsmad-gossip = 3
-rsmad-consul = 3
-rsmad-vault = 3
-rsmad-artifact = 3
-rsmad-network = 3
-rsmad-csi = 3
-rsmad-plugin-host = 3
-rsmad-cli = 3
+ronin-fsm = 3
+ronin-rpc = 3
+ronin-gossip = 3
+ronin-consul = 3
+ronin-vault = 3
+ronin-artifact = 3
+ronin-network = 3
+ronin-csi = 3
+ronin-plugin-host = 3
+ronin-cli = 3
 
-rsmad-raft = 4
-rsmad-template = 4
-rsmad-drivers = 4
+ronin-raft = 4
+ronin-template = 4
+ronin-drivers = 4
 
-rsmad-server = 5
-rsmad-client = 5
+ronin-server = 5
+ronin-client = 5
 
-rsmad-http = 6
-rsmad-ui = 6
+ronin-http = 6
+ronin-ui = 6
 
-rsmad = 7
+ronin = 7
 
 # SCH-007: the scheduler is pure — no async runtime, no I/O.
 [[forbid]]
-crate = "rsmad-scheduler"
+crate = "ronin-scheduler"
 packages = ["tokio", "mio", "hyper", "reqwest", "axum", "tonic", "redb", "openraft", "bollard"]
 
 # The domain model stays free of runtimes and transports.
 [[forbid]]
-crate = "rsmad-structs"
+crate = "ronin-structs"
 packages = ["tokio", "mio", "hyper", "axum", "tonic"]

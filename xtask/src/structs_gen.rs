@@ -1,4 +1,4 @@
-//! Generates `crates/rsmad-structs/src/generated.rs` from the wire schema
+//! Generates `crates/ronin-structs/src/generated.rs` from the wire schema
 //! (`docs/protocol/schema/`). The domain types are thereby derived from the
 //! protocol documents only (docs/spec/02-clean-room.md).
 //!
@@ -35,7 +35,7 @@ macro_rules! w {
 }
 
 /// Output path relative to the repository root.
-pub const OUTPUT: &str = "crates/rsmad-structs/src/generated.rs";
+pub const OUTPUT: &str = "crates/ronin-structs/src/generated.rs";
 
 const KEYWORDS: &[&str] = &[
     "as", "async", "await", "box", "break", "const", "continue", "dyn", "else", "enum", "extern",
@@ -308,10 +308,10 @@ pub fn render(schema: &Schema) -> Result<String> {
          /// # Errors\n\
          /// Fails when the bytes do not decode as that type.\n\
          #[must_use]\n\
-         pub fn reencode_msgpack(type_name: &str, bytes: &[u8]) -> Option<Result<Vec<u8>, rsmad_codec::Error>> {\n\
-         fn go<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<Vec<u8>, rsmad_codec::Error> {\n\
-         let value: T = rsmad_codec::from_slice(bytes)?;\n\
-         rsmad_codec::to_vec(&value)\n\
+         pub fn reencode_msgpack(type_name: &str, bytes: &[u8]) -> Option<Result<Vec<u8>, ronin_codec::Error>> {\n\
+         fn go<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<Vec<u8>, ronin_codec::Error> {\n\
+         let value: T = ronin_codec::from_slice(bytes)?;\n\
+         ronin_codec::to_vec(&value)\n\
          }\n\
          Some(match type_name {\n",
     );

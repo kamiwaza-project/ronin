@@ -36,7 +36,7 @@ test('page loads with htmx active and no CSP violations or errors', async ({ pag
 for (const theme of ['light', 'dark'] as const) {
   test(`no accessibility violations in ${theme} theme`, async ({ page, context }) => {
     if (theme === 'dark') {
-      await context.addCookies([{ name: 'rsmad_theme', value: 'dark', url: 'http://127.0.0.1:4646/ui' }]);
+      await context.addCookies([{ name: 'ronin_theme', value: 'dark', url: 'http://127.0.0.1:4646/ui' }]);
     }
     await page.goto('/ui/spike');
     await expect(page.locator('html')).toHaveAttribute('data-bs-theme', theme);

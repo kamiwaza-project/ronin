@@ -6,26 +6,26 @@ line = 90.0
 branch = 80.0
 
 # COV-3: critical crates
-[crates.rsmad-scheduler]
+[crates.ronin-scheduler]
 line = 95.0
 branch = 90.0
 
-[crates.rsmad-fsm]
+[crates.ronin-fsm]
 line = 95.0
 branch = 90.0
 
-[crates.rsmad-state]
+[crates.ronin-state]
 line = 95.0
 branch = 90.0
 
-[crates.rsmad-acl]
+[crates.ronin-acl]
 line = 95.0
 branch = 90.0
 
-[crates.rsmad-codec]
+[crates.ronin-codec]
 line = 95.0
 branch = 90.0
 
-[crates.rsmad-jobspec]
+[crates.ronin-jobspec]
 line = 95.0
 branch = 90.0

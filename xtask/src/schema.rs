@@ -3,7 +3,7 @@
 //! Loads the base schema extracted from MPL Nomad v1.6.5 plus the overlay of
 //! later changes, and checks every captured object against it: the msgpack
 //! corpus in `fixtures/wire/rpc` (RPC bodies and snapshot records, split by
-//! `rsmad_testkit::wire`) and the
+//! `ronin_testkit::wire`) and the
 //! JSON API recordings in `fixtures/api/recorded`. `samples.toml` names the
 //! schema type of each sample.
 //!
@@ -19,7 +19,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use rsmad_codec::Value;
+use ronin_codec::Value;
 
 /// A field as the schema files describe it.
 #[derive(Debug, Clone, Deserialize)]
@@ -163,7 +163,7 @@ impl Schema {
 /// Which wire format a sample came from: it changes how some Go types look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
-    /// msgpack, as decoded by rsmad-codec.
+    /// msgpack, as decoded by ronin-codec.
     Msgpack,
     /// JSON from the API recordings (normalised).
     Json,
@@ -517,7 +517,7 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
     let mut checker = Checker::new(&schema);
     let mut unmapped = BTreeSet::new();
 
-    for m in rsmad_testkit::wire::corpus_in(&root.join("fixtures/wire/rpc"))
+    for m in ronin_testkit::wire::corpus_in(&root.join("fixtures/wire/rpc"))
         .map_err(|e| anyhow::anyhow!(e))?
     {
         let ty = match m.label.strip_prefix("snapshot ") {
@@ -527,7 +527,7 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
         match ty {
             Some(ty) if ty == "-" => {}
             Some(ty) => {
-                let value: Value = rsmad_codec::from_slice(&m.bytes)?;
+                let value: Value = ronin_codec::from_slice(&m.bytes)?;
                 checker.check(ty, &Node::from_msgpack(&value), Format::Msgpack, &m.label);
             }
             None => {

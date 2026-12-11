@@ -1,4 +1,4 @@
-module rsmad.dev/spike-gossip-go-node
+module ronin.dev/spike-gossip-go-node
 
 go 1.27
 

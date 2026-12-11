@@ -223,7 +223,7 @@ pub fn render_html(report: &Report) -> String {
         .filter(|r| !r.tests.is_empty())
         .count();
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>rsmad traceability</title>\
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>ronin traceability</title>\
          <style>body{{font-family:system-ui,sans-serif;margin:2rem}}table{{border-collapse:collapse}}\
          td,th{{border:1px solid #ccc;padding:.25rem .5rem;text-align:left}}.none{{color:#b00}}</style></head>\
          <body><h1>Requirement traceability</h1><p>{covered} of {} requirements have tests.</p>\

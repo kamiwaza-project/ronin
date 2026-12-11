@@ -1,4 +1,4 @@
-# Phase 0 spike (WIRE-007): can rsmad decode and byte-stably re-encode Nomad's
+# Phase 0 spike (WIRE-007): can ronin decode and byte-stably re-encode Nomad's
 # msgpack RPC traffic and snapshots? Outside the product workspace:
 #   spikes/codec-msgpack/capture/capture.sh     (host: records Nomad 2.0.7 traffic)
 #   ./dev spikes/codec-msgpack/run.sh           (splits and round-trips it)

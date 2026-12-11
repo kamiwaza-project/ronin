@@ -1,4 +1,4 @@
-//! Golden outputs for `rsmad-gotemplate` from Go's own `text/template`.
+//! Golden outputs for `ronin-gotemplate` from Go's own `text/template`.
 //!
 //! Case files in `fixtures/gotemplate/cases/*.toml` are rendered by the Go
 //! harness in `devenv/gotemplate-harness`; the results are stored in

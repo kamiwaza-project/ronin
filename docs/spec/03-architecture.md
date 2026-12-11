@@ -2,10 +2,10 @@
 
 ## 1. Principles
 
-- **ARC-1** One Cargo workspace producing **one binary** (`rsmad`) that runs as CLI, server agent, client agent or dev agent (`rsmad agent -dev`), like Nomad.
+- **ARC-1** One Cargo workspace producing **one binary** (`ronin`) that runs as CLI, server agent, client agent or dev agent (`ronin agent -dev`), like Nomad.
 - **ARC-2** **Functional core, imperative shell.** Scheduling, reconciliation, the FSM, ACL evaluation, jobspec parsing/validation and diffing are pure, synchronous and deterministic. I/O (network, disk, OS, clocks, randomness) sits behind traits injected at the edges. Most coverage comes cheaply from this split.
 - **ARC-3** Async runtime: **tokio** (multi-threaded). Blocking OS work goes through `spawn_blocking` or a dedicated thread. No other runtime.
-- **ARC-4** No `unsafe` outside `rsmad-sys` (OS bindings). Every `unsafe` block carries a `// SAFETY:` comment and is covered by a test, including Miri where feasible.
+- **ARC-4** No `unsafe` outside `ronin-sys` (OS bindings). Every `unsafe` block carries a `// SAFETY:` comment and is covered by a test, including Miri where feasible.
 - **ARC-5** Errors: `thiserror` in libraries, `anyhow` only in the binary crate. Any error that reaches the API maps to Nomad's HTTP status + body (see [04](04-compatibility.md)).
 - **ARC-6** No panics on input paths. Crates enable `clippy::unwrap_used`, `expect_used`, `panic`, `indexing_slicing` as `deny` outside tests.
 - **ARC-7** Time, randomness, and IDs come through injected `Clock`, `Rng`, `IdGen` traits so tests and simulation are deterministic.
@@ -13,46 +13,46 @@
 ## 2. Workspace layout
 
 ```
-rsmad/
+ronin/
 ├─ Cargo.toml                      # [workspace], lints, profiles, shared deps
 ├─ dev                             # Podman wrapper script (see 13)
 ├─ devenv/                         # Containerfile, image.lock, compose.yaml, tools.toml, tests
 ├─ .devcontainer/                  # devcontainer.json (same image digest)
 ├─ rust-toolchain.toml             # channel = "1.99.0"
 ├─ crates/
-│  ├─ rsmad/                       # bin: argument dispatch only
-│  ├─ rsmad-core/                  # generic: Clock/Rng/IdGen traits (ARC-7), task supervisor
-│  ├─ rsmad-structs/               # domain model: Job, TaskGroup, Alloc, Node, Eval, Deployment…
+│  ├─ ronin/                       # bin: argument dispatch only
+│  ├─ ronin-core/                  # generic: Clock/Rng/IdGen traits (ARC-7), task supervisor
+│  ├─ ronin-structs/               # domain model: Job, TaskGroup, Alloc, Node, Eval, Deployment…
 │  │                               #   serde for JSON (API) + msgpack (wire), wire-name attributes
-│  ├─ rsmad-jobspec/               # HCL2 + JSON jobspec → structs; variables, locals, functions
-│  ├─ rsmad-gotemplate/            # Go text/template-compatible engine (no maintained crate exists)
-│  ├─ rsmad-codec/                 # msgpack codec matching Go wire encoding; golden fixtures
-│  ├─ rsmad-rpc/                   # connection preamble, yamux mux, TLS upgrade, msgpack-RPC client/server, streaming RPC
-│  ├─ rsmad-gossip/                # Serf/memberlist-compatible membership, encryption, keyring
-│  ├─ rsmad-raft/                  # openraft integration: network (over rsmad-rpc), log store, snapshot builder
-│  ├─ rsmad-state/                 # MVCC in-memory state store (imbl persistent maps), indexes, watch sets
-│  ├─ rsmad-fsm/                   # Raft log apply: message types → state mutations; snapshot encode/decode (Nomad-compatible)
-│  ├─ rsmad-scheduler/             # pure: generic/system/sysbatch schedulers, reconciler, feasibility, ranking, preemption
-│  ├─ rsmad-server/                # leader loops, eval broker, plan applier, deployment watcher, drainer, endpoints
-│  ├─ rsmad-acl/                   # policy parse/compile/evaluate, tokens, roles, auth methods (OIDC/JWT)
-│  ├─ rsmad-identity/              # workload identity signing, JWKS, keyring, variables encryption
-│  ├─ rsmad-client/                # client agent: fingerprint, alloc runner, task runner + hooks, state DB, GC
-│  ├─ rsmad-drivers/               # driver trait + built-ins: docker, exec, raw_exec, java, qemu
-│  ├─ rsmad-plugin-host/           # go-plugin protocol host (gRPC over tonic): external drivers, devices
-│  ├─ rsmad-csi/                   # CSI client (controller/node), volume manager
-│  ├─ rsmad-network/               # CNI invocation, bridge setup, port mapping, netns
-│  ├─ rsmad-sys/                   # Linux syscalls: cgroups v2, namespaces, pivot_root, seccomp, landlock, mounts
-│  ├─ rsmad-consul/                # Consul API client: services, checks, Connect, KV, tokens
-│  ├─ rsmad-vault/                 # Vault client via workload identity
-│  ├─ rsmad-template/              # template runner: sources (vars/consul/vault), render, change modes
-│  ├─ rsmad-artifact/              # go-getter-compatible fetcher, sandboxed
-│  ├─ rsmad-http/                  # axum router: /v1 API, blocking queries, auth, compression, CORS, websockets
-│  ├─ rsmad-ui/                    # axum routes for /ui: askama templates, htmx 4, vendored Tabler assets
-│  ├─ rsmad-api/                   # Rust API client (mirror of Go `api` pkg), used by CLI + tests
-│  ├─ rsmad-cli/                   # all `rsmad` subcommands; output formatting compatible with Nomad
-│  ├─ rsmad-config/                # agent HCL/JSON config parsing, merging, reload
-│  ├─ rsmad-telemetry/             # metrics (Nomad-compatible names), tracing, OTel export
-│  └─ rsmad-testkit/               # test-only: fake clock, in-mem network, cluster harness, fixtures loader
+│  ├─ ronin-jobspec/               # HCL2 + JSON jobspec → structs; variables, locals, functions
+│  ├─ ronin-gotemplate/            # Go text/template-compatible engine (no maintained crate exists)
+│  ├─ ronin-codec/                 # msgpack codec matching Go wire encoding; golden fixtures
+│  ├─ ronin-rpc/                   # connection preamble, yamux mux, TLS upgrade, msgpack-RPC client/server, streaming RPC
+│  ├─ ronin-gossip/                # Serf/memberlist-compatible membership, encryption, keyring
+│  ├─ ronin-raft/                  # openraft integration: network (over ronin-rpc), log store, snapshot builder
+│  ├─ ronin-state/                 # MVCC in-memory state store (imbl persistent maps), indexes, watch sets
+│  ├─ ronin-fsm/                   # Raft log apply: message types → state mutations; snapshot encode/decode (Nomad-compatible)
+│  ├─ ronin-scheduler/             # pure: generic/system/sysbatch schedulers, reconciler, feasibility, ranking, preemption
+│  ├─ ronin-server/                # leader loops, eval broker, plan applier, deployment watcher, drainer, endpoints
+│  ├─ ronin-acl/                   # policy parse/compile/evaluate, tokens, roles, auth methods (OIDC/JWT)
+│  ├─ ronin-identity/              # workload identity signing, JWKS, keyring, variables encryption
+│  ├─ ronin-client/                # client agent: fingerprint, alloc runner, task runner + hooks, state DB, GC
+│  ├─ ronin-drivers/               # driver trait + built-ins: docker, exec, raw_exec, java, qemu
+│  ├─ ronin-plugin-host/           # go-plugin protocol host (gRPC over tonic): external drivers, devices
+│  ├─ ronin-csi/                   # CSI client (controller/node), volume manager
+│  ├─ ronin-network/               # CNI invocation, bridge setup, port mapping, netns
+│  ├─ ronin-sys/                   # Linux syscalls: cgroups v2, namespaces, pivot_root, seccomp, landlock, mounts
+│  ├─ ronin-consul/                # Consul API client: services, checks, Connect, KV, tokens
+│  ├─ ronin-vault/                 # Vault client via workload identity
+│  ├─ ronin-template/              # template runner: sources (vars/consul/vault), render, change modes
+│  ├─ ronin-artifact/              # go-getter-compatible fetcher, sandboxed
+│  ├─ ronin-http/                  # axum router: /v1 API, blocking queries, auth, compression, CORS, websockets
+│  ├─ ronin-ui/                    # axum routes for /ui: askama templates, htmx 4, vendored Tabler assets
+│  ├─ ronin-api/                   # Rust API client (mirror of Go `api` pkg), used by CLI + tests
+│  ├─ ronin-cli/                   # all `ronin` subcommands; output formatting compatible with Nomad
+│  ├─ ronin-config/                # agent HCL/JSON config parsing, merging, reload
+│  ├─ ronin-telemetry/             # metrics (Nomad-compatible names), tracing, OTel export
+│  └─ ronin-testkit/               # test-only: fake clock, in-mem network, cluster harness, fixtures loader
 ├─ tests/                          # cross-crate integration & compat suites (see 08)
 ├─ fixtures/                       # protocol team outputs (api/, wire/, cli/, jobspec/, snapshot/)
 ├─ ui/                             # vendored front-end assets + Playwright tests (no bundler)
@@ -63,15 +63,15 @@ rsmad/
 └─ docs/ (spec, protocol, adr)
 ```
 
-Dependency direction: `{core, codec}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `rsmad`. `rsmad-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `rsmad-scheduler`).
+Dependency direction: `{core, codec}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `ronin`. `ronin-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `ronin-scheduler`).
 
 ## 3. Process model
 
 ```
-                ┌───────────────────────── rsmad agent ─────────────────────────┐
- HTTP :4646 ──▶ │ rsmad-http / rsmad-ui ──▶ endpoints ──▶ (forward | local)      │
- RPC  :4647 ──▶ │ rsmad-rpc (preamble → mux/TLS) ──▶ endpoints / raft network    │
- Serf :4648 ◀─▶ │ rsmad-gossip ──▶ server discovery, region routing              │
+                ┌───────────────────────── ronin agent ─────────────────────────┐
+ HTTP :4646 ──▶ │ ronin-http / ronin-ui ──▶ endpoints ──▶ (forward | local)      │
+ RPC  :4647 ──▶ │ ronin-rpc (preamble → mux/TLS) ──▶ endpoints / raft network    │
+ Serf :4648 ◀─▶ │ ronin-gossip ──▶ server discovery, region routing              │
                 │                                                                │
                 │  SERVER: openraft ─▶ FSM ─▶ StateStore (MVCC) ─▶ watchers       │
                 │          leader: eval broker, plan applier, workers, watchers   │
@@ -102,4 +102,4 @@ Dependency direction: `{core, codec}` ← `structs` ← `{jobspec, state, schedu
 
 ## 6. Configuration
 
-`rsmad-config` parses the agent HCL/JSON config with the same block structure as Nomad (`server {}`, `client {}`, `acl {}`, `tls {}`, `telemetry {}`, `plugin "x" {}`, `consul {}`, `vault {}`, …). Multiple `-config` files/directories merge with Nomad's precedence rules. `SIGHUP` and `PUT /v1/agent/reload` reload the reloadable subset. Unknown keys produce the same warning/error behaviour as Nomad.
+`ronin-config` parses the agent HCL/JSON config with the same block structure as Nomad (`server {}`, `client {}`, `acl {}`, `tls {}`, `telemetry {}`, `plugin "x" {}`, `consul {}`, `vault {}`, …). Multiple `-config` files/directories merge with Nomad's precedence rules. `SIGHUP` and `PUT /v1/agent/reload` reload the reloadable subset. Unknown keys produce the same warning/error behaviour as Nomad.

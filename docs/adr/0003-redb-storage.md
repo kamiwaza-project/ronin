@@ -14,9 +14,9 @@ Use redb 4.x for both, with immediate durability on every commit.
 
 ## Evidence (Phase 0 spike)
 
-- `rsmad-raft::log_store::RedbLogStore` passes openraft's storage conformance suite (`openraft::testing::Suite`).
+- `ronin-raft::log_store::RedbLogStore` passes openraft's storage conformance suite (`openraft::testing::Suite`).
 - Turmoil cluster simulations pass with redb files on disk: replication, an isolated leader that cannot commit, crash and restart from disk, and catch-up through snapshot install after log purge.
-- Benchmark (`crates/rsmad-raft/benches/log_append.rs`): 2048 entries of 300 bytes, fsync per commit, best of 3, dev VM (Podman machine on Apple silicon, virtio disk, about 4,200 raw fsyncs/s):
+- Benchmark (`crates/ronin-raft/benches/log_append.rs`): 2048 entries of 300 bytes, fsync per commit, best of 3, dev VM (Podman machine on Apple silicon, virtio disk, about 4,200 raw fsyncs/s):
 
 | Case | redb | fjall |
 |---|---|---|

@@ -1,6 +1,6 @@
-# rsmad — Specification
+# ronin — Specification
 
-**rsmad** is a clean-room reimplementation of the HashiCorp Nomad workload orchestrator in Rust. It is compatible with Nomad **2.0.x** at the HTTP API, jobspec, CLI and client↔server wire level. Its web UI is server-rendered and built with **Tabler** and **htmx 4**.
+**ronin** is a clean-room reimplementation of the HashiCorp Nomad workload orchestrator in Rust. It is compatible with Nomad **2.0.x** at the HTTP API, jobspec, CLI and client↔server wire level. Its web UI is server-rendered and built with **Tabler** and **htmx 4**.
 
 | | |
 |---|---|
@@ -38,7 +38,7 @@
 | D-04 | **On-disk:** Only `operator snapshot` files are interchangeable with Go Nomad. Data dirs are not. |
 | D-05 | **Legal:** Clean-room implementation built from public docs and black-box observation. No BUSL source is read or ported. |
 | D-06 | **License:** Apache-2.0. |
-| D-07 | **Naming:** The binary is `rsmad` with no `nomad` alias. `NOMAD_*` environment variables, flags and config keys are still honoured. |
+| D-07 | **Naming:** The binary is `ronin` with no `nomad` alias. `NOMAD_*` environment variables, flags and config keys are still honoured. |
 | D-08 | **Platforms:** Linux client is the reference. Server/CLI build for Linux, macOS, Windows. macOS/Windows clients come in a later phase. |
 | D-09 | **Quality gate:** ≥90 % line / ≥80 % branch coverage per crate, enforced in CI, plus mutation testing on critical crates. |
 | D-10 | **UI:** Tabler 1.6 + htmx 4.0, server-rendered, keeping the Ember UI's `/ui/*` URL structure. |

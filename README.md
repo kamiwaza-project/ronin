@@ -1,10 +1,10 @@
-# rsmad
+# ronin
 
 A clean-room reimplementation of the Nomad workload orchestrator in Rust. The goal is compatibility with Nomad 2.0.x at the HTTP API, jobspec, CLI and client↔server wire level, with a server-rendered web UI built on Tabler and htmx 4.
 
 > **Status: Phase 0 (foundations).** The repository contains the dev environment, workspace, quality gates and tooling. No Nomad-compatible functionality exists yet: that work starts after the clean-room protocol documents and the legal sign-off ([OQ-01](docs/spec/12-decisions.md)).
 
-rsmad is an independent project. It is not affiliated with or endorsed by HashiCorp or IBM. "Nomad" is a trademark of HashiCorp, used here only to describe compatibility.
+ronin is an independent project. It is not affiliated with or endorsed by HashiCorp or IBM. "Nomad" is a trademark of HashiCorp, used here only to describe compatibility.
 
 ## Getting started
 

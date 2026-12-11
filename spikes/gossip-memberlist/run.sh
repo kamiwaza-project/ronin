@@ -39,7 +39,7 @@ rust_joins_go() {
     -expect rust1 -hold 6s -timeout 20s >"$LOGS/$goport.go.out" 2>"$LOGS/$goport.go.err" &
   local go=$!
   sleep 1
-  "$RUST/rsmad_node" --name rust1 --bind "127.0.0.1:$rport" --join "127.0.0.1:$goport" \
+  "$RUST/ronin_node" --name rust1 --bind "127.0.0.1:$rport" --join "127.0.0.1:$goport" \
     ${key:+--key "$key"} "${serf[@]}" --secs 9 >"$LOGS/$rport.rust.out" 2>&1 &
   local status=0
   wait "$go" || status=$?
@@ -53,7 +53,7 @@ go_joins_rust() {
   local mode=$1 key=$2 name="go joins rust: $1${2:+ encrypted}"
   local serf=() goport=$((port++)) rport=$((port++))
   [ "$mode" = serf ] && serf=(--serf)
-  "$RUST/rsmad_node" --name rust1 --bind "127.0.0.1:$rport" ${key:+--key "$key"} "${serf[@]}" \
+  "$RUST/ronin_node" --name rust1 --bind "127.0.0.1:$rport" ${key:+--key "$key"} "${serf[@]}" \
     --secs 12 >"$LOGS/$rport.rust.out" 2>&1 &
   sleep 1
   local status=0

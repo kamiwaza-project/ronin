@@ -180,7 +180,7 @@ EOF
 # req: DEV-005
 @test "image build and sync point the devcontainer at the pinned image" {
     mkdir -p "$WS/.devcontainer"
-    printf '{\n  "name": "rsmad",\n  "image": "old",\n  "x": 1\n}\n' >"$WS/.devcontainer/devcontainer.json"
+    printf '{\n  "name": "ronin",\n  "image": "old",\n  "x": 1\n}\n' >"$WS/.devcontainer/devcontainer.json"
     run "$WS/dev" image build
     [ "$status" -eq 0 ]
     grep -qx "  \"image\": \"$(printf '%064d' 7)\"," "$WS/.devcontainer/devcontainer.json"

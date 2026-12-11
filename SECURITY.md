@@ -8,4 +8,4 @@ We acknowledge reports within 3 working days and publish fixes with a GitHub Sec
 
 ## Supported versions
 
-rsmad has no releases yet. Once released, the latest minor version receives security fixes.
+ronin has no releases yet. Once released, the latest minor version receives security fixes.

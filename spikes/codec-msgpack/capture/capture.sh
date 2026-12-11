@@ -10,7 +10,7 @@ HERE="$ROOT/spikes/codec-msgpack/capture"
 OUT="$ROOT/fixtures/wire/rpc/nomad-2.0.7"
 NOMAD_IMAGE=$(sed -n 's/^ *image: \(docker.io\/hashicorp\/nomad:.*\)$/\1/p' "$ROOT/devenv/compose.yaml")
 DEV_IMAGE="$(sed -n 's/^image = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")@$(sed -n 's/^digest = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")"
-NET=rsmad-codec-capture
+NET=ronin-codec-capture
 
 cleanup() { podman rm -f codec-server codec-proxy codec-client >/dev/null 2>&1 || true; }
 trap cleanup EXIT

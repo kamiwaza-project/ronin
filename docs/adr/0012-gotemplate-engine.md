@@ -6,13 +6,13 @@
 
 ## Context
 
-rsmad needs Go `text/template` semantics for byte-identical CLI `-t` output and for task templates. The options were writing an engine, or adopting `gotmpl` (MIT, a Rust port of `text/template`, first released April 2026, one maintainer).
+ronin needs Go `text/template` semantics for byte-identical CLI `-t` output and for task templates. The options were writing an engine, or adopting `gotmpl` (MIT, a Rust port of `text/template`, first released April 2026, one maintainer).
 
 ## Decision
 
-Adopt `gotmpl` behind the `rsmad-gotemplate` crate, which is the only place rsmad depends on it. Fix gaps in a fork under `moser-systems`, used via `[patch.crates-io]`, and offer every fix upstream; drop each patch once upstream releases it.
+Adopt `gotmpl` behind the `ronin-gotemplate` crate, which is the only place ronin depends on it. Fix gaps in a fork under `moser-systems`, used via `[patch.crates-io]`, and offer every fix upstream; drop each patch once upstream releases it.
 
-Conformance is measured, not assumed: `crates/rsmad-gotemplate/tests/conformance.rs` renders every case in `fixtures/gotemplate/cases` and compares output and error text with goldens produced by Go 1.27 (`devenv/gotemplate-harness`, `cargo xtask gotemplate-golden`). Remaining differences are listed with reasons in `fixtures/gotemplate/deviations.toml`; the test fails on unlisted differences and on stale entries.
+Conformance is measured, not assumed: `crates/ronin-gotemplate/tests/conformance.rs` renders every case in `fixtures/gotemplate/cases` and compares output and error text with goldens produced by Go 1.27 (`devenv/gotemplate-harness`, `cargo xtask gotemplate-golden`). Remaining differences are listed with reasons in `fixtures/gotemplate/deviations.toml`; the test fails on unlisted differences and on stale entries.
 
 ## Evidence
 
@@ -50,4 +50,4 @@ Both are accepted for now. Nomad's `-t` output and task templates rarely format 
 ## Alternatives considered
 
 - **Own engine:** full control, but a lexer, parser, executor and Go `fmt` subset that gotmpl already provides at 73 % conformance.
-- **Upstream only, no fork:** keeps one codebase, but leaves rsmad blocked on a single maintainer's timeline for changes that reach into gotmpl's core.
+- **Upstream only, no fork:** keeps one codebase, but leaves ronin blocked on a single maintainer's timeline for changes that reach into gotmpl's core.

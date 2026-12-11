@@ -20,12 +20,12 @@ Assets: cluster state, variables, ACL tokens, workload identities, keyring, host
 ## 2. Observability
 
 - Metrics: Nomad-compatible metric names (`nomad.*` prefix retained for dashboard compatibility; configurable prefix) for Prometheus and statsd/dogstatsd, `/v1/metrics`.
-- Logs: `tracing` with text/JSON output (`log_json`), `log_level`, `log_file` rotation as in Nomad config. `rsmad monitor` / `/v1/agent/monitor` stream.
-- Tracing: OpenTelemetry OTLP export (an rsmad addition), with spans for RPC, raft apply, scheduling, task lifecycle.
-- `rsmad operator debug` produces a bundle with the same layout as Nomad's (profiles: tokio-console snapshot + pprof CPU/heap via `pprof`/jemalloc on Linux).
+- Logs: `tracing` with text/JSON output (`log_json`), `log_level`, `log_file` rotation as in Nomad config. `ronin monitor` / `/v1/agent/monitor` stream.
+- Tracing: OpenTelemetry OTLP export (an ronin addition), with spans for RPC, raft apply, scheduling, task lifecycle.
+- `ronin operator debug` produces a bundle with the same layout as Nomad's (profiles: tokio-console snapshot + pprof CPU/heap via `pprof`/jemalloc on Linux).
 
 ## 3. Packaging
 
 - Linux binaries: the CLI and server also ship as fully static musl builds; the client (agent) is a glibc build that links libseccomp (LGPL-2.1) dynamically, as required by the `exec` driver (D-13, ADR-0006). macOS universal, Windows MSI later. Built with `cargo-dist`.
 - Container image (distroless), systemd unit with `sd_notify`, Debian/RPM packages, Helm-free install docs.
-- `rsmad version` prints the rsmad version plus the compatible Nomad API version.
+- `ronin version` prints the ronin version plus the compatible Nomad API version.

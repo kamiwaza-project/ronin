@@ -1,4 +1,4 @@
-//! Exercises every Consul and Vault endpoint the rsmad client needs
+//! Exercises every Consul and Vault endpoint the ronin client needs
 //! (spec 06 §6, TPL-002) through the candidate crates and through a thin
 //! reqwest client, against live Consul 2.0.4 and Vault 2.1.2.
 //!
@@ -106,7 +106,7 @@ fn jwt(key_pem: &[u8], audience: &str) -> String {
         .unwrap()
         .as_secs();
     let claims = json!({
-        "iss": "rsmad-spike", "sub": "global:default:web:web:web", "aud": [audience],
+        "iss": "ronin-spike", "sub": "global:default:web:web:web", "aud": [audience],
         "iat": now, "nbf": now, "exp": now + 600,
         "nomad_namespace": "default", "nomad_job_id": "web", "nomad_service": "web",
     });

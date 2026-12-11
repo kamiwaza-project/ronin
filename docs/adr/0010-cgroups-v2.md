@@ -14,7 +14,7 @@ Support only cgroups v2 on Linux clients (kernel ≥ 5.15).
 
 ## Consequences
 
-- Hosts on cgroups v1 cannot run rsmad clients.
+- Hosts on cgroups v1 cannot run ronin clients.
 
 ## Alternatives considered
 

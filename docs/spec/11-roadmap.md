@@ -16,11 +16,11 @@ Each phase ends with exit criteria verified by CI and by traceability reports. P
 
 ## Phase 2 — Linux client + mixed clusters
 - Client agent, fingerprinting, alloc/task runners, `raw_exec`, `exec`, `docker`, logs/fs/exec APIs, bridge networking, host volumes, restart/reschedule, client state restore.
-- Wire compatibility: Go clients → rsmad servers and rsmad clients → Go servers (WIRE-001/002).
+- Wire compatibility: Go clients → ronin servers and ronin clients → Go servers (WIRE-001/002).
 - **Exit:** mixed-cluster lifecycle suite green. Crash-restart suite green. Go `api` SDK suite ≥ 70 % pass.
 
 ## Phase 3 — UI, ACL, Variables, Identity
-- Full ACL incl. OIDC/JWT, workload identity, keyring, variables, native service discovery, templates (`rsmad-gotemplate` + consul-template functions), event stream.
+- Full ACL incl. OIDC/JWT, workload identity, keyring, variables, native service discovery, templates (`ronin-gotemplate` + consul-template functions), event stream.
 - Web UI (all routes in 07) + Playwright/axe suites.
 - **Exit:** ACL matrix 100 %. UI E2E green with zero axe violations. Template conformance ≥ 98 %.
 

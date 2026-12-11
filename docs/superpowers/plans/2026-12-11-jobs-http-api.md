@@ -1,19 +1,19 @@
-# Jobs HTTP API (`rsmad-http`) Implementation Plan
+# Jobs HTTP API (`ronin-http`) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Serve the jobs routes of the `/v1` HTTP API, starting with `POST|PUT /v1/job/:job_id/plan`. That route answers like Nomad 2.0.7 for the recorded `plan-scale-up` step: annotations, diff and headers.
 
 **Architecture:**
-- `rsmad-http` builds an axum `Router` over an `Api` value: the state reader, the region, the clock and the randomness. It handles the observed conventions in one place: JSON bodies, `X-Nomad-Index`, plain-text errors and status codes.
-- Jobs arrive raw, so `rsmad-jobspec` canonicalizes and validates them first (JS-004). The route then calls `rsmad_server::job_plan::plan_job` on a snapshot.
+- `ronin-http` builds an axum `Router` over an `Api` value: the state reader, the region, the clock and the randomness. It handles the observed conventions in one place: JSON bodies, `X-Nomad-Index`, plain-text errors and status codes.
+- Jobs arrive raw, so `ronin-jobspec` canonicalizes and validates them first (JS-004). The route then calls `ronin_server::job_plan::plan_job` on a snapshot.
 - Serving on a socket inside an agent process is a later milestone. The routes are tested in-process with `tower::ServiceExt::oneshot`.
 
-**Tech Stack:** Rust 1.99 (edition 2024), axum 0.8.9, tower 0.5.3, http 1.5.0 (spec 09), tokio, serde_json, `rsmad-structs` types.
+**Tech Stack:** Rust 1.99 (edition 2024), axum 0.8.9, tower 0.5.3, http 1.5.0 (spec 09), tokio, serde_json, `ronin-structs` types.
 
 **Spec:**
 - `docs/spec/04-compatibility.md` §1 (API-001…004) and §2 (JS-003, JS-004).
-- `docs/spec/03-architecture.md` (ARC-5, layers: `rsmad-http` at layer 6, `rsmad-jobspec` at layer 2).
+- `docs/spec/03-architecture.md` (ARC-5, layers: `ronin-http` at layer 6, `ronin-jobspec` at layer 2).
 - `docs/protocol/http-api.md` (observed conventions).
 - `docs/spec/02-clean-room.md`.
 
@@ -22,8 +22,8 @@
 - **Clean room (02 §2):** use only `docs/`, fixtures and public Nomad docs. Wire-visible strings come from fixtures or public docs; any other string is provisional, kept in a named constant and listed under Open Questions.
 - **Compatibility target:** 2.0.7. The public jobspec docs consulted are the 2.1.x pages. Where they and a 2.0.7 fixture differ, the fixture wins.
 - **COV-2/3:**
-  - `rsmad-jobspec`: ≥ 95 % line and ≥ 90 % branch coverage.
-  - `rsmad-http`: ≥ 90 % line and ≥ 80 % branch coverage.
+  - `ronin-jobspec`: ≥ 95 % line and ≥ 90 % branch coverage.
+  - `ronin-http`: ≥ 90 % line and ≥ 80 % branch coverage.
   - Mutation score ≥ 85 % on the new files, run with `cargo mutants … -j 1`.
 - **Lints:** clippy pedantic. Library code uses no `unwrap`, `expect`, `panic!` or indexing; tests opt out with the usual `#![allow(...)]` header.
 - **Traceability:** every test carries `// req: API-00N (...)` or `// req: JS-004 (...)`.
@@ -37,10 +37,10 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | # | Milestone | Delivers | Blocked on |
 |---|---|---|---|
 | H1 | HTTP foundation | `Api`, `router`, JSON and error responses, `region`/`namespace` query params, write meta headers | — |
-| H2 | Job canonicalization and validation | `rsmad_jobspec::canonical::{canonicalize, validate}` for the defaults the fixtures and the jobspec docs pin (JS-004 subset) | — (the rest of JS-004 needs the jobspec corpus) |
+| H2 | Job canonicalization and validation | `ronin_jobspec::canonical::{canonicalize, validate}` for the defaults the fixtures and the jobspec docs pin (JS-004 subset) | — (the rest of JS-004 needs the jobspec corpus) |
 | H3 | `job plan` route | `POST`/`PUT /v1/job/:job_id/plan`, parity with `plan-scale-up` | — |
 | H4 | Reads | `GET /v1/jobs`, `/v1/job/:id`, `/versions`, `/summary`, `/evaluations`, `/allocations`, `/deployment`, plus 404s; blocking queries later | list ordering (http-api.md open item) |
-| H5 | Agent | the `rsmad` binary serves the router on `:4646` next to the server runtime; `compat-api` records the jobs scenario against rsmad | `rsmad-config`, Raft wiring |
+| H5 | Agent | the `ronin` binary serves the router on `:4646` next to the server runtime; `compat-api` records the jobs scenario against ronin | `ronin-config`, Raft wiring |
 | H6 | Writes | `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate` | FSM message types (protocol gap) |
 
 ## Open Questions
@@ -54,7 +54,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - An unparsable JSON body is answered `400` with `ERR_BAD_BODY = "failed to parse request body"`; the status is assumed, the text provisional.
   - Validation errors are `500` with the Go multierror text, as recorded: `1 error occurred:\n\t* Missing job task groups\n\n`.
   - An unsupported job type is a validation error: `PLAN_BAD_TYPE = "Invalid job type: {type}"` (provisional).
-- **Q4:** a successful plan is `200` with `Content-Type: application/json` and `X-Nomad-Index` equal to the body's `Index`, without `X-Nomad-KnownLeader`, as in the fixture's headers. The body is `JobPlanResponse` as `rsmad-structs` serializes it.
+- **Q4:** a successful plan is `200` with `Content-Type: application/json` and `X-Nomad-Index` equal to the body's `Index`, without `X-Nomad-KnownLeader`, as in the fixture's headers. The body is `JobPlanResponse` as `ronin-structs` serializes it.
 - **Q5 (canonical defaults):** what Task 3 fills in, and from where. Every default is applied only where the submitted value is zero or absent.
   - From the `versions` fixture (service):
     - Job: `Namespace` `default`, `NodePool` `default`, `Priority` 50, `Region` `global`, `Type` `service`, `Datacenters` `["*"]`. Job `Update`: only `MaxParallel` 1 and `Stagger` 30s, everything else stays zero.
@@ -89,9 +89,9 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 ### Task 1: The API router and its responses
 
 **Files:**
-- Modify `crates/rsmad-http/Cargo.toml`: axum (default-features off; `http1`, `tokio`, `json`, `query`), tower, http, serde, serde_json, rsmad-core, rsmad-state, rsmad-structs, rsmad-server. Dev-dependencies: tokio (`macros`, `rt`), http-body-util.
-- Rewrite `crates/rsmad-http/src/lib.rs` (module docs per http-api.md); create `src/response.rs`.
-- Test `crates/rsmad-http/tests/response.rs`.
+- Modify `crates/ronin-http/Cargo.toml`: axum (default-features off; `http1`, `tokio`, `json`, `query`), tower, http, serde, serde_json, ronin-core, ronin-state, ronin-structs, ronin-server. Dev-dependencies: tokio (`macros`, `rt`), http-body-util.
+- Rewrite `crates/ronin-http/src/lib.rs` (module docs per http-api.md); create `src/response.rs`.
+- Test `crates/ronin-http/tests/response.rs`.
 
 **Interfaces:**
 - Produces:
@@ -116,19 +116,19 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - `bad_requests_are_400`.
   - `scope_defaults_to_the_default_namespace`.
 
-  Run `./dev cargo test -p rsmad-http` → FAIL (nothing exists yet).
+  Run `./dev cargo test -p ronin-http` → FAIL (nothing exists yet).
 - [ ] **Step 2: implement.**
-- [ ] **Step 3: run → PASS, gates.** Add `rsmad-http` to `coverage-baseline.json` through `UPDATE_BASELINE=1 ./dev cov`.
+- [ ] **Step 3: run → PASS, gates.** Add `ronin-http` to `coverage-baseline.json` through `UPDATE_BASELINE=1 ./dev cov`.
 - [ ] **Step 4: commit** `feat(http): api router and responses`.
 
 ## H2: Job canonicalization and validation
 
 ### Task 2: Job JSON decoding
 
-**Files:** Test `crates/rsmad-http/tests/decode.rs` only. The structs already derive `Deserialize` with `#[serde(default)]`. This task pins that, so later tasks can rely on it.
+**Files:** Test `crates/ronin-http/tests/decode.rs` only. The structs already derive `Deserialize` with `#[serde(default)]`. This task pins that, so later tasks can rely on it.
 
 **Interfaces:**
-- Produces: `pub struct PlanBody { #[serde(rename = "Job")] pub job: Option<Job>, #[serde(rename = "Diff")] pub diff: bool, #[serde(rename = "PolicyOverride")] pub policy_override: bool }` in `crates/rsmad-http/src/jobs.rs`, with `#[serde(default)]`. It is created here with only the derive, no route.
+- Produces: `pub struct PlanBody { #[serde(rename = "Job")] pub job: Option<Job>, #[serde(rename = "Diff")] pub diff: bool, #[serde(rename = "PolicyOverride")] pub policy_override: bool }` in `crates/ronin-http/src/jobs.rs`, with `#[serde(default)]`. It is created here with only the derive, no route.
 
 - [ ] **Step 1: write the tests:**
   - `the_recorded_plan_body_decodes`: the body of `plan-scale-up` from `fixtures/api/scenarios/jobs.toml`, read with the `toml` crate (dev-dep). It decodes to a job with `id`, `type`, `datacenters` `["*"]`, group `g` with count 2, task `t` with `config["command"]` and `resources.cpu == 50`, and `diff: true`.
@@ -137,16 +137,16 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
   Run → FAIL (`PlanBody` missing).
 - [ ] **Step 2: add `PlanBody` and register `mod jobs`.** Run → PASS.
-  - If a struct fails to decode from JSON (for example `Opaque` config values), fix it in `rsmad-structs` behind its own test, and add a ledger ruling.
+  - If a struct fails to decode from JSON (for example `Opaque` config values), fix it in `ronin-structs` behind its own test, and add a ledger ruling.
 - [ ] **Step 3: commit** `test(http): job plan request decoding`.
 
 ### Task 3: Canonicalization
 
 **Files:**
-- Modify `crates/rsmad-jobspec/Cargo.toml` (rsmad-structs, serde_json).
-- Rewrite `crates/rsmad-jobspec/src/lib.rs` (module docs: JS-004 subset, the rest pending).
+- Modify `crates/ronin-jobspec/Cargo.toml` (ronin-structs, serde_json).
+- Rewrite `crates/ronin-jobspec/src/lib.rs` (module docs: JS-004 subset, the rest pending).
 - Create `src/canonical.rs`.
-- Test `crates/rsmad-jobspec/tests/canonical.rs`.
+- Test `crates/ronin-jobspec/tests/canonical.rs`.
 
 **Interfaces:**
 - Produces:
@@ -162,14 +162,14 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - `a_missing_count_is_one_and_an_explicit_zero_stays`.
   - `missing_resources_get_the_documented_defaults`: 100 MHz and 300 MB.
 
-  Run `./dev cargo test -p rsmad-jobspec` → FAIL.
+  Run `./dev cargo test -p ronin-jobspec` → FAIL.
 - [ ] **Step 2: implement.**
 - [ ] **Step 3: run → PASS, gates, and a mutation run on `canonical.rs`.**
 - [ ] **Step 4: commit** `feat(jobspec): job canonicalization`.
 
 ### Task 4: Validation
 
-**Files:** Modify `crates/rsmad-jobspec/src/canonical.rs` (or a new `validate.rs`); Test `tests/validate.rs`.
+**Files:** Modify `crates/ronin-jobspec/src/canonical.rs` (or a new `validate.rs`); Test `tests/validate.rs`.
 
 **Interfaces:**
 - Produces: `pub fn validate(job: &Job) -> Vec<String>`. It returns an empty list when the job is valid. The problems are listed in this order:
@@ -193,10 +193,10 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
 ### Task 5: `POST`/`PUT /v1/job/:job_id/plan`
 
-**Files:** Modify `crates/rsmad-http/src/jobs.rs`, `src/lib.rs` (route), `Cargo.toml` (`rsmad-jobspec`); Test `crates/rsmad-http/tests/job_plan.rs`.
+**Files:** Modify `crates/ronin-http/src/jobs.rs`, `src/lib.rs` (route), `Cargo.toml` (`ronin-jobspec`); Test `crates/ronin-http/tests/job_plan.rs`.
 
 **Interfaces:**
-- Consumes: Tasks 1–4; `rsmad_server::job_plan::plan_job`.
+- Consumes: Tasks 1–4; `ronin_server::job_plan::plan_job`.
 - Produces: the route `/v1/job/{job_id}/plan` for `POST` and `PUT`. The handler:
   1. reads `Scope` and the body as `PlanBody`;
   2. checks Q1 and Q2;
@@ -209,7 +209,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
 - [ ] **Step 1: write the tests.** Set up the state as after the `jobs` scenario's `register` step:
   - the canonicalized registered job (count 1) as version 0;
-  - one running allocation of it on one ready node with `raw_exec`, like `rsmad-server/tests/job_plan.rs`'s `state(true)` but with the canonicalized job.
+  - one running allocation of it on one ready node with `raw_exec`, like `ronin-server/tests/job_plan.rs`'s `state(true)` but with the canonicalized job.
 
   The tests:
   - `the_recorded_plan`: `POST` the recorded body. The status is 200, and the headers equal the recording's (`content-type`, an `x-nomad-index` present and equal to the body's `Index`). The body equals the recorded body once every key in the scenario's `index_keys` is replaced by `"<index>"` on both sides (a small test helper).
@@ -221,7 +221,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - `garbage_is_a_400`.
   - `the_namespace_comes_from_the_query`: `?namespace=other` for a job without a namespace plans it as new in `other` (diff `Added`).
 
-  Run `./dev cargo test -p rsmad-http` → FAIL.
+  Run `./dev cargo test -p ronin-http` → FAIL.
 - [ ] **Step 2: implement.**
 - [ ] **Step 3: run → PASS, all gates, coverage baseline, and a mutation run on `jobs.rs` and `response.rs`.**
 - [ ] **Step 4: commit** `feat(http): job plan route`.

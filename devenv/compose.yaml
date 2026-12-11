@@ -8,11 +8,11 @@
 #   reference   Nomad 2.0.7 dev agent (server + client) on :4646
 #   consul      Consul dev agent on :8500
 #   vault       Vault dev server on :8200 (root token "root")
-#   mixed       Go servers + rsmad clients and vice versa      (Phase 2; needs `rsmad agent`)
-#   federation  Go region <-> rsmad region                     (Phase 4; needs `rsmad agent`)
+#   mixed       Go servers + ronin clients and vice versa      (Phase 2; needs `ronin agent`)
+#   federation  Go region <-> ronin region                     (Phase 4; needs `ronin agent`)
 #   csi         CSI hostpath driver                            (Phase 4)
 
-name: rsmad
+name: ronin
 
 # Plain containers instead of a pod: inside a pod the Nomad client cannot set up its cgroups.
 x-podman:

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Items · ronin{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="card-header">
+    <h1 class="card-title">Items</h1>
+    <div class="card-actions">
+      <button class="btn btn-ghost-secondary btn-icon" type="button" aria-label="Refresh"
+              hx-get="/ui/spike" hx-target="#items" hx-swap="innerMorph" hx-nonce="{{ page.nonce }}">
+        <svg class="icon" aria-hidden="true"><use href="{{ page.assets.icons }}#refresh"></use></svg>
+      </button>
+    </div>
+  </div>
+  <div class="card-body">
+    {% include "spike/form.html" %}
+  </div>
+  <div id="items" hx-sse:connect="/ui/spike/stream" hx-swap="innerMorph" hx-nonce="{{ page.nonce }}">
+    {% include "spike/list.html" %}
+  </div>
+</div>
+{% endblock %}

@@ -4,7 +4,7 @@
 
 ## 1. Background
 
-Nomad's source has been licensed under **BUSL-1.1** since v1.7. Versions ≤ 1.6.x are MPL-2.0. BUSL prohibits offering the software, *or derivative works*, as a competitive hosted/embedded product until the change date. rsmad's baseline (2.0.x) is BUSL. rsmad is Apache-2.0. It therefore MUST NOT be a derivative work of BUSL code.
+Nomad's source has been licensed under **BUSL-1.1** since v1.7. Versions ≤ 1.6.x are MPL-2.0. BUSL prohibits offering the software, *or derivative works*, as a competitive hosted/embedded product until the change date. ronin's baseline (2.0.x) is BUSL. ronin is Apache-2.0. It therefore MUST NOT be a derivative work of BUSL code.
 
 Wire compatibility (D-02) needs precise knowledge of message formats that the documentation does not fully describe. A **two-team clean-room** handles this.
 
@@ -12,8 +12,8 @@ Wire compatibility (D-02) needs precise knowledge of message formats that the do
 
 | Role | May access | May not access | Output |
 |---|---|---|---|
-| **Protocol team** ("dirty") | Public docs, reference binaries, packet captures, API responses, public SDK *usage*. MPL-2.0 Nomad source (only tags whose `LICENSE` is MPL-2.0: up to v1.6.5; v1.6.6 and later 1.6 patches are BUSL) and MPL/MIT/BSD dependencies (hashicorp/memberlist, serf, yamux, go-msgpack, go-plugin are MPL-2.0) MAY be read with attribution. | Writing rsmad code. | Protocol specs in `docs/protocol/` (prose, tables, captured fixtures). No code is copied. |
-| **Implementation team** ("clean") | Everything in `docs/`, public docs, fixtures. | Nomad source of any version under BUSL. Go SDK source under BUSL. | rsmad code + tests. |
+| **Protocol team** ("dirty") | Public docs, reference binaries, packet captures, API responses, public SDK *usage*. MPL-2.0 Nomad source (only tags whose `LICENSE` is MPL-2.0: up to v1.6.5; v1.6.6 and later 1.6 patches are BUSL) and MPL/MIT/BSD dependencies (hashicorp/memberlist, serf, yamux, go-msgpack, go-plugin are MPL-2.0) MAY be read with attribution. | Writing ronin code. | Protocol specs in `docs/protocol/` (prose, tables, captured fixtures). No code is copied. |
+| **Implementation team** ("clean") | Everything in `docs/`, public docs, fixtures. | Nomad source of any version under BUSL. Go SDK source under BUSL. | ronin code + tests. |
 | **Reviewer** | Both | — | Signs off each protocol doc for "facts not expression". |
 
 Rules:
@@ -23,8 +23,8 @@ Rules:
 4. **CR-4 (AI tooling).** LLM coding assistants may have been trained on Nomad source. Mitigations:
    - prompts reference only `docs/` material;
    - CI runs a **similarity scanner** (token-level winnowing, e.g. a MOSS-style fingerprint) against the BUSL Nomad tree. It fails on any match ≥ 30 tokens that is not in an allow-list of trivial idioms. The scanner runs in an isolated CI job that holds the Nomad source. Its output is a pass/fail plus a pointer, never source text;
-   - identifiers in rsmad follow Rust conventions and rsmad's own domain model. Wire-visible names are the exception (JSON keys, msgpack field names, CLI flags), because they are interface facts.
-5. **CR-5** Black-box test suites MAY run against rsmad as long as they are not distributed with it: the Terraform provider (MPL-2.0), nomad-pack, and Nomad's Go `api` package (BUSL, used non-productively). Confirmed by counsel (OQ-01).
+   - identifiers in ronin follow Rust conventions and ronin's own domain model. Wire-visible names are the exception (JSON keys, msgpack field names, CLI flags), because they are interface facts.
+5. **CR-5** Black-box test suites MAY run against ronin as long as they are not distributed with it: the Terraform provider (MPL-2.0), nomad-pack, and Nomad's Go `api` package (BUSL, used non-productively). Confirmed by counsel (OQ-01).
 6. **CR-6** No HashiCorp logos, icons, color palettes or UI copy. The UI is designed from scratch on Tabler.
 
 ## 3. Deliverables of the protocol team (Phase 0–1)

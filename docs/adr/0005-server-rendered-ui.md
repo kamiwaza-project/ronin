@@ -14,7 +14,7 @@ Render HTML on the server with askama templates; use htmx 4 for partial updates 
 
 ## Evidence (Phase 0 spike)
 
-`rsmad-ui` contains a pattern spike (`/ui/spike`, run with `cargo run -p rsmad-ui --example spike`) built from vendored Tabler 1.6.1, Tabler Icons 3.49.0 and htmx 4.0.0:
+`ronin-ui` contains a pattern spike (`/ui/spike`, run with `cargo run -p ronin-ui --example spike`) built from vendored Tabler 1.6.1, Tabler Icons 3.49.0 and htmx 4.0.0:
 
 - Full page vs fragment on `HX-Request-Type: partial`; `<hx-partial>` for a second region; 422 validation fragments; no-JS form POST with a 303 redirect.
 - Live updates over SSE with `innerMorph`; a second browser sees new items without reloading.

@@ -1,4 +1,4 @@
-# Phase 0 spike (ADR-0004): can rsmad join a Go Serf/memberlist cluster?
+# Phase 0 spike (ADR-0004): can ronin join a Go Serf/memberlist cluster?
 # Outside the product workspace; runs with:
 #   ./dev spikes/gossip-memberlist/run.sh
 [package]
@@ -11,7 +11,7 @@ license = "Apache-2.0"
 [workspace]
 
 [dependencies]
-# Prototype of an in-house implementation (src/lib.rs, bin/rsmad_node).
+# Prototype of an in-house implementation (src/lib.rs, bin/ronin_node).
 aes-gcm = "0.11.1"
 base64 = "0.22.1"
 crc32fast = "1.5.2"

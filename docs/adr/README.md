@@ -12,9 +12,10 @@ MADR format. Index and status: [spec 12](../spec/12-decisions.md).
 | [0006](0006-exec-isolation.md) | exec driver isolation | Accepted |
 | [0007](0007-consul-vault-clients.md) | Consul and Vault clients | Accepted |
 | [0008](0008-coverage-gates.md) | Coverage gates and tooling | Accepted |
-| [0009](0009-naming.md) | Binary name rsmad with NOMAD_* compatibility | Accepted |
+| [0009](0009-naming.md) | Binary name rsmad with NOMAD_* compatibility | Superseded by [0015](0015-project-name-ronin.md) |
 | [0010](0010-cgroups-v2.md) | cgroups v2 only | Proposed (OQ-05) |
 | [0011](0011-podman-dev-container.md) | Podman dev container is the required toolchain | Accepted |
 | [0012](0012-gotemplate-engine.md) | Go template engine | Accepted |
 | [0013](0013-msgpack-codec.md) | msgpack codec | Accepted |
 | [0014](0014-domain-model-generation.md) | Domain types generated from the wire schema | Accepted |
+| [0015](0015-project-name-ronin.md) | Project and binary name ronin | Accepted |

@@ -7,7 +7,7 @@
 
 ## Context
 
-`rsmad-structs` needs Nomad's wire types: about 200 structs and 1,000 fields, which must encode byte-identically to Go in msgpack and identically in JSON. Captures alone cannot give complete types: Nomad 2.0.7 leaves most fields out while they are zero (omitempty), so fields that happened to be zero never appear.
+`ronin-structs` needs Nomad's wire types: about 200 structs and 1,000 fields, which must encode byte-identically to Go in msgpack and identically in JSON. Captures alone cannot give complete types: Nomad 2.0.7 leaves most fields out while they are zero (omitempty), so fields that happened to be zero never appear.
 
 ## Decision
 
@@ -27,7 +27,7 @@
 ## Evidence
 
 - `schema-check` is clean on all 2.0.7 samples (RPC bodies, snapshot records, API recordings).
-- All 167 typed samples (every RPC body and snapshot record the schema covers) decode into the generated types and re-encode **byte-identically** (`crates/rsmad-structs/tests/corpus.rs`).
+- All 167 typed samples (every RPC body and snapshot record the schema covers) decode into the generated types and re-encode **byte-identically** (`crates/ronin-structs/tests/corpus.rs`).
 - Wire facts found on the way and recorded in `docs/protocol/rpc.md`:
   - `time.Time` is 15 raw bytes;
   - nil embedded struct pointers write their promoted fields as nil;
@@ -41,7 +41,7 @@
 - Behaviour goes in hand-written code next to the generated types (`impl` blocks in other modules), not in the generator.
 - A 2.0.x or 2.1 baseline bump is a new overlay file plus captures.
 - `generated.rs` is exempt from line coverage (COV-6 register); its gate is the corpus round trip plus the generator's tests.
-- `rsmad-codec` moved to layer 0, so `rsmad-structs` can keep undocumented values as the codec's lossless `Value`.
+- `ronin-codec` moved to layer 0, so `ronin-structs` can keep undocumented values as the codec's lossless `Value`.
 - JSON output parity (e.g. Go's float formatting) is checked by the `compat-api` suite when the HTTP layer exists. The types already produce Nomad's keys, omitempty and time/bytes forms.
 
 ## Alternatives considered

@@ -1,11 +1,11 @@
-# Contributing to rsmad
+# Contributing to ronin
 
 ## Clean-room rules (mandatory)
 
-rsmad reimplements software whose current source is under the Business Source License. Read [docs/spec/02-clean-room.md](docs/spec/02-clean-room.md) before contributing. In short:
+ronin reimplements software whose current source is under the Business Source License. Read [docs/spec/02-clean-room.md](docs/spec/02-clean-room.md) before contributing. In short:
 
 - **Implementation contributors must not read Nomad source code** released under BUSL (Nomad ≥ 1.7), including the Go `api` package. Work only from `docs/`, public documentation and recorded fixtures.
-- **Protocol contributors** document behaviour in `docs/protocol/` and record fixtures, and do not write rsmad code for the same area.
+- **Protocol contributors** document behaviour in `docs/protocol/` and record fixtures, and do not write ronin code for the same area.
 - Declare your team per epic in the PR description (`Clean-room team: protocol | implementation`).
 - Do not prompt AI assistants with Nomad source code. CI runs a similarity scanner (CR-4).
 
