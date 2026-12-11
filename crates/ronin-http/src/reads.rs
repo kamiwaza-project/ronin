@@ -12,13 +12,13 @@ use ronin_scheduler::diff::job_diff;
 use ronin_state::Table;
 use std::sync::Arc;
 
-use ronin_scheduler::plan::alloc_stub;
 use ronin_structs::{
     AllocListStub, Deployment, Evaluation, Job, JobListStub, JobSummary, JobVersionsResponse,
 };
 use serde::Deserialize;
 
 use crate::Api;
+use crate::allocs::stub;
 use crate::jobs::NAMESPACE_ANY;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -216,10 +216,7 @@ pub async fn allocations(
         .filter(|a| {
             q.all || current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c))
         })
-        .map(|a| AllocListStub {
-            allocated_resources: None,
-            ..alloc_stub(a, &a.node_name)
-        })
+        .map(|a| stub(a, false))
         .collect();
     json_read(index, &stubs)
 }

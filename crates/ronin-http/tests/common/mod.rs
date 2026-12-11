@@ -35,6 +35,9 @@ const TIME_STRINGS: &[&str] = &[
 /// What a `time.Time` placeholder becomes: not Go's zero time, which
 /// encodes as `null`.
 pub const SOME_TIME: &str = "2026-01-01T00:00:00Z";
+/// What any other `<time>` becomes: the same time in Unix nanoseconds, not
+/// 0, which a field left out when zero would drop.
+pub const SOME_TIME_NANOS: i64 = 1_767_225_600_000_000_000;
 
 /// The recording of `scenario`.
 fn recording(scenario: &str) -> Value {
@@ -67,7 +70,8 @@ pub fn index_of(placeholder: &str) -> u64 {
 }
 
 /// `v` with its placeholders replaced: `<index:N>` by N, `<uuid:N>` by a
-/// fixed UUID, `<time>` by 0 or [`SOME_TIME`].
+/// fixed UUID, `<time>` by [`SOME_TIME_NANOS`] or [`SOME_TIME`], `<volatile>`
+/// by 0.
 pub fn concrete(v: &Value) -> Value {
     fn walk(v: &Value, key: &str) -> Value {
         match v {
@@ -79,9 +83,11 @@ pub fn concrete(v: &Value) -> Value {
                 if TIME_STRINGS.contains(&key) {
                     json!(SOME_TIME)
                 } else {
-                    json!(0)
+                    json!(SOME_TIME_NANOS)
                 }
             }
+            // Scheduler timings the recording leaves out.
+            Value::String(s) if s == "<volatile>" => json!(0),
             Value::String(s) if s.starts_with("<index:") => json!(index_of(s)),
             Value::String(s) if s.starts_with("<uuid:") => {
                 let n: u64 = s[6..s.len() - 1].parse().unwrap();
