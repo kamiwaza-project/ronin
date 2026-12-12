@@ -16,6 +16,13 @@ use std::fmt;
 use regex::Regex;
 use serde_json::Value;
 
+/// The deepest nesting of parentheses and `not` a filter may have
+/// (deeper ones would overflow a worker's stack).
+pub const MAX_DEPTH: usize = 64;
+/// The most matches a filter may combine (each deepens its `and`/`or`
+/// chain by one level).
+pub const MAX_TERMS: usize = 256;
+
 /// A parsed filter expression.
 #[derive(Debug, Clone)]
 pub struct Filter {
@@ -220,6 +227,8 @@ pub fn parse(src: &str) -> Result<Filter, FilterError> {
         pos: 0,
         end: src.len(),
         regexes: HashMap::new(),
+        depth: 0,
+        terms: 0,
     };
     let expr = p.or()?;
     if let Some(t) = p.tokens.get(p.pos) {
@@ -375,6 +384,10 @@ struct Parser {
     pos: usize,
     end: usize,
     regexes: HashMap<String, Regex>,
+    /// Open parentheses and `not`s around the current position.
+    depth: usize,
+    /// Matches read so far.
+    terms: usize,
 }
 
 impl Parser {
@@ -419,23 +432,41 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, FilterError> {
-        if self.keyword(0, "not") {
-            self.pos += 1;
+        let nested = self.keyword(0, "not") || self.peek() == Some(&Kind::Open);
+        if !nested {
+            return self.matching();
+        }
+        // Parsing and evaluation recurse per level: bound them (a filter is
+        // attacker-controlled input).
+        if self.depth == MAX_DEPTH {
+            return Err(parse_error(self.at(), "filter nested too deeply"));
+        }
+        self.depth += 1;
+        let inner = self.nested();
+        self.depth -= 1;
+        inner
+    }
+
+    /// A `not` or a parenthesized expression, next.
+    fn nested(&mut self) -> Result<Expr, FilterError> {
+        self.pos += 1;
+        if self.tokens.get(self.pos - 1).map(|t| &t.kind) != Some(&Kind::Open) {
             return Ok(Expr::Not(Box::new(self.unary()?)));
         }
-        if self.peek() == Some(&Kind::Open) {
-            self.pos += 1;
-            let inner = self.or()?;
-            if self.peek() != Some(&Kind::Close) {
-                return Err(parse_error(self.at(), "expected )"));
-            }
-            self.pos += 1;
-            return Ok(inner);
+        let inner = self.or()?;
+        if self.peek() != Some(&Kind::Close) {
+            return Err(parse_error(self.at(), "expected )"));
         }
-        self.matching()
+        self.pos += 1;
+        Ok(inner)
     }
 
     fn matching(&mut self) -> Result<Expr, FilterError> {
+        // Each match deepens a chain of `and`/`or` by one level.
+        if self.terms == MAX_TERMS {
+            return Err(parse_error(self.at(), "filter has too many terms"));
+        }
+        self.terms += 1;
         // `V in S` / `V not in S`.
         let value_first =
             self.keyword(1, "in") || (self.keyword(1, "not") && self.keyword(2, "in"));

@@ -425,3 +425,79 @@ mod evaluation {
         }
     }
 }
+
+mod limits {
+    use super::*;
+    use ronin_structs::filter::{MAX_DEPTH, MAX_TERMS};
+    use serde_json::json;
+
+    /// Runs `f` on a thread with a tokio worker's 2 MiB stack.
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .expect("no stack overflow");
+    }
+
+    // req: API-005 (a filter nested deeper than MAX_DEPTH is a parse error,
+    // not a stack overflow; the deepest allowed one evaluates)
+    #[test]
+    fn deep_nesting_is_refused() {
+        on_small_stack(|| {
+            let deepest = format!(
+                "{}Name == web{}",
+                "(".repeat(MAX_DEPTH),
+                ")".repeat(MAX_DEPTH)
+            );
+            assert_eq!(
+                parse(&deepest).unwrap().matches(&json!({"Name": "web"})),
+                Ok(true)
+            );
+            let nots = format!("{}Name == web", "not ".repeat(MAX_DEPTH));
+            assert!(parse(&nots).is_ok());
+            let siblings = vec!["(not Name == api)"; MAX_DEPTH + 1].join(" and ");
+            assert!(
+                parse(&siblings).is_ok(),
+                "depth is per nesting, not per group"
+            );
+            for src in [
+                format!(
+                    "{}Name == web{}",
+                    "(".repeat(MAX_DEPTH + 1),
+                    ")".repeat(MAX_DEPTH + 1)
+                ),
+                format!("{}Name == web", "not ".repeat(MAX_DEPTH + 1)),
+                format!("{}x", "(".repeat(100_000)),
+            ] {
+                assert!(
+                    matches!(parse(&src), Err(FilterError::Parse { .. })),
+                    "{} bytes parsed",
+                    src.len()
+                );
+            }
+        });
+    }
+
+    // req: API-005 (a filter of more than MAX_TERMS matches is a parse
+    // error; the longest allowed chain evaluates and drops on a small stack)
+    #[test]
+    fn long_chains_are_refused() {
+        on_small_stack(|| {
+            let chain = |n: usize, op: &str| vec!["Name == web"; n].join(&format!(" {op} "));
+            let item = json!({"Name": "web"});
+            assert_eq!(
+                parse(&chain(MAX_TERMS, "and")).unwrap().matches(&item),
+                Ok(true)
+            );
+            assert_eq!(
+                parse(&chain(MAX_TERMS, "or")).unwrap().matches(&item),
+                Ok(true)
+            );
+            for src in [chain(MAX_TERMS + 1, "and"), chain(20_000, "or")] {
+                assert!(matches!(parse(&src), Err(FilterError::Parse { .. })));
+            }
+        });
+    }
+}
