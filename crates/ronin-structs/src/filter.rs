@@ -14,12 +14,12 @@ use std::collections::HashMap;
 use std::fmt;
 
 use regex::Regex;
+use serde_json::Value;
 
 /// A parsed filter expression.
 #[derive(Debug, Clone)]
 pub struct Filter {
     expr: Expr,
-    #[allow(dead_code, reason = "read by the evaluation (plan Task 27)")]
     regexes: HashMap<String, Regex>,
 }
 
@@ -95,6 +95,116 @@ impl Filter {
     #[must_use]
     pub fn expr(&self) -> &Expr {
         &self.expr
+    }
+
+    /// Whether `item` (the JSON object a route answers) matches (plan
+    /// Q33). Both sides of `and` and `or` are evaluated, so an error is
+    /// never hidden.
+    ///
+    /// # Errors
+    /// [`FilterError::Eval`] when a match does not apply to its field's
+    /// type, or its value does not parse as that type.
+    pub fn matches(&self, item: &Value) -> Result<bool, FilterError> {
+        self.eval(&self.expr, item)
+    }
+
+    fn eval(&self, expr: &Expr, item: &Value) -> Result<bool, FilterError> {
+        match expr {
+            Expr::And(a, b) => {
+                let (a, b) = (self.eval(a, item)?, self.eval(b, item)?);
+                Ok(a && b)
+            }
+            Expr::Or(a, b) => {
+                let (a, b) = (self.eval(a, item)?, self.eval(b, item)?);
+                Ok(a || b)
+            }
+            Expr::Not(e) => self.eval(e, item).map(|v| !v),
+            Expr::Match {
+                selector,
+                op,
+                value,
+            } => {
+                let field = selector
+                    .iter()
+                    .try_fold(item, |v, seg| v.get(seg.as_str()))
+                    .filter(|v| !v.is_null());
+                let value = value.as_deref().unwrap_or_default();
+                let fail = |message: &str| FilterError::Eval {
+                    selector: selector.join("."),
+                    message: message.to_owned(),
+                };
+                match op {
+                    Op::Equal => equal(field, value).map_err(fail),
+                    Op::NotEqual => equal(field, value).map(|v| !v).map_err(fail),
+                    Op::IsEmpty => Ok(empty(field)),
+                    Op::IsNotEmpty => Ok(!empty(field)),
+                    Op::In | Op::Contains => contains(field, value).map_err(fail),
+                    Op::NotIn | Op::NotContains => contains(field, value).map(|v| !v).map_err(fail),
+                    Op::Matches => self.search(field, value).map_err(fail),
+                    Op::NotMatches => self.search(field, value).map(|v| !v).map_err(fail),
+                }
+            }
+        }
+    }
+
+    /// Whether the string `field` has a match of the regex `pattern`.
+    fn search(&self, field: Option<&Value>, pattern: &str) -> Result<bool, &'static str> {
+        match field {
+            None => Ok(false),
+            Some(Value::String(s)) => {
+                Ok(self.regexes.get(pattern).is_some_and(|re| re.is_match(s)))
+            }
+            Some(_) => Err("matches needs a string"),
+        }
+    }
+}
+
+/// `field == value` by the field's type (plan Q33); no value equals
+/// nothing.
+fn equal(field: Option<&Value>, value: &str) -> Result<bool, &'static str> {
+    match field {
+        None => Ok(false),
+        Some(Value::String(s)) => Ok(s == value),
+        Some(Value::Number(n)) => value
+            .parse::<f64>()
+            .map(|v| n.as_f64() == Some(v))
+            .map_err(|_| "the value is not a number"),
+        Some(Value::Bool(b)) => match value {
+            "true" => Ok(*b),
+            "false" => Ok(!*b),
+            _ => Err("the value is not a bool"),
+        },
+        Some(_) => Err("== needs a string, number or bool"),
+    }
+}
+
+/// Whether `field` has no value or is an empty string, list or object.
+fn empty(field: Option<&Value>) -> bool {
+    match field {
+        None => true,
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(a)) => a.is_empty(),
+        Some(Value::Object(o)) => o.is_empty(),
+        Some(_) => false,
+    }
+}
+
+/// Whether the list `field` has an element equal to `value`, the object
+/// the key `value`, or the string the substring `value`.
+fn contains(field: Option<&Value>, value: &str) -> Result<bool, &'static str> {
+    match field {
+        None => Ok(false),
+        Some(Value::Array(items)) => {
+            for item in items {
+                if equal(Some(item), value)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Some(Value::Object(o)) => Ok(o.contains_key(value)),
+        Some(Value::String(s)) => Ok(s.contains(value)),
+        Some(_) => Err("in and contains need a list, map or string"),
     }
 }
 

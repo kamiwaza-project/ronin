@@ -179,3 +179,249 @@ fn reused_regexes_and_error_texts() {
     };
     assert_eq!(eval.to_string(), "Meta.team: not a string");
 }
+
+mod evaluation {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    fn item() -> Value {
+        json!({
+            "Name": "web",
+            "Priority": 50,
+            "Stop": false,
+            "Meta": {"team": "a"},
+            "Tags": ["x", "y"],
+            "Gone": null,
+            "EmptyS": "",
+            "EmptyL": [],
+            "EmptyM": {},
+            "Ratio": 0.5
+        })
+    }
+
+    fn eval(src: &str) -> Result<bool, FilterError> {
+        parse(src)
+            .unwrap_or_else(|e| panic!("{src}: {e}"))
+            .matches(&item())
+    }
+
+    fn check(holds: &[&str], fails: &[&str], errors: &[&str]) {
+        for src in holds {
+            assert_eq!(eval(src), Ok(true), "{src}");
+        }
+        for src in fails {
+            assert_eq!(eval(src), Ok(false), "{src}");
+        }
+        for src in errors {
+            assert!(
+                matches!(eval(src), Err(FilterError::Eval { .. })),
+                "{src}: {:?}",
+                eval(src)
+            );
+        }
+    }
+
+    // req: API-005 (== and != by the field's type; no value is not equal)
+    #[test]
+    fn equality_by_type() {
+        check(
+            &[
+                "Name == \"web\"",
+                "Name == web",
+                "Priority == 50",
+                "Ratio == 0.5",
+                "Stop == false",
+                "Meta.team == a",
+                "Meta[\"team\"] == \"a\"",
+                "Gone != x",
+                "Missing != x",
+                "Meta.other != x",
+                "Name != api",
+                "Priority != 51",
+            ],
+            &[
+                "Missing == x",
+                "Name == api",
+                "Priority == 51",
+                "Stop == true",
+                "Name.x == y",
+            ],
+            &[
+                "Priority == fifty",
+                "Stop == maybe",
+                "Tags == x",
+                "Meta == a",
+                "Tags != x",
+            ],
+        );
+    }
+
+    // req: API-005 (emptiness)
+    #[test]
+    fn emptiness() {
+        check(
+            &[
+                "Gone is empty",
+                "Missing is empty",
+                "EmptyS is empty",
+                "EmptyL is empty",
+                "EmptyM is empty",
+                "Name is not empty",
+                "Priority is not empty",
+                "Stop is not empty",
+            ],
+            &[
+                "Name is empty",
+                "Priority is empty",
+                "Tags is empty",
+                "Meta is empty",
+                "Gone is not empty",
+            ],
+            &[],
+        );
+    }
+
+    // req: API-005 (in and contains on lists, maps and strings)
+    #[test]
+    fn membership() {
+        check(
+            &[
+                "x in Tags",
+                "\"y\" in Tags",
+                "Tags contains y",
+                "team in Meta",
+                "Meta contains team",
+                "Name contains we",
+                "we in Name",
+                "z not in Tags",
+                "Tags not contains z",
+                "x not in Missing",
+            ],
+            &[
+                "z in Tags",
+                "x in Missing",
+                "other in Meta",
+                "Name contains api",
+                "x not in Tags",
+            ],
+            &["x in Priority", "Stop contains x", "5 not in Priority"],
+        );
+    }
+
+    // req: API-005 (regular expressions search strings)
+    #[test]
+    fn regex_search() {
+        check(
+            &[
+                "Name matches \"^w\"",
+                "Name matches e",
+                "Name not matches \"^a\"",
+                "Missing not matches \".\"",
+            ],
+            &[
+                "Missing matches \".\"",
+                "Name matches \"^e\"",
+                "Name not matches \"b$\"",
+            ],
+            &["Priority matches \"5\"", "Tags not matches x"],
+        );
+    }
+
+    // req: API-005 (negations invert; an error stays an error; and/or
+    // combine)
+    #[test]
+    fn negations_and_combinations() {
+        check(
+            &[
+                "not Name == api",
+                "Name == web and Priority == 50",
+                "Name == api or Priority == 50",
+                "not (Name == api or Stop == true)",
+            ],
+            &[
+                "not Name == web",
+                "Name == web and Priority == 51",
+                "Name == api or Priority == 51",
+            ],
+            &[
+                "not Priority == fifty",
+                "Name == web and Priority == fifty",
+                "Name == api or Tags == x",
+            ],
+        );
+    }
+
+    // req: API-005 (the recorded filter keeps the recorded items)
+    #[test]
+    fn the_recorded_filter() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/api/recorded/evaluations.json"
+        );
+        let recorded: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let step = |name: &str| {
+            recorded["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == name)
+                .unwrap()["response"]["body"]
+                .clone()
+        };
+        let filter = parse("TriggeredBy == \"job-register\"").unwrap();
+        let kept: Vec<Value> = step("list")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| filter.matches(e).unwrap())
+            .cloned()
+            .collect();
+        assert_eq!(Value::Array(kept), step("list-filtered"));
+        let none = parse("TriggeredBy == \"node-update\"").unwrap();
+        assert!(
+            step("list")
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| !none.matches(e).unwrap())
+        );
+    }
+
+    const ATOMS: [&str; 6] = [
+        "Name == web",
+        "Name == api",
+        "x in Tags",
+        "Missing is empty",
+        "Priority == fifty",
+        "Meta.team != a",
+    ];
+
+    fn tree() -> impl Strategy<Value = String> {
+        let leaf = (0..ATOMS.len()).prop_map(|i| ATOMS[i].to_owned());
+        leaf.prop_recursive(4, 24, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|e| format!("not ({e})")),
+                (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a}) and ({b})")),
+                (inner.clone(), inner).prop_map(|(a, b)| format!("({a}) or ({b})")),
+            ]
+        })
+    }
+
+    proptest! {
+        // req: API-005 (not, and, or follow boolean algebra whenever their
+        // sides evaluate)
+        #[test]
+        fn boolean_algebra(a in tree(), b in tree()) {
+            let v = |src: &str| parse(src).unwrap().matches(&item());
+            if let Ok(x) = v(&a) {
+                prop_assert_eq!(v(&format!("not ({a})")), Ok(!x));
+                if let Ok(y) = v(&b) {
+                    prop_assert_eq!(v(&format!("({a}) and ({b})")), Ok(x && y));
+                    prop_assert_eq!(v(&format!("({a}) or ({b})")), Ok(x || y));
+                }
+            }
+        }
+    }
+}
