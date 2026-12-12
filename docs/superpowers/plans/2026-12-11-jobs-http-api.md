@@ -43,6 +43,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H5 | More reads | allocations, evaluations, nodes and status reads, as recorded in `allocations.toml`, `evaluations.toml`, `nodes.toml` and `example-status.toml` | — (`filter` waits for API-005) |
 | H6 | Dev agent | `ronin agent -dev` serves the router on `127.0.0.1:4646` over an in-memory state; `compat-api` replays `example-status` against it | — (config files, non-dev agents, Raft and the client wait: `docs/protocol/cli.md`, a config protocol doc, FSM types) |
 | H7 | Local writes | the write semantics as pure functions over a state transaction, a local log in the dev agent that drives the leader and the scheduler workers, and `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | — (the Raft path waits for the FSM message types; no recorded scenario passes without a client, Phase 2) |
+| H8 | Blocking queries, filters and pagination | `index`/`wait` on every state read, go-bexpr `filter` (`ronin-structs::filter`) and `per_page`/`next_token`/`reverse` on the list routes | — (only `list-filtered` is recorded; the rest is provisional from the public API docs, Q32–Q38) |
 
 ## Open Questions
 
@@ -940,3 +941,232 @@ This is the first run of the agent and the first end-to-end `compat-api` check. 
 - **Summary drift:** the summary after any sequence of writes equals one recomputed from scratch, a property test over random writes (Task 19).
 - **A halted log:** the HTTP write answers a 500 with the halt reason, not a hang, and the agent exits 1 (Task 21).
 
+
+## H8: Blocking queries, filters and pagination
+
+The read routes gain what Phase 1 lists for them and the CLI and UI rely on (spec 11 Phase 1; spec 04 API-004…006, BQ-1…3):
+
+- **Blocking queries:** `index` and `wait` on every state read.
+- **Filters:** `filter` expressions in go-bexpr syntax on the list routes.
+- **Pagination:** `per_page`, `next_token` and `reverse` on the list routes.
+
+Only the `list-filtered` step of `evaluations.toml` is recorded. Everything else comes from the public Nomad API docs (the "Blocking Queries", "Filtering" and "Pagination" sections of the HTTP API overview) and the go-bexpr README, and is provisional where the docs leave a choice (Q32–Q38). `docs/protocol/http-api.md` lists all three as open Phase 1 items.
+
+**Spec additions:** `docs/spec/04-compatibility.md` API-004, API-005, API-006 and §Blocking queries (BQ-1…BQ-3); `docs/spec/03-architecture.md` STS-3.
+
+### H8 Open Questions
+
+- **Q32 (filter grammar; go-bexpr README and the Nomad "Filtering" docs):**
+  - Expressions combine with `and`, `or`, `not` and parentheses. Precedence is `not`, then `and`, then `or`.
+  - A match is one of ten forms, with selector `S` and value `V`:
+    - `S == V`, `S != V`;
+    - `S is empty`, `S is not empty`;
+    - `V in S`, `V not in S`;
+    - `S contains V`, `S not contains V`;
+    - `S matches V`, `S not matches V`.
+  - **Selectors:** identifiers (`[A-Za-z_][A-Za-z0-9_]*`) joined by `.`, or followed by `["key"]` (`Meta["team"]`, also `Meta.team`).
+  - **Values:**
+    - a double-quoted string with `\"` and `\\` escapes;
+    - a backtick raw string;
+    - or a bare word (no whitespace or parentheses), such as `50` or `true`.
+  - **Keywords:** lowercase only.
+  - **`matches`:** the value is a regular expression (Rust `regex`; its syntax is close to Go's RE2), searched unanchored. A regex that does not compile is a parse error.
+- **Q33 (filter semantics, provisional):** a filter is evaluated against the JSON object the route answers for each item: its stub, or the evaluation itself. Field names are the JSON keys.
+  - **No value:** a selector whose path is missing, or that reaches `null`, has no value. It is not an error, because JSON alone cannot tell a missing map key from an unknown field.
+  - **`==` / `!=`:**
+    - a string compares as a string;
+    - a number with `V` parsed as a number;
+    - a bool with `V` as `true`/`false`;
+    - no value: `==` is false and `!=` is true;
+    - a list or object, or a `V` that does not parse as the field's type, is an evaluation error.
+  - **`is empty`:** true for no value, `""`, `[]` and `{}`, and false for numbers and bools.
+  - **`in` / `contains`:**
+    - a list contains `V` if an element equals `V` by the `==` rules;
+    - an object contains `V` if it has the key `V`;
+    - a string contains `V` as a substring;
+    - no value contains nothing;
+    - a number or bool is an evaluation error.
+  - **`matches`:** a string matches by regex search; no value never matches; anything else is an evaluation error.
+  - **Negated forms:** `not …` and the negated operators invert the result, but an error stays an error.
+  - **Error answers:** parse and evaluation errors are 400 with `ERR_BAD_FILTER = "invalid filter expression"` and `": <detail>"` appended (provisional text). An empty `filter` filters nothing.
+- **Q34 (where, provisional):**
+  - `filter` applies to `GET /v1/jobs`, `/v1/allocations`, `/v1/evaluations`, `/v1/evaluations/count` (it counts the matches) and `/v1/nodes`.
+  - Pagination applies to the same lists except `count`.
+  - The job sub-lists (`/v1/job/:id/allocations`, …) take neither.
+  - Q16 is replaced.
+- **Q35 (pagination, provisional beyond the docs' parameter names):**
+  - **Parameters:** `per_page` (absent or `0` answers everything), `next_token` and `reverse=true`, which lists in the opposite order.
+  - **Order:** filtering comes first, then the page. The page holds up to `per_page` matching items.
+  - **Next page:** when more matching items follow, the answer carries `X-Nomad-NextToken` with the **position key** of the first item of the next page. Otherwise it carries no such header.
+  - **Position key:**
+    - the item's ID for evaluations, allocations, nodes and the jobs of one namespace;
+    - `<namespace>.<id>` for jobs listed with `namespace=*` (namespace names hold no `.`).
+  - **How a token is used:** a page starts at the first item whose key is at or past the token in list order (before or at it with `reverse`). A token whose item has gone therefore continues with the next one, and tokens round-trip (API-006).
+  - **Errors:** a `per_page` that is not a number is axum's 400.
+- **Q36 (blocking, BQ-1/BQ-2):**
+  - **Where:** every `GET` that reads the state takes `index` and `wait`: the lists, the single-object reads, the job sub-routes, the node and evaluation allocation lists and `count`. The status routes do not.
+  - **When it blocks:**
+    - `index` absent or `0` never blocks;
+    - a read whose index (Q7) is greater than `index` answers at once;
+    - otherwise the route waits until one of the tables it reads changes after `index` (a table-level `WatchSet`, STS-3), then reads again;
+    - it keeps waiting while the new index is still not greater, until the deadline.
+  - **Deadline:** `wait` is a Go duration (`300ms`, `10s`, `5m`, `1h2m`, decimals allowed; units `ns`, `us`, `µs`, `ms`, `s`, `m`, `h`). It defaults to 5 min when blocking and is capped at 10 min. A jitter, uniform in `[0, wait/16)` from `Api::rng`, is added, and time comes from `Api::clock`.
+  - **At the deadline:** the route answers the current read, which may carry the same index. It is not an error.
+  - **Errors:** a malformed `index` or `wait` is 400 with `ERR_BAD_INDEX = "invalid index"` or `ERR_BAD_WAIT = "invalid wait"` (provisional texts).
+  - **A 404 blocks too:** it carries its index.
+  - **BQ-2 holds** because the index is `max_index` over the route's tables. With one writer it never decreases, deletes included, and it is at least 1 (Q7).
+- **Q37 (stale, BQ-3):** `stale` is accepted and changes nothing: the dev agent is the only server. No `X-Nomad-LastContact` header is added, because the recorded reads show none.
+- **Q38 (the watch):** a request dropped while blocking (the client hung up) drops its `Watch`, which unregisters. `StateReader::watch_registrations` returns to its earlier count.
+
+### H8 Interfaces
+
+- `ronin-structs::filter` (layer 1; `serde_json` and `regex` move to normal dependencies):
+  - `pub fn parse(src: &str) -> Result<Filter, FilterError>`
+  - `pub struct Filter`, with `pub fn expr(&self) -> &Expr` and `pub fn matches(&self, item: &serde_json::Value) -> Result<bool, FilterError>`
+  - `pub enum Expr { And(Box<Expr>, Box<Expr>), Or(Box<Expr>, Box<Expr>), Not(Box<Expr>), Match { selector: Vec<String>, op: Op, value: Option<String> } }`
+  - `pub enum Op { Equal, NotEqual, IsEmpty, IsNotEmpty, In, NotIn, Contains, NotContains, Matches, NotMatches }`. `In` and `NotIn` keep `S` as `selector` and `V` as `value`.
+  - `pub enum FilterError { Parse { at: usize, message: String }, Eval { selector: String, message: String } }`
+- `ronin-http::listing` (new):
+  - `pub struct ListQuery { filter: Option<String>, per_page: Option<u64>, next_token: Option<String>, reverse: bool }`, which `Deserialize`s with defaults.
+  - `pub fn list_page<T: Serialize>(items: Vec<(String, T)>, q: &ListQuery) -> Result<(Vec<serde_json::Value>, Option<String>), ApiError>`: the items with their position keys in list order, filtered, reversed and paged.
+  - `pub fn json_list(index: u64, known_leader: bool, items: &[serde_json::Value], next: Option<&str>) -> Response`, with `HEADER_NEXT_TOKEN = "x-nomad-nexttoken"`.
+  - `ERR_BAD_FILTER`.
+- `ronin-http::blocking` (new):
+  - `pub struct BlockingQuery { index: Option<String>, wait: Option<String>, stale: Option<String> }`
+  - `pub async fn blocking(api: &Api, q: &BlockingQuery, tables: &[Table], read: impl Fn(&Snapshot) -> Result<Response, ApiError>) -> Result<Response, ApiError>`
+  - `pub fn parse_wait(s: &str) -> Option<Duration>`
+  - `DEFAULT_WAIT = 5 min`, `MAX_WAIT = 10 min`, `ERR_BAD_INDEX`, `ERR_BAD_WAIT`.
+  - Each read handler takes `Query<BlockingQuery>` next to its own query and moves its body into `read`.
+
+### Task 26: Filter expressions: parsing
+
+**Files:** Create `crates/ronin-structs/src/filter.rs` (register in `lib.rs`; `regex` and `serde_json` become `[dependencies]` of `ronin-structs`); Test `crates/ronin-structs/tests/filter.rs`.
+
+- [ ] **Step 1: write the tests** (`// req: API-005 (...)`):
+  - `every_match_form_parses`: each of the ten forms of Q32 gives the expected `Expr::Match`. For example:
+    - `Name == "web"` → `Match { selector: ["Name"], op: Equal, value: Some("web") }`;
+    - `"a" in Tags` → `Match { selector: ["Tags"], op: In, value: Some("a") }`;
+    - `Meta is not empty` → `value: None`.
+  - `selectors_and_values`: `Meta["team"] == x` and `Meta.team == x` both give `["Meta", "team"]`. `` Name == `raw "q"` `` gives `raw "q"`. `Name == "a\"b"` gives `a"b`. `Priority == 50` gives `"50"`.
+  - `precedence_and_grouping`: `a == 1 or b == 2 and not c == 3` is `Or(a, And(b, Not(c)))`. `(a == 1 or b == 2) and c == 3` is `And(Or(..), c)`.
+  - `malformed_filters_are_parse_errors`: each of these gives `Err(FilterError::Parse { .. })`:
+    - `""` (the route treats empty as no filter, but the parser rejects it);
+    - `Name ==`;
+    - `== "x"`;
+    - `(Name == "a"`;
+    - `Name === "a"`;
+    - `Name == "a" and`;
+    - `Name matches "("`;
+    - `Name is full`;
+    - `"unterminated`.
+  - Run: `./dev cargo test -p ronin-structs --test filter` → FAIL (no module).
+- [ ] **Step 2: implement `parse`.** Use a hand-written tokenizer and a recursive-descent parser (or, and, not, primary); no parser-generator dependency. Run → PASS. Then run the gates, the coverage gate for `ronin-structs` (≥ 95/90 per its floor) and mutants on `filter.rs`.
+- [ ] **Step 3: commit** `feat(structs): parse filter expressions`.
+
+### Task 27: Filter expressions: evaluation
+
+**Files:** Modify `crates/ronin-structs/src/filter.rs`; Test `crates/ronin-structs/tests/filter.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `equality_by_type`, on `{"Name":"web","Priority":50,"Stop":false,"Meta":{"team":"a"},"Tags":["x","y"],"Gone":null}`:
+    - true: `Name == "web"`, `Priority == 50`, `Stop == false`, `Meta.team == a`, `Gone != x`, `Missing != x`;
+    - false: `Missing == x`;
+    - errors: `Priority == fifty` and `Tags == x` give `Err(Eval { .. })`.
+  - `emptiness`:
+    - empty: `Gone`, `Missing`, `""`, `[]` and `{}`;
+    - not empty: `Name` and `Priority`.
+  - `membership`:
+    - true: `x in Tags`, `Tags contains y`, `team in Meta`, `Name contains we`;
+    - false: `z in Tags` and `x in Missing`;
+    - error: `x in Priority`.
+  - `regex_search`:
+    - true: `Name matches "^w"` and `Name matches "e"`;
+    - false: `Missing matches "."`;
+    - error: `Priority matches "5"`.
+  - `negations_invert_but_keep_errors`: each negated operator and `not` invert. `not Priority == fifty` is still `Err`.
+  - `the_recorded_filter`: `TriggeredBy == "job-register"` applied to each item of the recorded `evaluations/list` body keeps the items of the recorded `list-filtered` body.
+  - `boolean_algebra` (proptest over random expressions on the sample object): whenever `e` evaluates, `not e` evaluates to the negation. `a and b` equals `a && b` and `a or b` equals `a || b` when both sides evaluate.
+  - Run → FAIL.
+- [ ] **Step 2: implement `Filter::matches` per Q33.** Run → PASS, then the gates, coverage and mutants.
+- [ ] **Step 3: commit** `feat(structs): evaluate filter expressions`.
+
+### Task 28: `filter` on the list routes
+
+**Files:** Create `crates/ronin-http/src/listing.rs`; modify `reads.rs`, `allocs.rs`, `evals.rs`, `nodes.rs` (drop `no_filter`, `ERR_NO_FILTER` and the `filter` fields of their query structs); Test `crates/ronin-http/tests/listing.rs`; replace `eval_reads::a_filter_is_not_supported_yet`.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_filtered_list`: over the recorded evaluations state, `GET /v1/evaluations?filter=TriggeredBy%20%3D%3D%20%22job-register%22` equals the recorded `list-filtered` body after normalization, with the recorded headers.
+  - `every_list_filters`:
+    - two jobs: `GET /v1/jobs?filter=Priority%20%3D%3D%2070` lists the one at priority 70;
+    - two allocations by `ClientStatus`;
+    - two nodes by `SchedulingEligibility`;
+    - `count` counts the matches only.
+  - `a_bad_filter_is_400`: a parse error and an evaluation error (`Priority == fifty`) each give 400 with a text starting `invalid filter expression: `, and no list.
+  - `an_empty_filter_filters_nothing`.
+  - Run → FAIL.
+- [ ] **Step 2: implement `listing::{ListQuery, list_page, json_list}`** (paging can stay unimplemented: `per_page` is ignored until Task 29) and use them in the four lists and `count`. Run → PASS, then the gates, coverage and mutants on `listing.rs`.
+- [ ] **Step 3: commit** `feat(http): filter list routes`.
+
+### Task 29: Pagination
+
+**Files:** Modify `crates/ronin-http/src/listing.rs` and the list handlers (position keys per Q35); Test `crates/ronin-http/tests/listing.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `pages_follow_the_next_token`: five evaluations with `per_page=2` give pages of 2, 2 and 1. The first two carry `X-Nomad-NextToken` equal to the ID of the next page's first item; the last carries none. The pages together equal the unpaged list.
+  - `reverse_pages`: the same with `reverse=true` gives the list in reverse, paged the same way.
+  - `a_token_of_a_deleted_item_continues`: take page 1, delete (through the log) the item its token names, then ask for page 2. It starts at the item after the deleted one.
+  - `filter_then_page`: six allocations, three of them `failed`. `filter=ClientStatus == "failed"&per_page=2` gives 2 failed allocations and then 1, with a token only on the first page.
+  - `jobs_across_namespaces_page`: jobs in `default` and `other` with `namespace=*&per_page=1`: the tokens are `<namespace>.<id>` and every job comes once.
+  - `per_page_zero_is_everything` and `a_malformed_per_page_is_400`.
+  - `count_ignores_paging`.
+  - Run → FAIL.
+- [ ] **Step 2: implement paging in `list_page`** (collect, filter, reverse, seek to the token by key comparison, take `per_page`, return the next key). Run → PASS, then the gates, coverage and mutants.
+- [ ] **Step 3: commit** `feat(http): paginate list routes`.
+
+### Task 30: Blocking queries
+
+**Files:** Create `crates/ronin-http/src/blocking.rs`; modify every state-reading `GET` handler (Q36); Test `crates/ronin-http/tests/blocking.rs`, which uses `writable_api` with its `FakeClock` and seeded `Rng`. The tests drive time with `FakeClock::advance` and await the request on a spawned task.
+
+- [ ] **Step 1: write the tests** (`// req: BQ-1 / BQ-2 / BQ-3 / API-004 (...)`):
+  - `parse_wait_takes_go_durations`: `300ms`, `10s`, `5m`, `1h2m`, `1.5s` and `0` parse. `5`, `m`, `-1s` and `10x` do not.
+  - `an_older_index_answers_at_once`: after a register at index 1, `GET /v1/jobs?index=0` and then `?index=0&wait=1s` answer at once, without advancing the clock.
+  - `a_change_wakes_the_query`:
+    - `GET /v1/job/web?index=<current>&wait=1m` is still pending after `advance(30s)`;
+    - a write to the job wakes it;
+    - the answer carries the write's index and the new job.
+  - `a_change_elsewhere_does_not_wake`:
+    - blocking on `/v1/jobs`, a node write leaves it pending;
+    - after advancing the clock past `wait + wait/16` it answers 200 with the old index.
+  - `the_wait_times_out_with_jitter`: with `wait=16s` the answer is pending at 15.9 s and has arrived by 17 s.
+  - `wait_defaults_and_caps`:
+    - without `wait`, an index blocks: pending at 4 min 59 s, answered by 5 min 19 s;
+    - `wait=20m` is capped: pending at 9 min 59 s, answered by 10 min 38 s.
+  - `bad_index_and_wait_are_400`: `index=x`, `index=-1` and `wait=10` each give 400 with the Q36 texts.
+  - `every_read_route_blocks` (table-driven): every state-reading `GET` route with `index=<current>` is pending until a write that touches its tables, and then answers. The status routes ignore `index`.
+  - `a_404_blocks_too`: `GET /v1/job/nope?index=<current>` waits; when the job is registered it answers 200.
+  - `stale_is_accepted`: `?stale` answers as without it.
+  - `a_dropped_request_unregisters`: abort a blocked request's task. `watch_registrations` is back to 0.
+  - Run → FAIL.
+- [ ] **Step 2: implement `blocking` and `parse_wait`, and route every handler through it.** Run → PASS, then the gates, coverage and mutants on `blocking.rs`.
+- [ ] **Step 3: commit** `feat(http): blocking queries`.
+
+### Task 31: Blocking reads on the dev agent
+
+**Files:** Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write `a_blocking_summary_sees_the_placement`.** On a dev agent with the test node:
+  - `PUT /v1/jobs` (index N);
+  - then `GET /v1/job/fixture-jobs/summary?index=N&wait=10s` answers once the scheduler's plan commits, with `Summary.g.Starting == 1` and an `X-Nomad-Index` greater than N, within 10 s of real time.
+- [ ] **Step 2: run.** Expected: PASS, since Tasks 26–30 did the work. Then:
+  - all gates and the coverage baseline;
+  - `./dev compat-api` (`example-status` still passes; the other scenarios still wait for a client);
+  - mutants on `filter.rs`, `listing.rs` and `blocking.rs`.
+- [ ] **Step 3: commit** `test: blocking reads on the dev agent`.
+
+### H8 Review Focus
+
+- **A blocking query whose wait elapses with nothing changed:** a 200 with the same index after `wait` plus jitter, never later than 10 min plus jitter, and not an error (Task 30, `the_wait_times_out_with_jitter`, `wait_defaults_and_caps`).
+- **A client that hangs up while blocked:** its watch unregisters and no task lingers (Task 30, `a_dropped_request_unregisters`).
+- **`filter` combined with `per_page`:** the page holds `per_page` *matching* items, and the token points past the last match, not past the last scanned item (Task 29, `filter_then_page`).
+- **A `next_token` whose item was deleted between pages:** the next page continues after it, with no error and no restart from the first item (Task 29, `a_token_of_a_deleted_item_continues`).
+- **A filter naming a field with a typo, or an invalid regex:** a typo is "no value" (Q33), so the list may come back empty, not as an error. That is the provisional rule to check against the docs. An invalid regex is a 400 with no partial list (Tasks 26–28).
