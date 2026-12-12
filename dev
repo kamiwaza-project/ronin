@@ -121,7 +121,9 @@ cmd_image() {
         verify)
             ref=$(image_ref)
             [ "$(toml_get "$LOCK" image)" != "$LOCAL_IMAGE" ] || die "image.lock pins a local build; it is not signed"
-            identity=${COSIGN_IDENTITY_REGEXP:-'^https://github.com/.+/rsmad/\.github/workflows/dev-image\.yml@.+$'}
+            # Images signed before the repository rename carry the rsmad
+            # workflow; drop it once an image built as ronin is pinned.
+            identity=${COSIGN_IDENTITY_REGEXP:-'^https://github.com/.+/(ronin|rsmad)/\.github/workflows/dev-image\.yml@.+$'}
             # cosign runs in a container; give it podman's registry login (read-only).
             set --
             if auth=$(auth_file); then

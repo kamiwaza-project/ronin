@@ -25,11 +25,11 @@ Some names belong to things outside this repository. They keep `rsmad` until tho
 
 - the published dev image `ghcr.io/moser-systems/rsmad-dev` (pinned in `devenv/image.lock` and `.devcontainer/devcontainer.json`, built by `.github/workflows/dev-image.yml`), and the variables baked into it: `RSMAD_NIGHTLY` and `RSMAD_DEV_IMAGE`;
 - the Podman cache volumes `rsmad-cargo-registry`, `rsmad-cargo-git`, `rsmad-target` and `rsmad-playwright`. Renaming them only costs a cold cache, so they move together with the image;
-- the GitHub repository `moser-systems/rsmad`: the `repository` URL in `Cargo.toml` and the cosign identity in `./dev`.
+- the GitHub repository, renamed to `moser-systems/ronin` on 2026-12-12: the `repository` URL in `Cargo.toml` now names it, and the cosign identity in `./dev` accepts the `ronin` and the `rsmad` workflow until an image signed from the renamed repository is pinned.
 
 To finish the rename:
 
-1. rename the GitHub repository and update those two places;
+1. rename the GitHub repository and update those two places (done 2026-12-12; the cosign identity drops `rsmad` with step 3);
 2. rebuild and publish the dev image as `ronin-dev` with `RONIN_*` variables;
 3. re-pin the image, and rename the volumes and variables in `./dev`, `devenv/`, `.devcontainer/`, the workflows and `devenv/tests/dev.bats`.
 

@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.0"
 license = "Apache-2.0"
-repository = "https://github.com/moser-systems/rsmad"
+repository = "https://github.com/moser-systems/ronin"
 publish = false
 
 # Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
