@@ -128,7 +128,7 @@ pub async fn read(
     Path(eval_id): Path<String>,
     Query(q): Query<EvalQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
     let eval = state.eval(&eval_id).ok_or(ApiError::NotFound {
         what: "eval",
@@ -146,7 +146,7 @@ pub async fn read(
 /// `GET /v1/evaluation/:eval_id/allocations`: the evaluation's
 /// allocations, as stubs without resources.
 pub async fn allocations(State(api): State<Api>, Path(eval_id): Path<String>) -> Response {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
     let stubs: Vec<AllocListStub> = state
         .allocs_by_eval(&eval_id)
@@ -176,7 +176,7 @@ pub async fn list(
     Query(q): Query<EvalQuery>,
 ) -> Result<Response, ApiError> {
     no_filter(q.filter.as_ref())?;
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
     let evals: Vec<&Evaluation> = listed(&state, &q).collect();
     Ok(json_read(index, api.known_leader(), &evals))
@@ -191,7 +191,7 @@ pub async fn count(
     Query(q): Query<EvalQuery>,
 ) -> Result<Response, ApiError> {
     no_filter(q.filter.as_ref())?;
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
     let body = EvalCount {
         count: u64::try_from(listed(&state, &q).count()).unwrap_or(u64::MAX),

@@ -63,7 +63,7 @@ pub async fn job(
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Jobs]);
     let job = state.job(&q.namespace, &job_id).ok_or(ApiError::NotFound {
         what: "job",
@@ -83,7 +83,7 @@ pub async fn versions(
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::JobVersion]);
     let mut versions: Vec<Job> = state
         .job_versions(&q.namespace, &job_id)
@@ -134,7 +134,7 @@ pub async fn summary(
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::JobSummary]);
     let summary = state
         .job_summary(&q.namespace, &job_id)
@@ -184,7 +184,7 @@ pub async fn list(
     Query(q): Query<ReadQuery>,
 ) -> Result<Response, ApiError> {
     no_filter(q.filter.as_ref())?;
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Jobs, Table::JobSummary]);
     let jobs: Vec<&Arc<Job>> = if q.namespace == NAMESPACE_ANY {
         state
@@ -210,7 +210,7 @@ pub async fn evaluations(
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Response {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
     let evals: Vec<&Evaluation> = state
         .evals_by_job(&q.namespace, &job_id)
@@ -227,7 +227,7 @@ pub async fn allocations(
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Response {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
     let current = state.job(&q.namespace, &job_id).map(|j| j.create_index);
     let stubs: Vec<AllocListStub> = state
@@ -252,7 +252,7 @@ pub async fn deployment(
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Deployment]);
     if state.job(&q.namespace, &job_id).is_none() {
         return Err(ApiError::NotFound {

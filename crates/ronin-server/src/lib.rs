@@ -13,6 +13,7 @@
 //! - [`periodic`]: the periodic dispatcher.
 //! - [`plan_request`]: allocations from the scheduler's plan.
 //! - [`leader`]: the broker and tracker while this server leads.
+//! - [`log`]: the log writes go through; the dev agent's in-memory one.
 //! - [`runtime`]: runs the leader on tokio.
 //! - [`scheduler`]: the scheduler processor for the workers.
 //! - [`summary`]: job summaries and job status, kept on commit.
@@ -30,6 +31,7 @@ pub mod gc;
 pub mod heartbeat;
 pub mod job_plan;
 pub mod leader;
+pub mod log;
 pub mod periodic;
 pub mod plan_request;
 pub mod runtime;

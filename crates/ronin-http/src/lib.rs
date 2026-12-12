@@ -30,13 +30,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::{get, post};
 use ronin_core::{Clock, Rng};
+use ronin_server::log::Log;
 use ronin_state::StateReader;
 
 /// What the routes work with.
 #[derive(Debug, Clone)]
 pub struct Api {
-    /// The state the routes read.
-    pub reader: StateReader,
+    /// The log writes go through; the routes read its state.
+    pub log: Arc<dyn Log>,
     /// The region the servers run in.
     pub region: String,
     /// Wall-clock time.
@@ -48,6 +49,12 @@ pub struct Api {
 }
 
 impl Api {
+    /// The committed state the routes read.
+    #[must_use]
+    pub fn reader(&self) -> StateReader {
+        self.log.reader()
+    }
+
     /// Whether a leader is known (reads say so in `X-Nomad-KnownLeader`).
     #[must_use]
     pub fn known_leader(&self) -> bool {

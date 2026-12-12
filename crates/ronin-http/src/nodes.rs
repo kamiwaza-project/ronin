@@ -96,7 +96,7 @@ pub async fn list(
     Query(q): Query<NodeQuery>,
 ) -> Result<Response, ApiError> {
     no_filter(q.filter.as_ref())?;
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Nodes]);
     let stubs: Vec<NodeListStub> = state
         .nodes_by_prefix(&q.prefix)
@@ -113,7 +113,7 @@ pub async fn read(
     State(api): State<Api>,
     Path(node_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Nodes]);
     let node = state.node(&node_id).ok_or(ApiError::NotFound {
         what: "node",
@@ -126,7 +126,7 @@ pub async fn read(
 /// `GET /v1/node/:node_id/allocations`: the allocations placed on the
 /// node, in full.
 pub async fn allocations(State(api): State<Api>, Path(node_id): Path<String>) -> Response {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
     let allocs: Vec<&Allocation> = state.allocs_by_node(&node_id).map(AsRef::as_ref).collect();
     json_read(index, api.known_leader(), &allocs)

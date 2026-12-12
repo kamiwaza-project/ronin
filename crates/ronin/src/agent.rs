@@ -16,8 +16,15 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use ronin_cli::AgentArgs;
-use ronin_core::{Rng, SystemClock, SystemRng};
+use std::time::Duration;
+
+use ronin_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
 use ronin_http::{Api, StaticCluster, serve};
+use ronin_server::log::{LocalLog, Log};
+use ronin_server::scheduler::SchedulerProcessor;
+use ronin_server::{
+    Leader, LeaderConfig, LeaderHandle, Leadership, WorkerConfig, WorkerDeps, WorkerPool,
+};
 use ronin_state::StateStore;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -42,6 +49,9 @@ pub const ERR_FORCED: &str = "stopped before the requests in flight finished";
 pub const MSG_NO_RPC: &str =
     "ronin agent: dev mode without an RPC listener; the reported leader address cannot be joined";
 
+/// How long the server's tasks get to stop.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// A running dev agent.
 #[derive(Debug)]
 pub struct DevAgent {
@@ -49,6 +59,11 @@ pub struct DevAgent {
     pub http_addr: SocketAddr,
     stop: oneshot::Sender<()>,
     server: JoinHandle<std::io::Result<()>>,
+    log: Arc<LocalLog>,
+    supervisor: Supervisor,
+    clock: Arc<dyn Clock>,
+    _workers: WorkerPool,
+    _leadership: watch::Sender<Leadership>,
 }
 
 impl DevAgent {
@@ -68,13 +83,59 @@ impl DevAgent {
             .and_then(|l| l.local_addr().map(|a| (l, a)))
             .with_context(|| format!("binding {bind}:{http_port}"))?;
         let leader = SocketAddr::new(http_addr.ip(), RPC_PORT).to_string();
+        let region = args
+            .region
+            .clone()
+            .unwrap_or_else(|| DEFAULT_REGION.to_owned());
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
+        // The server: the leader (always leading), its runtime, the local
+        // log driving it, and the scheduler workers (plan Task 21).
+        let env = Env::new(Arc::clone(&clock), Arc::clone(&rng), Arc::clone(&ids));
+        let handle = LeaderHandle::new(
+            Leader::new(LeaderConfig::default(), &env),
+            Arc::clone(&clock),
+        );
+        let log = Arc::new(LocalLog::new(
+            StateStore::new(),
+            handle.clone(),
+            Arc::clone(&clock),
+            Arc::clone(&ids),
+        ));
+        let supervisor = Supervisor::new("dev-agent");
+        let (lead, leadership) = watch::channel::<Leadership>(Some(1));
+        supervisor.spawn({
+            let (handle, reader, sup) = (handle.clone(), log.reader(), supervisor.child("leader"));
+            move |_| ronin_server::run(handle, reader, leadership, sup)
+        });
+        // The supervisor tracks the loop; a failed write ends it.
+        drop(supervisor.spawn({
+            let log = Arc::clone(&log);
+            move |stop| log.run_outbox(stop)
+        }));
+        let processor = SchedulerProcessor::new(
+            Arc::new(handle.clone()),
+            log.reader(),
+            Arc::clone(&ids),
+            Arc::clone(&clock),
+            Arc::clone(&rng),
+            region.clone(),
+        );
+        let workers = WorkerPool::start(
+            &WorkerConfig::default(),
+            WorkerDeps {
+                source: Arc::new(handle),
+                processor: Arc::new(processor),
+                reader: log.reader(),
+                clock: Arc::clone(&clock),
+                ids,
+            },
+            supervisor.child("workers"),
+        );
         let api = Api {
-            reader: StateStore::new().reader(),
-            region: args
-                .region
-                .clone()
-                .unwrap_or_else(|| DEFAULT_REGION.to_owned()),
-            clock: Arc::new(SystemClock::new()),
+            log: Arc::clone(&log) as Arc<dyn Log>,
+            region,
+            clock: Arc::clone(&clock),
             rng,
             cluster: Arc::new(StaticCluster {
                 leader: leader.clone(),
@@ -89,7 +150,18 @@ impl DevAgent {
             http_addr,
             stop,
             server,
+            log,
+            supervisor,
+            clock,
+            _workers: workers,
+            _leadership: lead,
         })
+    }
+
+    /// The log writes go through (the client RPC and tests write here).
+    #[must_use]
+    pub fn log(&self) -> Arc<dyn Log> {
+        Arc::clone(&self.log) as Arc<dyn Log>
     }
 
     /// Stops the agent once requests in flight have finished.
@@ -98,10 +170,17 @@ impl DevAgent {
     /// When the server failed.
     pub async fn stop(self) -> anyhow::Result<()> {
         let _ = self.stop.send(());
-        self.server
+        let served = self
+            .server
             .await
             .map_err(anyhow::Error::from)
-            .and_then(|served| served.map_err(anyhow::Error::from))
+            .and_then(|served| served.map_err(anyhow::Error::from));
+        let stopped = self
+            .supervisor
+            .shutdown(&*self.clock, SHUTDOWN_GRACE)
+            .await
+            .map_err(anyhow::Error::from);
+        served.and(stopped)
     }
 }
 

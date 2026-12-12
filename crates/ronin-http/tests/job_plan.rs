@@ -121,7 +121,7 @@ fn api() -> (Api, StateStore) {
     txn.upsert_job(job);
     txn.commit();
     let api = Api {
-        reader: store.reader(),
+        log: Arc::new(ReadOnlyLog(store.reader())),
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),
@@ -365,4 +365,24 @@ async fn an_empty_namespace_plans_in_the_default_one() {
     assert_eq!(r.status(), StatusCode::OK);
     let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
     assert_eq!(got["Diff"]["Type"], "Edited", "the stored job in default");
+}
+
+/// A log over a store the test writes itself.
+#[derive(Debug)]
+struct ReadOnlyLog(ronin_state::StateReader);
+
+impl ronin_server::log::Log for ReadOnlyLog {
+    fn write(
+        &self,
+        _: ronin_server::commit::Write,
+    ) -> ronin_server::worker::BoxFuture<
+        '_,
+        Result<(u64, ronin_server::commit::Applied), ronin_server::log::LogError>,
+    > {
+        Box::pin(async { Err(ronin_server::log::LogError::Halted("read-only".into())) })
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        self.0.clone()
+    }
 }

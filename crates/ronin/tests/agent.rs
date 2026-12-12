@@ -236,3 +236,120 @@ fn the_binary_prints_its_address_and_stops_on_sigterm() {
     assert!(killed.success());
     assert!(child.0.wait().unwrap().success(), "exits 0 on SIGTERM");
 }
+
+/// A ready node with `raw_exec` and room.
+fn test_node() -> ronin_structs::Node {
+    use indexmap::IndexMap;
+    use ronin_structs::{
+        DriverInfo, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources, NodeResources,
+    };
+    Node {
+        id: "n1".into(),
+        name: "n1".into(),
+        status: "ready".into(),
+        scheduling_eligibility: "eligible".into(),
+        datacenter: "dc1".into(),
+        node_pool: "default".into(),
+        drivers: Some(IndexMap::from([(
+            "raw_exec".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: true,
+                ..Default::default()
+            }),
+        )])),
+        node_resources: Some(Box::new(NodeResources {
+            cpu: NodeCpuResources {
+                cpu_shares: 4000,
+                ..Default::default()
+            },
+            memory: NodeMemoryResources { memory_mb: 4096 },
+            disk: NodeDiskResources { disk_mb: 4096 },
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// A one-allocation `raw_exec` service job.
+fn test_job() -> ronin_structs::Job {
+    use ronin_structs::{Job, Resources, Task, TaskGroup};
+    Job {
+        id: "web".into(),
+        name: "web".into(),
+        namespace: "default".into(),
+        region: "global".into(),
+        r#type: "service".into(),
+        priority: 50,
+        datacenters: Some(vec!["*".into()]),
+        node_pool: "default".into(),
+        task_groups: Some(vec![TaskGroup {
+            name: "g".into(),
+            count: 1,
+            tasks: Some(vec![Task {
+                name: "t".into(),
+                driver: "raw_exec".into(),
+                resources: Some(Box::new(Resources {
+                    cpu: 100,
+                    memory_mb: 100,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }
+}
+
+// req: ARC-1 (the dev agent runs a server: a committed evaluation is
+// scheduled and its plan committed)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_dev_agent_runs_a_scheduler() {
+    use ronin_server::commit::Write;
+    use ronin_server::periodic::Launch;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let log = agent.log();
+    log.write(Write::UpsertNode(Box::new(test_node())))
+        .await
+        .unwrap();
+    log.write(Write::Launches(vec![(
+        Launch {
+            child: Arc::new(test_job()),
+            launch_time: jiff::Timestamp::UNIX_EPOCH,
+            forced: false,
+        },
+        "00000000-0000-0000-0000-0000000000e1".into(),
+    )]))
+    .await
+    .unwrap();
+    let reader = log.reader();
+    let scheduled = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let s = reader.snapshot();
+            let done = s
+                .eval("00000000-0000-0000-0000-0000000000e1")
+                .is_some_and(|e| e.status == "complete");
+            if done && s.allocs_by_job("default", "web").count() == 1 {
+                return s;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the evaluation is scheduled within 10 s");
+    let alloc = scheduled
+        .allocs_by_job("default", "web")
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (alloc.node_id.as_str(), alloc.desired_status.as_str()),
+        ("n1", "run")
+    );
+    assert_eq!(alloc.create_index, alloc.alloc_modify_index);
+    let summary = scheduled.job_summary("default", "web").unwrap();
+    assert_eq!(summary.summary.as_ref().unwrap()["g"].starting, 1);
+    assert_eq!(scheduled.job("default", "web").unwrap().status, "running");
+    agent.stop().await.unwrap();
+}

@@ -68,6 +68,9 @@ pub enum Write {
     Gc(GcPlan),
     /// Deployment changes.
     Deployments(DeploymentWrites),
+    /// A node registers or updates itself (the client RPC to come; the dev
+    /// agent's tests use it).
+    UpsertNode(Box<Node>),
 }
 
 /// What a write changed, for [`report`].
@@ -133,6 +136,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         Write::Deployments(writes) => {
             deployments(txn, writes, &mut applied, &mut allocs_written);
         }
+        Write::UpsertNode(n) => applied.nodes.push(node(txn, *n)),
     }
     debug_assert_eq!(txn.index(), index);
     // Every job whose allocations or evaluations changed gets its summary

@@ -85,7 +85,7 @@ pub async fn plan(
     let now = i64::try_from(api.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
     // Scheduling is CPU-bound: off the async workers.
     tokio::task::spawn_blocking(move || {
-        let state = api.reader.snapshot();
+        let state = api.reader().snapshot();
         plan_job(&state, &job, request.diff, &api.region, now, &*api.rng)
     })
     .await

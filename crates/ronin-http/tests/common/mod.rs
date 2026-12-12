@@ -305,10 +305,31 @@ pub fn recorded_state() -> (Api, StateStore) {
         .build()
 }
 
+/// A log over a store the test writes itself: it reads, and refuses
+/// writes.
+#[derive(Debug)]
+pub struct ReadOnly(pub ronin_state::StateReader);
+
+impl ronin_server::log::Log for ReadOnly {
+    fn write(
+        &self,
+        _: ronin_server::commit::Write,
+    ) -> ronin_server::worker::BoxFuture<
+        '_,
+        Result<(u64, ronin_server::commit::Applied), ronin_server::log::LogError>,
+    > {
+        Box::pin(async { Err(ronin_server::log::LogError::Halted("read-only".into())) })
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        self.0.clone()
+    }
+}
+
 /// An [`Api`] over `store`.
 pub fn api(store: &StateStore) -> Api {
     Api {
-        reader: store.reader(),
+        log: Arc::new(ReadOnly(store.reader())),
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),

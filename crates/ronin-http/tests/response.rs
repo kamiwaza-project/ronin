@@ -134,7 +134,7 @@ async fn unknown_routes_are_404() {
     use std::sync::Arc;
     let store = ronin_state::StateStore::new();
     let api = ronin_http::Api {
-        reader: store.reader(),
+        log: Arc::new(ReadOnlyLog(store.reader())),
         region: "global".into(),
         clock: Arc::new(ronin_testkit::FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(ronin_testkit::SeededRng::new(1)),
@@ -192,4 +192,24 @@ async fn a_failed_task_is_a_500() {
         Some("text/plain; charset=utf-8")
     );
     assert_eq!(text(r).await, ronin_http::response::ERR_INTERNAL);
+}
+
+/// A log over a store the test writes itself.
+#[derive(Debug)]
+struct ReadOnlyLog(ronin_state::StateReader);
+
+impl ronin_server::log::Log for ReadOnlyLog {
+    fn write(
+        &self,
+        _: ronin_server::commit::Write,
+    ) -> ronin_server::worker::BoxFuture<
+        '_,
+        Result<(u64, ronin_server::commit::Applied), ronin_server::log::LogError>,
+    > {
+        Box::pin(async { Err(ronin_server::log::LogError::Halted("read-only".into())) })
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        self.0.clone()
+    }
 }

@@ -59,7 +59,7 @@ pub async fn list(
     Query(q): Query<AllocQuery>,
 ) -> Result<Response, ApiError> {
     no_filter(q.filter.as_ref())?;
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
     let stubs: Vec<AllocListStub> = state
         .allocs_by_prefix(&q.prefix)
@@ -77,7 +77,7 @@ pub async fn read(
     State(api): State<Api>,
     Path(alloc_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader.snapshot();
+    let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
     let alloc = state.alloc(&alloc_id).ok_or(ApiError::NotFound {
         what: "alloc",
