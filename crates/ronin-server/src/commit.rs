@@ -125,6 +125,40 @@ pub enum Write {
         /// Whether the job's failed allocations are rescheduled now.
         force_reschedule: bool,
     },
+    /// A revert to an earlier version (plan Q39), with its evaluation's ID
+    /// (unused for periodic and parameterized parents).
+    Revert {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
+        /// The version to revert to.
+        target: VersionRef,
+        /// The version the job must be at, if any.
+        enforce_prior: Option<u64>,
+        /// The evaluation's ID.
+        eval_id: String,
+    },
+    /// A version's stability (plan Q40).
+    Stability {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
+        /// The version.
+        version: u64,
+        /// Whether it is stable.
+        stable: bool,
+    },
+}
+
+/// A job version, by number or by its tag's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionRef {
+    /// The version with this number.
+    Number(u64),
+    /// The version whose `VersionTag.Name` is this.
+    Tag(String),
 }
 
 /// What a write changed, for [`report`].
@@ -151,12 +185,26 @@ pub const ERR_EVALUATE_PERIODIC: &str = "can't evaluate periodic job";
 /// (provisional text).
 pub const ERR_EVALUATE_PARAMETERIZED: &str = "can't evaluate parameterized job";
 
+/// What a missing job version is called in a 404 (`job version not found`,
+/// provisional, plan Q39).
+pub const WHAT_JOB_VERSION: &str = "job version";
+/// 400: `EnforcePriorVersion` differs from the current version (provisional
+/// text, plan Q39).
+pub const ERR_REVERT_PRIOR: &str = "current job version does not match EnforcePriorVersion";
+/// 400: the revert target is the current version (provisional text, plan
+/// Q39).
+pub const ERR_REVERT_CURRENT: &str = "can't revert to the current job version";
+
 /// Why a write could not be applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommitError {
     /// The write is not allowed, for this reason.
     #[error("{0}")]
     Refused(&'static str),
+    /// The request does not fit the state, for this reason (a client
+    /// error, plan Q47).
+    #[error("{0}")]
+    Rejected(String),
     /// The write names an object the state does not have.
     #[error("{what} {id} not found")]
     NotFound {
@@ -238,6 +286,27 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         } => applied
             .nodes
             .push(set_eligibility(txn, node_id, eligibility)?),
+        Write::Revert {
+            namespace,
+            job_id,
+            target,
+            enforce_prior,
+            eval_id,
+        } => revert_job(
+            txn,
+            (&namespace, &job_id),
+            &target,
+            enforce_prior,
+            eval_id,
+            now,
+            &mut applied,
+        )?,
+        Write::Stability {
+            namespace,
+            job_id,
+            version,
+            stable,
+        } => stability(txn, (&namespace, &job_id), version, stable, &mut applied)?,
         Write::StopAlloc { alloc_id, eval_id } => {
             let job = stop_alloc(txn, alloc_id, &mut allocs_written)?;
             let e = job_eval(eval_id, &job, TRIGGER_ALLOC_STOP, now);
@@ -615,6 +684,96 @@ fn stored_job(txn: &Txn<'_>, (namespace, id): (&str, &str)) -> Result<Job, Commi
             what: "job",
             id: id.to_owned(),
         })
+}
+
+/// Whether `job` is a periodic or parameterized parent (evaluated through
+/// its children).
+fn is_parent(job: &Job) -> bool {
+    job.periodic.is_some() || job.parameterized_job.is_some()
+}
+
+/// The stored version `target` of the job `key`.
+fn stored_version(
+    txn: &Txn<'_>,
+    (namespace, id): (&str, &str),
+    target: &VersionRef,
+) -> Result<Job, CommitError> {
+    let state = txn.state();
+    let found = match target {
+        VersionRef::Number(v) => state.job_version(namespace, id, *v),
+        VersionRef::Tag(tag) => state
+            .job_versions(namespace, id)
+            .find(|j| j.version_tag.as_ref().is_some_and(|t| t.name == *tag)),
+    };
+    found
+        .map(|j| j.as_ref().clone())
+        .ok_or_else(|| CommitError::NotFound {
+            what: WHAT_JOB_VERSION,
+            id: id.to_owned(),
+        })
+}
+
+/// A revert (plan Q39): the target's spec as the next version, with a
+/// `job-register` evaluation unless the job is a parent.
+fn revert_job(
+    txn: &mut Txn<'_>,
+    key: (&str, &str),
+    target: &VersionRef,
+    enforce_prior: Option<u64>,
+    eval_id: String,
+    now: i64,
+    applied: &mut Applied,
+) -> Result<(), CommitError> {
+    let current = stored_job(txn, key)?;
+    let old = stored_version(txn, key, target)?;
+    if enforce_prior.is_some_and(|v| v != current.version) {
+        return Err(CommitError::Rejected(ERR_REVERT_PRIOR.to_owned()));
+    }
+    if old.version == current.version {
+        return Err(CommitError::Rejected(ERR_REVERT_CURRENT.to_owned()));
+    }
+    let job = Job {
+        version: current.version + 1,
+        stable: false,
+        version_tag: None,
+        ..old
+    };
+    let job = register_job(txn, job, now);
+    if !is_parent(&job) {
+        let e = job_eval(eval_id, &job, TRIGGER_JOB_REGISTER, now);
+        applied.evals.push(eval(txn, e));
+    }
+    applied.jobs.push(job);
+    Ok(())
+}
+
+/// A version's stability (plan Q40): the version, and the job when it is
+/// the current one, get `stable` and the write's `ModifyIndex`.
+fn stability(
+    txn: &mut Txn<'_>,
+    key: (&str, &str),
+    version: u64,
+    stable: bool,
+    applied: &mut Applied,
+) -> Result<(), CommitError> {
+    let current = stored_job(txn, key)?;
+    let old = stored_version(txn, key, &VersionRef::Number(version))?;
+    let index = txn.index();
+    txn.upsert_job_version(Job {
+        stable,
+        modify_index: index,
+        ..old
+    });
+    if current.version == version {
+        let job = Arc::new(Job {
+            stable,
+            modify_index: index,
+            ..current
+        });
+        txn.upsert_job(Arc::clone(&job));
+        applied.jobs.push(job);
+    }
+    Ok(())
 }
 
 /// A job stop (the next version, stopped) or purge (plan Q25), with its

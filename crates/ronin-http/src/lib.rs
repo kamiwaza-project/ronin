@@ -19,6 +19,7 @@
 pub mod allocs;
 pub mod blocking;
 pub mod evals;
+pub mod job_routes;
 pub mod jobs;
 pub mod listing;
 pub mod nodes;
@@ -155,5 +156,13 @@ pub fn router(api: Api) -> Router {
         .route("/v1/job/{job_id}/allocations", get(reads::allocations))
         .route("/v1/job/{job_id}/deployment", get(reads::deployment))
         .route("/v1/job/{job_id}/plan", post(jobs::plan).put(jobs::plan))
+        .route(
+            "/v1/job/{job_id}/revert",
+            post(job_routes::revert).put(job_routes::revert),
+        )
+        .route(
+            "/v1/job/{job_id}/stable",
+            post(job_routes::stable).put(job_routes::stable),
+        )
         .with_state(api)
 }

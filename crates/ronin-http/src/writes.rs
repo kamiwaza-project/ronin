@@ -71,8 +71,8 @@ pub async fn register(
 }
 
 /// A write the log refused: a missing object is its 404 at the state's
-/// index; anything else is a 500.
-fn refused(api: &Api, e: &LogError) -> ApiError {
+/// index, a rejected request a 400 (plan Q47); anything else is a 500.
+pub(crate) fn refused(api: &Api, e: &LogError) -> ApiError {
     match e {
         LogError::Commit(CommitError::NotFound { what, .. }) => ApiError::NotFound {
             what,
@@ -80,6 +80,7 @@ fn refused(api: &Api, e: &LogError) -> ApiError {
             known_leader: api.known_leader(),
         },
         LogError::Commit(CommitError::Refused(reason)) => ApiError::Refused((*reason).to_owned()),
+        LogError::Commit(CommitError::Rejected(reason)) => ApiError::BadRequest(reason.clone()),
         LogError::Halted(_) => ApiError::Refused(e.to_string()),
     }
 }

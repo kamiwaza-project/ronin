@@ -325,7 +325,9 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::Deregister { .. }
             | Write::Evaluate { .. }
             | Write::Eligibility { .. }
-            | Write::StopAlloc { .. } => "request",
+            | Write::StopAlloc { .. }
+            | Write::Revert { .. }
+            | Write::Stability { .. } => "request",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);
@@ -1786,6 +1788,230 @@ mod deferred_minors {
         assert_eq!(
             s.job_version("default", "web", 0).unwrap().status,
             "pending"
+        );
+    }
+}
+
+mod revert_and_stability {
+    use super::*;
+    use ronin_server::commit::{
+        CommitError, ERR_REVERT_CURRENT, ERR_REVERT_PRIOR, VersionRef, WHAT_JOB_VERSION,
+    };
+    use ronin_server::eval_writes::TRIGGER_JOB_REGISTER;
+    use ronin_structs::{JobVersionTag, TaskGroup};
+
+    fn sized(count: i64) -> Job {
+        Job {
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count,
+                ..Default::default()
+            }]),
+            ..job()
+        }
+    }
+
+    fn write(store: &mut StateStore, w: Write) -> Result<Applied, CommitError> {
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(&mut txn, w, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    fn register(store: &mut StateStore, job: Job) {
+        write(
+            store,
+            Write::Register {
+                job: Box::new(job),
+                eval_id: None,
+            },
+        )
+        .unwrap();
+    }
+
+    /// `web` at version 0 (count 1) and version 1 (count 3), at indexes 1
+    /// and 2.
+    fn two_versions() -> StateStore {
+        let mut store = StateStore::new();
+        register(&mut store, sized(1));
+        register(&mut store, sized(3));
+        store
+    }
+
+    fn revert(target: VersionRef, enforce_prior: Option<u64>) -> Write {
+        Write::Revert {
+            namespace: "default".into(),
+            job_id: "web".into(),
+            target,
+            enforce_prior,
+            eval_id: "rv".into(),
+        }
+    }
+
+    fn count_of(j: &Job) -> i64 {
+        j.task_groups.as_ref().unwrap()[0].count
+    }
+
+    // req: STS-4 (a revert registers the target version's spec as the next
+    // version, not stable, with a job-register evaluation)
+    #[test]
+    fn revert_registers_the_target_spec_as_the_next_version() {
+        let mut store = two_versions();
+        let applied = write(&mut store, revert(VersionRef::Number(0), None)).unwrap();
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        assert_eq!((j.version, count_of(j), j.stable), (2, 1, false));
+        assert_eq!((j.job_modify_index, j.create_index), (3, 1));
+        assert_eq!(s.job_version("default", "web", 2).unwrap().version, 2);
+        let e = s.eval("rv").unwrap();
+        assert_eq!(
+            (e.triggered_by.as_str(), e.job_modify_index),
+            (TRIGGER_JOB_REGISTER, 3)
+        );
+        assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 1));
+    }
+
+    // req: STS-4 (EnforcePriorVersion is checked against the state the
+    // write applies to: a register in between makes the revert fail)
+    #[test]
+    fn enforce_prior_version_is_checked_in_the_write() {
+        let mut store = two_versions();
+        // The route read version 1; a register lands first.
+        register(&mut store, sized(5));
+        let index = store.reader().snapshot().index();
+        assert_eq!(
+            write(&mut store, revert(VersionRef::Number(0), Some(1))).unwrap_err(),
+            CommitError::Rejected(ERR_REVERT_PRIOR.to_owned())
+        );
+        assert_eq!(store.reader().snapshot().index(), index, "nothing written");
+        write(&mut store, revert(VersionRef::Number(0), Some(2))).unwrap();
+        assert_eq!(
+            store
+                .reader()
+                .snapshot()
+                .job("default", "web")
+                .unwrap()
+                .version,
+            3
+        );
+    }
+
+    // req: STS-4 (a revert by tag selects the tagged version; unknown
+    // versions and tags are not found)
+    #[test]
+    fn revert_by_tag() {
+        let mut store = StateStore::new();
+        register(
+            &mut store,
+            Job {
+                version_tag: Some(Box::new(JobVersionTag {
+                    name: "golden".into(),
+                    ..Default::default()
+                })),
+                ..sized(1)
+            },
+        );
+        register(&mut store, sized(3));
+        write(&mut store, revert(VersionRef::Tag("golden".into()), None)).unwrap();
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        assert_eq!((j.version, count_of(j)), (2, 1));
+        assert!(j.version_tag.is_none(), "the tag stays with version 0");
+        for target in [VersionRef::Tag("nope".into()), VersionRef::Number(9)] {
+            assert_eq!(
+                write(&mut store, revert(target, None)).unwrap_err(),
+                CommitError::NotFound {
+                    what: WHAT_JOB_VERSION,
+                    id: "web".into()
+                }
+            );
+        }
+        let missing = Write::Revert {
+            namespace: "default".into(),
+            job_id: "gone".into(),
+            target: VersionRef::Number(0),
+            enforce_prior: None,
+            eval_id: "rv".into(),
+        };
+        assert!(matches!(
+            write(&mut store, missing).unwrap_err(),
+            CommitError::NotFound { what: "job", .. }
+        ));
+    }
+
+    // req: STS-4 (the current version is no revert target)
+    #[test]
+    fn revert_to_the_current_version_is_rejected() {
+        let mut store = two_versions();
+        assert_eq!(
+            write(&mut store, revert(VersionRef::Number(1), None)).unwrap_err(),
+            CommitError::Rejected(ERR_REVERT_CURRENT.to_owned())
+        );
+    }
+
+    // req: STS-4 (a periodic parent is reverted without an evaluation)
+    #[test]
+    fn a_parent_reverts_without_an_evaluation() {
+        let mut store = StateStore::new();
+        let parent = |count| Job {
+            periodic: Some(Box::new(ronin_structs::PeriodicConfig::default())),
+            r#type: "batch".into(),
+            ..sized(count)
+        };
+        register(&mut store, parent(1));
+        register(&mut store, parent(2));
+        let applied = write(&mut store, revert(VersionRef::Number(0), None)).unwrap();
+        assert!(applied.evals.is_empty());
+        assert!(store.reader().snapshot().eval("rv").is_none());
+    }
+
+    fn stability(version: u64, stable: bool) -> Write {
+        Write::Stability {
+            namespace: "default".into(),
+            job_id: "web".into(),
+            version,
+            stable,
+        }
+    }
+
+    // req: STS-4 (stability marks the version and, for the current one,
+    // the job; the job's spec index stays)
+    #[test]
+    fn stability_marks_the_version_and_the_current_job() {
+        let mut store = two_versions();
+        write(&mut store, stability(1, true)).unwrap();
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        assert_eq!((j.stable, j.modify_index, j.job_modify_index), (true, 3, 2));
+        let v = s.job_version("default", "web", 1).unwrap();
+        assert_eq!((v.stable, v.modify_index), (true, 3));
+        write(&mut store, stability(1, false)).unwrap();
+        assert!(
+            !store
+                .reader()
+                .snapshot()
+                .job("default", "web")
+                .unwrap()
+                .stable
+        );
+    }
+
+    // req: STS-4 (stability of an older version leaves the job alone)
+    #[test]
+    fn stability_of_an_old_version_leaves_the_job() {
+        let mut store = two_versions();
+        write(&mut store, stability(0, true)).unwrap();
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        assert_eq!((j.stable, j.modify_index), (false, 2));
+        assert!(s.job_version("default", "web", 0).unwrap().stable);
+        assert_eq!(
+            write(&mut store, stability(7, true)).unwrap_err(),
+            CommitError::NotFound {
+                what: WHAT_JOB_VERSION,
+                id: "web".into()
+            }
         );
     }
 }
