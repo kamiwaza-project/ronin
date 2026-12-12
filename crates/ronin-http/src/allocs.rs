@@ -13,6 +13,7 @@ use ronin_structs::{AllocListStub, Allocation};
 use serde::Deserialize;
 
 use crate::Api;
+use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::reads::read_index;
@@ -56,16 +57,19 @@ pub async fn list(
     State(api): State<Api>,
     Query(q): Query<AllocQuery>,
     Query(l): Query<ListQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Allocs]);
-    let stubs: Vec<(Key, AllocListStub)> = state
-        .allocs_by_prefix(&q.prefix)
-        .filter(|a| q.namespace == NAMESPACE_ANY || a.namespace == q.namespace)
-        .map(|a| (vec![a.id.clone()], stub(a, q.resources)))
-        .collect();
-    let (page, next) = list_page(stubs, &l)?;
-    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    blocking(&api, &b, &[Table::Allocs], |state| {
+        let index = read_index(state, &[Table::Allocs]);
+        let stubs: Vec<(Key, AllocListStub)> = state
+            .allocs_by_prefix(&q.prefix)
+            .filter(|a| q.namespace == NAMESPACE_ANY || a.namespace == q.namespace)
+            .map(|a| (vec![a.id.clone()], stub(a, q.resources)))
+            .collect();
+        let (page, next) = list_page(stubs, &l)?;
+        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    })
+    .await
 }
 
 /// `GET /v1/allocation/:alloc_id`: the allocation.
@@ -75,13 +79,16 @@ pub async fn list(
 pub async fn read(
     State(api): State<Api>,
     Path(alloc_id): Path<String>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Allocs]);
-    let alloc = state.alloc(&alloc_id).ok_or(ApiError::NotFound {
-        what: "alloc",
-        index,
-        known_leader: api.known_leader(),
-    })?;
-    Ok(json_read(index, api.known_leader(), alloc.as_ref()))
+    blocking(&api, &b, &[Table::Allocs], |state| {
+        let index = read_index(state, &[Table::Allocs]);
+        let alloc = state.alloc(&alloc_id).ok_or(ApiError::NotFound {
+            what: "alloc",
+            index,
+            known_leader: api.known_leader(),
+        })?;
+        Ok(json_read(index, api.known_leader(), alloc.as_ref()))
+    })
+    .await
 }

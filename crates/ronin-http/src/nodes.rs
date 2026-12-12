@@ -14,6 +14,7 @@ use ronin_structs::{Allocation, Node, NodeListStub};
 use serde::Deserialize;
 
 use crate::Api;
+use crate::blocking::{BlockingQuery, blocking};
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, json_read};
@@ -93,15 +94,18 @@ pub async fn list(
     State(api): State<Api>,
     Query(q): Query<NodeQuery>,
     Query(l): Query<ListQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Nodes]);
-    let stubs: Vec<(Key, NodeListStub)> = state
-        .nodes_by_prefix(&q.prefix)
-        .map(|n| (vec![n.id.clone()], node_stub(n, q.resources, q.os)))
-        .collect();
-    let (page, next) = list_page(stubs, &l)?;
-    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    blocking(&api, &b, &[Table::Nodes], |state| {
+        let index = read_index(state, &[Table::Nodes]);
+        let stubs: Vec<(Key, NodeListStub)> = state
+            .nodes_by_prefix(&q.prefix)
+            .map(|n| (vec![n.id.clone()], node_stub(n, q.resources, q.os)))
+            .collect();
+        let (page, next) = list_page(stubs, &l)?;
+        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    })
+    .await
 }
 
 /// `GET /v1/node/:node_id`: the node.
@@ -111,22 +115,34 @@ pub async fn list(
 pub async fn read(
     State(api): State<Api>,
     Path(node_id): Path<String>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Nodes]);
-    let node = state.node(&node_id).ok_or(ApiError::NotFound {
-        what: "node",
-        index,
-        known_leader: api.known_leader(),
-    })?;
-    Ok(json_read(index, api.known_leader(), node.as_ref()))
+    blocking(&api, &b, &[Table::Nodes], |state| {
+        let index = read_index(state, &[Table::Nodes]);
+        let node = state.node(&node_id).ok_or(ApiError::NotFound {
+            what: "node",
+            index,
+            known_leader: api.known_leader(),
+        })?;
+        Ok(json_read(index, api.known_leader(), node.as_ref()))
+    })
+    .await
 }
 
 /// `GET /v1/node/:node_id/allocations`: the allocations placed on the
 /// node, in full.
-pub async fn allocations(State(api): State<Api>, Path(node_id): Path<String>) -> Response {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Allocs]);
-    let allocs: Vec<&Allocation> = state.allocs_by_node(&node_id).map(AsRef::as_ref).collect();
-    json_read(index, api.known_leader(), &allocs)
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed `index` or `wait` (plan Q36).
+pub async fn allocations(
+    State(api): State<Api>,
+    Path(node_id): Path<String>,
+    Query(b): Query<BlockingQuery>,
+) -> Result<Response, ApiError> {
+    blocking(&api, &b, &[Table::Allocs], |state| {
+        let index = read_index(state, &[Table::Allocs]);
+        let allocs: Vec<&Allocation> = state.allocs_by_node(&node_id).map(AsRef::as_ref).collect();
+        Ok(json_read(index, api.known_leader(), &allocs))
+    })
+    .await
 }

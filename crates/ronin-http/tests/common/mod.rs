@@ -329,6 +329,12 @@ impl ronin_server::log::Log for ReadOnly {
 /// An [`Api`] over a fresh store that it writes through a local log (its
 /// leader does not lead, so commits go nowhere else).
 pub fn writable_api() -> (Api, Arc<ronin_server::log::LocalLog>) {
+    let (api, log, _) = writable_api_with_clock();
+    (api, log)
+}
+
+/// As [`writable_api`], with its clock.
+pub fn writable_api_with_clock() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
     let clock = Arc::new(FakeClock::new(
         jiff::Timestamp::from_second(1_767_225_600).unwrap(),
     ));
@@ -346,11 +352,11 @@ pub fn writable_api() -> (Api, Arc<ronin_server::log::LocalLog>) {
     ));
     let api = Api {
         log: log.clone(),
-        clock,
+        clock: clock.clone(),
         ids,
         ..api(&StateStore::new())
     };
-    (api, log)
+    (api, log, clock)
 }
 
 /// An [`Api`] over `store`.

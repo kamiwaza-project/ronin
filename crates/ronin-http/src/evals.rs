@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::allocs::stub;
+use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{ListQuery, filtered, json_list, list_page};
 use crate::reads::read_index;
@@ -111,32 +112,44 @@ pub async fn read(
     State(api): State<Api>,
     Path(eval_id): Path<String>,
     Query(q): Query<EvalQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Evals]);
-    let eval = state.eval(&eval_id).ok_or(ApiError::NotFound {
-        what: "eval",
-        index,
-        known_leader: api.known_leader(),
-    })?;
-    let mut eval = eval.as_ref().clone();
-    if q.related {
-        let list = related(&state, &eval);
-        eval.related_evals = (!list.is_empty()).then_some(list);
-    }
-    Ok(json_read(index, api.known_leader(), &eval))
+    blocking(&api, &b, &[Table::Evals], |state| {
+        let index = read_index(state, &[Table::Evals]);
+        let eval = state.eval(&eval_id).ok_or(ApiError::NotFound {
+            what: "eval",
+            index,
+            known_leader: api.known_leader(),
+        })?;
+        let mut eval = eval.as_ref().clone();
+        if q.related {
+            let list = related(state, &eval);
+            eval.related_evals = (!list.is_empty()).then_some(list);
+        }
+        Ok(json_read(index, api.known_leader(), &eval))
+    })
+    .await
 }
 
 /// `GET /v1/evaluation/:eval_id/allocations`: the evaluation's
 /// allocations, as stubs without resources.
-pub async fn allocations(State(api): State<Api>, Path(eval_id): Path<String>) -> Response {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Allocs]);
-    let stubs: Vec<AllocListStub> = state
-        .allocs_by_eval(&eval_id)
-        .map(|a| stub(a, false))
-        .collect();
-    json_read(index, api.known_leader(), &stubs)
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed `index` or `wait` (plan Q36).
+pub async fn allocations(
+    State(api): State<Api>,
+    Path(eval_id): Path<String>,
+    Query(b): Query<BlockingQuery>,
+) -> Result<Response, ApiError> {
+    blocking(&api, &b, &[Table::Allocs], |state| {
+        let index = read_index(state, &[Table::Allocs]);
+        let stubs: Vec<AllocListStub> = state
+            .allocs_by_eval(&eval_id)
+            .map(|a| stub(a, false))
+            .collect();
+        Ok(json_read(index, api.known_leader(), &stubs))
+    })
+    .await
 }
 
 /// The evaluations a list or count covers.
@@ -159,14 +172,15 @@ pub async fn list(
     State(api): State<Api>,
     Query(q): Query<EvalQuery>,
     Query(l): Query<ListQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Evals]);
-    let evals = listed(&state, &q)
-        .map(|e| (vec![e.id.clone()], e))
-        .collect();
-    let (page, next) = list_page(evals, &l)?;
-    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    blocking(&api, &b, &[Table::Evals], |state| {
+        let index = read_index(state, &[Table::Evals]);
+        let evals = listed(state, &q).map(|e| (vec![e.id.clone()], e)).collect();
+        let (page, next) = list_page(evals, &l)?;
+        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    })
+    .await
 }
 
 /// `GET /v1/evaluations/count`: how many evaluations the list would hold.
@@ -179,18 +193,19 @@ pub async fn count(
     State(api): State<Api>,
     Query(q): Query<EvalQuery>,
     Query(l): Query<ListQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Evals]);
-    let evals = listed(&state, &q)
-        .map(|e| (vec![e.id.clone()], e))
-        .collect();
-    let matching = filtered(evals, &l)?;
-    let body = EvalCount {
-        count: u64::try_from(matching.len()).unwrap_or(u64::MAX),
-        index,
-        known_leader: api.known_leader(),
-        ..EvalCount::default()
-    };
-    Ok(json_read(index, api.known_leader(), &body))
+    blocking(&api, &b, &[Table::Evals], |state| {
+        let index = read_index(state, &[Table::Evals]);
+        let evals = listed(state, &q).map(|e| (vec![e.id.clone()], e)).collect();
+        let matching = filtered(evals, &l)?;
+        let body = EvalCount {
+            count: u64::try_from(matching.len()).unwrap_or(u64::MAX),
+            index,
+            known_leader: api.known_leader(),
+            ..EvalCount::default()
+        };
+        Ok(json_read(index, api.known_leader(), &body))
+    })
+    .await
 }

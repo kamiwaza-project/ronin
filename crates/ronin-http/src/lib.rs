@@ -17,6 +17,7 @@
 //! Blocking queries, ACL tokens and request forwarding come later.
 
 pub mod allocs;
+pub mod blocking;
 pub mod evals;
 pub mod jobs;
 pub mod listing;

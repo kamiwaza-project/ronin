@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::allocs::stub;
+use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::response::{ApiError, default_namespace, json_read, namespace};
@@ -60,15 +61,18 @@ pub async fn job(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Jobs]);
-    let job = state.job(&q.namespace, &job_id).ok_or(ApiError::NotFound {
-        what: "job",
-        index,
-        known_leader: api.known_leader(),
-    })?;
-    Ok(json_read(index, api.known_leader(), job.as_ref()))
+    blocking(&api, &b, &[Table::Jobs], |state| {
+        let index = read_index(state, &[Table::Jobs]);
+        let job = state.job(&q.namespace, &job_id).ok_or(ApiError::NotFound {
+            what: "job",
+            index,
+            known_leader: api.known_leader(),
+        })?;
+        Ok(json_read(index, api.known_leader(), job.as_ref()))
+    })
+    .await
 }
 
 /// `GET /v1/job/:job_id/versions`: the stored versions, newest first, and
@@ -80,47 +84,50 @@ pub async fn versions(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::JobVersion]);
-    let mut versions: Vec<Job> = state
-        .job_versions(&q.namespace, &job_id)
-        .map(|j| j.as_ref().clone())
-        .collect();
-    if versions.is_empty() {
-        return Err(ApiError::NotFound {
-            what: "job",
+    blocking(&api, &b, &[Table::JobVersion], |state| {
+        let index = read_index(state, &[Table::JobVersion]);
+        let mut versions: Vec<Job> = state
+            .job_versions(&q.namespace, &job_id)
+            .map(|j| j.as_ref().clone())
+            .collect();
+        if versions.is_empty() {
+            return Err(ApiError::NotFound {
+                what: "job",
+                index,
+                known_leader: api.known_leader(),
+            });
+        }
+        versions.reverse();
+        let diffs = q.diffs.then(|| match q.diff_version {
+            Some(base) => {
+                let base = versions.iter().find(|v| v.version == base);
+                base.map(|base| {
+                    versions
+                        .iter()
+                        .filter(|v| v.version != base.version)
+                        .map(|v| job_diff(Some(base), v, None))
+                        .collect()
+                })
+                .unwrap_or_default()
+            }
+            None => versions
+                .iter()
+                .zip(versions.iter().skip(1))
+                .map(|(new, old)| job_diff(Some(old), new, None))
+                .collect(),
+        });
+        let body = JobVersionsResponse {
+            versions: Some(versions),
+            diffs,
             index,
             known_leader: api.known_leader(),
-        });
-    }
-    versions.reverse();
-    let diffs = q.diffs.then(|| match q.diff_version {
-        Some(base) => {
-            let base = versions.iter().find(|v| v.version == base);
-            base.map(|base| {
-                versions
-                    .iter()
-                    .filter(|v| v.version != base.version)
-                    .map(|v| job_diff(Some(base), v, None))
-                    .collect()
-            })
-            .unwrap_or_default()
-        }
-        None => versions
-            .iter()
-            .zip(versions.iter().skip(1))
-            .map(|(new, old)| job_diff(Some(old), new, None))
-            .collect(),
-    });
-    let body = JobVersionsResponse {
-        versions: Some(versions),
-        diffs,
-        index,
-        known_leader: api.known_leader(),
-        ..Default::default()
-    };
-    Ok(json_read(index, api.known_leader(), &body))
+            ..Default::default()
+        };
+        Ok(json_read(index, api.known_leader(), &body))
+    })
+    .await
 }
 
 /// `GET /v1/job/:job_id/summary`: the stored job summary.
@@ -131,17 +138,20 @@ pub async fn summary(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::JobSummary]);
-    let summary = state
-        .job_summary(&q.namespace, &job_id)
-        .ok_or(ApiError::NotFound {
-            what: "job",
-            index,
-            known_leader: api.known_leader(),
-        })?;
-    Ok(json_read(index, api.known_leader(), summary.as_ref()))
+    blocking(&api, &b, &[Table::JobSummary], |state| {
+        let index = read_index(state, &[Table::JobSummary]);
+        let summary = state
+            .job_summary(&q.namespace, &job_id)
+            .ok_or(ApiError::NotFound {
+                what: "job",
+                index,
+                known_leader: api.known_leader(),
+            })?;
+        Ok(json_read(index, api.known_leader(), summary.as_ref()))
+    })
+    .await
 }
 
 /// The list stub of `job`, with its stored `summary` and, with `meta`, its
@@ -183,70 +193,85 @@ pub async fn list(
     State(api): State<Api>,
     Query(q): Query<ReadQuery>,
     Query(l): Query<ListQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Jobs, Table::JobSummary]);
-    let any = q.namespace == NAMESPACE_ANY;
-    let jobs: Vec<&Arc<Job>> = if any {
-        state
-            .jobs()
-            .filter(|j| j.id.starts_with(&q.prefix))
-            .collect()
-    } else {
-        state.jobs_by_prefix(&q.namespace, &q.prefix).collect()
-    };
-    let stubs: Vec<(Key, JobListStub)> = jobs
-        .into_iter()
-        .map(|j| {
-            let summary = state.job_summary(&j.namespace, &j.id);
-            let key = if any {
-                vec![j.namespace.clone(), j.id.clone()]
-            } else {
-                vec![j.id.clone()]
-            };
-            (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
-        })
-        .collect();
-    let (page, next) = list_page(stubs, &l)?;
-    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    blocking(&api, &b, &[Table::Jobs, Table::JobSummary], |state| {
+        let index = read_index(state, &[Table::Jobs, Table::JobSummary]);
+        let any = q.namespace == NAMESPACE_ANY;
+        let jobs: Vec<&Arc<Job>> = if any {
+            state
+                .jobs()
+                .filter(|j| j.id.starts_with(&q.prefix))
+                .collect()
+        } else {
+            state.jobs_by_prefix(&q.namespace, &q.prefix).collect()
+        };
+        let stubs: Vec<(Key, JobListStub)> = jobs
+            .into_iter()
+            .map(|j| {
+                let summary = state.job_summary(&j.namespace, &j.id);
+                let key = if any {
+                    vec![j.namespace.clone(), j.id.clone()]
+                } else {
+                    vec![j.id.clone()]
+                };
+                (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
+            })
+            .collect();
+        let (page, next) = list_page(stubs, &l)?;
+        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+    })
+    .await
 }
 
 /// `GET /v1/job/:job_id/evaluations`: the job's evaluations.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed `index` or `wait` (plan Q36).
 pub async fn evaluations(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
-) -> Response {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Evals]);
-    let evals: Vec<&Evaluation> = state
-        .evals_by_job(&q.namespace, &job_id)
-        .map(AsRef::as_ref)
-        .collect();
-    json_read(index, api.known_leader(), &evals)
+    Query(b): Query<BlockingQuery>,
+) -> Result<Response, ApiError> {
+    blocking(&api, &b, &[Table::Evals], |state| {
+        let index = read_index(state, &[Table::Evals]);
+        let evals: Vec<&Evaluation> = state
+            .evals_by_job(&q.namespace, &job_id)
+            .map(AsRef::as_ref)
+            .collect();
+        Ok(json_read(index, api.known_leader(), &evals))
+    })
+    .await
 }
 
 /// `GET /v1/job/:job_id/allocations`: the allocations of the current job
 /// (with `all` also of earlier jobs with the same ID), as stubs without
 /// their resources and with the allocation's own node name, as recorded.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed `index` or `wait` (plan Q36).
 pub async fn allocations(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
-) -> Response {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Allocs]);
-    let current = state.job(&q.namespace, &job_id).map(|j| j.create_index);
-    let stubs: Vec<AllocListStub> = state
-        .allocs_by_job(&q.namespace, &job_id)
-        // Without `all`, only allocations of the current job: none when the
-        // job is gone.
-        .filter(|a| {
-            q.all || current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c))
-        })
-        .map(|a| stub(a, false))
-        .collect();
-    json_read(index, api.known_leader(), &stubs)
+    Query(b): Query<BlockingQuery>,
+) -> Result<Response, ApiError> {
+    blocking(&api, &b, &[Table::Allocs], |state| {
+        let index = read_index(state, &[Table::Allocs]);
+        let current = state.job(&q.namespace, &job_id).map(|j| j.create_index);
+        let stubs: Vec<AllocListStub> = state
+            .allocs_by_job(&q.namespace, &job_id)
+            // Without `all`, only allocations of the current job: none when the
+            // job is gone.
+            .filter(|a| {
+                q.all || current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c))
+            })
+            .map(|a| stub(a, false))
+            .collect();
+        Ok(json_read(index, api.known_leader(), &stubs))
+    })
+    .await
 }
 
 /// `GET /v1/job/:job_id/deployment`: the job's newest deployment, or
@@ -258,19 +283,22 @@ pub async fn deployment(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(q): Query<ReadQuery>,
+    Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let index = read_index(&state, &[Table::Deployment]);
-    if state.job(&q.namespace, &job_id).is_none() {
-        return Err(ApiError::NotFound {
-            what: "job",
-            index,
-            known_leader: api.known_leader(),
-        });
-    }
-    let newest: Option<&Deployment> = state
-        .deployments_by_job(&q.namespace, &job_id)
-        .map(AsRef::as_ref)
-        .max_by_key(|d| d.create_index);
-    Ok(json_read(index, api.known_leader(), &newest))
+    blocking(&api, &b, &[Table::Deployment], |state| {
+        let index = read_index(state, &[Table::Deployment]);
+        if state.job(&q.namespace, &job_id).is_none() {
+            return Err(ApiError::NotFound {
+                what: "job",
+                index,
+                known_leader: api.known_leader(),
+            });
+        }
+        let newest: Option<&Deployment> = state
+            .deployments_by_job(&q.namespace, &job_id)
+            .map(AsRef::as_ref)
+            .max_by_key(|d| d.create_index);
+        Ok(json_read(index, api.known_leader(), &newest))
+    })
+    .await
 }

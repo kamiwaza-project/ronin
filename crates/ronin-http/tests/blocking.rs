@@ -1,0 +1,443 @@
+//! Blocking queries (BQ-1…BQ-3, API-004; jobs HTTP API plan Q36–Q38,
+//! Task 30). Time is the API's fake clock; a request runs on a task.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use axum::response::Response;
+use common::{json_of, send, text, writable_api_with_clock};
+use ronin_http::Api;
+use ronin_http::blocking::{ERR_BAD_INDEX, ERR_BAD_WAIT, parse_wait};
+use ronin_server::applier::{PlanQueue, PlanResult};
+use ronin_server::commit::Write;
+use ronin_server::log::{LocalLog, Log};
+use ronin_server::plan_request::PlanRequest;
+use ronin_structs::{Allocation, Deployment, Job, Node};
+use ronin_testkit::FakeClock;
+use serde_json::Value;
+use tokio::task::JoinHandle;
+
+fn job(id: &str, priority: i64) -> Job {
+    Job {
+        id: id.into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        priority,
+        task_groups: Some(vec![ronin_structs::TaskGroup {
+            name: "g".into(),
+            count: 1,
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }
+}
+
+/// An API whose state has the job `web` with its evaluation `e1`, the node
+/// `n1` and the allocation `a1` of `e1` on it.
+async fn setup() -> (Api, Arc<LocalLog>, Arc<FakeClock>) {
+    let (api, log, clock) = writable_api_with_clock();
+    log.write(Write::Register {
+        job: Box::new(job("web", 50)),
+        eval_id: Some("e1".into()),
+    })
+    .await
+    .unwrap();
+    log.write(Write::UpsertNode(Box::new(Node {
+        id: "n1".into(),
+        scheduling_eligibility: "eligible".into(),
+        ..Default::default()
+    })))
+    .await
+    .unwrap();
+    plan(&log, vec![alloc("a1")], None).await;
+    (api, log, clock)
+}
+
+fn alloc(id: &str) -> Allocation {
+    Allocation {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        eval_id: "e1".into(),
+        node_id: "n1".into(),
+        task_group: "g".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        job: Some(Box::new(job("web", 50))),
+        ..Default::default()
+    }
+}
+
+async fn plan(log: &LocalLog, allocs: Vec<Allocation>, deployment: Option<Deployment>) {
+    let result = PlanResult {
+        committed: PlanRequest {
+            upsert: indexmap::IndexMap::from([("n1".to_string(), allocs)]),
+            deployment,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    log.write(Write::Plan(PlanQueue::default().ticket(), result))
+        .await
+        .unwrap();
+}
+
+fn get(api: &Api, uri: &str) -> JoinHandle<Response> {
+    let (api, uri) = (api.clone(), uri.to_owned());
+    tokio::spawn(async move { send(api, "GET", &uri, &Value::Null).await })
+}
+
+/// Lets spawned requests run up to their wait.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(30)).await;
+}
+
+async fn done_for(uri: &str, r: JoinHandle<Response>) -> Response {
+    tokio::time::timeout(Duration::from_secs(2), r)
+        .await
+        .unwrap_or_else(|_| panic!("{uri} did not answer"))
+        .unwrap()
+}
+
+async fn done(r: JoinHandle<Response>) -> Response {
+    tokio::time::timeout(Duration::from_secs(2), r)
+        .await
+        .expect("the request answers")
+        .unwrap()
+}
+
+fn index_of(r: &Response) -> u64 {
+    r.headers()["x-nomad-index"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// The index `uri` answers now.
+async fn current(api: &Api, uri: &str) -> u64 {
+    index_of(&done(get(api, uri)).await)
+}
+
+fn with_index(uri: &str, index: u64) -> String {
+    let sep = if uri.contains('?') { '&' } else { '?' };
+    format!("{uri}{sep}index={index}")
+}
+
+// req: BQ-1 (wait is a Go duration)
+#[test]
+fn parse_wait_takes_go_durations() {
+    for (s, want) in [
+        ("300ms", Duration::from_millis(300)),
+        ("10s", Duration::from_secs(10)),
+        ("5m", Duration::from_mins(5)),
+        ("1h2m", Duration::from_mins(62)),
+        ("1.5s", Duration::from_millis(1500)),
+        ("2us", Duration::from_micros(2)),
+        ("2µs", Duration::from_micros(2)),
+        ("7ns", Duration::from_nanos(7)),
+        ("0", Duration::ZERO),
+    ] {
+        assert_eq!(parse_wait(s), Some(want), "{s}");
+    }
+    for s in ["", "5", "m", "-1s", "10x", "1.s", ".5s", "1m-", "s1"] {
+        assert_eq!(parse_wait(s), None, "{s}");
+    }
+}
+
+// req: BQ-1 (an index older than the result's answers at once)
+#[tokio::test]
+async fn an_older_index_answers_at_once() {
+    let (api, _log, _clock) = setup().await;
+    let now = current(&api, "/v1/jobs").await;
+    for uri in ["/v1/jobs?index=0", "/v1/jobs?index=0&wait=1s"] {
+        assert_eq!(index_of(&done(get(&api, uri)).await), now, "{uri}");
+    }
+    let older = with_index("/v1/jobs?wait=1m", now - 1);
+    let r = done(get(&api, &older)).await;
+    assert_eq!((r.status(), index_of(&r)), (StatusCode::OK, now));
+}
+
+// req: BQ-1 (a change to what the query read wakes it)
+#[tokio::test]
+async fn a_change_wakes_the_query() {
+    let (api, log, clock) = setup().await;
+    let now = current(&api, "/v1/job/web").await;
+    let r = get(&api, &with_index("/v1/job/web?wait=1m", now));
+    settle().await;
+    clock.advance(Duration::from_secs(30));
+    settle().await;
+    assert!(!r.is_finished(), "still waiting");
+    let (written, _) = log
+        .write(Write::Register {
+            job: Box::new(job("web", 70)),
+            eval_id: None,
+        })
+        .await
+        .unwrap();
+    let r = done(r).await;
+    assert_eq!(index_of(&r), written);
+    assert_eq!(json_of(r).await["Priority"], 70);
+}
+
+// req: BQ-1 (a change elsewhere does not wake it; the wait ends it with
+// the same index)
+#[tokio::test]
+async fn a_change_elsewhere_does_not_wake() {
+    let (api, log, clock) = setup().await;
+    let now = current(&api, "/v1/jobs").await;
+    let r = get(&api, &with_index("/v1/jobs?wait=16s", now));
+    settle().await;
+    log.write(Write::Eligibility {
+        node_id: "n1".into(),
+        eligibility: "ineligible".into(),
+    })
+    .await
+    .unwrap();
+    settle().await;
+    assert!(!r.is_finished(), "a node write does not touch the jobs");
+    clock.advance(Duration::from_secs(17));
+    let r = done(r).await;
+    assert_eq!((r.status(), index_of(&r)), (StatusCode::OK, now));
+}
+
+// req: BQ-1 (the wait plus a jitter below wait/16 ends the query)
+#[tokio::test]
+async fn the_wait_times_out_with_jitter() {
+    let (api, _log, clock) = setup().await;
+    let now = current(&api, "/v1/jobs").await;
+    let r = get(&api, &with_index("/v1/jobs?wait=16s", now));
+    settle().await;
+    clock.advance(Duration::from_millis(15_900));
+    settle().await;
+    assert!(!r.is_finished(), "not before the wait");
+    clock.advance(Duration::from_millis(100));
+    settle().await;
+    // The seeded jitter is above zero.
+    assert!(!r.is_finished(), "not before the jitter");
+    clock.advance(Duration::from_millis(1_000));
+    assert_eq!(index_of(&done(r).await), now);
+}
+
+// req: BQ-1 (wait defaults to 5 min and is capped at 10 min)
+#[tokio::test]
+async fn wait_defaults_and_caps() {
+    let (api, _log, clock) = setup().await;
+    let now = current(&api, "/v1/jobs").await;
+    for (uri, before, after) in [
+        (
+            with_index("/v1/jobs", now),
+            Duration::from_secs(299),
+            Duration::from_secs(20),
+        ),
+        (
+            with_index("/v1/jobs?wait=20m", now),
+            Duration::from_secs(599),
+            Duration::from_secs(39),
+        ),
+    ] {
+        let r = get(&api, &uri);
+        settle().await;
+        clock.advance(before);
+        settle().await;
+        assert!(!r.is_finished(), "{uri} answered early");
+        clock.advance(after);
+        assert_eq!(index_of(&done(r).await), now, "{uri}");
+    }
+}
+
+// req: BQ-1 (a malformed index or wait is a 400)
+#[tokio::test]
+async fn bad_index_and_wait_are_400() {
+    let (api, _log, _clock) = setup().await;
+    for (uri, want) in [
+        ("/v1/jobs?index=x", ERR_BAD_INDEX),
+        ("/v1/jobs?index=-1", ERR_BAD_INDEX),
+        ("/v1/job/web?index=1&wait=10", ERR_BAD_WAIT),
+        ("/v1/nodes?wait=soon", ERR_BAD_WAIT),
+    ] {
+        let r = done(get(&api, uri)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(text(r).await, want, "{uri}");
+    }
+}
+
+// req: BQ-1, BQ-2 (every state read blocks until a write touches what it
+// read, and then answers a greater index; the status routes do not block)
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn every_read_route_blocks() {
+    let (api, log, _clock) = setup().await;
+    let register = || Write::Register {
+        job: Box::new(job("web", 60)),
+        eval_id: None,
+    };
+    let evaluate = || Write::Evaluate {
+        namespace: "default".into(),
+        job_id: "web".into(),
+        eval_id: format!("x{}", rand_id()),
+        force_reschedule: false,
+    };
+    let stop = || Write::StopAlloc {
+        alloc_id: "a1".into(),
+        eval_id: format!("s{}", rand_id()),
+    };
+    let place = || {
+        Write::Plan(
+            PlanQueue::default().ticket(),
+            PlanResult {
+                committed: PlanRequest {
+                    upsert: indexmap::IndexMap::from([(
+                        "n1".to_string(),
+                        vec![alloc(&format!("p{}", rand_id()))],
+                    )]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+    };
+    let eligibility = || Write::Eligibility {
+        node_id: "n1".into(),
+        eligibility: "eligible".into(),
+    };
+    let routes: Vec<(&str, Make)> = vec![
+        ("/v1/jobs", Box::new(register)),
+        ("/v1/job/web", Box::new(register)),
+        ("/v1/job/web/versions", Box::new(register)),
+        ("/v1/job/web/summary", Box::new(place)),
+        ("/v1/job/web/evaluations", Box::new(evaluate)),
+        ("/v1/job/web/allocations", Box::new(stop)),
+        ("/v1/evaluations", Box::new(evaluate)),
+        ("/v1/evaluations/count", Box::new(evaluate)),
+        ("/v1/evaluation/e1", Box::new(evaluate)),
+        ("/v1/evaluation/e1/allocations", Box::new(stop)),
+        ("/v1/allocations", Box::new(stop)),
+        ("/v1/allocation/a1", Box::new(stop)),
+        ("/v1/nodes", Box::new(eligibility)),
+        ("/v1/node/n1", Box::new(eligibility)),
+        ("/v1/node/n1/allocations", Box::new(stop)),
+    ];
+    for (uri, write) in routes {
+        let now = current(&api, uri).await;
+        let r = get(&api, &with_index(&format!("{uri}?wait=1m"), now));
+        settle().await;
+        assert!(!r.is_finished(), "{uri} answered early");
+        log.write(write()).await.unwrap();
+        let r = done_for(uri, r).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        assert!(index_of(&r) > now, "{uri}");
+    }
+    // The deployment read wakes on a deployment.
+    let now = current(&api, "/v1/job/web/deployment").await;
+    let r = get(&api, &with_index("/v1/job/web/deployment?wait=1m", now));
+    settle().await;
+    assert!(!r.is_finished());
+    let d = Deployment {
+        id: "d1".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        ..Default::default()
+    };
+    plan(&log, vec![], Some(d)).await;
+    assert_eq!(json_of(done(r).await).await["ID"], "d1");
+    // The status routes take no index.
+    for uri in ["/v1/status/leader?index=99", "/v1/status/peers?index=99"] {
+        assert_eq!(done(get(&api, uri)).await.status(), StatusCode::OK, "{uri}");
+    }
+}
+
+type Make = Box<dyn Fn() -> Write>;
+
+fn rand_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+// req: BQ-1 (a 404 blocks too, until the object appears)
+#[tokio::test]
+async fn a_404_blocks_too() {
+    let (api, log, _clock) = setup().await;
+    let missing = done(get(&api, "/v1/job/nope")).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let now = index_of(&missing);
+    let r = get(&api, &with_index("/v1/job/nope?wait=1m", now));
+    settle().await;
+    assert!(!r.is_finished());
+    log.write(Write::Register {
+        job: Box::new(job("nope", 50)),
+        eval_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(done(r).await.status(), StatusCode::OK);
+}
+
+// req: BQ-3 (stale is accepted and changes nothing on the only server)
+#[tokio::test]
+async fn stale_is_accepted() {
+    let (api, _log, _clock) = setup().await;
+    let plain = text(done(get(&api, "/v1/job/web")).await).await;
+    for uri in ["/v1/job/web?stale", "/v1/job/web?stale=true"] {
+        let r = done(get(&api, uri)).await;
+        assert!(r.headers().get("x-nomad-lastcontact").is_none());
+        assert_eq!(text(r).await, plain, "{uri}");
+    }
+}
+
+// req: BQ-1 (a request dropped while it waits leaves no live watch: the
+// next change to its tables clears its registrations)
+#[tokio::test]
+async fn a_dropped_request_unregisters() {
+    let (api, log, _clock) = setup().await;
+    let before = log.reader().watch_registrations();
+    let now = current(&api, "/v1/jobs").await;
+    let r = get(&api, &with_index("/v1/jobs?wait=1m", now));
+    settle().await;
+    assert!(
+        log.reader().watch_registrations() > before,
+        "it waits on a watch"
+    );
+    r.abort();
+    settle().await;
+    log.write(Write::Register {
+        job: Box::new(job("other", 50)),
+        eval_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(log.reader().watch_registrations(), before);
+}
+
+// req: BQ-1 (an index ahead of the state waits past changes that only
+// reach it, until the wait ends: an answer needs a greater index)
+#[tokio::test]
+async fn an_index_ahead_waits_past_changes() {
+    let (api, log, clock) = setup().await;
+    let next = log.reader().snapshot().index() + 1;
+    let r = get(&api, &with_index("/v1/jobs?wait=16s", next));
+    settle().await;
+    let (written, _) = log
+        .write(Write::Register {
+            job: Box::new(job("web", 80)),
+            eval_id: None,
+        })
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(written, next);
+    assert!(!r.is_finished(), "{written} is not past {next}");
+    clock.advance(Duration::from_secs(17));
+    assert_eq!(index_of(&done(r).await), written);
+}
