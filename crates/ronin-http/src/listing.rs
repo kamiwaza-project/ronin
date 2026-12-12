@@ -131,14 +131,13 @@ fn page(
     item: &mut dyn FnMut(usize) -> Option<Value>,
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let arity = keys.first().map_or(1, Vec::len);
-    let mut slots: Vec<Option<(Key, Option<Value>)>> =
-        keys.into_iter().map(|k| Some((k, None))).collect();
-    let mut kept = Vec::new();
-    for (i, value) in matching(slots.len(), filter, item)? {
-        if let Some((key, _)) = slots.get_mut(i).and_then(Option::take) {
-            kept.push((i, key, value));
-        }
-    }
+    // The matched positions ascend: pair each with its key.
+    let mut matched = matching(keys.len(), filter, item)?.into_iter().peekable();
+    let mut kept: Vec<(usize, Key, Option<Value>)> = keys
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, key)| matched.next_if(|(j, _)| *j == i).map(|(_, v)| (i, key, v)))
+        .collect();
     if q.reverse {
         kept.reverse();
     }
