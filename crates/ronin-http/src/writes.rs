@@ -79,6 +79,7 @@ fn refused(api: &Api, e: LogError) -> ApiError {
             index: api.reader().snapshot().index(),
             known_leader: api.known_leader(),
         },
+        LogError::Commit(CommitError::Refused(reason)) => ApiError::Refused(reason.to_owned()),
         LogError::Halted(_) => ApiError::from(e),
     }
 }

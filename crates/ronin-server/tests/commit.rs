@@ -189,21 +189,13 @@ fn a_plan_places_and_stops() {
 #[test]
 fn a_desired_transition_moves_alloc_modify_index() {
     let mut store = store();
-    let marked = Allocation {
-        desired_transition: DesiredTransition {
-            migrate: Some(true),
-            ..Default::default()
+    commit(
+        &mut store,
+        Write::StopAlloc {
+            alloc_id: "a0".into(),
+            eval_id: "s1".into(),
         },
-        ..alloc("a0", 3)
-    };
-    let result = PlanResult {
-        committed: PlanRequest {
-            upsert: by_node(vec![marked]),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    commit(&mut store, Write::Plan(ticket(), result));
+    );
     let a0 = store.reader().snapshot().alloc("a0").unwrap().clone();
     assert_eq!(a0.alloc_modify_index, 10);
 }
@@ -1528,6 +1520,165 @@ mod eligibility_and_alloc_stop {
                 })
             );
             assert_eq!(store.reader().snapshot().index(), 3);
+        }
+    }
+}
+
+mod review_fixes {
+    use super::*;
+    use ronin_server::commit::{CommitError, ERR_EVALUATE_PARAMETERIZED, ERR_EVALUATE_PERIODIC};
+    use ronin_server::periodic::Launch;
+    use ronin_structs::{ParameterizedJobConfig, PeriodicConfig};
+
+    // req: STS-4 (a child's write refreshes its parent's Children)
+    #[test]
+    fn a_child_refreshes_its_parent() {
+        let mut store = store();
+        let mut txn = store.txn(4).unwrap();
+        txn.upsert_job(Job {
+            periodic: Some(Box::new(PeriodicConfig::default())),
+            ..job()
+        });
+        txn.commit();
+        let child = Job {
+            id: "web/periodic-1".into(),
+            parent_id: "web".into(),
+            ..job()
+        };
+        let launch = Launch {
+            child: Arc::new(child),
+            launch_time: jiff::Timestamp::UNIX_EPOCH,
+            forced: false,
+        };
+        commit(&mut store, Write::Launches(vec![(launch, "ev-1".into())]));
+        let s = store.reader().snapshot();
+        let summary = s.job_summary("default", "web").unwrap();
+        let children = summary.children.as_ref().unwrap();
+        assert_eq!(
+            (children.pending, children.running, children.dead),
+            (1, 0, 0)
+        );
+        assert_eq!(summary.modify_index, 10);
+    }
+
+    // req: STS-4 (a plan's copies carry only the plan's changes: what was
+    // written since the plan was applied stays)
+    #[test]
+    fn a_plan_keeps_what_was_written_since() {
+        let mut store = store();
+        // As the applier saw it: a0 running, no transition; a1 running.
+        let stale = |id: &str| Allocation {
+            client_status: "running".into(),
+            ..alloc(id, 3)
+        };
+        let mut txn = store.txn(4).unwrap();
+        txn.upsert_alloc(stale("a1"));
+        txn.upsert_alloc(Allocation {
+            client_status: "lost".into(),
+            ..stale("a2")
+        });
+        txn.commit();
+        // Written since: a0 is marked to migrate, a1 failed on its client.
+        let mut txn = store.txn(5).unwrap();
+        txn.upsert_alloc(Allocation {
+            desired_transition: DesiredTransition {
+                migrate: Some(true),
+                ..Default::default()
+            },
+            modify_index: 5,
+            ..stale("a0")
+        });
+        txn.upsert_alloc(Allocation {
+            client_status: "failed".into(),
+            modify_index: 5,
+            ..stale("a1")
+        });
+        txn.commit();
+        let new_job = Job {
+            priority: 70,
+            ..job()
+        };
+        let result = PlanResult {
+            committed: PlanRequest {
+                upsert: by_node(vec![Allocation {
+                    job: Some(Box::new(new_job)),
+                    followup_eval_id: "f1".into(),
+                    ..stale("a0")
+                }]),
+                stop: by_node(vec![
+                    Allocation {
+                        desired_status: "stop".into(),
+                        desired_description: "alloc not needed".into(),
+                        ..stale("a1")
+                    },
+                    Allocation {
+                        desired_status: "stop".into(),
+                        client_status: "lost".into(),
+                        ..stale("a2")
+                    },
+                ]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        commit(&mut store, Write::Plan(ticket(), result));
+        let s = store.reader().snapshot();
+        let a0 = s.alloc("a0").unwrap();
+        assert_eq!(a0.desired_transition.migrate, Some(true), "kept");
+        assert_eq!(
+            (
+                a0.job.as_ref().unwrap().priority,
+                a0.followup_eval_id.as_str()
+            ),
+            (70, "f1")
+        );
+        let a1 = s.alloc("a1").unwrap();
+        assert_eq!(
+            (
+                a1.client_status.as_str(),
+                a1.desired_status.as_str(),
+                a1.desired_description.as_str()
+            ),
+            ("failed", "stop", "alloc not needed")
+        );
+        assert_eq!(s.alloc("a2").unwrap().client_status, "lost");
+    }
+
+    // req: STS-4 (a periodic or parameterized parent is not evaluated)
+    #[test]
+    fn parents_are_not_evaluated() {
+        for (parent, err) in [
+            (
+                Job {
+                    periodic: Some(Box::new(PeriodicConfig::default())),
+                    ..job()
+                },
+                ERR_EVALUATE_PERIODIC,
+            ),
+            (
+                Job {
+                    parameterized_job: Some(Box::new(ParameterizedJobConfig::default())),
+                    ..job()
+                },
+                ERR_EVALUATE_PARAMETERIZED,
+            ),
+        ] {
+            let mut store = store();
+            let mut txn = store.txn(4).unwrap();
+            txn.upsert_job(parent);
+            txn.commit();
+            let mut txn = store.txn(10).unwrap();
+            let got = apply(
+                &mut txn,
+                Write::Evaluate {
+                    namespace: "default".into(),
+                    job_id: "web".into(),
+                    eval_id: "x1".into(),
+                    force_reschedule: false,
+                },
+                NOW,
+            );
+            assert_eq!(got, Err(CommitError::Refused(err)));
         }
     }
 }

@@ -41,6 +41,10 @@ use crate::summary::{JOB_PENDING, refresh};
 
 /// Client status of a failed allocation.
 const ALLOC_FAILED: &str = "failed";
+/// Client status of an allocation whose node is gone.
+const CLIENT_LOST: &str = "lost";
+/// Client status of an allocation whose node disconnected.
+const CLIENT_UNKNOWN: &str = "unknown";
 /// Evaluation status: replaced by a newer one of its job.
 pub const EVAL_CANCELED: &str = "canceled";
 /// Evaluation status: could not be processed.
@@ -140,9 +144,19 @@ pub struct Applied {
     pub disconnected: Vec<(String, Duration)>,
 }
 
+/// A periodic parent is not evaluated: its children are (provisional
+/// text).
+pub const ERR_EVALUATE_PERIODIC: &str = "can't evaluate periodic job";
+/// A parameterized parent is not evaluated: its dispatched children are
+/// (provisional text).
+pub const ERR_EVALUATE_PARAMETERIZED: &str = "can't evaluate parameterized job";
+
 /// Why a write could not be applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommitError {
+    /// The write is not allowed, for this reason.
+    #[error("{0}")]
+    Refused(&'static str),
     /// The write names an object the state does not have.
     #[error("{what} {id} not found")]
     NotFound {
@@ -245,16 +259,53 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         .collect();
     touched.sort();
     touched.dedup();
-    for (namespace, id) in touched {
-        if let Some(job) = refresh(txn, &namespace, &id) {
-            // The job as refreshed replaces the one written before.
+    refresh_all(txn, &touched, &mut applied);
+    // Then their parents, whose Children count the refreshed statuses.
+    let mut parents: Vec<(String, String)> = touched
+        .iter()
+        .filter_map(|(namespace, id)| txn.state().job(namespace, id))
+        .filter(|j| !j.parent_id.is_empty())
+        .map(|j| (j.namespace.clone(), j.parent_id.clone()))
+        .collect();
+    parents.sort();
+    parents.dedup();
+    refresh_all(txn, &parents, &mut applied);
+    Ok(applied)
+}
+
+/// Refreshes the jobs `keys`; each job as refreshed replaces the one
+/// written before in `applied`.
+fn refresh_all(txn: &mut Txn<'_>, keys: &[(String, String)], applied: &mut Applied) {
+    for (namespace, id) in keys {
+        if let Some(job) = refresh(txn, namespace, id) {
             applied
                 .jobs
                 .retain(|j| (&j.namespace, &j.id) != (&job.namespace, &job.id));
             applied.jobs.push(job);
         }
     }
-    Ok(applied)
+}
+
+/// The allocation as it stands now with a plan's changes to it: those the
+/// applier rebased it with (its desired status and description, a lost or
+/// unknown client status, its preemption, job and follow-up). What was
+/// written since the plan was applied stays.
+fn planned_onto(current: &Allocation, planned: Allocation) -> Allocation {
+    let mut a = current.clone();
+    a.desired_status = planned.desired_status;
+    a.desired_description = planned.desired_description;
+    a.preempted_by_allocation = planned.preempted_by_allocation;
+    if [CLIENT_LOST, CLIENT_UNKNOWN].contains(&planned.client_status.as_str()) {
+        a.client_status = planned.client_status;
+    }
+    if planned.job.is_some() {
+        a.job = planned.job;
+    }
+    if !planned.followup_eval_id.is_empty() {
+        a.followup_eval_id = planned.followup_eval_id;
+    }
+    a.modify_time = planned.modify_time;
+    a
 }
 
 fn plan(
@@ -271,6 +322,10 @@ fn plan(
         .chain(request.stop.into_values().flatten())
     {
         allocs_written.push((a.namespace.clone(), a.job_id.clone()));
+        let a = match txn.state().alloc(&a.id) {
+            Some(current) => planned_onto(current, a),
+            None => a,
+        };
         alloc(txn, a);
     }
     if let Some(d) = request.deployment {
@@ -586,6 +641,12 @@ fn evaluate(
     allocs_written: &mut Vec<(String, String)>,
 ) -> Result<Job, CommitError> {
     let job = stored_job(txn, key)?;
+    if job.periodic.is_some() {
+        return Err(CommitError::Refused(ERR_EVALUATE_PERIODIC));
+    }
+    if job.parameterized_job.is_some() {
+        return Err(CommitError::Refused(ERR_EVALUATE_PARAMETERIZED));
+    }
     if force_reschedule {
         let failed: Vec<Allocation> = txn
             .state()

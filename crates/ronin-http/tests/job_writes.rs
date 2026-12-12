@@ -431,3 +431,16 @@ async fn a_malformed_purge_is_400() {
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(log.reader().snapshot().index(), 1);
 }
+
+// req: API-003 (evaluating a periodic parent is refused with a 500)
+#[tokio::test]
+async fn a_periodic_parent_is_not_evaluated() {
+    let (api, log) = writable_api();
+    let mut body = request_body("register");
+    body["Job"]["Periodic"] = json!({"Enabled": true, "Spec": "*/5 * * * *", "SpecType": "cron"});
+    register(&api, &body).await;
+    let r = send(api, "POST", "/v1/job/fixture-jobs/evaluate", &json!({})).await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(text(r).await, ronin_server::commit::ERR_EVALUATE_PERIODIC);
+    assert_eq!(log.reader().snapshot().evals().count(), 0);
+}
