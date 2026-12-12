@@ -567,3 +567,135 @@ async fn a_blocking_summary_sees_the_placement() {
     assert_eq!(summary["Summary"]["g"]["Starting"], 1);
     agent.stop().await.unwrap();
 }
+
+/// A register body for the batch job `id` with one `raw_exec` group of
+/// `count`, plus `extra` fields merged into the job.
+fn batch_body(id: &str, count: i64, extra: &serde_json::Value) -> String {
+    let mut job = serde_json::json!({
+        "ID": id, "Name": id, "Type": "batch", "Datacenters": ["*"],
+        "TaskGroups": [{
+            "Name": "g", "Count": count,
+            "Tasks": [{
+                "Name": "t", "Driver": "raw_exec",
+                "Config": {"command": "/bin/true"},
+                "Resources": {"CPU": 50, "MemoryMB": 32}
+            }]
+        }]
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        job[k] = v.clone();
+    }
+    serde_json::json!({ "Job": job }).to_string()
+}
+
+fn desired_run(s: &ronin_state::Snapshot, job: &str) -> usize {
+    s.allocs_by_job("default", job)
+        .filter(|a| a.desired_status == "run")
+        .count()
+}
+
+// req: API-001 (the H9 job routes end to end on the dev agent: scale,
+// scale status, revert, stable, dispatch, periodic force and validate)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn job_routes_end_to_end() {
+    use ronin_server::commit::Write;
+    use serde_json::json;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (addr, log) = (agent.http_addr, agent.log());
+    log.write(Write::UpsertNode(Box::new(test_node())))
+        .await
+        .unwrap();
+    let reader = log.reader();
+
+    // Scale: the job-scaling evaluation places a second allocation.
+    let registered = call(addr, "PUT", "/v1/jobs", &batch_body("b", 1, &json!({}))).await;
+    until(&reader, "the registration is scheduled", |s| {
+        eval_status(s, &registered["EvalID"]) == "complete" && desired_run(s, "b") == 1
+    })
+    .await;
+    let scale = json!({"Count": 2, "Target": {"Group": "g"}, "Message": "more"}).to_string();
+    let scaled = call(addr, "POST", "/v1/job/b/scale", &scale).await;
+    let s = until(&reader, "the scale is scheduled", |s| {
+        eval_status(s, &scaled["EvalID"]) == "complete" && desired_run(s, "b") == 2
+    })
+    .await;
+    assert_eq!(
+        s.eval(scaled["EvalID"].as_str().unwrap())
+            .unwrap()
+            .triggered_by,
+        "job-scaling"
+    );
+    let status = call(addr, "GET", "/v1/job/b/scale", "").await;
+    assert_eq!(status["TaskGroups"]["g"]["Desired"], 2);
+
+    // Revert to version 0: version 2 has count 1 again, and one allocation
+    // is stopped.
+    let reverted = call(
+        addr,
+        "POST",
+        "/v1/job/b/revert",
+        &json!({"JobVersion": 0}).to_string(),
+    )
+    .await;
+    until(&reader, "the revert is scheduled", |s| {
+        eval_status(s, &reverted["EvalID"]) == "complete" && desired_run(s, "b") == 1
+    })
+    .await;
+    let job = call(addr, "GET", "/v1/job/b", "").await;
+    assert_eq!(
+        (&job["Version"], &job["TaskGroups"][0]["Count"]),
+        (&json!(2), &json!(1))
+    );
+
+    // Stable.
+    call(
+        addr,
+        "POST",
+        "/v1/job/b/stable",
+        &json!({"JobVersion": 2, "Stable": true}).to_string(),
+    )
+    .await;
+    assert_eq!(call(addr, "GET", "/v1/job/b", "").await["Stable"], true);
+
+    // Dispatch: the child is scheduled.
+    call(
+        addr,
+        "PUT",
+        "/v1/jobs",
+        &batch_body("p", 1, &json!({"ParameterizedJob": {}})),
+    )
+    .await;
+    let dispatched = call(addr, "POST", "/v1/job/p/dispatch", "{}").await;
+    let child = dispatched["DispatchedJobID"].as_str().unwrap().to_owned();
+    until(&reader, "the dispatched child is scheduled", |s| {
+        eval_status(s, &dispatched["EvalID"]) == "complete" && desired_run(s, &child) == 1
+    })
+    .await;
+
+    // Periodic force: the child and its evaluation exist once.
+    let periodic = json!({"Periodic": {"Enabled": true, "Spec": "@hourly", "SpecType": "cron"}});
+    call(addr, "PUT", "/v1/jobs", &batch_body("cron", 1, &periodic)).await;
+    let forced = call(addr, "POST", "/v1/job/cron/periodic/force", "").await;
+    let s = until(&reader, "the forced child is scheduled", |s| {
+        eval_status(s, &forced["EvalID"]) == "complete"
+    })
+    .await;
+    assert_eq!(s.children("default", "cron").count(), 1);
+    assert_eq!(
+        s.evals()
+            .filter(|e| e.triggered_by == "periodic-job")
+            .count(),
+        1
+    );
+
+    // Validate.
+    let validated = call(
+        addr,
+        "POST",
+        "/v1/validate/job",
+        &batch_body("v", 1, &json!({})),
+    )
+    .await;
+    assert_eq!(validated["ValidationErrors"], serde_json::Value::Null);
+    agent.stop().await.unwrap();
+}
