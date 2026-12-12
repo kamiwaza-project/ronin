@@ -501,3 +501,40 @@ fn a_preemptor_lists_only_the_victims_it_evicts() {
         Some(vec!["y".to_string()])
     );
 }
+
+// req: STS-4 (a job stopped since the plan was made gets no new
+// allocations; its stops still apply)
+#[test]
+fn a_stopped_job_gets_no_new_allocations() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(42).unwrap();
+    txn.upsert_node(node("n1", "ready"));
+    txn.upsert_alloc(alloc("a", "n1", 100));
+    txn.upsert_job(Job {
+        namespace: "default".into(),
+        id: "web".into(),
+        stop: true,
+        ..Job::default()
+    });
+    let s = txn.commit();
+    let mut req = request(
+        vec![alloc("b", "n1", 100)],
+        vec![stopped(alloc("a", "n1", 100))],
+    );
+    req.job = Some(Arc::new(Job {
+        namespace: "default".into(),
+        id: "web".into(),
+        ..Job::default()
+    }));
+    let r = apply(&s, req);
+    assert!(r.committed.upsert.is_empty());
+    assert_eq!(ids(&r.committed.stop), ["a"]);
+    assert_eq!(
+        r.rejected,
+        [(
+            "n1".to_string(),
+            ronin_server::applier::REJECT_JOB_STOPPED.to_string()
+        )]
+    );
+    assert_eq!(r.refresh_index, Some(42));
+}

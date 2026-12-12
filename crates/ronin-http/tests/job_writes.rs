@@ -209,7 +209,11 @@ async fn a_refused_write_is_a_500() {
     let api = common::api(&ronin_state::StateStore::new());
     let r = send(api, "PUT", "/v1/jobs", &request_body("register")).await;
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(text(r).await, ronin_http::response::ERR_INTERNAL);
+    assert_eq!(
+        text(r).await,
+        "the log halted: read-only",
+        "the halt's reason is answered"
+    );
 }
 
 /// The answer's keys.

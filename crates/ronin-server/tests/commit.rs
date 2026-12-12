@@ -1682,3 +1682,110 @@ mod review_fixes {
         }
     }
 }
+
+mod deferred_minors {
+    use super::*;
+    use ronin_server::gc::{GcPlan, Target};
+    use ronin_server::summary::refresh;
+    use ronin_structs::TaskGroup;
+
+    fn at(store: &mut StateStore, index: u64, write: Write) -> Applied {
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(&mut txn, write, NOW).unwrap();
+        txn.commit();
+        applied
+    }
+
+    fn grouped() -> Job {
+        Job {
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count: 1,
+                ..Default::default()
+            }]),
+            ..job()
+        }
+    }
+
+    // req: STS-4 (GC refreshes the summaries of the jobs it collects from;
+    // a job that ran stays dead once its allocations are gone)
+    #[test]
+    fn gc_refreshes_and_a_job_that_ran_stays_dead() {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(3).unwrap();
+        txn.upsert_job(grouped());
+        txn.upsert_alloc(Allocation {
+            client_status: "complete".into(),
+            ..alloc("a0", 3)
+        });
+        txn.upsert_eval(eval("e0", "complete", 3));
+        refresh(&mut txn, "default", "web");
+        txn.commit();
+        let s = store.reader().snapshot();
+        assert_eq!(s.job("default", "web").unwrap().status, "dead");
+        let complete = |s: &ronin_state::Snapshot| {
+            s.job_summary("default", "web")
+                .unwrap()
+                .summary
+                .as_ref()
+                .unwrap()["g"]
+                .complete
+        };
+        assert_eq!(complete(&s), 1);
+        at(
+            &mut store,
+            10,
+            Write::Gc(GcPlan {
+                allocs: vec![Target {
+                    id: "a0".into(),
+                    modify_index: 3,
+                }],
+                evals: vec![Target {
+                    id: "e0".into(),
+                    modify_index: 3,
+                }],
+                ..Default::default()
+            }),
+        );
+        let s = store.reader().snapshot();
+        assert_eq!(complete(&s), 0, "recomputed");
+        assert_eq!(s.job_summary("default", "web").unwrap().modify_index, 10);
+        assert_eq!(s.job("default", "web").unwrap().status, "dead", "it ran");
+    }
+
+    // req: STS-4 (the job's current version carries its status, as the
+    // recorded versions show; older versions keep theirs)
+    #[test]
+    fn the_current_version_follows_the_status() {
+        let mut store = StateStore::new();
+        let register = |job: Job| Write::Register {
+            job: Box::new(job),
+            eval_id: None,
+        };
+        at(&mut store, 1, register(grouped()));
+        at(
+            &mut store,
+            2,
+            register(Job {
+                priority: 60,
+                ..grouped()
+            }),
+        );
+        let result = PlanResult {
+            committed: PlanRequest {
+                upsert: by_node(vec![alloc("a1", 0)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        at(&mut store, 3, Write::Plan(ticket(), result));
+        let s = store.reader().snapshot();
+        assert_eq!(s.job("default", "web").unwrap().status, "running");
+        let v1 = s.job_version("default", "web", 1).unwrap();
+        assert_eq!((v1.status.as_str(), v1.modify_index), ("running", 3));
+        assert_eq!(
+            s.job_version("default", "web", 0).unwrap().status,
+            "pending"
+        );
+    }
+}

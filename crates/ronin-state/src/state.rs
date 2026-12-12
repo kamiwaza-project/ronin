@@ -42,6 +42,8 @@ pub struct State {
     pub(crate) nodes_by_pool: Index<String>,
 
     pub(crate) jobs: OrdMap<NsKey, Arc<Job>>,
+    /// Child job IDs by (namespace, parent ID).
+    pub(crate) jobs_by_parent: Index<NsKey>,
     pub(crate) job_versions: OrdMap<(String, String, u64), Arc<Job>>,
     pub(crate) job_summaries: OrdMap<NsKey, Arc<JobSummary>>,
 
@@ -158,6 +160,16 @@ impl State {
     #[must_use]
     pub fn job(&self, namespace: &str, id: &str) -> Option<&Arc<Job>> {
         self.jobs.get(&ns_key(namespace, id))
+    }
+
+    /// The jobs in `namespace` whose parent is `parent_id`, by id.
+    pub fn children<'a>(
+        &'a self,
+        namespace: &'a str,
+        parent_id: &str,
+    ) -> impl Iterator<Item = &'a Arc<Job>> + 'a {
+        members(&self.jobs_by_parent, ns_key(namespace, parent_id))
+            .filter_map(move |id| self.jobs.get(&ns_key(namespace, id)))
     }
 
     /// All jobs, by namespace then id.

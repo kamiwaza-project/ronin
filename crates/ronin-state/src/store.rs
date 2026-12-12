@@ -350,7 +350,17 @@ impl Txn<'_> {
 
     fn upsert_job_arc(&mut self, job: Arc<Job>) {
         let key = WatchKey::Job(job.namespace.clone(), job.id.clone());
-        self.state.jobs.insert(ns_key(&job.namespace, &job.id), job);
+        if !job.parent_id.is_empty() {
+            file(
+                &mut self.state.jobs_by_parent,
+                ns_key(&job.namespace, &job.parent_id),
+                &job.id,
+            );
+        }
+        let parent = job.parent_id.clone();
+        if let Some(old) = self.state.jobs.insert(ns_key(&job.namespace, &job.id), job) {
+            self.unfile_child(&old, &parent);
+        }
         self.touch(Table::Jobs, &[key]);
     }
 
@@ -358,11 +368,24 @@ impl Txn<'_> {
     /// and the summary stay until deleted separately.
     pub fn delete_job(&mut self, namespace: &str, id: &str) -> Option<Arc<Job>> {
         let old = self.state.jobs.remove(&ns_key(namespace, id))?;
+        self.unfile_child(&old, "");
         self.touch(
             Table::Jobs,
             &[WatchKey::Job(namespace.to_owned(), id.to_owned())],
         );
         Some(old)
+    }
+
+    /// Drops `old` from its parent's children unless its parent stays
+    /// `kept`.
+    fn unfile_child(&mut self, old: &Job, kept: &str) {
+        if !old.parent_id.is_empty() && old.parent_id != kept {
+            unfile(
+                &mut self.state.jobs_by_parent,
+                ns_key(&old.namespace, &old.parent_id),
+                &old.id,
+            );
+        }
     }
 
     /// Inserts or replaces one stored version of a job (keyed by its

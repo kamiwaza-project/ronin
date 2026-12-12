@@ -27,6 +27,9 @@
 //!   allocations the state no longer has are dropped, and so are updates
 //!   of allocations no longer meant to run. Eligibility and drains are not
 //!   checked again.
+//! - a job stopped since the plan was made gets no new allocations: each
+//!   node that would get some is rejected with [`REJECT_JOB_STOPPED`], so
+//!   the worker plans again and stops what runs.
 //!
 //! An allocation is new when its `CreateIndex` is 0: the FSM sets it when
 //! the allocation is first committed.
@@ -47,6 +50,8 @@ use crate::plan_request::{CLIENT_LOST, CLIENT_UNKNOWN, DESIRED_RUN, PlanRequest}
 pub const REJECT_NO_NODE: &str = "node not found";
 /// Rejection reason: the node is not `ready`.
 pub const REJECT_NOT_READY: &str = "node is not ready";
+/// Rejection reason: the plan's job was stopped since the plan was made.
+pub const REJECT_JOB_STOPPED: &str = "job is stopped";
 
 /// A submitted plan's place in the queue and its commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,6 +86,11 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
             })
             .collect();
     }
+    let job_stopped = plan
+        .job
+        .as_ref()
+        .and_then(|j| state.job(&j.namespace, &j.id))
+        .is_some_and(|j| j.stop);
     let mut rejected = Vec::new();
     for (node_id, list) in &plan.upsert {
         let adding: Vec<&Allocation> = list.iter().filter(|a| is_new(a)).collect();
@@ -88,6 +98,7 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
             continue;
         }
         let reason = match state.node(node_id) {
+            _ if job_stopped => Some(REJECT_JOB_STOPPED.to_owned()),
             None => Some(REJECT_NO_NODE.to_owned()),
             Some(n) if n.status != NODE_READY => Some(REJECT_NOT_READY.to_owned()),
             Some(n) => {

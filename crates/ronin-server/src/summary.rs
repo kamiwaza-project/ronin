@@ -12,7 +12,9 @@
 //! - a job is `dead` when stopped; `running` when it is a periodic or
 //!   parameterized parent or has a non-terminal allocation; `pending`
 //!   while an evaluation is pending or blocked or nothing ran yet; `dead`
-//!   once all its allocations are terminal.
+//!   once all its allocations are terminal, and still `dead` (or, from
+//!   `running`, now `dead`) once they are collected. The job's current
+//!   version carries its status.
 
 use std::sync::Arc;
 
@@ -66,10 +68,7 @@ pub fn job_summary(state: &State, job: &Job, index: u64) -> JobSummary {
         }
     }
     let mut children = JobChildrenSummary::default();
-    for child in state
-        .jobs()
-        .filter(|j| j.namespace == job.namespace && j.parent_id == job.id)
-    {
+    for child in state.children(&job.namespace, &job.id) {
         match child.status.as_str() {
             JOB_RUNNING => children.running += 1,
             JOB_DEAD => children.dead += 1,
@@ -108,7 +107,10 @@ pub fn job_status(state: &State, job: &Job) -> &'static str {
     let waiting = state
         .evals_by_job(&job.namespace, &job.id)
         .any(|e| e.status == EVAL_PENDING || e.status == EVAL_BLOCKED);
-    if waiting || allocs.is_empty() {
+    // Without allocations, a job that ran (its allocations collected)
+    // stays dead; one that never ran is pending.
+    let ran = !allocs.is_empty() || job.status == JOB_RUNNING || job.status == JOB_DEAD;
+    if waiting || !ran {
         JOB_PENDING
     } else {
         JOB_DEAD
@@ -139,6 +141,16 @@ pub fn refresh(txn: &mut Txn<'_>, namespace: &str, id: &str) -> Option<Arc<Job>>
             ..job
         });
         txn.upsert_job(Arc::clone(&job));
+        // Its current version carries the status too (the recorded
+        // versions show it).
+        if let Some(v) = txn.state().job_version(namespace, id, job.version) {
+            let v = Job {
+                status: job.status.clone(),
+                modify_index: index,
+                ..v.as_ref().clone()
+            };
+            txn.upsert_job_version(v);
+        }
         job
     })
 }

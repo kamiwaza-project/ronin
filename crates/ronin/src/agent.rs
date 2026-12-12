@@ -3,15 +3,18 @@
 //!
 //! It serves the `/v1` routes on `<bind>:4646` (`bind` defaults to
 //! `127.0.0.1` in dev mode) over an in-memory state, and stops cleanly on
-//! SIGINT or SIGTERM. There is no RPC or Serf listener, no Raft, no client
-//! and no scheduler worker yet; the agent still reports itself as the
-//! leader at `<bind>:4647`, as Nomad's status sample shows a leader's RPC
-//! address, so that clients reading the status see one (plan Q21). Peers
-//! cannot join it.
+//! SIGINT or SIGTERM. It runs a server: the leader, its scheduler workers
+//! and a local log the API writes through (plan Task 21). There is no RPC
+//! or Serf listener, no Raft and no client yet; the agent still reports
+//! itself as the leader at `<bind>:4647`, as Nomad's status sample shows a
+//! leader's RPC address, so that clients reading the status see one (plan
+//! Q21). Peers cannot join it. When the log halts (plan Q31), the agent
+//! stops and exits 1.
 
 use std::future::Future;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -104,14 +107,22 @@ impl DevAgent {
         ));
         let supervisor = Supervisor::new("dev-agent");
         let (lead, leadership) = watch::channel::<Leadership>(Some(1));
-        supervisor.spawn({
+        let runtime = supervisor.spawn({
             let (handle, reader, sup) = (handle.clone(), log.reader(), supervisor.child("leader"));
             move |_| ronin_server::run(handle, reader, leadership, sup)
         });
-        // The supervisor tracks the loop; a failed write ends it.
-        drop(supervisor.spawn({
+        let outbox = supervisor.spawn({
             let log = Arc::clone(&log);
             move |stop| log.run_outbox(stop)
+        });
+        // Either ending while the agent is not stopping halts the log.
+        drop(supervisor.spawn({
+            let log = Arc::clone(&log);
+            move |stop| log.halt_when_done("the leader runtime", runtime, stop)
+        }));
+        drop(supervisor.spawn({
+            let log = Arc::clone(&log);
+            move |stop| log.halt_when_done("the outbox loop", outbox, stop)
         }));
         let processor = SchedulerProcessor::new(
             Arc::new(handle.clone()),
@@ -165,6 +176,12 @@ impl DevAgent {
         Arc::clone(&self.log) as Arc<dyn Log>
     }
 
+    /// The local log itself (to halt it, and for the client RPC to come).
+    #[must_use]
+    pub fn local_log(&self) -> Arc<LocalLog> {
+        Arc::clone(&self.log)
+    }
+
     /// Stops the agent once requests in flight have finished.
     ///
     /// # Errors
@@ -194,8 +211,8 @@ pub async fn run_until(
     args: &AgentArgs,
     http_port: u16,
     rng: Arc<dyn Rng>,
-    shutdown: impl Future<Output = ()>,
-    force: impl Future<Output = ()>,
+    shutdown: impl Future<Output = ()> + Send,
+    force: impl Future<Output = ()> + Send,
 ) -> u8 {
     exit_code(
         async {
@@ -205,14 +222,36 @@ pub async fn run_until(
                 let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
                 let _ = writeln!(err, "{MSG_NO_RPC}");
             }
-            shutdown.await;
-            tokio::select! {
-                stopped = agent.stop() => stopped,
-                () = force => Err(anyhow::anyhow!(ERR_FORCED)),
-            }
+            serve_until(agent, Box::pin(shutdown), Box::pin(force)).await
         }
         .await,
     )
+}
+
+/// Serves with `agent` until `shutdown` completes or its log halts, then
+/// stops it; while it waits for requests in flight, `force` ends it at
+/// once ([`ERR_FORCED`]).
+///
+/// # Errors
+/// The halt with its reason, a forced stop, or a failed one.
+pub async fn serve_until(
+    agent: DevAgent,
+    shutdown: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
+    force: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
+) -> anyhow::Result<()> {
+    let log = agent.local_log();
+    let halted = tokio::select! {
+        () = shutdown => None,
+        reason = log.halted() => Some(reason),
+    };
+    let stopped = tokio::select! {
+        stopped = agent.stop() => stopped,
+        () = force => Err(anyhow::anyhow!(ERR_FORCED)),
+    };
+    match halted {
+        Some(reason) => Err(anyhow::anyhow!("the log halted: {reason}")),
+        None => stopped,
+    }
 }
 
 /// 0, or 1 after printing the error.

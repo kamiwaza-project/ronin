@@ -179,3 +179,71 @@ async fn the_outbox_loop_commits_a_submitted_plan() {
         .await
         .unwrap();
 }
+
+// req: STS-4 (a halted log refuses every later write with its first
+// reason, and says it halted)
+#[tokio::test]
+async fn a_halted_log_refuses_writes() {
+    let (log, _) = log();
+    log.write(drain_eval("e1")).await.unwrap();
+    log.halt("the leader runtime ended");
+    log.halt("a later reason");
+    let refused = log.write(drain_eval("e2")).await;
+    assert_eq!(
+        refused,
+        Err(ronin_server::log::LogError::Halted(
+            "the leader runtime ended".into()
+        ))
+    );
+    assert_eq!(log.reader().snapshot().index(), 1, "nothing written");
+    let reason = tokio::time::timeout(Duration::from_secs(1), log.halted())
+        .await
+        .unwrap();
+    assert_eq!(reason, "the leader runtime ended");
+}
+
+// req: STS-4 (the outbox loop of a halted log ends with the halt)
+#[tokio::test]
+async fn the_outbox_loop_ends_when_the_log_halts() {
+    let (log, _) = log();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let looped = tokio::spawn(Arc::clone(&log).run_outbox(stop));
+    log.halt("boom");
+    let ended = tokio::time::timeout(Duration::from_secs(1), looped)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ended,
+        Err(ronin_server::log::LogError::Halted("boom".into()))
+    );
+}
+
+// req: STS-4 (a server task that ends or panics while the server is not
+// stopping halts the log; one that ends on stop does not)
+#[tokio::test]
+async fn a_server_task_that_ends_halts_the_log() {
+    for (panics, stopping, halted) in [
+        (true, false, Some("the outbox loop panicked")),
+        (false, false, Some("the outbox loop ended")),
+        (false, true, None),
+    ] {
+        let (log, _) = log();
+        let stop = tokio_util::sync::CancellationToken::new();
+        if stopping {
+            stop.cancel();
+        }
+        let task = tokio::spawn(async move {
+            assert!(!panics, "the task fails");
+        });
+        Arc::clone(&log)
+            .halt_when_done("the outbox loop", task, stop)
+            .await;
+        let got = log.write(drain_eval("e1")).await.err();
+        assert_eq!(
+            got,
+            halted.map(|r| ronin_server::log::LogError::Halted(r.into())),
+            "panics {panics}, stopping {stopping}"
+        );
+    }
+}

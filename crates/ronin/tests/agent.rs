@@ -505,3 +505,27 @@ async fn a_job_without_nodes_blocks() {
     );
     agent.stop().await.unwrap();
 }
+
+// req: ARC-1 (a halted log ends the agent with its reason: exit 1)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_halted_log_ends_the_agent() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    agent.local_log().halt("boom");
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ronin::agent::serve_until(
+            agent,
+            Box::pin(std::future::pending()),
+            Box::pin(std::future::pending()),
+        ),
+    )
+    .await
+    .expect("the agent ends");
+    assert!(
+        TcpStream::connect(addr).await.is_err(),
+        "it stopped serving"
+    );
+    let err = ended.unwrap_err().to_string();
+    assert!(err.contains("boom"), "{err}");
+}

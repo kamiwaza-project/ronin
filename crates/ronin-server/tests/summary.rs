@@ -11,6 +11,8 @@
 use indexmap::IndexMap;
 use ronin_server::applier::{PlanQueue, PlanResult};
 use ronin_server::commit::{Write, apply};
+use ronin_server::gc::{GcPlan, Target};
+use ronin_server::periodic::Launch;
 use ronin_server::plan_request::PlanRequest;
 use ronin_server::summary::{job_status, job_summary, refresh};
 use ronin_state::StateStore;
@@ -368,6 +370,110 @@ mod drift {
             let fresh = job_summary(&s, s.job("default", "web").unwrap(), stored.modify_index);
             prop_assert_eq!(stored.as_ref(), &fresh);
             prop_assert_eq!(stored.create_index, 2);
+        }
+
+        // req: STS-2 (after any sequence of writes, launches, stops,
+        // purges, allocation stops and GC included, every job's stored
+        // summary and status are the ones computed from scratch, a periodic
+        // parent's Children too)
+        #[test]
+        fn no_summary_drifts_under_any_write(
+            ops in proptest::collection::vec((0..6_usize, 0..3_usize, 0..6_usize), 1..16)
+        ) {
+            let parent = Job {
+                id: "cron".into(),
+                periodic: Some(Box::new(PeriodicConfig::default())),
+                status: "running".into(),
+                ..job(&["g"])
+            };
+            let mut store = store_with(job(&["g", "h"]), vec![], vec![]);
+            let mut txn = store.txn(2).unwrap();
+            txn.upsert_job(parent.clone());
+            txn.commit();
+            for (i, (op, n, c)) in ops.iter().copied().enumerate() {
+                let s = store.reader().snapshot();
+                let child = format!("cron/c{n}");
+                let write = match op {
+                    // An allocation of web, or of a child.
+                    0 | 1 => {
+                        let job_id = if op == 0 { "web".to_string() } else { child.clone() };
+                        if s.job("default", &job_id).is_none() {
+                            continue;
+                        }
+                        let a = Allocation {
+                            id: format!("{job_id}-a{c}"),
+                            job_id,
+                            create_index: 0,
+                            ..alloc("", "g", CLIENT[c])
+                        };
+                        Write::Plan(
+                            PlanQueue::default().ticket(),
+                            PlanResult {
+                                committed: PlanRequest {
+                                    upsert: IndexMap::from([("n1".to_string(), vec![a])]),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            },
+                        )
+                    }
+                    2 => Write::Launches(vec![(
+                        Launch {
+                            child: std::sync::Arc::new(Job {
+                                id: child,
+                                parent_id: "cron".into(),
+                                periodic: None,
+                                ..parent.clone()
+                            }),
+                            launch_time: jiff::Timestamp::UNIX_EPOCH,
+                            forced: false,
+                        },
+                        format!("ev{i}"),
+                    )]),
+                    3 => {
+                        if s.job("default", &child).is_none() {
+                            continue;
+                        }
+                        Write::Deregister {
+                            namespace: "default".into(),
+                            job_id: child,
+                            purge: c % 2 == 0,
+                            eval_id: format!("ev{i}"),
+                        }
+                    }
+                    4 => match s.allocs().nth(c) {
+                        Some(a) => Write::StopAlloc {
+                            alloc_id: a.id.clone(),
+                            eval_id: format!("ev{i}"),
+                        },
+                        None => continue,
+                    },
+                    _ => Write::Gc(GcPlan {
+                        allocs: s
+                            .allocs()
+                            .take(n)
+                            .map(|a| Target { id: a.id.clone(), modify_index: a.modify_index })
+                            .collect(),
+                        evals: s
+                            .evals()
+                            .take(c)
+                            .map(|e| Target { id: e.id.clone(), modify_index: e.modify_index })
+                            .collect(),
+                        ..Default::default()
+                    }),
+                };
+                let mut txn = store.txn(3 + i as u64).unwrap();
+                apply(&mut txn, write, 0).unwrap();
+                txn.commit();
+            }
+            let s = store.reader().snapshot();
+            for j in s.jobs() {
+                prop_assert_eq!(j.status.as_str(), job_status(&s, j), "{}", j.id);
+                if let Some(stored) = s.job_summary(&j.namespace, &j.id) {
+                    let fresh = job_summary(&s, j, stored.modify_index);
+                    prop_assert_eq!(stored.as_ref(), &fresh, "{}", j.id);
+                }
+            }
         }
     }
 }

@@ -58,7 +58,7 @@ pub async fn register(
             eval_id: eval_id.clone(),
         })
         .await
-        .map_err(|e| refused(&api, e))?;
+        .map_err(|e| refused(&api, &e))?;
     let body = JobRegisterResponse {
         eval_create_index: if eval_id.is_some() { index } else { 0 },
         eval_id: eval_id.unwrap_or_default(),
@@ -72,15 +72,15 @@ pub async fn register(
 
 /// A write the log refused: a missing object is its 404 at the state's
 /// index; anything else is a 500.
-fn refused(api: &Api, e: LogError) -> ApiError {
+fn refused(api: &Api, e: &LogError) -> ApiError {
     match e {
         LogError::Commit(CommitError::NotFound { what, .. }) => ApiError::NotFound {
             what,
             index: api.reader().snapshot().index(),
             known_leader: api.known_leader(),
         },
-        LogError::Commit(CommitError::Refused(reason)) => ApiError::Refused(reason.to_owned()),
-        LogError::Halted(_) => ApiError::from(e),
+        LogError::Commit(CommitError::Refused(reason)) => ApiError::Refused((*reason).to_owned()),
+        LogError::Halted(_) => ApiError::Refused(e.to_string()),
     }
 }
 
@@ -115,7 +115,7 @@ pub async fn deregister(
             eval_id: eval_id.clone(),
         })
         .await
-        .map_err(|e| refused(&api, e))?;
+        .map_err(|e| refused(&api, &e))?;
     let body = JobDeregisterResponse {
         eval_create_index: index,
         eval_id,
@@ -168,7 +168,7 @@ pub async fn evaluate(
             force_reschedule: request.options.force_reschedule,
         })
         .await
-        .map_err(|e| refused(&api, e))?;
+        .map_err(|e| refused(&api, &e))?;
     let body = JobRegisterResponse {
         eval_create_index: index,
         job_modify_index: applied
@@ -223,7 +223,7 @@ pub async fn eligibility(
             eligibility: request.eligibility,
         })
         .await
-        .map_err(|e| refused(&api, e))?;
+        .map_err(|e| refused(&api, &e))?;
     let body = NodeEligibilityUpdateResponse {
         index,
         ..NodeEligibilityUpdateResponse::default()
@@ -249,6 +249,6 @@ pub async fn stop_alloc(
             eval_id: eval_id.clone(),
         })
         .await
-        .map_err(|e| refused(&api, e))?;
+        .map_err(|e| refused(&api, &e))?;
     Ok(json_write(index, &AllocStopResponse { eval_id, index }))
 }

@@ -174,6 +174,8 @@ pub enum CommitError {
 /// then not be committed.
 pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, CommitError> {
     let index = txn.index();
+    // The state before the write: the parents of jobs it removes.
+    let before = txn.state().clone();
     let mut applied = Applied::default();
     let mut allocs_written: Vec<(String, String)> = Vec::new();
     match write {
@@ -196,7 +198,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
                 launch_child(txn, &launch, eval_id, now, &mut applied);
             }
         }
-        Write::Gc(plan) => collect(txn, &plan, &mut applied),
+        Write::Gc(plan) => collect(txn, &plan, &mut applied, &mut allocs_written),
         Write::Deployments(writes) => {
             deployments(txn, writes, &mut applied, &mut allocs_written);
         }
@@ -243,8 +245,20 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
     }
     debug_assert_eq!(txn.index(), index);
-    // Every job whose allocations or evaluations changed gets its summary
-    // and status refreshed (plan Q29, Q30).
+    refresh_touched(txn, &before, allocs_written, &mut applied);
+    Ok(applied)
+}
+
+/// Refreshes every job whose allocations or evaluations changed, its
+/// summary and status (plan Q29, Q30), then their parents, whose Children
+/// count the refreshed statuses; `before` is the state before the write,
+/// for the parents of removed jobs.
+fn refresh_touched(
+    txn: &mut Txn<'_>,
+    before: &State,
+    allocs_written: Vec<(String, String)>,
+    applied: &mut Applied,
+) {
     let mut touched: Vec<(String, String)> = applied
         .evals
         .iter()
@@ -259,18 +273,21 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         .collect();
     touched.sort();
     touched.dedup();
-    refresh_all(txn, &touched, &mut applied);
-    // Then their parents, whose Children count the refreshed statuses.
+    refresh_all(txn, &touched, applied);
     let mut parents: Vec<(String, String)> = touched
         .iter()
-        .filter_map(|(namespace, id)| txn.state().job(namespace, id))
+        .chain(&applied.removed_jobs)
+        .filter_map(|(namespace, id)| {
+            txn.state()
+                .job(namespace, id)
+                .or_else(|| before.job(namespace, id))
+        })
         .filter(|j| !j.parent_id.is_empty())
         .map(|j| (j.namespace.clone(), j.parent_id.clone()))
         .collect();
     parents.sort();
     parents.dedup();
-    refresh_all(txn, &parents, &mut applied);
-    Ok(applied)
+    refresh_all(txn, &parents, applied);
 }
 
 /// Refreshes the jobs `keys`; each job as refreshed replaces the one
@@ -740,7 +757,12 @@ fn launch_child(
 
 /// Deletes the targets that are still at the `ModifyIndex` they were judged
 /// at; a job goes with its versions and summary.
-fn collect(txn: &mut Txn<'_>, plan: &GcPlan, applied: &mut Applied) {
+fn collect(
+    txn: &mut Txn<'_>,
+    plan: &GcPlan,
+    applied: &mut Applied,
+    touched: &mut Vec<(String, String)>,
+) {
     for t in &plan.jobs {
         let current = txn.state().job(&t.namespace, &t.id).map(|j| j.modify_index);
         if current == Some(t.modify_index) {
@@ -748,13 +770,23 @@ fn collect(txn: &mut Txn<'_>, plan: &GcPlan, applied: &mut Applied) {
         }
     }
     for t in &plan.evals {
-        if txn.state().eval(&t.id).map(|e| e.modify_index) == Some(t.modify_index) {
+        let judged = txn
+            .state()
+            .eval(&t.id)
+            .filter(|e| e.modify_index == t.modify_index);
+        if let Some(key) = judged.map(|e| (e.namespace.clone(), e.job_id.clone())) {
             txn.delete_eval(&t.id);
+            touched.push(key);
         }
     }
     for t in &plan.allocs {
-        if txn.state().alloc(&t.id).map(|a| a.modify_index) == Some(t.modify_index) {
+        let judged = txn
+            .state()
+            .alloc(&t.id)
+            .filter(|a| a.modify_index == t.modify_index);
+        if let Some(key) = judged.map(|a| (a.namespace.clone(), a.job_id.clone())) {
             txn.delete_alloc(&t.id);
+            touched.push(key);
         }
     }
     for t in &plan.deployments {

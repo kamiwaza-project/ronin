@@ -9,13 +9,19 @@
 //! [`LocalLog::run_outbox`]) and the FSM hook (reporting commits). A Raft
 //! log replaces it once the FSM message types are documented.
 //!
-//! A write whose apply fails is not committed.
+//! A write whose apply fails is not committed. The log halts (plan Q31,
+//! FSM-2) when a write from the leader's outbox fails, or when a server
+//! task it serves ends while the server is not stopping
+//! ([`LocalLog::halt_when_done`]): every later write is refused with the
+//! first reason, and the agent exits.
 
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ronin_core::{Clock, IdGen};
 use ronin_state::{StateReader, StateStore};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::LeaderHandle;
@@ -49,6 +55,7 @@ pub struct LocalLog {
     handle: LeaderHandle,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
+    halt: watch::Sender<Option<String>>,
 }
 
 impl LocalLog {
@@ -67,12 +74,57 @@ impl LocalLog {
             handle,
             clock,
             ids,
+            halt: watch::Sender::new(None),
+        }
+    }
+
+    /// Halts the log for `reason`; the first reason stays.
+    pub fn halt(&self, reason: impl Into<String>) {
+        let reason = reason.into();
+        self.halt.send_if_modified(|halted| {
+            let first = halted.is_none();
+            if first {
+                *halted = Some(reason);
+            }
+            first
+        });
+    }
+
+    /// Completes with the reason once the log halts.
+    pub async fn halted(&self) -> String {
+        let mut halted = self.halt.subscribe();
+        loop {
+            if let Some(reason) = halted.borrow_and_update().clone() {
+                return reason;
+            }
+            // The sender lives as long as the log, which `self` holds.
+            let _ = halted.changed().await;
+        }
+    }
+
+    /// Waits for `task`, the server task `what`; if it ends while `stop`
+    /// is not cancelled, the log halts.
+    pub async fn halt_when_done<T: Send + 'static>(
+        self: Arc<Self>,
+        what: &'static str,
+        task: JoinHandle<T>,
+        stop: CancellationToken,
+    ) {
+        let ended = task.await;
+        if !stop.is_cancelled() {
+            self.halt(match ended {
+                Ok(_) => format!("{what} ended"),
+                Err(_) => format!("{what} panicked"),
+            });
         }
     }
 
     /// Applies, commits and reports `write` (module docs).
     fn commit(&self, write: Write) -> Result<(u64, Applied), LogError> {
         let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reason) = self.halt.borrow().clone() {
+            return Err(LogError::Halted(reason));
+        }
         let now = i64::try_from(self.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
         let mut txn = store.next_txn();
         let index = txn.index();
@@ -87,18 +139,20 @@ impl LocalLog {
     }
 
     /// Takes the leader's writes and commits them until `stop` is
-    /// cancelled.
+    /// cancelled or the log halts; a write that fails halts it.
     ///
     /// # Errors
-    /// The first write that fails.
+    /// [`LogError::Halted`] once the log halted, or the write that failed.
     pub async fn run_outbox(self: Arc<Self>, stop: CancellationToken) -> Result<(), LogError> {
         loop {
             let outbox = tokio::select! {
                 () = stop.cancelled() => return Ok(()),
+                reason = self.halted() => return Err(LogError::Halted(reason)),
                 outbox = self.handle.next_outbox() => outbox,
             };
             for write in commit::writes_of(outbox, &*self.ids) {
-                self.commit(write)?;
+                self.commit(write)
+                    .inspect_err(|e| self.halt(e.to_string()))?;
             }
         }
     }

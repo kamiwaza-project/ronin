@@ -400,3 +400,42 @@ fn next_txn_writes_at_the_next_index() {
     assert_eq!(txn.index(), 6);
     assert_eq!(txn.commit().index(), 6);
 }
+
+// req: STS-1 (a parent's children are found by its namespace and ID, as
+// jobs are written, re-parented and deleted)
+#[test]
+fn children_by_parent() {
+    let child = |ns: &str, id: &str, parent: &str| Job {
+        parent_id: parent.into(),
+        ..job(ns, id, 0)
+    };
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_job(job("default", "p", 0));
+    txn.upsert_job(child("default", "p/c2", "p"));
+    txn.upsert_job(child("default", "p/c1", "p"));
+    txn.upsert_job(child("default", "q/c", "q"));
+    txn.upsert_job(child("other", "p/c", "p"));
+    let s = txn.commit();
+    assert_eq!(ids(s.children("default", "p")), ["p/c1", "p/c2"]);
+    assert_eq!(ids(s.children("other", "p")), ["p/c"]);
+    assert!(s.children("default", "").next().is_none(), "no parent");
+    let mut txn = store.txn(2).unwrap();
+    txn.upsert_job(Job {
+        priority: 70,
+        ..child("default", "p/c1", "p")
+    });
+    let s = txn.commit();
+    assert_eq!(
+        ids(s.children("default", "p")),
+        ["p/c1", "p/c2"],
+        "same parent"
+    );
+    let mut txn = store.txn(3).unwrap();
+    txn.upsert_job(child("default", "p/c2", ""));
+    txn.delete_job("default", "p/c1");
+    txn.upsert_job(child("default", "q/c", "p"));
+    let s = txn.commit();
+    assert_eq!(ids(s.children("default", "p")), ["q/c"]);
+    assert!(s.children("default", "q").next().is_none());
+}
