@@ -192,6 +192,19 @@ impl StateStore {
             touched: BTreeSet::new(),
         })
     }
+
+    /// Opens a write transaction at the store's current index + 1: the
+    /// next entry of a log that only this store's owner writes.
+    pub fn next_txn(&mut self) -> Txn<'_> {
+        let state = State::clone(&self.shared.root.load());
+        let index = state.index + 1;
+        Txn {
+            store: self,
+            state,
+            index,
+            touched: BTreeSet::new(),
+        }
+    }
 }
 
 /// A write transaction at one Raft index.

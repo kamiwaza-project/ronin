@@ -382,3 +382,21 @@ fn namespaces_and_node_pools() {
     assert_eq!(s.table_index(Table::Namespaces), 5);
     assert_eq!(s.table_index(Table::NodePools), 5);
 }
+
+// req: STS-1 (the next transaction of a log the store's owner writes)
+#[test]
+fn next_txn_writes_at_the_next_index() {
+    let mut store = StateStore::new();
+    let txn = store.next_txn();
+    assert_eq!(txn.index(), 1);
+    txn.commit();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_node(ronin_structs::Node {
+        id: "n".into(),
+        ..Default::default()
+    });
+    txn.commit();
+    let txn = store.next_txn();
+    assert_eq!(txn.index(), 6);
+    assert_eq!(txn.commit().index(), 6);
+}
