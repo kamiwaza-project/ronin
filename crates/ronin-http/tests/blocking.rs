@@ -147,10 +147,17 @@ fn parse_wait_takes_go_durations() {
         ("2µs", Duration::from_micros(2)),
         ("7ns", Duration::from_nanos(7)),
         ("0", Duration::ZERO),
+        ("+0", Duration::ZERO),
+        (".5s", Duration::from_millis(500)),
+        ("5.s", Duration::from_secs(5)),
+        ("+5s", Duration::from_secs(5)),
+        ("2\u{3bc}s", Duration::from_micros(2)),
     ] {
         assert_eq!(parse_wait(s), Some(want), "{s}");
     }
-    for s in ["", "5", "m", "-1s", "10x", "1.s", ".5s", "1m-", "s1"] {
+    for s in [
+        "", "5", "m", "-1s", "10x", "1m-", "s1", ".s", "+", "+-1s", "1..5s", "1.5.s", "++5s",
+    ] {
         assert_eq!(parse_wait(s), None, "{s}");
     }
 }
@@ -263,6 +270,7 @@ async fn bad_index_and_wait_are_400() {
     for (uri, want) in [
         ("/v1/jobs?index=x", ERR_BAD_INDEX),
         ("/v1/jobs?index=-1", ERR_BAD_INDEX),
+        ("/v1/jobs?index=%2B5", ERR_BAD_INDEX),
         ("/v1/job/web?index=1&wait=10", ERR_BAD_WAIT),
         ("/v1/nodes?wait=soon", ERR_BAD_WAIT),
     ] {

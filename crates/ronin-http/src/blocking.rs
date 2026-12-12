@@ -43,14 +43,15 @@ pub struct BlockingQuery {
     pub stale: Option<String>,
 }
 
-/// `s` as a Go duration: one or more decimal numbers, each with a unit
-/// (`ns`, `us`, `µs`, `ms`, `s`, `m`, `h`), or `0`.
+/// `s` as a Go duration: an optional `+`, then `0` or one or more
+/// decimal numbers (`5`, `1.5`, `.5`, `5.`), each with a unit (`ns`, `us`,
+/// `µs` or `μs`, `ms`, `s`, `m`, `h`). A negative wait is refused.
 #[must_use]
 pub fn parse_wait(s: &str) -> Option<Duration> {
-    if s == "0" {
+    let mut rest = s.strip_prefix('+').unwrap_or(s);
+    if rest == "0" {
         return Some(Duration::ZERO);
     }
-    let mut rest = s;
     let mut total = 0.0_f64;
     if rest.is_empty() {
         return None;
@@ -60,14 +61,13 @@ pub fn parse_wait(s: &str) -> Option<Duration> {
             .find(|c: char| !(c.is_ascii_digit() || c == '.'))
             .unwrap_or(rest.len());
         let (number, tail) = rest.split_at(number_len);
-        let valid = !number.is_empty()
-            && !number.starts_with('.')
-            && !number.ends_with('.')
-            && number.matches('.').count() <= 1;
+        // At most one `.`, and a digit on one side of it.
+        let valid =
+            number.matches('.').count() <= 1 && number.contains(|c: char| c.is_ascii_digit());
         if !valid {
             return None;
         }
-        // Digits with at most one inner `.` always parse.
+        // Digits with at most one `.` always parse (`5.` and `.5` too).
         let value: f64 = number.parse().unwrap_or_default();
         let unit_len = tail
             .find(|c: char| c.is_ascii_digit() || c == '.')
@@ -75,7 +75,7 @@ pub fn parse_wait(s: &str) -> Option<Duration> {
         let (unit, tail) = tail.split_at(unit_len);
         let nanos = match unit {
             "ns" => 1.0,
-            "us" | "µs" => 1e3,
+            "us" | "\u{b5}s" | "\u{3bc}s" => 1e3,
             "ms" => 1e6,
             "s" => 1e9,
             "m" => 60e9,
@@ -99,9 +99,11 @@ pub fn parse_wait(s: &str) -> Option<Duration> {
 fn parse_index(index: Option<&str>) -> Result<u64, ApiError> {
     match index {
         None | Some("") => Ok(0),
-        Some(i) => i
-            .parse()
-            .map_err(|_| ApiError::BadRequest(ERR_BAD_INDEX.to_owned())),
+        // Decimal digits only (`u64::from_str` would take a leading `+`).
+        Some(i) => Some(i)
+            .filter(|i| !i.starts_with('+'))
+            .and_then(|i| i.parse().ok())
+            .ok_or_else(|| ApiError::BadRequest(ERR_BAD_INDEX.to_owned())),
     }
 }
 
