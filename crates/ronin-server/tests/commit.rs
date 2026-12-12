@@ -329,6 +329,7 @@ fn writes_of_keeps_the_outbox_order() {
             Write::Gc(_) => "gc",
             Write::Deployments(_) => "deployments",
             Write::UpsertNode(_) => "node",
+            Write::Register { .. } => "register",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);
@@ -761,6 +762,11 @@ mod outbox_parts {
         let mut store = store();
         with(&mut store, |t| {
             t.upsert_job_version(job());
+            // Already running, so the refresh leaves the job's index alone.
+            t.upsert_job(Job {
+                status: "running".into(),
+                ..job()
+            });
             t.upsert_deployment(Deployment {
                 id: "d1".into(),
                 namespace: "default".into(),
@@ -963,8 +969,8 @@ mod outbox_parts {
     }
 
     // req: STS-4 (a revert takes the old specification, but keeps what
-    // belongs to the job: its creation, status and submission, and is not
-    // stable)
+    // belongs to the job: its creation and submission; it is not stable and
+    // its status is refreshed)
     #[test]
     fn a_revert_keeps_the_jobs_own_fields() {
         let mut store = store();
@@ -977,13 +983,15 @@ mod outbox_parts {
             t.upsert_job_version(Job {
                 priority: 10,
                 stable: true,
-                status: "dead".into(),
+                status: "pending".into(),
                 submit_time: 3,
                 ..rev(0)
             });
+            // Both pending, as the refresh will find the job, so only the
+            // revert sets its index.
             let current = Job {
                 create_index: 2,
-                status: "running".into(),
+                status: "pending".into(),
                 submit_time: 7,
                 ..rev(1)
             };
@@ -1030,7 +1038,11 @@ mod outbox_parts {
             ),
             (2, 10, false, 2, 10)
         );
-        assert_eq!((j.status.as_str(), j.submit_time), ("running", 7));
+        assert_eq!(
+            (j.status.as_str(), j.submit_time),
+            ("pending", 7),
+            "the status is the refreshed one: nothing runs"
+        );
     }
 
     // req: STS-4 (a disconnected node is reported with its lost_after)
@@ -1081,5 +1093,110 @@ mod outbox_parts {
             ),
             other => panic!("{other:?}"),
         }
+    }
+}
+
+mod register {
+    use super::*;
+    use ronin_server::eval_writes::TRIGGER_JOB_REGISTER;
+    use ronin_structs::PeriodicConfig;
+
+    fn register(store: &mut StateStore, job: Job, eval_id: Option<&str>) -> Applied {
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(
+            &mut txn,
+            Write::Register {
+                job: Box::new(job),
+                eval_id: eval_id.map(String::from),
+            },
+            NOW,
+        )
+        .unwrap();
+        txn.commit();
+        applied
+    }
+
+    fn other() -> Job {
+        Job {
+            id: "api".into(),
+            namespace: "apps".into(),
+            ..job()
+        }
+    }
+
+    // req: STS-4 (a registration's version and evaluation)
+    #[test]
+    fn versions_and_the_evaluation() {
+        let mut store = StateStore::new();
+        let applied = register(&mut store, other(), Some("r1"));
+        let s = store.reader().snapshot();
+        let j = s.job("apps", "api").unwrap();
+        assert_eq!((j.version, j.create_index, j.job_modify_index), (0, 1, 1));
+        let e = s.eval("r1").unwrap();
+        assert_eq!(
+            (
+                e.namespace.as_str(),
+                e.job_id.as_str(),
+                e.triggered_by.as_str(),
+                e.job_modify_index
+            ),
+            ("apps", "api", TRIGGER_JOB_REGISTER, 1)
+        );
+        assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 1));
+        register(&mut store, other(), Some("r2"));
+        assert_eq!(
+            store
+                .reader()
+                .snapshot()
+                .job("apps", "api")
+                .unwrap()
+                .version,
+            0,
+            "unchanged"
+        );
+        register(
+            &mut store,
+            Job {
+                priority: 70,
+                ..other()
+            },
+            Some("r3"),
+        );
+        let s = store.reader().snapshot();
+        let j = s.job("apps", "api").unwrap();
+        assert_eq!((j.version, j.create_index, j.job_modify_index), (1, 1, 3));
+        register(
+            &mut store,
+            Job {
+                priority: 80,
+                ..other()
+            },
+            Some("r4"),
+        );
+        assert_eq!(
+            store
+                .reader()
+                .snapshot()
+                .job("apps", "api")
+                .unwrap()
+                .version,
+            2
+        );
+    }
+
+    // req: STS-4 (a parent without an evaluation; the refreshed job replaces
+    // the written one in what is reported)
+    #[test]
+    fn a_parent_is_reported_once_as_refreshed() {
+        let mut store = StateStore::new();
+        let parent = Job {
+            periodic: Some(Box::new(PeriodicConfig::default())),
+            ..other()
+        };
+        let applied = register(&mut store, parent, None);
+        assert_eq!(applied.evals.len(), 0);
+        assert_eq!(applied.jobs.len(), 1);
+        assert_eq!(applied.jobs[0].status, "running");
     }
 }

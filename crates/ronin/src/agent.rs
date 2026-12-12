@@ -128,7 +128,7 @@ impl DevAgent {
                 processor: Arc::new(processor),
                 reader: log.reader(),
                 clock: Arc::clone(&clock),
-                ids,
+                ids: Arc::clone(&ids),
             },
             supervisor.child("workers"),
         );
@@ -137,6 +137,7 @@ impl DevAgent {
             region,
             clock: Arc::clone(&clock),
             rng,
+            ids,
             cluster: Arc::new(StaticCluster {
                 leader: leader.clone(),
                 peers: vec![leader],

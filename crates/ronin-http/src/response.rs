@@ -7,6 +7,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ronin_jobspec::validate::INVALID_TYPE;
 use ronin_scheduler::generic::Unsupported;
+use ronin_server::log::LogError;
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::task::JoinError;
 
@@ -88,6 +89,14 @@ impl IntoResponse for ApiError {
             headers.insert(HEADER_KNOWN_LEADER, leader_header(known_leader));
         }
         r
+    }
+}
+
+/// A write the log did not commit (provisional: the reason is not
+/// answered).
+impl From<LogError> for ApiError {
+    fn from(_: LogError) -> Self {
+        Self::Internal
     }
 }
 

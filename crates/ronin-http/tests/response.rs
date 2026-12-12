@@ -138,6 +138,7 @@ async fn unknown_routes_are_404() {
         region: "global".into(),
         clock: Arc::new(ronin_testkit::FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(ronin_testkit::SeededRng::new(1)),
+        ids: Arc::new(ronin_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster::default()),
     };
     let r = ronin_http::router(api)

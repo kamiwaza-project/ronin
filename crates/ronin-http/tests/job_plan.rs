@@ -125,6 +125,7 @@ fn api() -> (Api, StateStore) {
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),
+        ids: Arc::new(ronin_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster::default()),
     };
     (api, store)

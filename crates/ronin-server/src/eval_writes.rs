@@ -37,6 +37,12 @@ pub const TRIGGER_ROLLING_UPDATE: &str = "rolling-update";
 /// Triggered by: allocations evicted by preemption (provisional, plan
 /// Q50).
 pub const TRIGGER_PREEMPTION: &str = "preemption";
+/// Triggered by: a job registration, and a forced evaluation (recorded).
+pub const TRIGGER_JOB_REGISTER: &str = "job-register";
+/// Triggered by: a job's stop or purge (recorded).
+pub const TRIGGER_JOB_DEREGISTER: &str = "job-deregister";
+/// Triggered by: an allocation's stop (recorded).
+pub const TRIGGER_ALLOC_STOP: &str = "alloc-stop";
 /// Triggered by: a periodic job's launch (provisional, jobs HTTP API plan
 /// Task 20).
 pub const TRIGGER_PERIODIC_JOB: &str = "periodic-job";

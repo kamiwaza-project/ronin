@@ -23,13 +23,14 @@ pub mod nodes;
 pub mod reads;
 pub mod response;
 pub mod status;
+pub mod writes;
 
 use std::fmt::Debug;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{get, post};
-use ronin_core::{Clock, Rng};
+use ronin_core::{Clock, IdGen, Rng};
 use ronin_server::log::Log;
 use ronin_state::StateReader;
 
@@ -44,6 +45,8 @@ pub struct Api {
     pub clock: Arc<dyn Clock>,
     /// Randomness for scheduling (`job plan`).
     pub rng: Arc<dyn Rng>,
+    /// IDs for what the writes create (evaluations).
+    pub ids: Arc<dyn IdGen>,
     /// The cluster's leader and servers.
     pub cluster: Arc<dyn ClusterStatus>,
 }
@@ -122,7 +125,12 @@ pub fn router(api: Api) -> Router {
         .route("/v1/node/{node_id}/allocations", get(nodes::allocations))
         .route("/v1/status/leader", get(status::leader))
         .route("/v1/status/peers", get(status::peers))
-        .route("/v1/jobs", get(reads::list))
+        .route(
+            "/v1/jobs",
+            get(reads::list)
+                .put(writes::register)
+                .post(writes::register),
+        )
         .route("/v1/job/{job_id}", get(reads::job))
         .route("/v1/job/{job_id}/versions", get(reads::versions))
         .route("/v1/job/{job_id}/summary", get(reads::summary))

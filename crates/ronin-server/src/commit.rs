@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ronin_core::IdGen;
+use ronin_scheduler::diff::{DIFF_NONE, job_diff};
 use ronin_state::{State, Txn};
 use ronin_structs::go::GoTime;
 use ronin_structs::{
@@ -29,7 +30,7 @@ use crate::applier::{PlanResult, Ticket};
 use crate::deployments::DeploymentWrites;
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
-use crate::eval_writes::TRIGGER_PERIODIC_JOB;
+use crate::eval_writes::{TRIGGER_JOB_REGISTER, TRIGGER_PERIODIC_JOB};
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
 use crate::leader::{EVAL_PENDING, Outbox};
@@ -68,6 +69,14 @@ pub enum Write {
     Gc(GcPlan),
     /// Deployment changes.
     Deployments(DeploymentWrites),
+    /// A job registration, with its evaluation's ID (none for periodic and
+    /// parameterized parents).
+    Register {
+        /// The canonicalized, validated job.
+        job: Box<Job>,
+        /// The evaluation's ID.
+        eval_id: Option<String>,
+    },
     /// A node registers or updates itself (the client RPC to come; the dev
     /// agent's tests use it).
     UpsertNode(Box<Node>),
@@ -137,6 +146,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             deployments(txn, writes, &mut applied, &mut allocs_written);
         }
         Write::UpsertNode(n) => applied.nodes.push(node(txn, *n)),
+        Write::Register { job, eval_id } => register(txn, *job, eval_id, now, &mut applied),
     }
     debug_assert_eq!(txn.index(), index);
     // Every job whose allocations or evaluations changed gets its summary
@@ -146,11 +156,23 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         .iter()
         .map(|e| (e.namespace.clone(), e.job_id.clone()))
         .chain(allocs_written)
+        .chain(
+            applied
+                .jobs
+                .iter()
+                .map(|j| (j.namespace.clone(), j.id.clone())),
+        )
         .collect();
     touched.sort();
     touched.dedup();
     for (namespace, id) in touched {
-        applied.jobs.extend(refresh(txn, &namespace, &id));
+        if let Some(job) = refresh(txn, &namespace, &id) {
+            // The job as refreshed replaces the one written before.
+            applied
+                .jobs
+                .retain(|j| (&j.namespace, &j.id) != (&job.namespace, &job.id));
+            applied.jobs.push(job);
+        }
     }
     Ok(applied)
 }
@@ -408,6 +430,30 @@ fn job_eval(id: String, job: &Job, trigger: &str, now: i64) -> Evaluation {
     }
 }
 
+/// A job registration (plan Q24): its version is the stored one when
+/// nothing but registration's own fields changed, the next one when
+/// something did, 0 for a new job; with `eval_id`, a `job-register`
+/// evaluation.
+fn register(
+    txn: &mut Txn<'_>,
+    mut job: Job,
+    eval_id: Option<String>,
+    now: i64,
+    applied: &mut Applied,
+) {
+    job.version = match txn.state().job(&job.namespace, &job.id) {
+        None => 0,
+        Some(stored) if job_diff(Some(stored), &job, None).r#type == DIFF_NONE => stored.version,
+        Some(stored) => stored.version + 1,
+    };
+    let job = register_job(txn, job, now);
+    if let Some(id) = eval_id {
+        let e = job_eval(id, &job, TRIGGER_JOB_REGISTER, now);
+        applied.evals.push(eval(txn, e));
+    }
+    applied.jobs.push(job);
+}
+
 /// A periodic child job, registered, with its evaluation.
 fn launch_child(
     txn: &mut Txn<'_>,
@@ -551,7 +597,8 @@ fn mark_stable(txn: &mut Txn<'_>, d: &Deployment, applied: &mut Applied) {
     }
 }
 
-/// Rolls the job back to `version`: a new version with its specification.
+/// Rolls the job back to `version`: a new version with its specification
+/// (its status is then refreshed with the other written jobs).
 fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied) {
     let index = txn.index();
     let (Some(old), Some(current)) = (
@@ -566,7 +613,6 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
         create_index: current.create_index,
         modify_index: index,
         job_modify_index: index,
-        status: current.status.clone(),
         submit_time: current.submit_time,
         ..old.as_ref().clone()
     });

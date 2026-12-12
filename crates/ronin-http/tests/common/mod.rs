@@ -326,6 +326,33 @@ impl ronin_server::log::Log for ReadOnly {
     }
 }
 
+/// An [`Api`] over a fresh store that it writes through a local log (its
+/// leader does not lead, so commits go nowhere else).
+pub fn writable_api() -> (Api, Arc<ronin_server::log::LocalLog>) {
+    let clock = Arc::new(FakeClock::new(
+        jiff::Timestamp::from_second(1_767_225_600).unwrap(),
+    ));
+    let ids = Arc::new(ronin_testkit::SeqIdGen::default());
+    let env = ronin_core::Env::new(clock.clone(), Arc::new(SeededRng::new(1)), ids.clone());
+    let handle = ronin_server::LeaderHandle::new(
+        ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
+        clock.clone(),
+    );
+    let log = Arc::new(ronin_server::log::LocalLog::new(
+        StateStore::new(),
+        handle,
+        clock.clone(),
+        ids.clone(),
+    ));
+    let api = Api {
+        log: log.clone(),
+        clock,
+        ids,
+        ..api(&StateStore::new())
+    };
+    (api, log)
+}
+
 /// An [`Api`] over `store`.
 pub fn api(store: &StateStore) -> Api {
     Api {
@@ -333,6 +360,7 @@ pub fn api(store: &StateStore) -> Api {
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),
+        ids: Arc::new(ronin_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster {
             leader: SOME_ADDR.into(),
             peers: vec![SOME_ADDR.into()],

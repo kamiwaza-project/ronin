@@ -6,6 +6,7 @@ use axum::response::Response;
 use ronin_jobspec::canonical::canonicalize;
 use ronin_jobspec::validate::validate;
 use ronin_server::job_plan::plan_job;
+use ronin_structs::Job;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -41,6 +42,34 @@ pub const PLAN_NO_JOB: &str = "Job must be specified";
 /// 400: the job's ID is not the one in the path (provisional, plan Q2).
 pub const PLAN_ID_MISMATCH: &str = "Job ID does not match";
 
+/// The job of a request body, as registration would store it: missing is
+/// a 400, an empty namespace is the query's (unless that is `*`), and it is
+/// canonicalized for `region`; a job that does not decode is a 400.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] as said.
+pub(crate) fn submitted_job(
+    raw: Option<Value>,
+    scope: Scope,
+    region: &str,
+) -> Result<Job, ApiError> {
+    let Some(mut raw_job) = raw else {
+        return Err(ApiError::BadRequest(PLAN_NO_JOB.to_owned()));
+    };
+    if let Value::Object(j) = &mut raw_job {
+        // A namespace of another type stays, and fails to decode.
+        let unset = match j.get("Namespace") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(ns)) => ns.is_empty(),
+            Some(_) => false,
+        };
+        if unset && scope.namespace != NAMESPACE_ANY {
+            j.insert("Namespace".to_owned(), Value::String(scope.namespace));
+        }
+    }
+    canonicalize(&raw_job, region).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))
+}
+
 /// `POST`/`PUT /v1/job/:job_id/plan`: what the scheduler would do with the
 /// submitted job, without writing (SCH-006).
 ///
@@ -60,21 +89,7 @@ pub async fn plan(
 ) -> Result<Response, ApiError> {
     let bad_body = || ApiError::BadRequest(ERR_BAD_BODY.to_owned());
     let request: PlanBody = serde_json::from_slice(&body).map_err(|_| bad_body())?;
-    let Some(mut raw_job) = request.job else {
-        return Err(ApiError::BadRequest(PLAN_NO_JOB.to_owned()));
-    };
-    if let Value::Object(j) = &mut raw_job {
-        // A namespace of another type stays, and fails to decode.
-        let unset = match j.get("Namespace") {
-            None | Some(Value::Null) => true,
-            Some(Value::String(ns)) => ns.is_empty(),
-            Some(_) => false,
-        };
-        if unset && scope.namespace != NAMESPACE_ANY {
-            j.insert("Namespace".to_owned(), Value::String(scope.namespace));
-        }
-    }
-    let job = canonicalize(&raw_job, &api.region).map_err(|_| bad_body())?;
+    let job = submitted_job(request.job, scope, &api.region)?;
     if job.id != job_id {
         return Err(ApiError::BadRequest(PLAN_ID_MISMATCH.to_owned()));
     }
