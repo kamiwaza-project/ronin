@@ -131,7 +131,14 @@ pub fn router(api: Api) -> Router {
                 .put(writes::register)
                 .post(writes::register),
         )
-        .route("/v1/job/{job_id}", get(reads::job))
+        .route(
+            "/v1/job/{job_id}",
+            get(reads::job).delete(writes::deregister),
+        )
+        .route(
+            "/v1/job/{job_id}/evaluate",
+            post(writes::evaluate).put(writes::evaluate),
+        )
         .route("/v1/job/{job_id}/versions", get(reads::versions))
         .route("/v1/job/{job_id}/summary", get(reads::summary))
         .route("/v1/job/{job_id}/evaluations", get(reads::evaluations))

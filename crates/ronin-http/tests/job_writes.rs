@@ -15,8 +15,9 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use common::{recorded, text, writable_api};
 use ronin_http::{Api, router};
-use ronin_server::log::Log;
+use ronin_server::log::{LocalLog, Log};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 /// The request body of the `jobs` scenario's step `name`.
@@ -226,4 +227,224 @@ async fn a_refused_write_is_a_500() {
     let r = send(api, "PUT", "/v1/jobs", &request_body("register")).await;
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(text(r).await, ronin_http::response::ERR_INTERNAL);
+}
+
+/// The answer's keys.
+fn keys(v: &Value) -> Vec<String> {
+    v.as_object().unwrap().keys().cloned().collect()
+}
+
+/// Checks `r` against the recorded write answer `want`: status, keys, the
+/// index header and the fixed fields; returns its body.
+async fn recorded_write(r: Response, want: &Value) -> Value {
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()["content-type"],
+        want["headers"]["content-type"].as_str().unwrap()
+    );
+    let index = r.headers()["x-nomad-index"].to_str().unwrap().to_owned();
+    let got = json_of(r).await;
+    assert_eq!(keys(&got), keys(&want["body"]));
+    assert_eq!(got["Index"].to_string(), index);
+    assert_eq!(got["EvalCreateIndex"], got["Index"]);
+    assert_eq!(
+        (&got["KnownLeader"], &got["LastContact"], &got["NextToken"]),
+        (&json!(false), &json!(0), &json!(""))
+    );
+    assert_ne!(got["EvalID"], "");
+    got
+}
+
+async fn registered() -> (Api, Arc<LocalLog>) {
+    let (api, log) = writable_api();
+    register(&api, &request_body("register")).await;
+    (api, log)
+}
+
+// req: API-002 (the recorded stop answer)
+#[tokio::test]
+async fn the_recorded_stop_answer() {
+    let (api, _log) = registered().await;
+    let r = send(api, "DELETE", "/v1/job/fixture-jobs", &Value::Null).await;
+    let got = recorded_write(r, &recorded("jobs", "stop")).await;
+    assert_eq!(got["JobModifyIndex"], got["Index"]);
+    assert_eq!(
+        (&got["VolumeEvalID"], &got["VolumeEvalIndex"]),
+        (&json!(""), &json!(0))
+    );
+}
+
+// req: API-002 (a stop writes a stopped version, read back as recorded,
+// with a job-deregister evaluation)
+#[tokio::test]
+async fn stop_writes_a_stopped_version() {
+    let (api, log) = registered().await;
+    let answer =
+        json_of(send(api.clone(), "DELETE", "/v1/job/fixture-jobs", &Value::Null).await).await;
+    let job = json_of(send(api, "GET", "/v1/job/fixture-jobs", &Value::Null).await).await;
+    let want = &recorded("jobs", "read-stopped")["body"];
+    assert_eq!(
+        (&job["Version"], &job["Stop"], &job["Status"]),
+        (&want["Version"], &want["Stop"], &want["Status"])
+    );
+    assert_eq!(job["JobModifyIndex"], answer["Index"]);
+    let s = log.reader().snapshot();
+    let eval = s.eval(answer["EvalID"].as_str().unwrap()).unwrap();
+    assert_eq!(eval.triggered_by, "job-deregister");
+    assert_eq!(eval.job_modify_index, answer["Index"].as_u64().unwrap());
+}
+
+// req: API-002 (the recorded purge answer)
+#[tokio::test]
+async fn the_recorded_purge_answer() {
+    let (api, _log) = registered().await;
+    let r = send(
+        api,
+        "DELETE",
+        "/v1/job/fixture-jobs?purge=true",
+        &Value::Null,
+    )
+    .await;
+    let got = recorded_write(r, &recorded("jobs", "purge")).await;
+    assert_eq!(got["JobModifyIndex"], got["Index"]);
+}
+
+// req: API-003 (a purged job reads as the recorded 404)
+#[tokio::test]
+async fn purge_removes_the_job() {
+    let (api, log) = registered().await;
+    let r = send(
+        api.clone(),
+        "DELETE",
+        "/v1/job/fixture-jobs?purge=true",
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(api, "GET", "/v1/job/fixture-jobs", &Value::Null).await;
+    let want = recorded("jobs", "read-purged");
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(text(r).await, want["body"]["text"].as_str().unwrap());
+    let s = log.reader().snapshot();
+    assert_eq!(s.job_versions("default", "fixture-jobs").count(), 0);
+    assert!(s.job_summary("default", "fixture-jobs").is_none());
+}
+
+// req: API-002 (the recorded evaluate answer: the job's own
+// JobModifyIndex)
+#[tokio::test]
+async fn the_recorded_evaluate_answer() {
+    let (api, log) = registered().await;
+    let body = json!({"EvalOptions": {"ForceReschedule": false}, "JobID": "fixture-jobs"});
+    let r = send(api, "POST", "/v1/job/fixture-jobs/evaluate", &body).await;
+    let got = recorded_write(r, &recorded("evaluations", "force-evaluate")).await;
+    assert_eq!(
+        (&got["JobModifyIndex"], &got["Index"]),
+        (&json!(1), &json!(2))
+    );
+    assert_eq!(got["Warnings"], "");
+    let s = log.reader().snapshot();
+    let eval = s.eval(got["EvalID"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (eval.triggered_by.as_str(), eval.job_modify_index),
+        ("job-register", 1)
+    );
+}
+
+// req: API-003 (evaluate takes PUT, an empty body and ignores unknown
+// fields; a malformed body is a 400)
+#[tokio::test]
+async fn evaluate_bodies() {
+    let (api, _log) = registered().await;
+    for (method, body) in [("PUT", Value::Null), ("POST", json!({"Other": 1}))] {
+        let r = router(api.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/v1/job/fixture-jobs/evaluate")
+                    .body(if body.is_null() {
+                        Body::empty()
+                    } else {
+                        Body::from(body.to_string())
+                    })
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{method} {body}");
+    }
+    let r = send(api, "POST", "/v1/job/fixture-jobs/evaluate", &json!([1])).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}
+
+// req: API-002 (ForceReschedule marks the job's failed allocations)
+#[tokio::test]
+async fn force_reschedule_marks_failed_allocations() {
+    use ronin_server::applier::{PlanQueue, PlanResult};
+    use ronin_server::commit::Write;
+    use ronin_server::plan_request::PlanRequest;
+    use ronin_structs::Allocation;
+
+    let (api, log) = registered().await;
+    let failed = Allocation {
+        id: "af".into(),
+        namespace: "default".into(),
+        job_id: "fixture-jobs".into(),
+        node_id: "n1".into(),
+        task_group: "g".into(),
+        desired_status: "run".into(),
+        client_status: "failed".into(),
+        ..Default::default()
+    };
+    let plan = PlanResult {
+        committed: PlanRequest {
+            upsert: indexmap::IndexMap::from([("n1".to_string(), vec![failed])]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    log.write(Write::Plan(PlanQueue::default().ticket(), plan))
+        .await
+        .unwrap();
+    let body = json!({"EvalOptions": {"ForceReschedule": true}});
+    let answer = json_of(send(api, "POST", "/v1/job/fixture-jobs/evaluate", &body).await).await;
+    let s = log.reader().snapshot();
+    let a = s.alloc("af").unwrap();
+    assert_eq!(a.desired_transition.force_reschedule, Some(true));
+    assert_eq!(a.alloc_modify_index, answer["Index"].as_u64().unwrap());
+}
+
+// req: API-003 (writes to a missing job are the recorded 404, at the
+// state's index)
+#[tokio::test]
+async fn missing_jobs_are_404() {
+    let (api, log) = registered().await;
+    let want = recorded("jobs", "read-missing");
+    for (method, uri) in [
+        ("DELETE", "/v1/job/nope"),
+        ("DELETE", "/v1/job/nope?purge=true"),
+        ("POST", "/v1/job/nope/evaluate"),
+        ("DELETE", "/v1/job/fixture-jobs?namespace=other"),
+    ] {
+        let r = send(api.clone(), method, uri, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(r.headers()["x-nomad-index"], "1");
+        assert_eq!(text(r).await, want["body"]["text"].as_str().unwrap());
+    }
+    assert_eq!(log.reader().snapshot().index(), 1, "nothing written");
+}
+
+// req: API-003 (a purge value that is not a boolean is a 400)
+#[tokio::test]
+async fn a_malformed_purge_is_400() {
+    let (api, log) = registered().await;
+    let r = send(
+        api,
+        "DELETE",
+        "/v1/job/fixture-jobs?purge=maybe",
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(log.reader().snapshot().index(), 1);
 }

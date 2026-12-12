@@ -329,7 +329,7 @@ fn writes_of_keeps_the_outbox_order() {
             Write::Gc(_) => "gc",
             Write::Deployments(_) => "deployments",
             Write::UpsertNode(_) => "node",
-            Write::Register { .. } => "register",
+            Write::Register { .. } | Write::Deregister { .. } | Write::Evaluate { .. } => "request",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);
@@ -1198,5 +1198,189 @@ mod register {
         assert_eq!(applied.evals.len(), 0);
         assert_eq!(applied.jobs.len(), 1);
         assert_eq!(applied.jobs[0].status, "running");
+    }
+}
+
+mod stop_purge_evaluate {
+    use super::*;
+    use ronin_server::commit::CommitError;
+    use ronin_server::eval_writes::{TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER};
+
+    fn try_commit(store: &mut StateStore, write: Write) -> Result<Applied, CommitError> {
+        let mut txn = store.txn(10).unwrap();
+        let applied = apply(&mut txn, write, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    fn deregister(purge: bool, id: &str) -> Write {
+        Write::Deregister {
+            namespace: "default".into(),
+            job_id: id.into(),
+            purge,
+            eval_id: "x1".into(),
+        }
+    }
+
+    fn evaluate(force_reschedule: bool, id: &str) -> Write {
+        Write::Evaluate {
+            namespace: "default".into(),
+            job_id: id.into(),
+            eval_id: "x1".into(),
+            force_reschedule,
+        }
+    }
+
+    // req: STS-4 (a stop writes the next version, stopped, with a
+    // job-deregister evaluation)
+    #[test]
+    fn a_stop_writes_a_stopped_version() {
+        let mut store = store();
+        let applied = commit(&mut store, deregister(false, "web"));
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        assert_eq!(
+            (
+                j.version,
+                j.stop,
+                j.job_modify_index,
+                j.modify_index,
+                j.create_index
+            ),
+            (1, true, 10, 10, 0),
+            "the stored CreateIndex is kept"
+        );
+        assert_eq!((j.status.as_str(), j.submit_time), ("dead", NOW));
+        assert!(s.job_version("default", "web", 1).unwrap().stop);
+        let e = s.eval("x1").unwrap();
+        assert_eq!(
+            (
+                e.triggered_by.as_str(),
+                e.status.as_str(),
+                e.job_modify_index,
+                e.r#type.as_str(),
+                e.priority
+            ),
+            (TRIGGER_JOB_DEREGISTER, "pending", 10, "service", 50)
+        );
+        assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 1));
+        assert!(applied.removed_jobs.is_empty());
+    }
+
+    // req: STS-4 (a purge deletes the job, its versions and its summary;
+    // its evaluation is job-deregister at the write's index)
+    #[test]
+    fn a_purge_removes_the_job() {
+        let mut store = store();
+        commit(&mut store, deregister(false, "web"));
+        assert!(
+            store
+                .reader()
+                .snapshot()
+                .job_summary("default", "web")
+                .is_some()
+        );
+        let mut txn = store.txn(11).unwrap();
+        let applied = apply(&mut txn, deregister(true, "web"), NOW).unwrap();
+        txn.commit();
+        let s = store.reader().snapshot();
+        assert!(s.job("default", "web").is_none());
+        assert_eq!(s.job_versions("default", "web").count(), 0);
+        assert!(s.job_summary("default", "web").is_none());
+        let e = s.eval("x1").unwrap();
+        assert_eq!(
+            (
+                e.triggered_by.as_str(),
+                e.job_modify_index,
+                e.r#type.as_str()
+            ),
+            (TRIGGER_JOB_DEREGISTER, 11, "service")
+        );
+        assert_eq!(
+            applied.removed_jobs,
+            vec![("default".to_string(), "web".to_string())]
+        );
+        assert!(applied.jobs.is_empty());
+        assert_eq!(applied.evals.len(), 1);
+    }
+
+    // req: STS-4 (an evaluation of a job carries the job's own
+    // JobModifyIndex; without ForceReschedule no allocation changes)
+    #[test]
+    fn evaluate_writes_a_register_evaluation() {
+        let mut store = store();
+        let mut txn = store.txn(4).unwrap();
+        txn.upsert_job(Job {
+            job_modify_index: 2,
+            ..job()
+        });
+        txn.upsert_alloc(Allocation {
+            client_status: "failed".into(),
+            ..alloc("af", 4)
+        });
+        txn.commit();
+        let applied = commit(&mut store, evaluate(false, "web"));
+        let s = store.reader().snapshot();
+        let e = s.eval("x1").unwrap();
+        assert_eq!(
+            (e.triggered_by.as_str(), e.job_modify_index, e.create_index),
+            (TRIGGER_JOB_REGISTER, 2, 10)
+        );
+        assert_eq!(s.alloc("af").unwrap().modify_index, 4);
+        assert_eq!(applied.evals.len(), 1);
+    }
+
+    // req: STS-4 (ForceReschedule marks the job's failed allocations, and
+    // only those)
+    #[test]
+    fn force_reschedule_marks_failed_allocations() {
+        let mut store = store();
+        let mut txn = store.txn(4).unwrap();
+        txn.upsert_alloc(Allocation {
+            client_status: "failed".into(),
+            ..alloc("af", 4)
+        });
+        txn.upsert_alloc(Allocation {
+            client_status: "failed".into(),
+            job_id: "other".into(),
+            ..alloc("ao", 4)
+        });
+        txn.commit();
+        commit(&mut store, evaluate(true, "web"));
+        let s = store.reader().snapshot();
+        let af = s.alloc("af").unwrap();
+        assert_eq!(
+            (
+                af.desired_transition.force_reschedule,
+                af.modify_index,
+                af.alloc_modify_index,
+                af.create_index
+            ),
+            (Some(true), 10, 10, 4)
+        );
+        let a0 = s.alloc("a0").unwrap();
+        assert_eq!(
+            (a0.desired_transition.force_reschedule, a0.modify_index),
+            (None, 3)
+        );
+        assert_eq!(s.alloc("ao").unwrap().modify_index, 4);
+    }
+
+    // req: STS-4 (a write naming a missing job is refused)
+    #[test]
+    fn a_missing_job_is_not_found() {
+        let not_found = Err(CommitError::NotFound {
+            what: "job",
+            id: "nope".into(),
+        });
+        for write in [
+            deregister(false, "nope"),
+            deregister(true, "nope"),
+            evaluate(false, "nope"),
+        ] {
+            let mut store = store();
+            assert_eq!(try_commit(&mut store, write), not_found);
+            assert_eq!(store.reader().snapshot().index(), 3, "nothing written");
+        }
     }
 }

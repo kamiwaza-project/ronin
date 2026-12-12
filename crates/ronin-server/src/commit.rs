@@ -30,13 +30,15 @@ use crate::applier::{PlanResult, Ticket};
 use crate::deployments::DeploymentWrites;
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
-use crate::eval_writes::{TRIGGER_JOB_REGISTER, TRIGGER_PERIODIC_JOB};
+use crate::eval_writes::{TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER, TRIGGER_PERIODIC_JOB};
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
 use crate::leader::{EVAL_PENDING, Outbox};
 use crate::periodic::Launch;
 use crate::summary::{JOB_PENDING, refresh};
 
+/// Client status of a failed allocation.
+const ALLOC_FAILED: &str = "failed";
 /// Evaluation status: replaced by a newer one of its job.
 pub const EVAL_CANCELED: &str = "canceled";
 /// Evaluation status: could not be processed.
@@ -80,6 +82,29 @@ pub enum Write {
     /// A node registers or updates itself (the client RPC to come; the dev
     /// agent's tests use it).
     UpsertNode(Box<Node>),
+    /// A job stop, or with `purge` its removal (plan Q25), with its
+    /// evaluation's ID.
+    Deregister {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
+        /// Whether to delete the job instead of stopping it.
+        purge: bool,
+        /// The evaluation's ID.
+        eval_id: String,
+    },
+    /// A new evaluation of a job (plan Q26).
+    Evaluate {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
+        /// The evaluation's ID.
+        eval_id: String,
+        /// Whether the job's failed allocations are rescheduled now.
+        force_reschedule: bool,
+    },
 }
 
 /// What a write changed, for [`report`].
@@ -147,6 +172,34 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
         Write::UpsertNode(n) => applied.nodes.push(node(txn, *n)),
         Write::Register { job, eval_id } => register(txn, *job, eval_id, now, &mut applied),
+        Write::Deregister {
+            namespace,
+            job_id,
+            purge,
+            eval_id,
+        } => deregister(
+            txn,
+            (&namespace, &job_id),
+            purge,
+            eval_id,
+            now,
+            &mut applied,
+        )?,
+        Write::Evaluate {
+            namespace,
+            job_id,
+            eval_id,
+            force_reschedule,
+        } => {
+            let e = evaluate(
+                txn,
+                (&namespace, &job_id),
+                force_reschedule,
+                &mut allocs_written,
+            )?;
+            let e = job_eval(eval_id, &e, TRIGGER_JOB_REGISTER, now);
+            applied.evals.push(eval(txn, e));
+        }
     }
     debug_assert_eq!(txn.index(), index);
     // Every job whose allocations or evaluations changed gets its summary
@@ -454,6 +507,91 @@ fn register(
     applied.jobs.push(job);
 }
 
+/// The stored job `namespace`/`id`.
+fn stored_job(txn: &Txn<'_>, (namespace, id): (&str, &str)) -> Result<Job, CommitError> {
+    txn.state()
+        .job(namespace, id)
+        .map(|j| j.as_ref().clone())
+        .ok_or_else(|| CommitError::NotFound {
+            what: "job",
+            id: id.to_owned(),
+        })
+}
+
+/// A job stop (the next version, stopped) or purge (plan Q25), with its
+/// `job-deregister` evaluation at the write's index.
+fn deregister(
+    txn: &mut Txn<'_>,
+    key: (&str, &str),
+    purge: bool,
+    eval_id: String,
+    now: i64,
+    applied: &mut Applied,
+) -> Result<(), CommitError> {
+    let stored = stored_job(txn, key)?;
+    let e = if purge {
+        remove_job(txn, key, applied);
+        Evaluation {
+            job_modify_index: txn.index(),
+            ..job_eval(eval_id, &stored, TRIGGER_JOB_DEREGISTER, now)
+        }
+    } else {
+        let job = Job {
+            version: stored.version + 1,
+            stop: true,
+            ..stored
+        };
+        let job = register_job(txn, job, now);
+        let e = job_eval(eval_id, &job, TRIGGER_JOB_DEREGISTER, now);
+        applied.jobs.push(job);
+        e
+    };
+    applied.evals.push(eval(txn, e));
+    Ok(())
+}
+
+/// The job to evaluate (plan Q26); with `force_reschedule`, its failed
+/// allocations are marked for rescheduling.
+fn evaluate(
+    txn: &mut Txn<'_>,
+    key: (&str, &str),
+    force_reschedule: bool,
+    allocs_written: &mut Vec<(String, String)>,
+) -> Result<Job, CommitError> {
+    let job = stored_job(txn, key)?;
+    if force_reschedule {
+        let failed: Vec<Allocation> = txn
+            .state()
+            .allocs_by_job(key.0, key.1)
+            .filter(|a| a.client_status == ALLOC_FAILED)
+            .map(|a| a.as_ref().clone())
+            .collect();
+        for mut a in failed {
+            a.desired_transition.force_reschedule = Some(true);
+            allocs_written.push((a.namespace.clone(), a.job_id.clone()));
+            alloc(txn, a);
+        }
+    }
+    Ok(job)
+}
+
+/// Deletes the job `namespace`/`id` with its versions and summary.
+fn remove_job(txn: &mut Txn<'_>, (namespace, id): (&str, &str), applied: &mut Applied) {
+    let versions: Vec<u64> = txn
+        .state()
+        .job_versions(namespace, id)
+        .map(|j| j.version)
+        .collect();
+    for v in versions {
+        txn.delete_job_version(namespace, id, v);
+    }
+    txn.delete_job_summary(namespace, id);
+    txn.delete_job(namespace, id);
+    applied
+        .removed_jobs
+        .push((namespace.to_owned(), id.to_owned()));
+}
+
 /// A periodic child job, registered, with its evaluation.
 fn launch_child(
     txn: &mut Txn<'_>,
@@ -473,22 +611,9 @@ fn launch_child(
 fn collect(txn: &mut Txn<'_>, plan: &GcPlan, applied: &mut Applied) {
     for t in &plan.jobs {
         let current = txn.state().job(&t.namespace, &t.id).map(|j| j.modify_index);
-        if current != Some(t.modify_index) {
-            continue;
+        if current == Some(t.modify_index) {
+            remove_job(txn, (&t.namespace, &t.id), applied);
         }
-        let versions: Vec<u64> = txn
-            .state()
-            .job_versions(&t.namespace, &t.id)
-            .map(|j| j.version)
-            .collect();
-        for v in versions {
-            txn.delete_job_version(&t.namespace, &t.id, v);
-        }
-        txn.delete_job_summary(&t.namespace, &t.id);
-        txn.delete_job(&t.namespace, &t.id);
-        applied
-            .removed_jobs
-            .push((t.namespace.clone(), t.id.clone()));
     }
     for t in &plan.evals {
         if txn.state().eval(&t.id).map(|e| e.modify_index) == Some(t.modify_index) {

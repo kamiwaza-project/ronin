@@ -6,11 +6,12 @@
 //! as recorded.
 
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use ronin_jobspec::validate::validate;
-use ronin_server::commit::Write;
-use ronin_structs::JobRegisterResponse;
+use ronin_server::commit::{CommitError, Write};
+use ronin_server::log::LogError;
+use ronin_structs::{JobDeregisterResponse, JobRegisterResponse};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -54,13 +55,126 @@ pub async fn register(
             job: Box::new(job),
             eval_id: eval_id.clone(),
         })
-        .await?;
+        .await
+        .map_err(|e| refused(&api, e))?;
     let body = JobRegisterResponse {
         eval_create_index: if eval_id.is_some() { index } else { 0 },
         eval_id: eval_id.unwrap_or_default(),
         index,
         job_modify_index: index,
         // KnownLeader stays false, as recorded.
+        ..JobRegisterResponse::default()
+    };
+    Ok(json_write(index, &body))
+}
+
+/// A write the log refused: a missing object is its 404 at the state's
+/// index; anything else is a 500.
+fn refused(api: &Api, e: LogError) -> ApiError {
+    match e {
+        LogError::Commit(CommitError::NotFound { what, .. }) => ApiError::NotFound {
+            what,
+            index: api.reader().snapshot().index(),
+            known_leader: api.known_leader(),
+        },
+        LogError::Halted(_) => ApiError::from(e),
+    }
+}
+
+/// The query of a job stop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct DeregisterQuery {
+    /// Whether to delete the job instead of stopping it.
+    pub purge: bool,
+}
+
+/// `DELETE /v1/job/:job_id`: stops the job, or with `purge` deletes it
+/// (plan Q25).
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed query (axum's rejection);
+/// [`ApiError::NotFound`] for a missing job; [`ApiError::Internal`] when
+/// the write fails.
+pub async fn deregister(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+    Query(q): Query<DeregisterQuery>,
+) -> Result<Response, ApiError> {
+    let eval_id = api.ids.generate().to_string();
+    let (index, _) = api
+        .log
+        .write(Write::Deregister {
+            namespace: scope.namespace,
+            job_id,
+            purge: q.purge,
+            eval_id: eval_id.clone(),
+        })
+        .await
+        .map_err(|e| refused(&api, e))?;
+    let body = JobDeregisterResponse {
+        eval_create_index: index,
+        eval_id,
+        index,
+        job_modify_index: index,
+        ..JobDeregisterResponse::default()
+    };
+    Ok(json_write(index, &body))
+}
+
+/// The body of `job evaluate` (public API docs; the rest is ignored).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct EvaluateBody {
+    #[serde(rename = "EvalOptions")]
+    options: EvalOptions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct EvalOptions {
+    #[serde(rename = "ForceReschedule")]
+    force_reschedule: bool,
+}
+
+/// `POST`/`PUT /v1/job/:job_id/evaluate`: a new `job-register` evaluation
+/// of the job (plan Q26). An empty body evaluates without options.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed body; [`ApiError::NotFound`]
+/// for a missing job; [`ApiError::Internal`] when the write fails.
+pub async fn evaluate(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: EvaluateBody = if body.is_empty() {
+        EvaluateBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?
+    };
+    let eval_id = api.ids.generate().to_string();
+    let (index, applied) = api
+        .log
+        .write(Write::Evaluate {
+            namespace: scope.namespace,
+            job_id,
+            eval_id: eval_id.clone(),
+            force_reschedule: request.options.force_reschedule,
+        })
+        .await
+        .map_err(|e| refused(&api, e))?;
+    let body = JobRegisterResponse {
+        eval_create_index: index,
+        job_modify_index: applied
+            .evals
+            .iter()
+            .find(|e| e.id == eval_id)
+            .map_or(0, |e| e.job_modify_index),
+        eval_id,
+        index,
         ..JobRegisterResponse::default()
     };
     Ok(json_write(index, &body))
