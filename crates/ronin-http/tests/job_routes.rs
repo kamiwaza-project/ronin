@@ -216,13 +216,198 @@ mod revert_and_stable {
                 status_and_text(&api, "PUT", uri, &json!({"JobVersion": 5, "Stable": true})).await;
             assert_eq!((status, body_text.as_str()), (StatusCode::NOT_FOUND, want));
         }
-        let (status, _) = status_and_text(
-            &api,
-            "PUT",
-            "/v1/job/web/stable",
-            &json!({"JobID": "x", "JobVersion": 0}),
+        for body in [json!({"JobID": "x", "JobVersion": 0}), json!("x")] {
+            let (status, _) = status_and_text(&api, "PUT", "/v1/job/web/stable", &body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+}
+
+mod scale_status {
+    use super::*;
+    use common::writable_api;
+    use ronin_server::applier::{PlanQueue, PlanResult};
+    use ronin_server::commit::Write;
+    use ronin_server::log::{LocalLog, Log};
+    use ronin_server::plan_request::PlanRequest;
+    use ronin_structs::{Allocation, Deployment, DeploymentState, Job};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    async fn plan(log: &LocalLog, allocs: Vec<Allocation>, deployment: Option<Deployment>) {
+        let result = PlanResult {
+            committed: PlanRequest {
+                upsert: indexmap::IndexMap::from([("n1".to_string(), allocs)]),
+                deployment,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        log.write(Write::Plan(PlanQueue::default().ticket(), result))
+            .await
+            .unwrap();
+    }
+
+    fn alloc(id: &str, desired: &str, client: &str) -> Allocation {
+        Allocation {
+            id: id.into(),
+            namespace: "default".into(),
+            job_id: "web".into(),
+            node_id: "n1".into(),
+            task_group: "g".into(),
+            desired_status: desired.into(),
+            client_status: client.into(),
+            job: Some(Box::new(Job {
+                id: "web".into(),
+                namespace: "default".into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn deployment(id: &str, version: u64, placed: i64, healthy: i64, unhealthy: i64) -> Deployment {
+        Deployment {
+            id: id.into(),
+            namespace: "default".into(),
+            job_id: "web".into(),
+            job_version: version,
+            status: "running".into(),
+            task_groups: Some(indexmap::IndexMap::from([(
+                "g".to_owned(),
+                Some(DeploymentState {
+                    placed_allocs: placed,
+                    healthy_allocs: healthy,
+                    unhealthy_allocs: unhealthy,
+                    ..Default::default()
+                }),
+            )])),
+            ..Default::default()
+        }
+    }
+
+    async fn api_and_log() -> (Api, Arc<LocalLog>) {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        ok(&api, "PUT", "/v1/jobs", &web(3)).await;
+        (api, log)
+    }
+
+    // req: API-001 (the scale status has the docs sample's keys; Events is
+    // null, Q41)
+    #[tokio::test]
+    async fn scale_status_has_the_docs_shape() {
+        let (api, _log) = api_and_log().await;
+        let r = send(api.clone(), "GET", "/v1/job/web/scale", &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let index = r.headers()["x-nomad-index"].to_str().unwrap().to_owned();
+        let got = json_of(r).await;
+        assert_eq!(
+            keys(&got),
+            [
+                "JobCreateIndex",
+                "JobID",
+                "JobModifyIndex",
+                "JobStopped",
+                "Namespace",
+                "TaskGroups"
+            ]
+        );
+        assert_eq!(
+            (
+                &got["JobID"],
+                &got["Namespace"],
+                &got["JobStopped"],
+                &got["JobCreateIndex"],
+                &got["JobModifyIndex"]
+            ),
+            (
+                &json!("web"),
+                &json!("default"),
+                &json!(false),
+                &json!(1),
+                &json!(2)
+            )
+        );
+        assert_eq!(index, "2");
+        assert_eq!(
+            got["TaskGroups"],
+            json!({"g": {"Desired": 3, "Events": null, "Healthy": 0, "Placed": 0, "Running": 0, "Unhealthy": 0}})
+        );
+    }
+
+    // req: API-001 (Placed, Healthy and Unhealthy come from the current
+    // version's newest deployment; Running counts running allocations
+    // desired to run, Q41)
+    #[tokio::test]
+    async fn scale_status_counts() {
+        let (api, log) = api_and_log().await;
+        plan(
+            &log,
+            vec![
+                alloc("a1", "run", "running"),
+                alloc("a2", "stop", "running"),
+                alloc("a3", "run", "pending"),
+                Allocation {
+                    task_group: "other".into(),
+                    ..alloc("a4", "run", "running")
+                },
+            ],
+            Some(deployment("d1", 1, 2, 1, 1)),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let got = ok(&api, "GET", "/v1/job/web/scale", &Value::Null).await;
+        assert_eq!(
+            got["TaskGroups"]["g"],
+            json!({"Desired": 3, "Events": null, "Healthy": 1, "Placed": 2, "Running": 1, "Unhealthy": 1})
+        );
+    }
+
+    // req: API-001 (a deployment of an older version does not count, Q41)
+    #[tokio::test]
+    async fn a_deployment_of_an_older_version_is_ignored() {
+        let (api, log) = api_and_log().await;
+        plan(&log, vec![], Some(deployment("d0", 0, 5, 5, 0))).await;
+        let got = ok(&api, "GET", "/v1/job/web/scale", &Value::Null).await;
+        assert_eq!(got["TaskGroups"]["g"]["Placed"], 0);
+    }
+
+    // req: API-003 (a missing job is the 404 of the job reads)
+    #[tokio::test]
+    async fn scale_status_of_a_missing_job_is_404() {
+        let (api, _log) = api_and_log().await;
+        let (status, body) = status_and_text(&api, "GET", "/v1/job/gone/scale", &Value::Null).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "job not found")
+        );
+    }
+
+    // req: BQ-1 (the scale status blocks until the job's allocations
+    // change)
+    #[tokio::test]
+    async fn scale_status_blocks() {
+        let (api, log) = api_and_log().await;
+        let r = tokio::spawn({
+            let api = api.clone();
+            async move {
+                send(
+                    api,
+                    "GET",
+                    "/v1/job/web/scale?index=2&wait=1m",
+                    &Value::Null,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!r.is_finished(), "it waits");
+        plan(&log, vec![alloc("a1", "run", "running")], None).await;
+        let r = tokio::time::timeout(Duration::from_secs(2), r)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.headers()["x-nomad-index"], "3");
+        assert_eq!(json_of(r).await["TaskGroups"]["g"]["Running"], 1);
     }
 }

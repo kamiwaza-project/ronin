@@ -5,14 +5,19 @@
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
+use std::collections::BTreeMap;
+
 use ronin_server::commit::{VersionRef, Write};
-use ronin_structs::JobRegisterResponse;
+use ronin_state::{State as JobState, Table};
+use ronin_structs::{Job, JobRegisterResponse};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Api;
+use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::{ERR_BAD_BODY, PLAN_ID_MISMATCH};
-use crate::response::{ApiError, Scope, json_write};
+use crate::reads::{ReadQuery, read_index};
+use crate::response::{ApiError, Scope, json_read, json_write};
 use crate::writes::refused;
 
 /// 400: a revert names both a version and a tag (provisional text, plan
@@ -143,4 +148,117 @@ pub async fn stable(
         ..JobStabilityResponse::default()
     };
     Ok(json_write(index, &body))
+}
+
+/// A task group's scale status (public API docs; plan Q41).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TaskGroupScaleStatus {
+    /// The group's count.
+    pub desired: i64,
+    /// Scaling events: none are stored, so always `null`.
+    pub events: Option<Vec<()>>,
+    /// Healthy allocations of the current version's newest deployment.
+    pub healthy: i64,
+    /// Placed allocations of that deployment.
+    pub placed: i64,
+    /// Allocations running and desired to run.
+    pub running: i64,
+    /// Unhealthy allocations of that deployment.
+    pub unhealthy: i64,
+}
+
+/// A job's scale status (public API docs; plan Q41).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct JobScaleStatus {
+    /// The job's `CreateIndex`.
+    pub job_create_index: u64,
+    /// The job's ID.
+    #[serde(rename = "JobID")]
+    pub job_id: String,
+    /// The job's `JobModifyIndex`.
+    pub job_modify_index: u64,
+    /// Whether the job is stopped.
+    pub job_stopped: bool,
+    /// The job's namespace.
+    pub namespace: String,
+    /// Each group's status, by name.
+    pub task_groups: BTreeMap<String, TaskGroupScaleStatus>,
+}
+
+/// The tables the scale status reads.
+const SCALE_TABLES: [Table; 3] = [Table::Jobs, Table::Deployment, Table::Allocs];
+
+/// `job`'s scale status in `state` (plan Q41).
+fn scale_status(state: &JobState, job: &Job) -> JobScaleStatus {
+    let deployment = state
+        .deployments_by_job(&job.namespace, &job.id)
+        .filter(|d| d.job_version == job.version)
+        .max_by_key(|d| d.create_index);
+    let allocs: Vec<_> = state.allocs_by_job(&job.namespace, &job.id).collect();
+    let task_groups = job
+        .task_groups
+        .iter()
+        .flatten()
+        .map(|g| {
+            let d = deployment
+                .and_then(|d| d.task_groups.as_ref())
+                .and_then(|groups| groups.get(&g.name))
+                .and_then(Option::as_ref);
+            let running = allocs
+                .iter()
+                .filter(|a| {
+                    a.task_group == g.name
+                        && a.desired_status == "run"
+                        && a.client_status == "running"
+                })
+                .count();
+            let status = TaskGroupScaleStatus {
+                desired: g.count,
+                events: None,
+                healthy: d.map_or(0, |d| d.healthy_allocs),
+                placed: d.map_or(0, |d| d.placed_allocs),
+                running: i64::try_from(running).unwrap_or(i64::MAX),
+                unhealthy: d.map_or(0, |d| d.unhealthy_allocs),
+            };
+            (g.name.clone(), status)
+        })
+        .collect();
+    JobScaleStatus {
+        job_create_index: job.create_index,
+        job_id: job.id.clone(),
+        job_modify_index: job.job_modify_index,
+        job_stopped: job.stop,
+        namespace: job.namespace.clone(),
+        task_groups,
+    }
+}
+
+/// `GET /v1/job/:job_id/scale`: the job's scale status (plan Q41),
+/// blocking on the jobs, deployments and allocations.
+///
+/// # Errors
+/// [`ApiError::NotFound`] for a missing job; a malformed blocking query
+/// (see [`blocking`]).
+pub async fn scale_status_read(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(q): Query<ReadQuery>,
+    Query(b): Query<BlockingQuery>,
+) -> Result<Response, ApiError> {
+    blocking(&api, &b, &SCALE_TABLES, |state| {
+        let index = read_index(state, &SCALE_TABLES);
+        let job = state.job(&q.namespace, &job_id).ok_or(ApiError::NotFound {
+            what: "job",
+            index,
+            known_leader: api.known_leader(),
+        })?;
+        Ok(json_read(
+            index,
+            api.known_leader(),
+            &scale_status(state, job),
+        ))
+    })
+    .await
 }
