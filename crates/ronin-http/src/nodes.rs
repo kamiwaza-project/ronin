@@ -14,7 +14,7 @@ use ronin_structs::{Allocation, Node, NodeListStub};
 use serde::Deserialize;
 
 use crate::Api;
-use crate::evals::no_filter;
+use crate::listing::{ListQuery, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, json_read};
 
@@ -33,8 +33,6 @@ pub struct NodeQuery {
     /// Whether stubs carry the node's OS name.
     #[serde(default)]
     pub os: bool,
-    /// A filter expression: refused until supported (plan Q16).
-    pub filter: Option<String>,
 }
 
 /// The list stub of `node`.
@@ -90,19 +88,20 @@ fn host(addr: &str) -> &str {
 /// `GET /v1/nodes`: the nodes whose ID starts with `prefix`, as stubs.
 ///
 /// # Errors
-/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+/// [`ApiError::BadRequest`] for a bad `filter` (plan Q33).
 pub async fn list(
     State(api): State<Api>,
     Query(q): Query<NodeQuery>,
+    Query(l): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    no_filter(q.filter.as_ref())?;
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Nodes]);
-    let stubs: Vec<NodeListStub> = state
+    let stubs: Vec<(String, NodeListStub)> = state
         .nodes_by_prefix(&q.prefix)
-        .map(|n| node_stub(n, q.resources, q.os))
+        .map(|n| (n.id.clone(), node_stub(n, q.resources, q.os)))
         .collect();
-    Ok(json_read(index, api.known_leader(), &stubs))
+    let (page, next) = list_page(stubs, &l)?;
+    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
 }
 
 /// `GET /v1/node/:node_id`: the node.

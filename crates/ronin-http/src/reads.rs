@@ -19,8 +19,8 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::allocs::stub;
-use crate::evals::no_filter;
 use crate::jobs::NAMESPACE_ANY;
+use crate::listing::{ListQuery, json_list, list_page};
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
 /// The query parameters of the jobs reads.
@@ -43,8 +43,6 @@ pub struct ReadQuery {
     pub diffs: bool,
     /// The version every other one is diffed against.
     pub diff_version: Option<u64>,
-    /// A filter expression: refused until supported (plan Q16).
-    pub filter: Option<String>,
 }
 
 /// The index of a read of `tables` (plan Q7), at least 1: an index of 0
@@ -175,18 +173,21 @@ pub fn job_stub(job: &Job, summary: Option<&JobSummary>, meta: bool) -> JobListS
 }
 
 /// `GET /v1/jobs`: the jobs of the namespace (every namespace with `*`)
-/// whose ID starts with `prefix`, as stubs, by namespace then ID.
+/// whose ID starts with `prefix`, as stubs, by namespace then ID. Their
+/// position key (plan Q35) is the ID, `<namespace>.<id>` across
+/// namespaces.
 ///
 /// # Errors
-/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+/// [`ApiError::BadRequest`] for a bad `filter` (plan Q33).
 pub async fn list(
     State(api): State<Api>,
     Query(q): Query<ReadQuery>,
+    Query(l): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    no_filter(q.filter.as_ref())?;
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Jobs, Table::JobSummary]);
-    let jobs: Vec<&Arc<Job>> = if q.namespace == NAMESPACE_ANY {
+    let any = q.namespace == NAMESPACE_ANY;
+    let jobs: Vec<&Arc<Job>> = if any {
         state
             .jobs()
             .filter(|j| j.id.starts_with(&q.prefix))
@@ -194,14 +195,20 @@ pub async fn list(
     } else {
         state.jobs_by_prefix(&q.namespace, &q.prefix).collect()
     };
-    let stubs: Vec<JobListStub> = jobs
+    let stubs: Vec<(String, JobListStub)> = jobs
         .into_iter()
         .map(|j| {
             let summary = state.job_summary(&j.namespace, &j.id);
-            job_stub(j, summary.map(AsRef::as_ref), q.meta)
+            let key = if any {
+                format!("{}.{}", j.namespace, j.id)
+            } else {
+                j.id.clone()
+            };
+            (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
         })
         .collect();
-    Ok(json_read(index, api.known_leader(), &stubs))
+    let (page, next) = list_page(stubs, &l)?;
+    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
 }
 
 /// `GET /v1/job/:job_id/evaluations`: the job's evaluations.

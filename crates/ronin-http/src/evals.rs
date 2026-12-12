@@ -17,12 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::Api;
 use crate::allocs::stub;
 use crate::jobs::NAMESPACE_ANY;
+use crate::listing::{ListQuery, filtered, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
-
-/// 400: list filters (`filter`) are not supported yet (provisional, plan
-/// Q16).
-pub const ERR_NO_FILTER: &str = "filter expressions are not supported";
 
 /// The query parameters of the evaluation reads.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -36,19 +33,6 @@ pub struct EvalQuery {
     /// Whether an evaluation lists its related ones.
     #[serde(default)]
     pub related: bool,
-    /// A filter expression: refused until supported.
-    pub filter: Option<String>,
-}
-
-/// Refuses a list `filter` (plan Q16); an empty one filters nothing.
-///
-/// # Errors
-/// [`ApiError::BadRequest`] when there is a non-empty one.
-pub fn no_filter(filter: Option<&String>) -> Result<(), ApiError> {
-    match filter {
-        Some(f) if !f.is_empty() => Err(ApiError::BadRequest(ERR_NO_FILTER.to_owned())),
-        _ => Ok(()),
-    }
 }
 
 /// The answer of `GET /v1/evaluations/count` (as recorded).
@@ -170,31 +154,35 @@ fn listed<'a>(
 /// with `prefix`.
 ///
 /// # Errors
-/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+/// [`ApiError::BadRequest`] for a bad `filter` (plan Q33).
 pub async fn list(
     State(api): State<Api>,
     Query(q): Query<EvalQuery>,
+    Query(l): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    no_filter(q.filter.as_ref())?;
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
-    let evals: Vec<&Evaluation> = listed(&state, &q).collect();
-    Ok(json_read(index, api.known_leader(), &evals))
+    let evals = listed(&state, &q).map(|e| (e.id.clone(), e)).collect();
+    let (page, next) = list_page(evals, &l)?;
+    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
 }
 
 /// `GET /v1/evaluations/count`: how many evaluations the list would hold.
 ///
+/// It counts what `filter` matches and ignores the page.
+///
 /// # Errors
-/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+/// [`ApiError::BadRequest`] for a bad `filter` (plan Q33).
 pub async fn count(
     State(api): State<Api>,
     Query(q): Query<EvalQuery>,
+    Query(l): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    no_filter(q.filter.as_ref())?;
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
+    let matching = filtered(listed(&state, &q).map(|e| (e.id.clone(), e)).collect(), &l)?;
     let body = EvalCount {
-        count: u64::try_from(listed(&state, &q).count()).unwrap_or(u64::MAX),
+        count: u64::try_from(matching.len()).unwrap_or(u64::MAX),
         index,
         known_leader: api.known_leader(),
         ..EvalCount::default()

@@ -13,8 +13,8 @@ use ronin_structs::{AllocListStub, Allocation};
 use serde::Deserialize;
 
 use crate::Api;
-use crate::evals::no_filter;
 use crate::jobs::NAMESPACE_ANY;
+use crate::listing::{ListQuery, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -30,8 +30,6 @@ pub struct AllocQuery {
     /// Whether stubs carry the allocated resources.
     #[serde(default)]
     pub resources: bool,
-    /// A filter expression: refused until supported (plan Q16).
-    pub filter: Option<String>,
 }
 
 /// The list stub of `alloc`: its own node name, and with `resources` its
@@ -53,20 +51,21 @@ pub fn stub(alloc: &Allocation, resources: bool) -> AllocListStub {
 /// with `prefix`, as stubs.
 ///
 /// # Errors
-/// [`ApiError::BadRequest`] for a `filter` (plan Q16).
+/// [`ApiError::BadRequest`] for a bad `filter` (plan Q33).
 pub async fn list(
     State(api): State<Api>,
     Query(q): Query<AllocQuery>,
+    Query(l): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    no_filter(q.filter.as_ref())?;
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
-    let stubs: Vec<AllocListStub> = state
+    let stubs: Vec<(String, AllocListStub)> = state
         .allocs_by_prefix(&q.prefix)
         .filter(|a| q.namespace == NAMESPACE_ANY || a.namespace == q.namespace)
-        .map(|a| stub(a, q.resources))
+        .map(|a| (a.id.clone(), stub(a, q.resources)))
         .collect();
-    Ok(json_read(index, api.known_leader(), &stubs))
+    let (page, next) = list_page(stubs, &l)?;
+    Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
 }
 
 /// `GET /v1/allocation/:alloc_id`: the allocation.

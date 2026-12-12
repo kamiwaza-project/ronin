@@ -12,7 +12,6 @@ mod common;
 
 use axum::http::StatusCode;
 use common::{Recorded, get, matches_recording, text};
-use ronin_http::evals::ERR_NO_FILTER;
 use ronin_structs::{Evaluation, Job};
 use serde_json::Value;
 
@@ -178,33 +177,19 @@ async fn related_follows_the_links() {
     assert!(plain.get("RelatedEvals").is_none(), "only when asked");
 }
 
-// req: API-005 (no filter language yet: a filter is refused, not ignored)
+// req: API-005 (the recorded filtered list)
 #[tokio::test]
-async fn a_filter_is_not_supported_yet() {
-    let r = get(
-        late().build().0,
-        "/v1/evaluations?filter=TriggeredBy%20%3D%3D%20%22job-register%22",
+async fn the_recorded_filtered_list() {
+    matches_recording(
+        get(
+            late().build().0,
+            "/v1/evaluations?filter=TriggeredBy%20%3D%3D%20%22job-register%22",
+        )
+        .await,
+        "evaluations",
+        "list-filtered",
     )
     .await;
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(text(r).await, ERR_NO_FILTER);
-    for list in ["/v1/evaluations/count", "/v1/jobs", "/v1/allocations"] {
-        let r = get(late().build().0, &format!("{list}?filter=x")).await;
-        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{list}");
-    }
-    // An empty expression filters nothing: a plain list.
-    for list in [
-        "/v1/evaluations",
-        "/v1/evaluations/count",
-        "/v1/jobs",
-        "/v1/allocations",
-        "/v1/nodes",
-    ] {
-        for query in ["?filter=", "?filter"] {
-            let r = get(late().build().0, &format!("{list}{query}")).await;
-            assert_eq!(r.status(), StatusCode::OK, "{list}{query}");
-        }
-    }
 }
 
 // req: API-004 (prefix and namespaces on the list)

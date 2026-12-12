@@ -19,6 +19,7 @@
 pub mod allocs;
 pub mod evals;
 pub mod jobs;
+pub mod listing;
 pub mod nodes;
 pub mod reads;
 pub mod response;
