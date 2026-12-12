@@ -564,3 +564,81 @@ mod scale {
         );
     }
 }
+
+mod validate {
+    use super::*;
+    use ronin_server::log::Log;
+
+    async fn validated(api: &Api, body: &Value) -> axum::response::Response {
+        let r = send(api.clone(), "POST", "/v1/validate/job", body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r
+    }
+
+    // req: API-001 (a valid job validates: no errors, drivers not
+    // validated, no index headers, Q43)
+    #[tokio::test]
+    async fn a_valid_job_validates() {
+        let (api, _log) = writable_api();
+        let r = validated(&api, &web(1)).await;
+        assert!(r.headers().get("x-nomad-index").is_none());
+        assert_eq!(r.headers()["content-type"], "application/json");
+        assert_eq!(
+            json_of(r).await,
+            json!({"DriverConfigValidated": false, "Error": "", "ValidationErrors": null, "Warnings": ""})
+        );
+    }
+
+    // req: API-003 (an invalid job lists its problems, and Error is their
+    // multierror text)
+    #[tokio::test]
+    async fn an_invalid_job_lists_its_problems() {
+        let (api, _log) = writable_api();
+        let got = json_of(
+            validated(
+                &api,
+                &json!({"Job": {"ID": "x", "Name": "x", "Type": "service"}}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(got["ValidationErrors"], json!(["Missing job task groups"]));
+        assert_eq!(
+            got["Error"],
+            "1 error occurred:\n\t* Missing job task groups\n\n"
+        );
+    }
+
+    // req: API-001 (a body that is the job itself validates too, Q43)
+    #[tokio::test]
+    async fn a_bare_job_body_validates_too() {
+        let (api, _log) = writable_api();
+        let got = json_of(validated(&api, &web(1)["Job"]).await).await;
+        assert_eq!(got["ValidationErrors"], Value::Null);
+        let put = send(api, "PUT", "/v1/validate/job", &web(1)).await;
+        assert_eq!(put.status(), StatusCode::OK);
+    }
+
+    // req: API-003 (a malformed body is a 400)
+    #[tokio::test]
+    async fn a_malformed_body_is_400() {
+        let (api, _log) = writable_api();
+        for body in [json!("x"), json!({"Job": "x"})] {
+            let (status, text) = status_and_text(&api, "POST", "/v1/validate/job", &body).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (StatusCode::BAD_REQUEST, "failed to parse request body"),
+                "{body}"
+            );
+        }
+    }
+
+    // req: API-001 (validation writes nothing)
+    #[tokio::test]
+    async fn validate_writes_nothing() {
+        let (api, log) = writable_api();
+        validated(&api, &web(1)).await;
+        assert_eq!(log.reader().snapshot().index(), 0);
+        assert!(log.reader().snapshot().job("default", "web").is_none());
+    }
+}

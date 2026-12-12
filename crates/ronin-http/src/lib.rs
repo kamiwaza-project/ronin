@@ -170,5 +170,9 @@ pub fn router(api: Api) -> Router {
             "/v1/job/{job_id}/stable",
             post(job_routes::stable).put(job_routes::stable),
         )
+        .route(
+            "/v1/validate/job",
+            post(job_routes::validate).put(job_routes::validate),
+        )
         .with_state(api)
 }
