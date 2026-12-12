@@ -529,3 +529,41 @@ async fn a_halted_log_ends_the_agent() {
     let err = ended.unwrap_err().to_string();
     assert!(err.contains("boom"), "{err}");
 }
+
+// req: BQ-1, ARC-1 (a blocking summary read on the dev agent answers once
+// the scheduler's plan commits)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocking_summary_sees_the_placement() {
+    use ronin_server::commit::Write;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (addr, log) = (agent.http_addr, agent.log());
+    log.write(Write::UpsertNode(Box::new(test_node())))
+        .await
+        .unwrap();
+    let registered = call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    let n = registered["Index"].as_u64().unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        request(
+            addr,
+            "GET",
+            &format!("/v1/job/fixture-jobs/summary?index={n}&wait=10s"),
+            "",
+        ),
+    )
+    .await
+    .expect("the blocking read answers within 10 s");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let index: u64 = response
+        .to_lowercase()
+        .lines()
+        .find_map(|l| l.strip_prefix("x-nomad-index: ").map(str::to_owned))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(index > n, "{index} > {n}");
+    let summary: serde_json::Value = serde_json::from_str(body(&response)).unwrap();
+    assert_eq!(summary["Summary"]["g"]["Starting"], 1);
+    agent.stop().await.unwrap();
+}
