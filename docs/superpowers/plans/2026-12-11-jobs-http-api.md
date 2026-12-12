@@ -42,7 +42,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H4 | Reads | `GET /v1/jobs`, `/v1/job/:id`, `/versions`, `/summary`, `/evaluations`, `/allocations`, `/deployment`, plus 404s; blocking queries, `filter` and pagination later | — (list order provisional, Q8) |
 | H5 | More reads | allocations, evaluations, nodes and status reads, as recorded in `allocations.toml`, `evaluations.toml`, `nodes.toml` and `example-status.toml` | — (`filter` waits for API-005) |
 | H6 | Dev agent | `ronin agent -dev` serves the router on `127.0.0.1:4646` over an in-memory state; `compat-api` replays `example-status` against it | — (config files, non-dev agents, Raft and the client wait: `docs/protocol/cli.md`, a config protocol doc, FSM types) |
-| H7 | Writes | `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | FSM message types (protocol gap) |
+| H7 | Local writes | the write semantics as pure functions over a state transaction, a local log in the dev agent that drives the leader and the scheduler workers, and `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | — (the Raft path waits for the FSM message types; no recorded scenario passes without a client, Phase 2) |
 
 ## Open Questions
 
@@ -692,4 +692,251 @@ This is the first run of the agent and the first end-to-end `compat-api` check. 
 - **Single-dash pre-parsing on other commands:** `ronin version` and any future command's arguments are left alone. A value like `-bind -x` cannot become a flag (Task 15).
 - **`/v1/status/leader` advertises `:4647` with no RPC listener:** a client that tries RPC there fails. That is acceptable until Raft lands, but the startup message and Q21 must say so, so nobody mistakes the dev agent for a server peers can join.
 - **`compat-api` in CI:** the agent is always stopped, even when the diff fails (a `trap` in the script), so CI does not leave a process holding 4646 (Task 17).
+
+---
+
+## H7: Local writes
+
+**Goal:**
+- The dev agent accepts the recorded writes and carries them through: register, stop, purge, evaluate, node eligibility and allocation stop.
+- A registered job is evaluated by the scheduler workers. The plan is applied and committed to the in-memory state, and the reads (H4, H5) show the result: allocations, evaluations, job summary and job status.
+
+**Architecture:**
+- **The write semantics:** what each write does to the state, as pure functions over a state transaction (`ronin-server::commit`). The FSM handlers will call these same functions once the FSM message types are documented (FSM-1). H7 builds no Nomad message type and no Raft log entry.
+- **A local log (`ronin-server::log`)** owns the store, applies each write at the next index, and reports the commit to the leader. It plays the roles the runtime's docs give the Raft writer and the FSM hook.
+- **The dev agent** runs the leader runtime, the scheduler workers and the local log. The HTTP API writes through a `Log` trait, so a Raft-backed log can replace the local one without touching the routes.
+
+**Behaviour sources:**
+- **Recorded write responses:**
+  - `register`: `{EvalCreateIndex, EvalID, Index, JobModifyIndex, KnownLeader: false, LastContact: 0, NextToken: "", Warnings: ""}`.
+  - `stop` and `purge`: as `register`, plus `VolumeEvalID: ""` and `VolumeEvalIndex: 0`, without `Warnings`.
+  - `force-evaluate`: as `register`, with the job's own `JobModifyIndex`.
+  - `ineligible` and `eligible`: `{EvalCreateIndex: 0, EvalIDs: null, Index, NodeModifyIndex: 0}`.
+  - `stop-allocation`: `{EvalID, Index}`.
+  - `eligibility-invalid`: 500 with `invalid scheduling eligibility "maybe"`.
+- **Recorded state after them:**
+  - The register evaluation is `job-register` with the job's priority and type. Its `CreateIndex`, `JobModifyIndex` and `SnapshotIndex` all equal the register index.
+  - A job, its evaluation and the response share one index.
+  - A stop writes a new version (`Version 1`, `Stop: true`, `JobModifyIndex` = the stop's index); its evaluation is `job-deregister`, and the job then reads `Status: dead`.
+  - A forced evaluate is `job-register`, and an allocation stop is `alloc-stop`.
+  - An allocation's `AllocModifyIndex` and `CreateIndex` are its placement's index, and its `ModifyIndex` is the client's later update.
+- **The leader's own docs:** the `Outbox` fields; `committed`, `eval_committed`, `job_committed`, `job_removed`, `node_committed`; drains (`DrainWrites`), GC (`GcPlan`), deployments (`DeploymentWrites`), periodic launches (`Launch`); the applier's rule that an allocation is new while its `CreateIndex` is 0 and "the FSM sets it".
+
+### H7 Open Questions
+
+- **Q23 (index stamping, from the recordings):**
+  - Every object a write creates or changes gets `ModifyIndex` = the write's index.
+  - New objects also get `CreateIndex` (a job: only its first registration; an allocation: when its `CreateIndex` is 0).
+  - An allocation's `AllocModifyIndex` is set on creation and whenever its desired status, desired description or desired transition changes, not on client updates.
+  - A job's `JobModifyIndex` is set when its spec changes (register with changes, stop).
+  - An evaluation's `CreateIndex` is set on creation, and its `ModifyIndex` on every write.
+- **Q24 (register, provisional beyond the recordings):**
+  - The job is canonicalized and validated as in `job plan`; invalid gives a 500 multierror.
+  - Its version follows `job plan`'s rule: unchanged keeps the stored version, changed adds 1, new is 0.
+  - It is stored with `Status: pending`, `SubmitTime` = now and `Stable: false`, and a job version is stored with it.
+  - One evaluation is written in the same write: `pending`, `job-register`, the job's namespace, ID, type and priority, `JobModifyIndex` = the write's index, `CreateTime`/`ModifyTime` = now.
+  - Periodic and parameterized parent jobs get no evaluation (`EvalID: ""`, `EvalCreateIndex: 0`); the periodic dispatcher and dispatch launch their children.
+- **Q25 (stop and purge, provisional beyond the recordings):**
+  - `DELETE /v1/job/:id` writes a new version with `Stop: true` and a `job-deregister` evaluation.
+  - `?purge=true` deletes the job, its versions and its summary instead; its evaluation is also `job-deregister`.
+  - A job that is not there is a 404 `job not found`.
+- **Q26 (evaluate):** `POST /v1/job/:id/evaluate` writes a `job-register` evaluation with the job's own `JobModifyIndex` (recorded). `EvalOptions.ForceReschedule` marks the job's failed allocations with `DesiredTransition.ForceReschedule: true` in the same write (provisional). A missing job is a 404 `job not found`.
+- **Q27 (eligibility):**
+  - Only `eligible` and `ineligible` are allowed. Anything else is a 500 with the recorded text.
+  - The node's `SchedulingEligibility` changes, and the answer is the recorded zeros (`EvalCreateIndex: 0`, `EvalIDs: null`, `NodeModifyIndex: 0`) with `Index` = the write's index.
+  - A missing node is a 404 `node not found`.
+- **Q28 (allocation stop):** `POST /v1/allocation/:id/stop` sets `DesiredTransition.Migrate: true` on the allocation and writes an `alloc-stop` evaluation for its job (provisional field values as Q24), in one write. A missing allocation is a 404 `alloc not found`.
+- **Q29 (job summary, provisional):**
+  - Each write that changes a job's allocations, evaluations or the job itself recomputes its summary.
+  - Per group, the allocations are counted by client status: `pending` as `Starting`, `running`, `complete`, `failed`, `lost`, `unknown`.
+  - `Queued` is the group's `QueuedAllocations` in the job's newest evaluation.
+  - A periodic or parameterized parent counts its children by status in `Children` (`Pending`, `Running`, `Dead`).
+  - The summary is created with the job and deleted with a purge.
+- **Q30 (job status, provisional):**
+  - A job is `dead` when it is stopped or has no non-terminal allocation and no pending or blocked evaluation, after it ran.
+  - It is `running` while any allocation is non-terminal.
+  - It is `pending` otherwise.
+  - The status is recomputed with the summary.
+- **Q31a (trigger constants):** `TRIGGER_JOB_REGISTER = "job-register"`, `TRIGGER_JOB_DEREGISTER = "job-deregister"` and `TRIGGER_ALLOC_STOP = "alloc-stop"` (all recorded) go into `eval_writes.rs`, with `TRIGGER_PERIODIC_JOB` (Task 20, provisional).
+- **Q31 (the local log):**
+  - Writes apply one at a time, each at the state's index + 1, and report to the leader in the same order.
+  - An apply error halts the log, in the spirit of FSM-2: later writes are refused with `ERR_HALTED`, and the agent exits 1.
+  - The `Outbox` parts that need clients or nodes (`expired`, `drain`) are applied like the others; the dev agent simply never produces them.
+
+### Task 18: The commit layer: plans, evaluation writes, cancels and failures
+
+**Files:** Create `crates/ronin-server/src/commit.rs` (register in `lib.rs`); Test `crates/ronin-server/tests/commit.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub enum Write { Plan(Ticket, PlanResult), Evals(Ticket, EvalWrites), Cancel(Vec<Arc<Evaluation>>), Failed(Vec<Arc<Evaluation>>) }`. Later tasks add variants.
+  - `pub struct Applied { pub tickets: Vec<Ticket>, pub evals: Vec<Arc<Evaluation>>, pub jobs: Vec<Arc<Job>>, pub removed_jobs: Vec<(String, String)>, pub nodes: Vec<Arc<Node>> }`.
+  - `pub fn apply(txn: &mut Txn<'_>, write: Write, index: u64, now: i64) -> Result<Applied, CommitError>` stamps per Q23.
+  - `pub fn report(leader: &mut Leader, applied: &Applied, index: u64)` calls `committed` for each ticket, then `eval_committed`, `job_committed`, `job_removed` and `node_committed`.
+  - `pub fn writes_of(outbox: Outbox) -> Vec<Write>` splits an outbox in the order of its fields.
+
+- [ ] **Step 1: write the tests:**
+  - `a_plan_places_and_stops`: new allocations get `CreateIndex`, `ModifyIndex` and `AllocModifyIndex` = index; stops change the desired fields and `AllocModifyIndex`; a deployment and plan evaluations are written.
+  - `eval_writes_update_and_create`.
+  - `cancel_and_failed_write_their_status`: `canceled` / `failed` with `ModifyIndex`.
+  - `report_tells_the_leader` (the broker gets the blocked evaluation; a ticket's outcome is ready).
+  - `writes_of_keeps_the_outbox_order`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(server): commit layer for plans and evaluation writes`.
+
+### Task 19: Job summaries and job status
+
+**Files:** Create `crates/ronin-server/src/summary.rs`; modify `commit.rs` (recompute after each write for the jobs it touched); Test `tests/summary.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub fn job_summary(state: &State, job: &Job, index: u64) -> JobSummary` per Q29. It keeps the stored summary's `CreateIndex`.
+  - `pub fn job_status(state: &State, job: &Job) -> &'static str` per Q30.
+  - `commit::apply` upserts both for every job whose allocations, evaluations or spec the write touched.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_summary_shape`: one running allocation gives `Running: 1`, and the rest are 0, as in `jobs.json`'s `summary`.
+  - `client_statuses_are_counted`.
+  - `queued_comes_from_the_newest_evaluation`.
+  - `children_of_a_periodic_parent`.
+  - `status_follows_allocations_and_evaluations`: pending, then running, then dead after a stop.
+  - `a_plan_commit_updates_the_summary`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(server): job summaries and status on commit`.
+
+### Task 20: The rest of the outbox
+
+**Files:** Modify `crates/ronin-server/src/commit.rs`; Test `tests/commit.rs`.
+
+**Interfaces:**
+- Produces `Write::Expired`, `Write::Drain`, `Write::Launches`, `Write::Gc` and `Write::Deployments`, applied as their modules' docs say:
+  - an expired node is written per `missed_heartbeat` (`disconnected` or `down`);
+  - drain migrations mark `DesiredTransition.Migrate` with their evaluations, and complete drains clear `DrainStrategy` and set `LastDrain`;
+  - launches register the child job (as Task 22's register, without a response) with an evaluation triggered by the new `TRIGGER_PERIODIC_JOB = "periodic-job"` (provisional, in `eval_writes.rs` next to the others);
+  - GC deletes its targets;
+  - deployment updates, allocation health and their evaluations are written.
+
+  `writes_of` covers every outbox field.
+
+- [ ] **Step 1: write a test per part,** with the field values each module's docs name. Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(server): commit layer for the leader's other writes`.
+
+### Task 21: The local log and the dev agent's server
+
+**Files:** Create `crates/ronin-server/src/log.rs`; modify `crates/ronin/src/agent.rs`; Test `crates/ronin-server/tests/log.rs` and `crates/ronin/tests/agent.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub trait Log: Send + Sync + Debug { fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>>; fn reader(&self) -> StateReader; }`.
+  - `pub struct LocalLog`, which owns the `StateStore` and a `LeaderHandle`. `write` applies at the next index and reports under `handle.with`. `run_outbox(self: Arc<Self>, supervisor)` loops over `handle.next_outbox()` and writes each part. A failed apply halts it (Q31).
+  - The dev agent starts:
+    - the leader (`Leader::new` with `LeaderConfig::default()` and the agent's clock, IDs and RNG);
+    - `runtime::run` with leadership `Some(1)`;
+    - a `WorkerPool` with the scheduler processor over the handle;
+    - the local log's outbox loop.
+
+    The `Api` gains `log: Arc<dyn Log>`, and `reader` comes from it.
+
+- [ ] **Step 1: write the tests:**
+  - `writes_apply_in_order_at_the_next_index`.
+  - `a_failed_apply_halts_the_log`.
+  - `the_outbox_loop_commits_a_submitted_plan`: a plan submitted through the handle comes back committed with its index.
+  - `the_dev_agent_runs_a_scheduler`: a test hook upserts a node, a `pending` evaluation is written through the log, and the evaluation reads `complete` with an allocation placed within 5 s.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: local log drives the dev agent's server`.
+
+### Task 22: `PUT /v1/jobs`
+
+**Files:** Modify `crates/ronin-server/src/commit.rs` (`Write::Register { job, eval }`); create `crates/ronin-http/src/writes.rs` (routes); modify `src/lib.rs`; Test `crates/ronin-http/tests/job_writes.rs`.
+
+**Interfaces:**
+- Produces:
+  - `PUT /v1/jobs` (and `POST`) reads `{Job}`. It canonicalizes and validates as in `job plan` (and `region`/`namespace` per Q1), builds the version (Q24) and the evaluation (IDs from the agent's `IdGen`), writes, and answers as recorded.
+  - `pub struct JobRegisterResponse` is local if the schema has no such type, with the recorded keys.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_register_answer` (shape and the equal indexes).
+  - `register_writes_the_job_and_its_evaluation` (fields per Q24, read back through `GET /v1/job/:id` and `/evaluations`).
+  - `an_unchanged_job_keeps_its_version`.
+  - `a_changed_job_gets_the_next_version`.
+  - `an_invalid_job_is_the_recorded_500` (`register-invalid`).
+  - `periodic_parents_get_no_evaluation`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: register jobs`.
+
+### Task 23: Stop, purge and evaluate
+
+**Files:** Modify `commit.rs` (`Write::Deregister`, `Write::Evaluate`) and `writes.rs`; Test `tests/job_writes.rs`.
+
+**Interfaces:**
+- Produces:
+  - `DELETE /v1/job/{job_id}` (`purge` query parameter) per Q25.
+  - `POST`/`PUT /v1/job/{job_id}/evaluate` per Q26.
+
+  Both answer with the recorded shapes.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_stop_answer`.
+  - `stop_writes_a_stopped_version` (`Version 1`, `Stop: true`, a `job-deregister` evaluation).
+  - `the_recorded_purge_answer`.
+  - `purge_removes_the_job` (`GET` gives the recorded 404).
+  - `the_recorded_evaluate_answer` (the job's `JobModifyIndex`).
+  - `force_reschedule_marks_failed_allocations`.
+  - `missing_jobs_are_404`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: stop, purge and evaluate jobs`.
+
+### Task 24: Node eligibility and allocation stop
+
+**Files:** Modify `commit.rs` (`Write::Eligibility`, `Write::StopAlloc`) and `writes.rs`; Test `tests/node_writes.rs` and `tests/alloc_writes.rs`.
+
+**Interfaces:**
+- Produces:
+  - `POST`/`PUT /v1/node/{node_id}/eligibility` (`{NodeID, Eligibility}`) per Q27.
+  - `POST`/`PUT /v1/allocation/{alloc_id}/stop` per Q28.
+
+- [ ] **Step 1: write the tests:**
+  - `the_recorded_eligibility_answers` (both values).
+  - `the_recorded_invalid_eligibility`.
+  - `eligibility_is_written` (and `read-ineligible`'s value read back).
+  - `the_recorded_allocation_stop_answer`.
+  - `an_allocation_stop_marks_and_evaluates`.
+  - `missing_nodes_and_allocations_are_404`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: node eligibility and allocation stop`.
+
+### Task 25: End to end on the dev agent
+
+**Files:** Test `crates/ronin/tests/agent.rs` (and the test hook from Task 21 that adds a node); modify `devenv/scripts/compat-api.sh` only if a scenario starts to pass (none is expected without a client).
+
+- [ ] **Step 1: write `register_schedule_and_stop_end_to_end`** on a dev agent with one test node:
+  - `PUT /v1/jobs` with the recorded register body;
+  - the evaluation reads `complete`, and one allocation is placed (`pending`, since no client runs it);
+  - the summary says `Starting: 1`, and the job is `pending`;
+  - `DELETE` stops it: the allocation's desired status is `stop`, and a `job-deregister` evaluation completes.
+
+  Also: `a_job_without_nodes_blocks` (no node: the evaluation is `complete` with `FailedTGAllocs`, and a `blocked` evaluation exists).
+- [ ] **Step 2: run → PASS (Tasks 18–24 did the work), all gates, coverage baseline, `./dev compat-api`, and a mutation run on `commit.rs`, `summary.rs` and `log.rs`.**
+- [ ] **Step 3: commit** `test: dev agent end to end`.
+
+### H7 Review Focus
+
+- **Two writes racing:** an HTTP register while the outbox loop commits a plan. Every write gets its own index, applies on the latest state, and reports in index order (Task 21, `writes_apply_in_order_at_the_next_index` with concurrent writers).
+- **A plan whose ticket the leader no longer waits for** (leadership lost and regained): `report` must not panic on an unknown ticket (Task 18).
+- **A stop while the job's evaluation is still running:** the plan of the old evaluation is re-checked by the applier and the stop wins. No allocation of the stopped job stays desired `run` (Task 25).
+- **Summary drift:** the summary after any sequence of writes equals one recomputed from scratch, a property test over random writes (Task 19).
+- **A halted log:** the HTTP write answers a 500 with the halt reason, not a hang, and the agent exits 1 (Task 21).
 
