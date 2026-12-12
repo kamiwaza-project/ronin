@@ -599,6 +599,7 @@ This is the first run of the agent and the first end-to-end `compat-api` check. 
   - The reported leader is `<bound IP>:4647` as a socket address, so IPv6 reads `[::1]:4647`.
   - A port already in use exits with code 1 and the bind error.
   - SIGINT or SIGTERM stops accepting connections, lets requests in flight finish, and exits 0.
+  - The signal handlers are installed before the agent starts. A second SIGINT or SIGTERM during the drain ends the agent at once with exit 1 (`ERR_FORCED`, added with the H6 review minors). `compat-api.sh` waits for the agent's own startup line, gives its drain 15 s, and the CI test job has a 60-minute limit.
 
 ### Task 14: Serving the router
 

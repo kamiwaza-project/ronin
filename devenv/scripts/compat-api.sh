@@ -22,15 +22,22 @@ agent=$!
 # The agent never outlives the script, whatever fails.
 trap 'kill -TERM "$agent" 2>/dev/null || true' EXIT
 
+# Wait for this agent to say it serves (not for whatever else might hold
+# the port to answer).
 tries=0
-until curl -fsS "http://$addr/v1/status/leader" >/dev/null 2>&1; do
-    tries=$((tries + 1))
-    if [ "$tries" -ge 100 ]; then
-        echo "compat-api: the agent did not start" >&2
+until grep -q "HTTP API on http://$addr" "$out/agent.log" 2>/dev/null; do
+    if ! kill -0 "$agent" 2>/dev/null; then
+        echo "compat-api: the agent exited at start" >&2
         cat "$out/agent.log" >&2
         exit 1
     fi
-    sleep 0.1
+    tries=$((tries + 1))
+    if [ "$tries" -ge 15 ]; then
+        echo "compat-api: the agent did not start in 15 s" >&2
+        cat "$out/agent.log" >&2
+        exit 1
+    fi
+    sleep 1
 done
 
 scenarios=""
@@ -44,7 +51,18 @@ for name in "$@"; do
     cargo xtask fixtures diff "fixtures/api/recorded/$name.json" "$out/$name.json" || status=1
 done
 
-kill -TERM "$agent"
+# Stop it, and give its drain at most 15 s before killing it.
+kill -TERM "$agent" 2>/dev/null || true
+tries=0
+while kill -0 "$agent" 2>/dev/null && [ "$tries" -lt 15 ]; do
+    tries=$((tries + 1))
+    sleep 1
+done
+if kill -0 "$agent" 2>/dev/null; then
+    echo "compat-api: the agent did not stop in 15 s" >&2
+    kill -KILL "$agent" 2>/dev/null || true
+    status=1
+fi
 agent_status=0
 wait "$agent" || agent_status=$?
 trap - EXIT
