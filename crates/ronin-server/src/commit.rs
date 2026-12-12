@@ -27,11 +27,12 @@ use ronin_structs::{
 
 use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
-use crate::deployments::DeploymentWrites;
+use crate::deployments::{DEPLOYMENT_RUNNING, DeploymentWrites};
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
 use crate::eval_writes::{
-    TRIGGER_ALLOC_STOP, TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER, TRIGGER_PERIODIC_JOB,
+    TRIGGER_ALLOC_STOP, TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER, TRIGGER_JOB_SCALING,
+    TRIGGER_PERIODIC_JOB,
 };
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
@@ -139,6 +140,22 @@ pub enum Write {
         /// The evaluation's ID.
         eval_id: String,
     },
+    /// A task group's new count (plan Q42), with its evaluation's ID
+    /// (unused for periodic and parameterized parents).
+    Scale {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
+        /// The task group.
+        group: String,
+        /// Its new count.
+        count: i64,
+        /// The `JobModifyIndex` the job must have, if any.
+        enforce_index: Option<u64>,
+        /// The evaluation's ID.
+        eval_id: String,
+    },
     /// A version's stability (plan Q40).
     Stability {
         /// The job's namespace.
@@ -195,6 +212,18 @@ pub const ERR_REVERT_PRIOR: &str = "current job version does not match EnforcePr
 /// Q39).
 pub const ERR_REVERT_CURRENT: &str = "can't revert to the current job version";
 
+/// 400: the job has no such task group (provisional text, plan Q42).
+pub const ERR_SCALE_NO_SUCH_GROUP: &str = "task group not found in job";
+/// 400: the job has an active deployment (the docs' 400; provisional text,
+/// plan Q42).
+pub const ERR_SCALE_DEPLOYMENT: &str = "job scaling blocked due to active deployment";
+/// 400: the count is outside the group's scaling policy (provisional text,
+/// plan Q42).
+pub const ERR_SCALE_BOUNDS: &str = "count is outside the scaling policy's bounds";
+/// 400: `EnforceIndex` with another `JobModifyIndex` (provisional text,
+/// plan Q42).
+pub const ERR_SCALE_INDEX: &str = "job modify index does not match";
+
 /// Why a write could not be applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommitError {
@@ -220,6 +249,7 @@ pub enum CommitError {
 /// # Errors
 /// [`CommitError`] when the write cannot be applied; the transaction must
 /// then not be committed.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of write")]
 pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, CommitError> {
     let index = txn.index();
     // The state before the write: the parents of jobs it removes.
@@ -251,7 +281,9 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             deployments(txn, writes, &mut applied, &mut allocs_written);
         }
         Write::UpsertNode(n) => applied.nodes.push(node(txn, *n)),
-        Write::Register { job, eval_id } => register(txn, *job, eval_id, now, &mut applied),
+        Write::Register { job, eval_id } => {
+            register(txn, *job, eval_id, TRIGGER_JOB_REGISTER, now, &mut applied);
+        }
         Write::Deregister {
             namespace,
             job_id,
@@ -301,6 +333,18 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             now,
             &mut applied,
         )?,
+        Write::Scale {
+            namespace,
+            job_id,
+            group,
+            count,
+            enforce_index,
+            eval_id,
+        } => {
+            let job = scaled(txn, (&namespace, &job_id), &group, count, enforce_index)?;
+            let eval_id = (!is_parent(&job)).then_some(eval_id);
+            register(txn, job, eval_id, TRIGGER_JOB_SCALING, now, &mut applied);
+        }
         Write::Stability {
             namespace,
             job_id,
@@ -654,11 +698,12 @@ fn job_eval(id: String, job: &Job, trigger: &str, now: i64) -> Evaluation {
 /// A job registration (plan Q24): its version is the stored one when
 /// nothing but registration's own fields changed, the next one when
 /// something did, 0 for a new job; with `eval_id`, a `job-register`
-/// evaluation.
+/// evaluation (`trigger`).
 fn register(
     txn: &mut Txn<'_>,
     mut job: Job,
     eval_id: Option<String>,
+    trigger: &str,
     now: i64,
     applied: &mut Applied,
 ) {
@@ -669,10 +714,49 @@ fn register(
     };
     let job = register_job(txn, job, now);
     if let Some(id) = eval_id {
-        let e = job_eval(id, &job, TRIGGER_JOB_REGISTER, now);
+        let e = job_eval(id, &job, trigger, now);
         applied.evals.push(eval(txn, e));
     }
     applied.jobs.push(job);
+}
+
+/// The job `key` with `group` at `count` (plan Q42), if the state allows
+/// the scale.
+fn scaled(
+    txn: &Txn<'_>,
+    key: (&str, &str),
+    group: &str,
+    count: i64,
+    enforce_index: Option<u64>,
+) -> Result<Job, CommitError> {
+    let mut job = stored_job(txn, key)?;
+    let reject = |text: &str| Err(CommitError::Rejected(text.to_owned()));
+    if enforce_index.is_some_and(|i| i != job.job_modify_index) {
+        return reject(ERR_SCALE_INDEX);
+    }
+    let active = txn
+        .state()
+        .deployments_by_job(key.0, key.1)
+        .any(|d| d.status == DEPLOYMENT_RUNNING);
+    if active {
+        return reject(ERR_SCALE_DEPLOYMENT);
+    }
+    let Some(g) = job
+        .task_groups
+        .iter_mut()
+        .flatten()
+        .find(|g| g.name == group)
+    else {
+        return reject(ERR_SCALE_NO_SUCH_GROUP);
+    };
+    if g.scaling
+        .as_ref()
+        .is_some_and(|p| count < p.min || count > p.max)
+    {
+        return reject(ERR_SCALE_BOUNDS);
+    }
+    g.count = count;
+    Ok(job)
 }
 
 /// The stored job `namespace`/`id`.

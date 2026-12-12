@@ -46,6 +46,9 @@ pub const TRIGGER_ALLOC_STOP: &str = "alloc-stop";
 /// Triggered by: a periodic job's launch (provisional, jobs HTTP API plan
 /// Task 20).
 pub const TRIGGER_PERIODIC_JOB: &str = "periodic-job";
+/// Triggered by: a task group's scaling (provisional, jobs HTTP API plan
+/// Q42).
+pub const TRIGGER_JOB_SCALING: &str = "job-scaling";
 /// Status description of a blocked evaluation (docs).
 pub const DESC_BLOCKED: &str = "created to place remaining allocations";
 

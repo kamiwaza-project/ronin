@@ -411,3 +411,156 @@ mod scale_status {
         assert_eq!(json_of(r).await["TaskGroups"]["g"]["Running"], 1);
     }
 }
+
+mod scale {
+    use super::*;
+    use ronin_http::job_routes::{ERR_SCALE_NEGATIVE, ERR_SCALE_NO_GROUP, ERR_SCALE_NO_MESSAGE};
+    use ronin_server::commit::{ERR_SCALE_DEPLOYMENT, Write};
+    use ronin_server::log::Log;
+    use ronin_structs::Deployment;
+
+    fn request(count: i64) -> Value {
+        json!({"Count": count, "Target": {"Group": "g"}, "Message": "more", "Meta": {"m": ["cpu"]}, "PolicyOverride": true})
+    }
+
+    // req: API-001 (a scale answers like register; the job reads the new
+    // count and its evaluation is job-scaling)
+    #[tokio::test]
+    async fn scale_answers_like_register() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        let got = ok(&api, "POST", "/v1/job/web/scale", &request(4)).await;
+        assert_eq!(
+            keys(&got),
+            [
+                "EvalCreateIndex",
+                "EvalID",
+                "Index",
+                "JobModifyIndex",
+                "KnownLeader",
+                "LastContact",
+                "NextToken",
+                "Warnings"
+            ]
+        );
+        assert_eq!(
+            (&got["EvalCreateIndex"], &got["JobModifyIndex"]),
+            (&got["Index"], &got["Index"])
+        );
+        let eval = ok(
+            &api,
+            "GET",
+            &format!("/v1/evaluation/{}", got["EvalID"].as_str().unwrap()),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(eval["TriggeredBy"], "job-scaling");
+        let job = ok(&api, "GET", "/v1/job/web", &Value::Null).await;
+        assert_eq!(job["TaskGroups"][0]["Count"], 4);
+        let put = ok(
+            &api,
+            "PUT",
+            "/v1/job/web/scale",
+            &json!({"Count": 2, "Target": {"Group": "g"}, "Error": "why"}),
+        )
+        .await;
+        assert_ne!(put["EvalID"], "", "PUT, and Error instead of Message");
+    }
+
+    // req: API-001 (without Count nothing is written: the answer names no
+    // evaluation and the state's index, Q42)
+    #[tokio::test]
+    async fn scale_without_count_writes_nothing() {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        let before = log.reader().snapshot().index();
+        let got = ok(
+            &api,
+            "POST",
+            "/v1/job/web/scale",
+            &json!({"Target": {"Group": "g"}, "Message": "note"}),
+        )
+        .await;
+        assert_eq!(log.reader().snapshot().index(), before);
+        assert_eq!(
+            (
+                &got["EvalID"],
+                &got["EvalCreateIndex"],
+                &got["Index"],
+                &got["JobModifyIndex"]
+            ),
+            (&json!(""), &json!(0), &json!(before), &json!(1))
+        );
+        let (status, body) = status_and_text(
+            &api,
+            "POST",
+            "/v1/job/gone/scale",
+            &json!({"Target": {"Group": "g"}, "Message": "x"}),
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "job not found")
+        );
+    }
+
+    // req: API-003 (scale request errors: 400 texts of Q42, 404 for a
+    // missing job, 400 during a deployment)
+    #[tokio::test]
+    async fn scale_request_errors() {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        for (body, want) in [
+            (json!({"Count": 1, "Message": "x"}), ERR_SCALE_NO_GROUP),
+            (
+                json!({"Count": 1, "Target": {"Group": ""}, "Message": "x"}),
+                ERR_SCALE_NO_GROUP,
+            ),
+            (
+                json!({"Count": -1, "Target": {"Group": "g"}, "Message": "x"}),
+                ERR_SCALE_NEGATIVE,
+            ),
+            (
+                json!({"Count": 1, "Target": {"Group": "g"}}),
+                ERR_SCALE_NO_MESSAGE,
+            ),
+            (
+                json!({"Count": 1, "Target": {"Group": "nope"}, "Message": "x"}),
+                "task group not found in job",
+            ),
+            (json!("x"), "failed to parse request body"),
+        ] {
+            let (status, text) = status_and_text(&api, "POST", "/v1/job/web/scale", &body).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (StatusCode::BAD_REQUEST, want),
+                "{body}"
+            );
+        }
+        let (status, _) = status_and_text(&api, "POST", "/v1/job/gone/scale", &request(1)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        log.write(Write::Plan(
+            ronin_server::applier::PlanQueue::default().ticket(),
+            ronin_server::applier::PlanResult {
+                committed: ronin_server::plan_request::PlanRequest {
+                    deployment: Some(Deployment {
+                        id: "d1".into(),
+                        namespace: "default".into(),
+                        job_id: "web".into(),
+                        status: "running".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+        let (status, text) = status_and_text(&api, "POST", "/v1/job/web/scale", &request(3)).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::BAD_REQUEST, ERR_SCALE_DEPLOYMENT)
+        );
+    }
+}

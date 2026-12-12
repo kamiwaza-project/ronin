@@ -160,7 +160,12 @@ pub fn router(api: Api) -> Router {
             "/v1/job/{job_id}/revert",
             post(job_routes::revert).put(job_routes::revert),
         )
-        .route("/v1/job/{job_id}/scale", get(job_routes::scale_status_read))
+        .route(
+            "/v1/job/{job_id}/scale",
+            get(job_routes::scale_status_read)
+                .post(job_routes::scale)
+                .put(job_routes::scale),
+        )
         .route(
             "/v1/job/{job_id}/stable",
             post(job_routes::stable).put(job_routes::stable),

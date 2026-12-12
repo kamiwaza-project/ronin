@@ -327,6 +327,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::Eligibility { .. }
             | Write::StopAlloc { .. }
             | Write::Revert { .. }
+            | Write::Scale { .. }
             | Write::Stability { .. } => "request",
         })
         .collect();
@@ -2013,5 +2014,187 @@ mod revert_and_stability {
                 id: "web".into()
             }
         );
+    }
+}
+
+mod scale {
+    use super::*;
+    use ronin_server::commit::{
+        CommitError, ERR_SCALE_BOUNDS, ERR_SCALE_DEPLOYMENT, ERR_SCALE_INDEX,
+        ERR_SCALE_NO_SUCH_GROUP,
+    };
+    use ronin_server::eval_writes::TRIGGER_JOB_SCALING;
+    use ronin_structs::{ScalingPolicy, TaskGroup};
+
+    fn sized(count: i64, scaling: Option<(i64, i64)>) -> Job {
+        Job {
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count,
+                scaling: scaling.map(|(min, max)| {
+                    Box::new(ScalingPolicy {
+                        min,
+                        max,
+                        enabled: true,
+                        ..Default::default()
+                    })
+                }),
+                ..Default::default()
+            }]),
+            ..job()
+        }
+    }
+
+    fn write(store: &mut StateStore, w: Write) -> Result<Applied, CommitError> {
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(&mut txn, w, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    /// `web` (count 1, version 0) at index 1.
+    fn stored(scaling: Option<(i64, i64)>) -> StateStore {
+        let mut store = StateStore::new();
+        write(
+            &mut store,
+            Write::Register {
+                job: Box::new(sized(1, scaling)),
+                eval_id: None,
+            },
+        )
+        .unwrap();
+        store
+    }
+
+    fn scale(group: &str, count: i64, enforce_index: Option<u64>) -> Write {
+        Write::Scale {
+            namespace: "default".into(),
+            job_id: "web".into(),
+            group: group.into(),
+            count,
+            enforce_index,
+            eval_id: "sc".into(),
+        }
+    }
+
+    fn current(store: &StateStore) -> (u64, i64) {
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        (j.version, j.task_groups.as_ref().unwrap()[0].count)
+    }
+
+    // req: STS-4 (a scale registers the job with the new count as the next
+    // version, with a job-scaling evaluation)
+    #[test]
+    fn scale_registers_the_new_count() {
+        let mut store = stored(None);
+        let applied = write(&mut store, scale("g", 4, None)).unwrap();
+        assert_eq!(current(&store), (1, 4));
+        let s = store.reader().snapshot();
+        let e = s.eval("sc").unwrap();
+        assert_eq!(
+            (e.triggered_by.as_str(), e.job_modify_index),
+            (TRIGGER_JOB_SCALING, 2)
+        );
+        assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 1));
+    }
+
+    // req: STS-4 (the same count keeps the version, as register does)
+    #[test]
+    fn scale_to_the_same_count_keeps_the_version() {
+        let mut store = stored(None);
+        write(&mut store, scale("g", 1, None)).unwrap();
+        assert_eq!(current(&store), (0, 1));
+    }
+
+    // req: STS-4 (0 is a valid count)
+    #[test]
+    fn scale_to_zero() {
+        let mut store = stored(None);
+        write(&mut store, scale("g", 0, None)).unwrap();
+        assert_eq!(current(&store), (1, 0));
+    }
+
+    // req: STS-4 (an active deployment blocks scaling; a finished one does
+    // not)
+    #[test]
+    fn scale_is_rejected_during_a_deployment() {
+        let mut store = stored(None);
+        let deployment = |status: &str| Deployment {
+            id: "d1".into(),
+            namespace: "default".into(),
+            job_id: "web".into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        {
+            let mut txn = store.txn(2).unwrap();
+            txn.upsert_deployment(deployment("running"));
+            txn.commit();
+        }
+        assert_eq!(
+            write(&mut store, scale("g", 3, None)).unwrap_err(),
+            CommitError::Rejected(ERR_SCALE_DEPLOYMENT.to_owned())
+        );
+        {
+            let mut txn = store.txn(3).unwrap();
+            txn.upsert_deployment(deployment("successful"));
+            txn.commit();
+        }
+        write(&mut store, scale("g", 3, None)).unwrap();
+        assert_eq!(current(&store), (1, 3));
+    }
+
+    // req: STS-4 (a count outside the group's scaling policy is rejected)
+    #[test]
+    fn scale_respects_the_policy_bounds() {
+        let mut store = stored(Some((1, 3)));
+        for count in [0, 4] {
+            assert_eq!(
+                write(&mut store, scale("g", count, None)).unwrap_err(),
+                CommitError::Rejected(ERR_SCALE_BOUNDS.to_owned()),
+                "{count}"
+            );
+        }
+        write(&mut store, scale("g", 3, None)).unwrap();
+        assert_eq!(current(&store), (1, 3));
+        write(&mut store, scale("g", 1, None)).unwrap();
+        assert_eq!(current(&store), (2, 1));
+    }
+
+    // req: STS-4 (EnforceIndex compares with the job's JobModifyIndex in
+    // the write)
+    #[test]
+    fn enforce_index_is_checked() {
+        let mut store = stored(None);
+        assert_eq!(
+            write(&mut store, scale("g", 2, Some(7))).unwrap_err(),
+            CommitError::Rejected(ERR_SCALE_INDEX.to_owned())
+        );
+        write(&mut store, scale("g", 2, Some(1))).unwrap();
+        assert_eq!(current(&store), (1, 2));
+    }
+
+    // req: STS-4 (a group the job does not have, and a missing job)
+    #[test]
+    fn an_unknown_group_is_rejected() {
+        let mut store = stored(None);
+        assert_eq!(
+            write(&mut store, scale("nope", 2, None)).unwrap_err(),
+            CommitError::Rejected(ERR_SCALE_NO_SUCH_GROUP.to_owned())
+        );
+        let missing = Write::Scale {
+            namespace: "default".into(),
+            job_id: "gone".into(),
+            group: "g".into(),
+            count: 1,
+            enforce_index: None,
+            eval_id: "sc".into(),
+        };
+        assert!(matches!(
+            write(&mut store, missing).unwrap_err(),
+            CommitError::NotFound { what: "job", .. }
+        ));
     }
 }

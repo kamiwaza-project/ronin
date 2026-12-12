@@ -24,6 +24,14 @@ use crate::writes::refused;
 /// Q39).
 pub const ERR_REVERT_BOTH: &str = "specify either JobVersion or TaggedVersion";
 
+/// 400: a scale names no task group (provisional text, plan Q42).
+pub const ERR_SCALE_NO_GROUP: &str = "missing task group name";
+/// 400: a negative scaling count (provisional text, plan Q42).
+pub const ERR_SCALE_NEGATIVE: &str = "scaling count can't be negative";
+/// 400: a scale with neither `Message` nor `Error` (the docs require one;
+/// provisional text, plan Q42).
+pub const ERR_SCALE_NO_MESSAGE: &str = "one of Message or Error is required";
+
 /// `body` as JSON of `T`; malformed is a 400.
 fn body_of<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))
@@ -81,15 +89,10 @@ pub async fn revert(
         })
         .await
         .map_err(|e| refused(&api, &e))?;
-    let evaluated = applied.evals.iter().any(|e| e.id == eval_id);
-    let body = JobRegisterResponse {
-        eval_create_index: if evaluated { index } else { 0 },
-        eval_id: if evaluated { eval_id } else { String::new() },
+    Ok(json_write(
         index,
-        job_modify_index: index,
-        ..JobRegisterResponse::default()
-    };
-    Ok(json_write(index, &body))
+        &evaluated_answer(index, &applied, eval_id),
+    ))
 }
 
 /// The body of a stability update (public API docs).
@@ -261,4 +264,93 @@ pub async fn scale_status_read(
         ))
     })
     .await
+}
+
+/// The body of a scale (public API docs; `Meta` and `PolicyOverride` are
+/// accepted and ignored, plan Q42).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct ScaleBody {
+    count: Option<i64>,
+    target: BTreeMap<String, String>,
+    message: String,
+    error: String,
+    enforce_index: bool,
+    job_modify_index: u64,
+}
+
+/// `POST`/`PUT /v1/job/:job_id/scale`: sets a task group's count (plan
+/// Q42), answered like register. Without `Count` nothing is written.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed body, the route checks of Q42
+/// and the write's rejections; [`ApiError::NotFound`] for a missing job.
+pub async fn scale(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: ScaleBody = body_of(&body)?;
+    let bad = |text: &str| Err(ApiError::BadRequest(text.to_owned()));
+    let Some(group) = request.target.get("Group").filter(|g| !g.is_empty()) else {
+        return bad(ERR_SCALE_NO_GROUP);
+    };
+    if request.count.is_some_and(|c| c < 0) {
+        return bad(ERR_SCALE_NEGATIVE);
+    }
+    if request.message.is_empty() && request.error.is_empty() {
+        return bad(ERR_SCALE_NO_MESSAGE);
+    }
+    let Some(count) = request.count else {
+        // Only a scaling event, which is not stored: nothing to write.
+        let state = api.reader().snapshot();
+        let job = state
+            .job(&scope.namespace, &job_id)
+            .ok_or(ApiError::NotFound {
+                what: "job",
+                index: state.index(),
+                known_leader: api.known_leader(),
+            })?;
+        let body = JobRegisterResponse {
+            index: state.index(),
+            job_modify_index: job.job_modify_index,
+            ..JobRegisterResponse::default()
+        };
+        return Ok(json_write(state.index(), &body));
+    };
+    let eval_id = api.ids.generate().to_string();
+    let (index, applied) = api
+        .log
+        .write(Write::Scale {
+            namespace: scope.namespace,
+            job_id,
+            group: group.clone(),
+            count,
+            enforce_index: request.enforce_index.then_some(request.job_modify_index),
+            eval_id: eval_id.clone(),
+        })
+        .await
+        .map_err(|e| refused(&api, &e))?;
+    Ok(json_write(
+        index,
+        &evaluated_answer(index, &applied, eval_id),
+    ))
+}
+
+/// Register's answer to a write at `index` that may have written the
+/// evaluation `eval_id` (none for parents).
+fn evaluated_answer(
+    index: u64,
+    applied: &ronin_server::commit::Applied,
+    eval_id: String,
+) -> JobRegisterResponse {
+    let evaluated = applied.evals.iter().any(|e| e.id == eval_id);
+    JobRegisterResponse {
+        eval_create_index: if evaluated { index } else { 0 },
+        eval_id: if evaluated { eval_id } else { String::new() },
+        index,
+        job_modify_index: applied.jobs.first().map_or(index, |j| j.job_modify_index),
+        ..JobRegisterResponse::default()
+    }
 }
