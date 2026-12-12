@@ -3,6 +3,7 @@
 //! - [`applier`]: the plan queue and the plan applier.
 //! - [`broker`]: the evaluation broker.
 //! - [`blocked`]: blocked evaluations waiting for capacity.
+//! - [`commit`]: what a write does to the state.
 //! - [`deployments`]: the deployment watcher.
 //! - [`drainer`]: node drains.
 //! - [`eval_writes`]: what a scheduler run writes about its evaluation.
@@ -20,6 +21,7 @@
 pub mod applier;
 pub mod blocked;
 pub mod broker;
+pub mod commit;
 pub mod deployments;
 pub mod drainer;
 pub mod eval_writes;
