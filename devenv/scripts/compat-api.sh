@@ -5,7 +5,7 @@
 # recording, stops the agent, and runs the binary's own system test.
 #
 # Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status,
-# the only scenario a dev agent without writes can pass yet)
+# the only scenario a dev agent without a client can pass yet)
 set -eu
 
 [ $# -gt 0 ] || set -- example-status

@@ -353,3 +353,155 @@ async fn the_dev_agent_runs_a_scheduler() {
     assert_eq!(scheduled.job("default", "web").unwrap().status, "running");
     agent.stop().await.unwrap();
 }
+
+/// The recorded register request body (scenario `jobs`, step `register`).
+fn register_body() -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/recorded/jobs.json"
+    );
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    recorded["steps"][0]["request"]["body"].to_string()
+}
+
+/// The JSON body of `method path` with `body`, which must answer 200.
+async fn call(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> serde_json::Value {
+    let response = request(addr, method, path, body).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    serde_json::from_str(self::body(&response)).unwrap()
+}
+
+/// Waits up to 10 s for `done` to hold on the committed state.
+async fn until(
+    reader: &ronin_state::StateReader,
+    what: &str,
+    done: impl Fn(&ronin_state::Snapshot) -> bool,
+) -> ronin_state::Snapshot {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let s = reader.snapshot();
+            if done(&s) {
+                return s;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} within 10 s"))
+}
+
+fn eval_status(s: &ronin_state::Snapshot, id: &serde_json::Value) -> String {
+    s.eval(id.as_str().unwrap())
+        .map(|e| e.status.clone())
+        .unwrap_or_default()
+}
+
+// req: ARC-1 (end to end over HTTP: a registered job is scheduled onto
+// the node, and a stop stops its allocation)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn register_schedule_and_stop_end_to_end() {
+    use ronin_server::commit::Write;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (addr, log) = (agent.http_addr, agent.log());
+    log.write(Write::UpsertNode(Box::new(test_node())))
+        .await
+        .unwrap();
+    let reader = log.reader();
+    let registered = call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    let s = until(&reader, "the registration is scheduled", |s| {
+        eval_status(s, &registered["EvalID"]) == "complete"
+            && s.allocs_by_job("default", "fixture-jobs").count() == 1
+    })
+    .await;
+    let alloc = s.allocs_by_job("default", "fixture-jobs").next().unwrap();
+    assert_eq!(
+        (
+            alloc.node_id.as_str(),
+            alloc.desired_status.as_str(),
+            alloc.client_status.as_str()
+        ),
+        ("n1", "run", "pending"),
+        "no client runs it"
+    );
+    let summary = call(addr, "GET", "/v1/job/fixture-jobs/summary", "").await;
+    assert_eq!(summary["Summary"]["g"]["Starting"], 1);
+    let job = call(addr, "GET", "/v1/job/fixture-jobs", "").await;
+    assert_eq!(job["Status"], "running", "a pending allocation runs it");
+
+    let stopped = call(addr, "DELETE", "/v1/job/fixture-jobs", "").await;
+    let s = until(&reader, "the stop is scheduled", |s| {
+        eval_status(s, &stopped["EvalID"]) == "complete"
+    })
+    .await;
+    let alloc = s.allocs_by_job("default", "fixture-jobs").next().unwrap();
+    assert_eq!(alloc.desired_status, "stop");
+    let e = s.eval(stopped["EvalID"].as_str().unwrap()).unwrap();
+    assert_eq!(e.triggered_by, "job-deregister");
+    let job = call(addr, "GET", "/v1/job/fixture-jobs", "").await;
+    assert_eq!(
+        (&job["Status"], &job["Stop"]),
+        (&"dead".into(), &true.into())
+    );
+    agent.stop().await.unwrap();
+}
+
+// req: ARC-1 (a stop sent while the registration is still being scheduled
+// wins: no allocation of the stopped job stays desired run)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_racing_its_registration_wins() {
+    use ronin_server::commit::Write;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (addr, log) = (agent.http_addr, agent.log());
+    log.write(Write::UpsertNode(Box::new(test_node())))
+        .await
+        .unwrap();
+    let reader = log.reader();
+    let registered = call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    let stopped = call(addr, "DELETE", "/v1/job/fixture-jobs", "").await;
+    let s = until(&reader, "both evaluations finish", |s| {
+        eval_status(s, &registered["EvalID"]) == "complete"
+            && eval_status(s, &stopped["EvalID"]) == "complete"
+    })
+    .await;
+    assert!(
+        s.allocs_by_job("default", "fixture-jobs")
+            .all(|a| a.desired_status != "run"),
+        "the stop wins"
+    );
+    agent.stop().await.unwrap();
+}
+
+// req: ARC-1 (without a node the evaluation completes with its failed
+// placements, and a blocked evaluation waits for capacity)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_without_nodes_blocks() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (addr, reader) = (agent.http_addr, agent.log().reader());
+    let registered = call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    let s = until(&reader, "the evaluation blocks", |s| {
+        eval_status(s, &registered["EvalID"]) == "complete"
+            && s.evals_by_job("default", "fixture-jobs")
+                .any(|e| e.status == "blocked")
+    })
+    .await;
+    let e = s.eval(registered["EvalID"].as_str().unwrap()).unwrap();
+    assert!(
+        e.failed_tg_allocs
+            .as_ref()
+            .is_some_and(|f| f.contains_key("g")),
+        "{e:?}"
+    );
+    assert_eq!(s.allocs_by_job("default", "fixture-jobs").count(), 0);
+    let job = call(addr, "GET", "/v1/job/fixture-jobs", "").await;
+    assert_eq!(
+        job["Status"], "pending",
+        "a blocked evaluation keeps it pending"
+    );
+    agent.stop().await.unwrap();
+}
