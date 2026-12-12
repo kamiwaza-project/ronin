@@ -428,6 +428,56 @@ async fn a_dropped_request_unregisters() {
     assert_eq!(log.reader().watch_registrations(), before);
 }
 
+// req: BQ-1 (a client that closes its connection while it waits drops
+// its request: the server can shut down at once, and no watch is left)
+#[tokio::test]
+async fn a_closed_connection_unregisters() {
+    use tokio::io::AsyncWriteExt;
+    let (api, log, _clock) = setup().await;
+    let before = log.reader().watch_registrations();
+    let now = current(&api, "/v1/jobs").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(ronin_http::serve(listener, api, async {
+        stopped.await.ok();
+    }));
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client
+        .write_all(
+            format!("GET /v1/jobs?wait=1m&index={now} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if log.reader().watch_registrations() > before {
+            break;
+        }
+        settle().await;
+    }
+    assert!(
+        log.reader().watch_registrations() > before,
+        "it waits on a watch"
+    );
+    drop(client);
+    settle().await;
+    // A graceful shutdown waits for requests in flight, and nothing wakes
+    // this one (no write, no clock): it ends only if the request is gone.
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("no request is left in flight")
+        .unwrap()
+        .unwrap();
+    log.write(Write::Register {
+        job: Box::new(job("other", 50)),
+        eval_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(log.reader().watch_registrations(), before);
+}
+
 // req: BQ-1 (an index ahead of the state waits past changes that only
 // reach it, until the wait ends: an answer needs a greater index)
 #[tokio::test]
