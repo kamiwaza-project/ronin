@@ -51,10 +51,10 @@ pub struct AgentArgs {
     /// The region.
     #[arg(long, allow_hyphen_values = true)]
     pub region: Option<String>,
-    /// The datacenter.
+    /// The datacenter (not used yet).
     #[arg(long, allow_hyphen_values = true)]
     pub dc: Option<String>,
-    /// The node name.
+    /// The node name (not used yet).
     #[arg(long, allow_hyphen_values = true)]
     pub node: Option<String>,
     /// Configuration files or directories (not supported yet).

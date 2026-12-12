@@ -20,7 +20,7 @@ use ronin_core::{Rng, SystemClock, SystemRng};
 use ronin_http::{Api, StaticCluster, serve};
 use ronin_state::StateStore;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
@@ -34,6 +34,9 @@ pub const DEV_BIND: &str = "127.0.0.1";
 pub const DEFAULT_REGION: &str = "global";
 /// What the agent prints once it serves (provisional, plan Q22).
 pub const MSG_LISTENING: &str = "ronin agent: HTTP API on http://";
+/// A second stop signal while requests in flight were finishing
+/// (provisional).
+pub const ERR_FORCED: &str = "stopped before the requests in flight finished";
 /// What the agent prints next: a dev agent is no server peers can join
 /// (provisional, plan Q21, Q22).
 pub const MSG_NO_RPC: &str =
@@ -104,23 +107,29 @@ impl DevAgent {
 
 /// Runs a dev agent for `args` on `http_port` with `rng` until `shutdown`
 /// completes; prints [`MSG_LISTENING`] with the address and [`MSG_NO_RPC`]
-/// once it serves.
+/// once it serves. While it then waits for requests in flight, `force`
+/// ends it at once ([`ERR_FORCED`]).
 /// Returns the exit code: 0, or 1 when it could not start or failed.
 pub async fn run_until(
     args: &AgentArgs,
     http_port: u16,
     rng: Arc<dyn Rng>,
     shutdown: impl Future<Output = ()>,
+    force: impl Future<Output = ()>,
 ) -> u8 {
     exit_code(
         async {
             let agent = DevAgent::start(args, http_port, rng).await?;
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
-            let _ = writeln!(err, "{MSG_NO_RPC}");
-            drop(err);
+            {
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
+                let _ = writeln!(err, "{MSG_NO_RPC}");
+            }
             shutdown.await;
-            agent.stop().await
+            tokio::select! {
+                stopped = agent.stop() => stopped,
+                () = force => Err(anyhow::anyhow!(ERR_FORCED)),
+            }
         }
         .await,
     )
@@ -138,7 +147,9 @@ fn exit_code(result: anyhow::Result<()>) -> u8 {
 }
 
 /// The binary's agent entry: a multi-threaded runtime (ARC-3) running a
-/// dev agent on [`HTTP_PORT`] until SIGINT or SIGTERM.
+/// dev agent on [`HTTP_PORT`] until SIGINT or SIGTERM; a second signal
+/// ends it at once. The signal handlers are installed before the agent
+/// starts, so a signal never finds the default handler.
 // coverage-exempt: OS-specific glue (runtime and signals), tested only by
 // the system test the_binary_prints_its_address_and_stops_on_sigterm
 // (`./dev compat-api`).
@@ -151,27 +162,56 @@ pub fn run_agent(args: &AgentArgs) -> u8 {
         .context("starting the runtime");
     let rng = SystemRng::from_entropy().context("seeding randomness");
     match (runtime, rng) {
-        (Ok(runtime), Ok(rng)) => {
-            runtime.block_on(run_until(args, HTTP_PORT, Arc::new(rng), stop_signal()))
-        }
+        (Ok(runtime), Ok(rng)) => runtime.block_on(async {
+            let (count, seen) = watch::channel(0_u32);
+            if let Err(e) = count_signals(count) {
+                return exit_code(Err(e));
+            }
+            run_until(
+                args,
+                HTTP_PORT,
+                Arc::new(rng),
+                nth_signal(seen.clone(), 1),
+                nth_signal(seen, 2),
+            )
+            .await
+        }),
         (Err(e), _) | (_, Err(e)) => exit_code(Err(e)),
     }
 }
 
-/// SIGINT or (on Unix) SIGTERM.
+/// Installs the SIGINT and (on Unix) SIGTERM handlers now, and counts the
+/// signals into `count`.
 // coverage-exempt: OS-specific glue, see run_agent.
 #[cfg_attr(coverage_nightly, coverage(off))]
-async fn stop_signal() {
+fn count_signals(count: watch::Sender<u32>) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
+        let mut interrupt = signal(SignalKind::interrupt()).context("SIGINT handler")?;
+        let mut terminate = signal(SignalKind::terminate()).context("SIGTERM handler")?;
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = interrupt.recv() => {}
+                    _ = terminate.recv() => {}
+                }
+                count.send_modify(|n| *n += 1);
             }
-            return;
-        }
+        });
     }
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(not(unix))]
+    tokio::spawn(async move {
+        while tokio::signal::ctrl_c().await.is_ok() {
+            count.send_modify(|n| *n += 1);
+        }
+    });
+    Ok(())
+}
+
+/// Completes once `n` stop signals arrived.
+// coverage-exempt: OS-specific glue, see run_agent.
+#[cfg_attr(coverage_nightly, coverage(off))]
+async fn nth_signal(mut seen: watch::Receiver<u32>, n: u32) {
+    let _ = seen.wait_for(|count| *count >= n).await;
 }

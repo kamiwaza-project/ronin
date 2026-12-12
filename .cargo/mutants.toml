@@ -15,5 +15,7 @@ exclude_re = [
   # test the_binary_prints_its_address_and_stops_on_sigterm, which binds the
   # real port and runs in ./dev compat-api, not in mutation runs.
   'agent.rs:.*replace run_agent -> u8',
-  'agent.rs:.*replace stop_signal',
+  'agent.rs:.*in count_signals',
+  'agent.rs:.*replace count_signals',
+  'agent.rs:.*nth_signal',
 ]
