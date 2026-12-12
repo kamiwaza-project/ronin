@@ -2,7 +2,8 @@
 
 use ronin_structs::Allocation;
 
-const CLIENT_TERMINAL: [&str; 3] = ["complete", "failed", "lost"];
+/// Client statuses after which an allocation runs no more.
+pub const CLIENT_TERMINAL: [&str; 3] = ["complete", "failed", "lost"];
 
 /// Desired to run and not stopped on its client: it holds resources.
 #[must_use]

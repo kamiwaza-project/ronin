@@ -22,6 +22,7 @@ use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
 use crate::eval_writes::EvalWrites;
 use crate::leader::Outbox;
+use crate::summary::refresh;
 
 /// Evaluation status: replaced by a newer one of its job.
 pub const EVAL_CANCELED: &str = "canceled";
@@ -83,9 +84,10 @@ pub enum CommitError {
 pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, CommitError> {
     let index = txn.index();
     let mut applied = Applied::default();
+    let mut allocs_written: Vec<(String, String)> = Vec::new();
     match write {
         Write::Plan(ticket, result) => {
-            plan(txn, result, &mut applied);
+            plan(txn, result, &mut applied, &mut allocs_written);
             applied.tickets.push(ticket);
         }
         Write::Evals(ticket, writes) => {
@@ -98,10 +100,28 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         Write::Failed(evals) => end(txn, &evals, EVAL_FAILED, now, &mut applied),
     }
     debug_assert_eq!(txn.index(), index);
+    // Every job whose allocations or evaluations changed gets its summary
+    // and status refreshed (plan Q29, Q30).
+    let mut touched: Vec<(String, String)> = applied
+        .evals
+        .iter()
+        .map(|e| (e.namespace.clone(), e.job_id.clone()))
+        .chain(allocs_written)
+        .collect();
+    touched.sort();
+    touched.dedup();
+    for (namespace, id) in touched {
+        applied.jobs.extend(refresh(txn, &namespace, &id));
+    }
     Ok(applied)
 }
 
-fn plan(txn: &mut Txn<'_>, result: PlanResult, applied: &mut Applied) {
+fn plan(
+    txn: &mut Txn<'_>,
+    result: PlanResult,
+    applied: &mut Applied,
+    allocs_written: &mut Vec<(String, String)>,
+) {
     let request = result.committed;
     for a in request
         .upsert
@@ -109,6 +129,7 @@ fn plan(txn: &mut Txn<'_>, result: PlanResult, applied: &mut Applied) {
         .flatten()
         .chain(request.stop.into_values().flatten())
     {
+        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
         alloc(txn, a);
     }
     if let Some(d) = request.deployment {

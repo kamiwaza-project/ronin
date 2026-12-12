@@ -15,6 +15,7 @@
 //! - [`leader`]: the broker and tracker while this server leads.
 //! - [`runtime`]: runs the leader on tokio.
 //! - [`scheduler`]: the scheduler processor for the workers.
+//! - [`summary`]: job summaries and job status, kept on commit.
 //! - [`view`]: the scheduler's view of the state.
 //! - [`worker`]: the scheduler workers.
 
@@ -33,6 +34,7 @@ pub mod periodic;
 pub mod plan_request;
 pub mod runtime;
 pub mod scheduler;
+pub mod summary;
 pub mod view;
 pub mod worker;
 
