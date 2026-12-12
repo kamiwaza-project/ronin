@@ -1942,6 +1942,26 @@ mod revert_and_stability {
         ));
     }
 
+    // req: STS-4 (a revert to a stable version is not stable itself)
+    #[test]
+    fn a_reverted_version_is_not_stable() {
+        let mut store = two_versions();
+        write(
+            &mut store,
+            Write::Stability {
+                namespace: "default".into(),
+                job_id: "web".into(),
+                version: 0,
+                stable: true,
+            },
+        )
+        .unwrap();
+        write(&mut store, revert(VersionRef::Number(0), None)).unwrap();
+        let s = store.reader().snapshot();
+        assert!(!s.job("default", "web").unwrap().stable);
+        assert!(s.job_version("default", "web", 0).unwrap().stable);
+    }
+
     // req: STS-4 (the current version is no revert target)
     #[test]
     fn revert_to_the_current_version_is_rejected() {

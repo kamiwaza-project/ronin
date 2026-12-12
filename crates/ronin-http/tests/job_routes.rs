@@ -457,6 +457,8 @@ mod scale {
         assert_eq!(eval["TriggeredBy"], "job-scaling");
         let job = ok(&api, "GET", "/v1/job/web", &Value::Null).await;
         assert_eq!(job["TaskGroups"][0]["Count"], 4);
+        let zero = ok(&api, "POST", "/v1/job/web/scale", &request(0)).await;
+        assert_ne!(zero["EvalID"], "", "0 is a valid count");
         let put = ok(
             &api,
             "PUT",
@@ -927,6 +929,14 @@ mod dispatch {
             s.job("default", &id).unwrap().payload.as_ref().unwrap().0,
             b"anything at all"
         );
+        let uri = "/v1/job/param/dispatch/payload?idempotency_token=tok";
+        let first = json_of(common::send_raw(api.clone(), "POST", uri, b"one").await).await;
+        let again = json_of(common::send_raw(api.clone(), "POST", uri, b"two").await).await;
+        assert_eq!(
+            again["DispatchedJobID"], first["DispatchedJobID"],
+            "the token is used"
+        );
+        assert_eq!(again["EvalID"], "");
         let r = common::send_raw(api, "PUT", "/v1/job/param/dispatch/payload", b"").await;
         assert_eq!(
             (r.status(), text(r).await.as_str()),

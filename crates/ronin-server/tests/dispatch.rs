@@ -37,6 +37,12 @@ fn parent(payload: &str, required: &[&str], optional: &[&str]) -> Job {
         create_index: 5,
         modify_index: 7,
         job_modify_index: 7,
+        stable: true,
+        version_tag: Some(Box::new(ronin_structs::JobVersionTag {
+            name: "golden".into(),
+            ..Default::default()
+        })),
+        submit_time: 42,
         ..Default::default()
     }
 }
@@ -64,8 +70,18 @@ fn the_child_follows_the_docs_id() {
     assert!(child.dispatched);
     assert!(child.parameterized_job.is_none());
     assert_eq!(
-        (child.version, child.create_index, child.job_modify_index),
-        (0, 0, 0)
+        (
+            child.version,
+            child.create_index,
+            child.modify_index,
+            child.job_modify_index
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_eq!((child.stable, child.submit_time), (false, 0));
+    assert!(
+        child.version_tag.is_none(),
+        "tags belong to the parent's version"
     );
     assert_eq!(child.r#type, "batch");
     assert_eq!(child.payload, None, "no payload, none stored");
