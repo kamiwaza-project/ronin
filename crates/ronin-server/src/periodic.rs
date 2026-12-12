@@ -387,7 +387,9 @@ impl PeriodicDispatcher {
     }
 
     /// Launches the periodic job `job_id` in `namespace` now, overlap or
-    /// not (`job periodic force`). Returns the child job.
+    /// not (`job periodic force`). Returns the launch for the caller to
+    /// write (so it can answer with its evaluation); it is not queued for
+    /// [`Self::take`], but counts as on its way until it reaches the state.
     ///
     /// # Errors
     /// See [`ForceError`].
@@ -396,7 +398,7 @@ impl PeriodicDispatcher {
         state: &State,
         namespace: &str,
         job_id: &str,
-    ) -> Result<Arc<Job>, ForceError> {
+    ) -> Result<Launch, ForceError> {
         if !self.enabled {
             return Err(ForceError::NotLeader);
         }
@@ -418,10 +420,17 @@ impl PeriodicDispatcher {
         if self.exists(state, namespace, &id) {
             return Err(ForceError::Exists(id));
         }
-        Ok(self.launch(&Arc::clone(job), now, true))
+        Ok(self.started(&Arc::clone(job), now, true))
     }
 
-    fn launch(&mut self, parent: &Job, at: Timestamp, forced: bool) -> Arc<Job> {
+    /// Queues a launch of `parent` at `at` for [`Self::take`].
+    fn launch(&mut self, parent: &Job, at: Timestamp, forced: bool) {
+        let launch = self.started(parent, at, forced);
+        self.launches.push(launch);
+    }
+
+    /// A launch of `parent` at `at`, recorded as on its way.
+    fn started(&mut self, parent: &Job, at: Timestamp, forced: bool) -> Launch {
         let id = child_id(parent, at);
         let child = Arc::new(Job {
             id: id.clone(),
@@ -440,12 +449,11 @@ impl PeriodicDispatcher {
             (child.namespace.clone(), child.id.clone()),
             parent.id.clone(),
         );
-        self.launches.push(Launch {
-            child: Arc::clone(&child),
+        Launch {
+            child,
             launch_time: at,
             forced,
-        });
-        child
+        }
     }
 
     /// Takes the launches collected so far.

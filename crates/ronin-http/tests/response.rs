@@ -140,6 +140,7 @@ async fn unknown_routes_are_404() {
         rng: Arc::new(ronin_testkit::SeededRng::new(1)),
         ids: Arc::new(ronin_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster::default()),
+        leader: None,
     };
     let r = ronin_http::router(api)
         .oneshot(Request::get("/v1/nothing").body(Body::empty()).unwrap())

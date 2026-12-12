@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use ronin_server::commit::{VersionRef, Write};
+use ronin_server::periodic::ForceError;
 use ronin_state::{State as JobState, Table};
 use ronin_structs::{Job, JobRegisterResponse};
 use serde::de::DeserializeOwned;
@@ -399,4 +400,68 @@ pub async fn validate(
         ..JobValidateResponse::default()
     };
     Ok(Json(body).into_response())
+}
+
+/// 500: no leader to launch through (provisional text, plan Q44).
+pub const ERR_NO_LEADER: &str = "No cluster leader";
+
+/// The answer of a forced periodic launch (public API docs; plan Q44,
+/// Q46).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PeriodicForceResponse {
+    /// The write's index.
+    pub eval_create_index: u64,
+    /// The child's evaluation.
+    #[serde(rename = "EvalID")]
+    pub eval_id: String,
+    /// The write's index.
+    pub index: u64,
+    /// Always false, as in the recorded write answers.
+    pub known_leader: bool,
+    /// Always 0.
+    pub last_contact: u64,
+    /// Always empty.
+    pub next_token: String,
+}
+
+/// `POST`/`PUT /v1/job/:job_id/periodic/force`: launches a child of the
+/// periodic job now, through the leader's dispatcher, and writes it with
+/// its evaluation (plan Q44).
+///
+/// # Errors
+/// [`ApiError::NotFound`] for a missing job; [`ApiError::Refused`] for a
+/// job that cannot be launched now, or without a leader.
+pub async fn periodic_force(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+) -> Result<Response, ApiError> {
+    let no_leader = || ApiError::Refused(ERR_NO_LEADER.to_owned());
+    let leader = api.leader.as_ref().ok_or_else(no_leader)?;
+    let state = api.reader().snapshot();
+    let launch = leader
+        .with(|l| l.force_periodic(&state, &scope.namespace, &job_id))
+        .map_err(|e| match e {
+            ForceError::NotFound => ApiError::NotFound {
+                what: "job",
+                index: state.index(),
+                known_leader: api.known_leader(),
+            },
+            ForceError::NotLeader => no_leader(),
+            other => ApiError::Refused(other.to_string()),
+        })?;
+    let eval_id = api.ids.generate().to_string();
+    let (index, _) = api
+        .log
+        .write(Write::Launches(vec![(launch, eval_id.clone())]))
+        .await
+        .map_err(|e| refused(&api, &e))?;
+    let body = PeriodicForceResponse {
+        eval_create_index: index,
+        eval_id,
+        index,
+        ..PeriodicForceResponse::default()
+    };
+    Ok(json_write(index, &body))
 }

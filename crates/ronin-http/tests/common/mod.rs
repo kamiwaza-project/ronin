@@ -359,6 +359,36 @@ pub fn writable_api_with_clock() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<
     (api, log, clock)
 }
 
+/// As [`writable_api_with_clock`], with the API's leader handle set and
+/// leadership established (forced periodic launches need it).
+pub fn leading_api() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
+    let clock = Arc::new(FakeClock::new(
+        jiff::Timestamp::from_second(1_767_225_600).unwrap(),
+    ));
+    let ids = Arc::new(ronin_testkit::SeqIdGen::default());
+    let env = ronin_core::Env::new(clock.clone(), Arc::new(SeededRng::new(1)), ids.clone());
+    let handle = ronin_server::LeaderHandle::new(
+        ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
+        clock.clone(),
+    );
+    let log = Arc::new(ronin_server::log::LocalLog::new(
+        StateStore::new(),
+        handle.clone(),
+        clock.clone(),
+        ids.clone(),
+    ));
+    let state = ronin_server::log::Log::reader(log.as_ref()).snapshot();
+    handle.with(|l| l.establish(&state));
+    let api = Api {
+        log: log.clone(),
+        clock: clock.clone(),
+        ids,
+        leader: Some(handle),
+        ..api(&StateStore::new())
+    };
+    (api, log, clock)
+}
+
 /// An [`Api`] over `store`.
 pub fn api(store: &StateStore) -> Api {
     Api {
@@ -371,6 +401,7 @@ pub fn api(store: &StateStore) -> Api {
             leader: SOME_ADDR.into(),
             peers: vec![SOME_ADDR.into()],
         }),
+        leader: None,
     }
 }
 

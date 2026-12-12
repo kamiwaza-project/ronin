@@ -516,13 +516,33 @@ fn force_launches_now_even_when_it_overlaps() {
         parent,
         child("report", "2025-12-31T23:00:00Z", "running"),
     ]);
-    let c = d.force(&s, "default", "report").unwrap();
-    assert_eq!(c.id, format!("report/periodic-{}", clock.now().as_second()));
-    let launched = d.take();
-    assert_eq!(launched.len(), 1);
-    assert!(launched[0].forced);
-    assert_eq!(launched[0].launch_time, clock.now());
-    assert_eq!(launched[0].child, c);
+    let launch = d.force(&s, "default", "report").unwrap();
+    assert_eq!(
+        launch.child.id,
+        format!("report/periodic-{}", clock.now().as_second())
+    );
+    assert!(launch.forced);
+    assert_eq!(launch.launch_time, clock.now());
+    assert_eq!(
+        d.take(),
+        [] as [ronin_server::Launch; 0],
+        "the caller writes it"
+    );
+}
+
+// req: spec 05 §3 (periodic: a forced launch is returned, not queued; it
+// still counts as on its way)
+#[test]
+fn a_forced_launch_is_not_queued() {
+    let (mut d, _) = dispatcher();
+    let s = state(vec![hourly("p")]);
+    let launch = d.force(&s, "default", "p").unwrap();
+    assert_eq!(launch.child.parent_id, "p");
+    assert_eq!(d.take(), [] as [ronin_server::Launch; 0]);
+    assert!(matches!(
+        d.force(&s, "default", "p"),
+        Err(ForceError::Exists(id)) if id == launch.child.id
+    ));
 }
 
 // req: spec 05 §3 (periodic: force launch)
@@ -562,7 +582,7 @@ fn force_refuses_what_cannot_launch() {
     }]);
     d.force(&other, "other", "twice").unwrap();
     assert!(matches!(force(&mut d, "twice"), Err(ForceError::Exists(_))));
-    assert_eq!(d.take().len(), 2);
+    assert_eq!(d.take().len(), 0, "forced launches are not queued");
 }
 
 // req: spec 05 §3 (periodic: launches)
@@ -621,8 +641,9 @@ fn the_leader_launches_periodic_jobs_while_it_leads() {
     assert_eq!(out.launches.len(), 1);
     assert_eq!(out.launches[0].child.parent_id, "b");
 
-    l.force_periodic(&s, "default", "a").unwrap();
-    assert_eq!(l.take_outbox().launches.len(), 1);
+    let launch = l.force_periodic(&s, "default", "a").unwrap();
+    assert_eq!(launch.child.parent_id, "a");
+    assert_eq!(l.take_outbox().launches.len(), 0, "the caller writes it");
 
     l.revoke();
     assert_eq!(l.periodic().tracked(), 0);
@@ -782,7 +803,7 @@ fn a_launch_on_its_way_counts_as_running() {
         .unwrap();
     clock.advance(Duration::from_secs(60));
     d.tick(&state(vec![parent]));
-    assert_eq!(d.take().len(), 1);
+    assert_eq!(d.take().len(), 0, "the tick skips while it is on its way");
 }
 
 // req: spec 05 §3 (periodic: force launch)
@@ -795,7 +816,7 @@ fn a_launch_forced_in_the_same_second_is_not_launched_again() {
     d.force(&state(vec![parent.clone()]), "default", "report")
         .unwrap();
     d.tick(&state(vec![parent.clone()]));
-    assert_eq!(d.take().len(), 1);
+    assert_eq!(d.take().len(), 0, "not again by the tick");
 
     // Already committed: still not launched again.
     let (mut d, clock) = dispatcher();
@@ -868,8 +889,8 @@ fn a_launch_on_its_way_in_another_namespace_does_not_count() {
     clock.advance(Duration::from_secs(3600));
     d.tick(&state(vec![parent]));
     let launched = d.take();
-    assert_eq!(launched.len(), 2);
-    assert_eq!(launched[1].child.namespace, "default");
+    assert_eq!(launched.len(), 1, "the forced one is the caller's to write");
+    assert_eq!(launched[0].child.namespace, "default");
 }
 
 // req: spec 05 §3 (periodic: leader failover)

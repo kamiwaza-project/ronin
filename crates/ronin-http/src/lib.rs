@@ -34,6 +34,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::{get, post};
 use ronin_core::{Clock, IdGen, Rng};
+use ronin_server::LeaderHandle;
 use ronin_server::log::Log;
 use ronin_state::StateReader;
 
@@ -52,6 +53,9 @@ pub struct Api {
     pub ids: Arc<dyn IdGen>,
     /// The cluster's leader and servers.
     pub cluster: Arc<dyn ClusterStatus>,
+    /// This server's leader, when it leads (forced periodic launches go
+    /// through it, plan Q44); `None` answers `No cluster leader`.
+    pub leader: Option<LeaderHandle>,
 }
 
 impl Api {
@@ -169,6 +173,10 @@ pub fn router(api: Api) -> Router {
         .route(
             "/v1/job/{job_id}/stable",
             post(job_routes::stable).put(job_routes::stable),
+        )
+        .route(
+            "/v1/job/{job_id}/periodic/force",
+            post(job_routes::periodic_force).put(job_routes::periodic_force),
         )
         .route(
             "/v1/validate/job",

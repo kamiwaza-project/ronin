@@ -627,7 +627,7 @@ impl Leader {
     }
 
     /// Launches the periodic job now (`job periodic force`); see
-    /// [`PeriodicDispatcher::force`]. The launch goes to the outbox.
+    /// [`PeriodicDispatcher::force`]. The caller writes the launch.
     ///
     /// # Errors
     /// See [`ForceError`].
@@ -636,7 +636,7 @@ impl Leader {
         state: &State,
         namespace: &str,
         job_id: &str,
-    ) -> Result<Arc<Job>, ForceError> {
+    ) -> Result<Launch, ForceError> {
         self.periodic.force(state, namespace, job_id)
     }
 

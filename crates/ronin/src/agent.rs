@@ -132,6 +132,7 @@ impl DevAgent {
             Arc::clone(&rng),
             region.clone(),
         );
+        let leader_handle = handle.clone();
         let workers = WorkerPool::start(
             &WorkerConfig::default(),
             WorkerDeps {
@@ -153,6 +154,7 @@ impl DevAgent {
                 leader: leader.clone(),
                 peers: vec![leader],
             }),
+            leader: Some(leader_handle),
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve(listener, api, async {

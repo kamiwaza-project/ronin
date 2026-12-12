@@ -642,3 +642,147 @@ mod validate {
         assert!(log.reader().snapshot().job("default", "web").is_none());
     }
 }
+
+mod periodic_force {
+    use super::*;
+    use common::leading_api;
+    use ronin_server::log::Log;
+
+    fn periodic(id: &str, enabled: bool) -> Value {
+        let mut body = web(1);
+        body["Job"]["ID"] = json!(id);
+        body["Job"]["Name"] = json!(id);
+        body["Job"]["Type"] = json!("batch");
+        body["Job"]["Periodic"] =
+            json!({"Enabled": enabled, "Spec": "@hourly", "SpecType": "cron"});
+        body
+    }
+
+    const NOW: i64 = 1_767_225_600;
+
+    // req: API-001 (a forced launch writes the child and its periodic-job
+    // evaluation, and the answer names them, Q44)
+    #[tokio::test]
+    async fn periodic_force_launches_a_child() {
+        let (api, log, _clock) = leading_api();
+        ok(&api, "PUT", "/v1/jobs", &periodic("report", true)).await;
+        let got = ok(&api, "POST", "/v1/job/report/periodic/force", &Value::Null).await;
+        assert_eq!(
+            keys(&got),
+            [
+                "EvalCreateIndex",
+                "EvalID",
+                "Index",
+                "KnownLeader",
+                "LastContact",
+                "NextToken"
+            ]
+        );
+        assert_eq!(got["EvalCreateIndex"], got["Index"]);
+        let s = log.reader().snapshot();
+        let child = s.job("default", &format!("report/periodic-{NOW}")).unwrap();
+        assert_eq!(child.parent_id, "report");
+        let e = s.eval(got["EvalID"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (e.triggered_by.as_str(), e.job_id.as_str()),
+            ("periodic-job", child.id.as_str())
+        );
+        let put = send(api, "PUT", "/v1/job/report/periodic/force", &Value::Null).await;
+        assert_eq!(
+            put.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "same second"
+        );
+    }
+
+    // req: API-001 (the forced launch is written once: the leader's outbox
+    // does not carry it again)
+    #[tokio::test]
+    async fn a_forced_launch_is_written_once() {
+        let (api, log, _clock) = leading_api();
+        ok(&api, "PUT", "/v1/jobs", &periodic("report", true)).await;
+        ok(&api, "POST", "/v1/job/report/periodic/force", &Value::Null).await;
+        let outbox = api
+            .leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::take_outbox);
+        assert!(outbox.launches.is_empty(), "{:?}", outbox.launches);
+        let s = log.reader().snapshot();
+        assert_eq!(s.jobs().filter(|j| j.parent_id == "report").count(), 1);
+    }
+
+    // req: API-003 (forced launch errors, Q44)
+    #[tokio::test]
+    async fn periodic_force_errors() {
+        let (api, _log, _clock) = leading_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        ok(&api, "PUT", "/v1/jobs", &periodic("off", false)).await;
+        ok(&api, "PUT", "/v1/jobs", &periodic("report", true)).await;
+        ok(&api, "POST", "/v1/job/report/periodic/force", &Value::Null).await;
+        for (uri, want) in [
+            (
+                "/v1/job/gone/periodic/force",
+                (StatusCode::NOT_FOUND, "job not found".to_owned()),
+            ),
+            (
+                "/v1/job/web/periodic/force",
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "job is not periodic".to_owned(),
+                ),
+            ),
+            (
+                "/v1/job/off/periodic/force",
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "periodic job is disabled".to_owned(),
+                ),
+            ),
+            (
+                "/v1/job/report/periodic/force",
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("job \"report/periodic-{NOW}\" already exists"),
+                ),
+            ),
+        ] {
+            let (status, text) = status_and_text(&api, "POST", uri, &Value::Null).await;
+            assert_eq!((status, text), want, "{uri}");
+        }
+        api.leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::revoke);
+        let (status, text) =
+            status_and_text(&api, "POST", "/v1/job/report/periodic/force", &Value::Null).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, "No cluster leader"),
+            "leadership lost"
+        );
+        let (plain, _log) = writable_api();
+        let (status, text) =
+            status_and_text(&plain, "POST", "/v1/job/web/periodic/force", &Value::Null).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, "No cluster leader")
+        );
+    }
+}
+
+// req: API-003 (a forced launch the log refuses is a 500 with the halt
+// reason)
+#[tokio::test]
+async fn a_halted_log_refuses_a_forced_launch() {
+    let (api, log, _clock) = common::leading_api();
+    let mut body = web(1);
+    body["Job"]["Type"] = json!("batch");
+    body["Job"]["Periodic"] = json!({"Enabled": true, "Spec": "@hourly", "SpecType": "cron"});
+    ok(&api, "PUT", "/v1/jobs", &body).await;
+    log.halt("disk gone");
+    let (status, text) =
+        status_and_text(&api, "POST", "/v1/job/web/periodic/force", &Value::Null).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(text.contains("disk gone"), "{text}");
+}
