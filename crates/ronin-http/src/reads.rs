@@ -219,7 +219,7 @@ pub async fn list(
             })
             .collect();
         let (page, next) = list_page(stubs, &l)?;
-        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+        json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
 }

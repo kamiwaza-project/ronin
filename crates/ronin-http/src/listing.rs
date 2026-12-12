@@ -21,6 +21,10 @@ use crate::response::{ApiError, json_read};
 /// Q33); the reason follows after `": "`.
 pub const ERR_BAD_FILTER: &str = "invalid filter expression";
 
+/// 500: the next page's token cannot be sent as a header (provisional
+/// text).
+pub const ERR_BAD_NEXT_TOKEN: &str = "next token is not a valid header value";
+
 /// The header naming the next page's token (public API docs).
 pub const HEADER_NEXT_TOKEN: &str = "x-nomad-nexttoken";
 
@@ -67,51 +71,74 @@ fn bad_filter(e: filter::FilterError) -> ApiError {
     ApiError::BadRequest(format!("{ERR_BAD_FILTER}: {e}"))
 }
 
-/// `items` as JSON, keeping those `q`'s filter matches, with their keys.
+/// An answered item as JSON (the answered types always serialize).
+fn to_json<T: Serialize>(item: &T) -> Value {
+    serde_json::to_value(item).unwrap_or_default()
+}
+
+/// How many of `items` `q`'s filter matches; only a filter reads them.
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] ([`ERR_BAD_FILTER`]) when the filter does not
 /// parse or evaluate.
-pub fn filtered<T: Serialize>(
-    items: Vec<(Key, T)>,
-    q: &ListQuery,
-) -> Result<Vec<(Key, Value)>, ApiError> {
-    // The answered types always serialize.
-    let values = items
-        .into_iter()
-        .map(|(k, item)| (k, serde_json::to_value(&item).unwrap_or_default()))
-        .collect();
-    keep_matching(values, q)
+pub fn count_matching<T: Serialize>(items: &[T], q: &ListQuery) -> Result<usize, ApiError> {
+    let filter = parsed(q)?;
+    let matched = matching(items.len(), filter.as_ref(), &mut |i| {
+        items.get(i).map(to_json)
+    })?;
+    Ok(matched.len())
 }
 
-fn keep_matching(values: Vec<(Key, Value)>, q: &ListQuery) -> Result<Vec<(Key, Value)>, ApiError> {
-    let Some(filter) = parsed(q)? else {
-        return Ok(values);
+/// The positions below `n` (with their JSON, when a filter read it) whose
+/// item `filter` matches; `item` gives an item's JSON.
+fn matching(
+    n: usize,
+    filter: Option<&Filter>,
+    item: &mut dyn FnMut(usize) -> Option<Value>,
+) -> Result<Vec<(usize, Option<Value>)>, ApiError> {
+    let Some(filter) = filter else {
+        return Ok((0..n).map(|i| (i, None)).collect());
     };
-    let mut kept = Vec::with_capacity(values.len());
-    for (key, value) in values {
+    let mut kept = Vec::new();
+    for (i, value) in (0..n).filter_map(|i| item(i).map(|v| (i, v))) {
         if filter.matches(&value).map_err(bad_filter)? {
-            kept.push((key, value));
+            kept.push((i, Some(value)));
         }
     }
     Ok(kept)
 }
 
 /// The page of `items` (in list order, with their position keys) that `q`
-/// asks for, and the next page's token.
+/// asks for, as JSON, and the next page's token. Only the page's items are
+/// serialized, unless a filter reads them all.
 ///
 /// # Errors
-/// As [`filtered`].
+/// As [`count_matching`].
 pub fn list_page<T: Serialize>(
     items: Vec<(Key, T)>,
     q: &ListQuery,
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
-    let arity = items.first().map_or(1, |(k, _)| k.len());
-    Ok(page(filtered(items, q)?, arity, q))
+    let filter = parsed(q)?;
+    let (keys, items): (Vec<Key>, Vec<T>) = items.into_iter().unzip();
+    page(keys, filter.as_ref(), q, &mut |i| items.get(i).map(to_json))
 }
 
-/// The page `q` asks for out of `kept`, whose keys have `arity` segments.
-fn page(mut kept: Vec<(Key, Value)>, arity: usize, q: &ListQuery) -> (Vec<Value>, Option<String>) {
+/// [`list_page`] over the items' `keys`, once for every item type.
+fn page(
+    keys: Vec<Key>,
+    filter: Option<&Filter>,
+    q: &ListQuery,
+    item: &mut dyn FnMut(usize) -> Option<Value>,
+) -> Result<(Vec<Value>, Option<String>), ApiError> {
+    let arity = keys.first().map_or(1, Vec::len);
+    let mut slots: Vec<Option<(Key, Option<Value>)>> =
+        keys.into_iter().map(|k| Some((k, None))).collect();
+    let mut kept = Vec::new();
+    for (i, value) in matching(slots.len(), filter, item)? {
+        if let Some((key, _)) = slots.get_mut(i).and_then(Option::take) {
+            kept.push((i, key, value));
+        }
+    }
     if q.reverse {
         kept.reverse();
     }
@@ -122,7 +149,7 @@ fn page(mut kept: Vec<(Key, Value)>, arity: usize, q: &ListQuery) -> (Vec<Value>
         .map_or(0, |t| {
             let token = token_key(t, arity);
             kept.iter()
-                .position(|(k, _)| if q.reverse { *k <= token } else { *k >= token })
+                .position(|(_, k, _)| if q.reverse { *k <= token } else { *k >= token })
                 .unwrap_or(kept.len())
         });
     let mut page = kept.split_off(start);
@@ -133,20 +160,37 @@ fn page(mut kept: Vec<(Key, Value)>, arity: usize, q: &ListQuery) -> (Vec<Value>
         .unwrap_or(usize::MAX);
     // With exactly `per_page` left, nothing follows: no token.
     let next = if page.len() > per_page {
-        page.split_off(per_page).first().map(|(k, _)| k.join("."))
+        page.split_off(per_page)
+            .first()
+            .map(|(_, k, _)| k.join("."))
     } else {
         None
     };
-    (page.into_iter().map(|(_, v)| v).collect(), next)
+    let values = page
+        .into_iter()
+        .filter_map(|(i, _, value)| value.or_else(|| item(i)))
+        .collect();
+    Ok((values, next))
 }
 
 /// A list's answer: as [`json_read`], with [`HEADER_NEXT_TOKEN`] when
 /// there is a next page.
-#[must_use]
-pub fn json_list(index: u64, known_leader: bool, items: &[Value], next: Option<&str>) -> Response {
+///
+/// # Errors
+/// [`ApiError::Refused`] ([`ERR_BAD_NEXT_TOKEN`]) when the next token is
+/// not a header value (an ID with a control character): the client would
+/// take the page for the last.
+pub fn json_list(
+    index: u64,
+    known_leader: bool,
+    items: &[Value],
+    next: Option<&str>,
+) -> Result<Response, ApiError> {
     let mut r = json_read(index, known_leader, &items);
-    if let Some(token) = next.and_then(|t| HeaderValue::from_str(t).ok()) {
+    if let Some(token) = next {
+        let token = HeaderValue::from_str(token)
+            .map_err(|_| ApiError::Refused(ERR_BAD_NEXT_TOKEN.to_owned()))?;
         r.headers_mut().insert(HEADER_NEXT_TOKEN, token);
     }
-    r
+    Ok(r)
 }

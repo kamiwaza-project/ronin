@@ -18,7 +18,7 @@ use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{ListQuery, filtered, json_list, list_page};
+use crate::listing::{ListQuery, count_matching, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -178,7 +178,7 @@ pub async fn list(
         let index = read_index(state, &[Table::Evals]);
         let evals = listed(state, &q).map(|e| (vec![e.id.clone()], e)).collect();
         let (page, next) = list_page(evals, &l)?;
-        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+        json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
 }
@@ -197,10 +197,9 @@ pub async fn count(
 ) -> Result<Response, ApiError> {
     blocking(&api, &b, &[Table::Evals], |state| {
         let index = read_index(state, &[Table::Evals]);
-        let evals = listed(state, &q).map(|e| (vec![e.id.clone()], e)).collect();
-        let matching = filtered(evals, &l)?;
+        let evals: Vec<_> = listed(state, &q).collect();
         let body = EvalCount {
-            count: u64::try_from(matching.len()).unwrap_or(u64::MAX),
+            count: u64::try_from(count_matching(&evals, &l)?).unwrap_or(u64::MAX),
             index,
             known_leader: api.known_leader(),
             ..EvalCount::default()

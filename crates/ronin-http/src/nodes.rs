@@ -103,7 +103,7 @@ pub async fn list(
             .map(|n| (vec![n.id.clone()], node_stub(n, q.resources, q.os)))
             .collect();
         let (page, next) = list_page(stubs, &l)?;
-        Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
+        json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
 }

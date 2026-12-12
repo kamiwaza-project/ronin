@@ -183,15 +183,109 @@ async fn an_empty_filter_filters_nothing() {
 #[test]
 fn json_list_names_the_next_page() {
     use ronin_http::listing::{HEADER_NEXT_TOKEN, json_list};
-    let r = json_list(3, true, &[], Some("e4"));
+    let r = json_list(3, true, &[], Some("e4")).unwrap();
     assert_eq!(r.headers()[HEADER_NEXT_TOKEN], "e4");
     assert_eq!(r.headers()["x-nomad-index"], "3");
     assert!(
         json_list(3, true, &[], None)
+            .unwrap()
             .headers()
             .get(HEADER_NEXT_TOKEN)
             .is_none()
     );
+}
+
+// req: API-006 (a next token that is no header value is an error, not a
+// silently last page)
+#[test]
+fn a_token_that_is_no_header_value_is_an_error() {
+    use ronin_http::listing::{ERR_BAD_NEXT_TOKEN, json_list};
+    let err = json_list(3, true, &[], Some("a\u{1}b")).unwrap_err();
+    assert_eq!(err.to_string(), ERR_BAD_NEXT_TOKEN);
+}
+
+/// An item that counts how often it is serialized.
+struct Counted(std::sync::Arc<std::sync::atomic::AtomicUsize>, u64);
+
+impl serde::Serialize for Counted {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        serde_json::json!({ "N": self.1 }).serialize(s)
+    }
+}
+
+// req: API-006 (only what is answered or filtered is serialized: a page
+// without a filter serializes its own items, a count none)
+#[test]
+fn only_answered_items_are_serialized() {
+    use ronin_http::listing::{ListQuery, count_matching, list_page};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let n = std::sync::Arc::new(AtomicUsize::new(0));
+    let items = |n: &std::sync::Arc<AtomicUsize>| -> Vec<(Vec<String>, Counted)> {
+        (1..=5)
+            .map(|i| (vec![format!("k{i}")], Counted(n.clone(), i)))
+            .collect()
+    };
+    let paged = ListQuery {
+        per_page: Some(2),
+        next_token: Some("k2".into()),
+        ..ListQuery::default()
+    };
+    let (page, next) = list_page(items(&n), &paged).unwrap();
+    assert_eq!(
+        page,
+        vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 3})]
+    );
+    assert_eq!(next.as_deref(), Some("k4"));
+    assert_eq!(n.swap(0, Ordering::SeqCst), 2, "the page's items only");
+
+    let reversed = ListQuery {
+        reverse: true,
+        ..paged.clone()
+    };
+    let (page, next) = list_page(items(&n), &reversed).unwrap();
+    assert_eq!(
+        page,
+        vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 1})]
+    );
+    assert_eq!(next, None);
+    assert_eq!(n.swap(0, Ordering::SeqCst), 2);
+
+    let filtered = ListQuery {
+        filter: Some("N != 3".into()),
+        ..paged
+    };
+    let (page, next) = list_page(items(&n), &filtered).unwrap();
+    assert_eq!(
+        page,
+        vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 4})]
+    );
+    assert_eq!(next.as_deref(), Some("k5"));
+    assert_eq!(
+        n.swap(0, Ordering::SeqCst),
+        5,
+        "a filter reads every item once"
+    );
+
+    let all: Vec<Counted> = items(&n).into_iter().map(|(_, c)| c).collect();
+    assert_eq!(count_matching(&all, &ListQuery::default()).unwrap(), 5);
+    assert_eq!(
+        n.swap(0, Ordering::SeqCst),
+        0,
+        "a count without a filter reads none"
+    );
+    let odd = ListQuery {
+        filter: Some("N != 2 and N != 4".into()),
+        ..ListQuery::default()
+    };
+    assert_eq!(count_matching(&all, &odd).unwrap(), 3);
+    assert_eq!(n.swap(0, Ordering::SeqCst), 5);
+    let bad = ListQuery {
+        filter: Some("N matches x".into()),
+        ..ListQuery::default()
+    };
+    assert!(count_matching(&all, &bad).is_err());
+    assert!(list_page(items(&n), &bad).is_err());
 }
 
 mod paging {
