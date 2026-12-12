@@ -44,6 +44,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H6 | Dev agent | `ronin agent -dev` serves the router on `127.0.0.1:4646` over an in-memory state; `compat-api` replays `example-status` against it | — (config files, non-dev agents, Raft and the client wait: `docs/protocol/cli.md`, a config protocol doc, FSM types) |
 | H7 | Local writes | the write semantics as pure functions over a state transaction, a local log in the dev agent that drives the leader and the scheduler workers, and `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | — (the Raft path waits for the FSM message types; no recorded scenario passes without a client, Phase 2) |
 | H8 | Blocking queries, filters and pagination | `index`/`wait` on every state read, go-bexpr `filter` (`ronin-structs::filter`) and `per_page`/`next_token`/`reverse` on the list routes | — (only `list-filtered` is recorded; the rest is provisional from the public API docs, Q32–Q38) |
+| H9 | The remaining job routes | `revert`, `stable`, `scale` (read and write), `periodic/force`, `dispatch` (+`/payload`) and `/v1/validate/job` | — (none is recorded; all provisional from the public API docs, Q39–Q47) |
 
 ## Open Questions
 
@@ -1170,3 +1171,159 @@ Only the `list-filtered` step of `evaluations.toml` is recorded. Everything else
 - **`filter` combined with `per_page`:** the page holds `per_page` *matching* items, and the token points past the last match, not past the last scanned item (Task 29, `filter_then_page`).
 - **A `next_token` whose item was deleted between pages:** the next page continues after it, with no error and no restart from the first item (Task 29, `a_token_of_a_deleted_item_continues`).
 - **A filter naming a field with a typo, or an invalid regex:** a typo is "no value" (Q33), so the list may come back empty, not as an error. That is the provisional rule to check against the docs. An invalid regex is a 400 with no partial list (Tasks 26–28).
+
+## H9: The remaining job routes
+
+The job routes of the public Jobs and Validate API pages that H3–H7 did not build, so that `nomad job revert`, `job scale`, `job dispatch`, `job periodic force` and `job validate` work against the dev agent (spec 04 API-001):
+
+| Route | Method | Answer (docs sample) |
+|---|---|---|
+| `/v1/job/{job_id}/revert` | `POST`/`PUT` | `EvalID`, `EvalCreateIndex`, `JobModifyIndex` |
+| `/v1/job/{job_id}/stable` | `POST`/`PUT` | `JobModifyIndex` |
+| `/v1/job/{job_id}/scale` | `GET` (blocking) | `JobCreateIndex`, `JobID`, `Namespace`, `JobModifyIndex`, `JobStopped`, `TaskGroups{<name>: {Desired, Events, Healthy, Placed, Running, Unhealthy}}` |
+| `/v1/job/{job_id}/scale` | `POST`/`PUT` | as register: `EvalCreateIndex`, `EvalID`, `Index`, `JobModifyIndex`, `KnownLeader`, `LastContact`, `Warnings` |
+| `/v1/job/{job_id}/periodic/force` | `POST`/`PUT` | `EvalCreateIndex`, `EvalID` |
+| `/v1/job/{job_id}/dispatch`, `…/dispatch/payload` | `POST`/`PUT` | `Index`, `JobCreateIndex`, `EvalCreateIndex`, `EvalID`, `DispatchedJobID` |
+| `/v1/validate/job` | `POST`/`PUT` | `DriverConfigValidated`, `ValidationErrors`, `Warnings`, `Error` |
+
+Nothing here is recorded. Field names and parameters come from the public docs; every rule beyond them is provisional (Q39–Q47) and should be recorded by the protocol team. Each write is one `Write` applied atomically by the commit layer, so check-and-set rules hold against concurrent writes.
+
+### H9 Open Questions
+
+- **Q39 (revert, provisional beyond the docs' parameters):**
+  - Body `{JobID, JobVersion, TaggedVersion, EnforcePriorVersion}`. A `JobID` that is set and differs from the path is 400 `PLAN_ID_MISMATCH` (Q2). A non-empty `TaggedVersion` with a non-zero `JobVersion` is 400 `ERR_REVERT_BOTH = "specify either JobVersion or TaggedVersion"`. A non-empty `TaggedVersion` selects the version whose `VersionTag.Name` equals it.
+  - In the write: a missing job is 404 `job not found`; a missing version (or tag) is 404 `ERR_NO_VERSION = "job version not found"`; an `EnforcePriorVersion` that differs from the current version is 400 `ERR_REVERT_PRIOR = "current job version does not match EnforcePriorVersion"`; the current version as target is 400 `ERR_REVERT_CURRENT = "can't revert to the current job version"`.
+  - Effect: the target version's spec is registered as the next version (current + 1) with `Stable: false` and no `VersionTag`, plus a `job-register` evaluation (none for periodic and parameterized parents, as Q24). The answer is register's shape, all indexes the write's (the docs sample's differing `EvalCreateIndex` comes from two writes in Nomad; ronin writes once).
+- **Q40 (stability, provisional):** body `{JobID, JobVersion, Stable}` (`JobID` as Q39). A missing job or version is 404 as Q39. The stored version gets `Stable` and `ModifyIndex` = the write's index; when it is the current version, the job gets the same (its `JobModifyIndex` stays: the spec did not change). The answer is `{Index, JobModifyIndex}` with `JobModifyIndex` = the write's index, plus the write meta fields (Q46).
+- **Q41 (scale status, provisional):**
+  - `Desired` is the group's `Count` in the current job. `Placed`, `Healthy` and `Unhealthy` are the group's `PlacedAllocs`, `HealthyAllocs` and `UnhealthyAllocs` in the job's newest deployment for its current version (0 without one). `Running` counts the job's allocations in the group with client status `running` and desired status `run`. `Events` is `null`: the schema has no scaling events (scaling events are not stored, Q42).
+  - `JobStopped` is the job's `Stop`. It blocks on `Jobs`, `Deployment` and `Allocs`, and its index is the greatest of the three (Q7, Q36). A missing job is 404 `job not found`.
+- **Q42 (scale, provisional beyond the docs):**
+  - Body `{Count, Target: {Group}, Message, Error, Meta, EnforceIndex, JobModifyIndex, PolicyOverride}`. `PolicyOverride` is ignored (Sentinel is Enterprise). Route checks, each 400: no `Target.Group` (`ERR_SCALE_NO_GROUP = "missing task group name"`); a negative `Count` (`ERR_SCALE_NEGATIVE = "scaling count can't be negative"`); neither `Message` nor `Error` (`ERR_SCALE_NO_MESSAGE = "one of Message or Error is required"`, per the docs).
+  - `Message`, `Error` and `Meta` describe a scaling event; ronin does not store scaling events yet (no schema type), so they are accepted and dropped.
+  - Without `Count`, nothing is written: the answer has `EvalID: ""`, `EvalCreateIndex: 0`, the current `JobModifyIndex` and `Index` = the state's index.
+  - In the write, each 400 with its text: a group the job does not have (`ERR_SCALE_NO_SUCH_GROUP = "task group not found in job"`); an active deployment (status `running`) of the job (`ERR_SCALE_DEPLOYMENT = "job scaling blocked due to active deployment"`, the docs' 400); a `Count` outside the group's `Scaling.Min`/`Max` when the group has a scaling policy (`ERR_SCALE_BOUNDS = "count is outside the scaling policy's bounds"`); `EnforceIndex` with a `JobModifyIndex` other than the job's (`ERR_SCALE_INDEX = "job modify index does not match"`). A missing job is 404.
+  - Effect: the job with the group's new count is registered by register's version rule (Q24; an unchanged count keeps the version), with an evaluation triggered by `TRIGGER_JOB_SCALING = "job-scaling"` (provisional, next to the other triggers). The answer is register's shape.
+- **Q43 (validate, provisional):** the body is `{Job}` as in register; a body without a `Job` key is taken as the job itself (the docs say the body "contains the entire job file"). The job is canonicalized and validated as in register. The answer is 200 `{DriverConfigValidated: false, ValidationErrors, Warnings: "", Error}`: `ValidationErrors` is the list of problems (`null` when none) and `Error` their multierror text (`""` when none). Driver configs are not validated (no client), hence `false`. A malformed body is 400 `ERR_BAD_BODY`. No index headers (nothing is read from the state).
+- **Q44 (periodic force, provisional):** the route asks the leader's dispatcher for a forced launch and writes it itself, so the answer can carry its evaluation. A missing job is 404 `job not found`; every other `ForceError` is a 500 with its text, and without a leader handle the answer is 500 `ERR_NO_LEADER = "No cluster leader"`. The child and its `periodic-job` evaluation are written as the outbox's launches are (Task 20). The answer is `{EvalCreateIndex, EvalID, Index}` plus the write meta fields (Q46).
+- **Q45 (dispatch, provisional beyond the docs):**
+  - Body `{Payload, Meta, IdPrefixTemplate}`; query `idempotency_token`. `Payload` is base64 (malformed is 400 `ERR_BAD_BODY`) and at most 16384 bytes decoded (`ERR_PAYLOAD_SIZE = "payload exceeds maximum size of 16384 bytes"`, 400). `…/dispatch/payload` takes the raw body as the payload and no meta.
+  - Route checks against the snapshot, each 400: the job is not parameterized (`ERR_NOT_PARAMETERIZED = "job is not parameterized"`); it is stopped (`ERR_DISPATCH_STOPPED = "can't dispatch a stopped job"`); its `ParameterizedJob.Payload` is `forbidden` and a payload is given, or `required` and none is (`ERR_PAYLOAD_FORBIDDEN = "payload is not allowed"`, `ERR_PAYLOAD_REQUIRED = "payload is required"`); a `MetaRequired` key is missing or a key is in neither `MetaRequired` nor `MetaOptional` (`ERR_META_MISSING = "missing required meta keys: {keys}"`, `ERR_META_UNEXPECTED = "unexpected meta keys: {keys}"`, keys sorted, comma-separated). A missing job is 404.
+  - The child: ID `<parent>/dispatch-<unix seconds>-<first 8 hex digits of a new UUID>` (the docs sample), or `<parent>/dispatch-<template>-<unix seconds>-<8 hex>` with `IdPrefixTemplate`; `Name` = ID; `ParentID` = the parent's ID; `Dispatched: true`; `ParameterizedJob: null`; `Payload`; `Meta` = the parent's meta overlaid with the dispatch meta; `DispatchIdempotencyToken`; otherwise the parent's spec. It is registered as a new job (version 0) with a `job-register` evaluation, and the parent's summary counts it (Q29).
+  - Idempotency: when a child of the parent with the same non-empty token exists (any status), nothing is written and the answer names that child: `DispatchedJobID` its ID, `JobCreateIndex` its `CreateIndex`, `EvalID: ""`, `EvalCreateIndex: 0`, `Index` the state's index. The write re-checks parent and token, so concurrent dispatches with one token create one child.
+- **Q46 (write meta fields):** the new write answers that have no schema type also carry `KnownLeader: false`, `LastContact: 0` and `NextToken: ""`, as every recorded write answer does.
+- **Q47 (status codes of write-time checks):** a commit-time refusal that the docs call a client error is answered 400 with its text through a new `CommitError::Rejected(String)`; `CommitError::Refused` stays 500.
+
+### H9 Interfaces
+
+- `ronin-server::commit` gains:
+  - `CommitError::Rejected(String)` (400, Q47) and `CommitError::Duplicate { id: String, create_index: u64 }` (the idempotent dispatch answer).
+  - `pub enum VersionRef { Number(u64), Tag(String) }`.
+  - `Write::Revert { namespace: String, job_id: String, target: VersionRef, enforce_prior: Option<u64>, eval_id: String }`
+  - `Write::Stability { namespace: String, job_id: String, version: u64, stable: bool }`
+  - `Write::Scale { namespace: String, job_id: String, group: String, count: i64, enforce_index: Option<u64>, eval_id: String }`
+  - `Write::Dispatch { child: Box<Job>, eval_id: String }` (answered by `CommitError::Duplicate` when the token is taken; the route turns that into Q45's idempotent answer): re-checks that the parent (`child.parent_id`) is still a parameterized, running job and that no child carries the token, then registers the child.
+- `ronin-server::eval_writes::TRIGGER_JOB_SCALING`.
+- `ronin-server::dispatch` (new): `pub fn dispatched_child(parent: &Job, request: &DispatchRequest, now_unix: i64, suffix: &str) -> Result<Job, DispatchError>` with `pub struct DispatchRequest { pub payload: Vec<u8>, pub meta: BTreeMap<String, String>, pub id_prefix_template: String, pub idempotency_token: String }` and `pub enum DispatchError` (one variant per Q45 route check; `Display` gives the texts). The texts' constants live here.
+- `PeriodicDispatcher::force` and `Leader::force_periodic` return the `Launch` and no longer queue it in the outbox (the pending entry stays, so overlap and same-second checks still see it); the caller writes it.
+- `ronin_http::Api` gains `pub leader: Option<LeaderHandle>`; the dev agent sets it, read-only test APIs leave it `None`.
+- `ronin-http::job_routes` (new) holds the H9 handlers and their local answer types: `JobStabilityResponse`, `JobScaleStatus` with `TaskGroupScaleStatus`, `PeriodicForceResponse`, `JobDispatchResponse`, `JobValidateResponse`. Revert and scale answer `JobRegisterResponse`.
+
+### Task 32: Revert and stability
+
+**Files:** Modify `crates/ronin-server/src/commit.rs`; create `crates/ronin-http/src/job_routes.rs` (register in `lib.rs`, routes in `router`); modify `crates/ronin-http/src/writes.rs` (`refused` maps `Rejected` to 400); Test `crates/ronin-server/tests/commit.rs`, `crates/ronin-http/tests/job_routes.rs`.
+
+**Interfaces:** Produces `CommitError::Rejected`, `VersionRef`, `Write::Revert`, `Write::Stability`; `POST`/`PUT /v1/job/{job_id}/revert` and `/stable`.
+
+- [ ] **Step 1: write the tests:**
+  - commit: `revert_registers_the_target_spec_as_the_next_version` (v0 count 1, v1 count 3; revert to 0 gives v2 with count 1, `Stable: false`, a `job-register` evaluation); `enforce_prior_version_is_checked_in_the_write` (a register lands between the route's read and the revert: the write is `Rejected(ERR_REVERT_PRIOR)`); `revert_by_tag`; `revert_to_the_current_version_is_rejected`; `stability_marks_the_version_and_the_current_job` (`JobModifyIndex` unchanged, `ModifyIndex` = index); `stability_of_an_old_version_leaves_the_job`.
+  - http: `revert_answers_like_register`; `revert_errors` (path/body mismatch 400, both selectors 400, missing job 404, missing version 404 `job version not found`, prior mismatch 400); `stable_answers_its_index`; `stable_of_a_missing_version_is_404`.
+
+  Run `./dev cargo test -p ronin-server --test commit revert stability` and `-p ronin-http --test job_routes` → FAIL (no such variants/routes).
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: revert jobs and mark versions stable`.
+
+### Task 33: Scale status
+
+**Files:** Modify `crates/ronin-http/src/job_routes.rs`; Test `crates/ronin-http/tests/job_routes.rs`.
+
+**Interfaces:** Produces `GET /v1/job/{job_id}/scale` (Q41), blocking via `blocking(&api, &b, &[Table::Jobs, Table::Deployment, Table::Allocs], …)`.
+
+- [ ] **Step 1: write the tests:** `scale_status_has_the_docs_shape` (exactly the sample's keys, `Events: null`); `scale_status_counts` (a deployment with `PlacedAllocs 2, HealthyAllocs 1, UnhealthyAllocs 1`, one running allocation and one desired `stop`: `Placed 2, Healthy 1, Unhealthy 1, Running 1`, `Desired` = count); `a_deployment_of_an_older_version_is_ignored`; `scale_status_of_a_missing_job_is_404`; `scale_status_blocks` (a write to the job's allocations wakes it). Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): job scale status`.
+
+### Task 34: Scale
+
+**Files:** Modify `commit.rs`, `eval_writes.rs`, `job_routes.rs`; Test `crates/ronin-server/tests/commit.rs`, `crates/ronin-http/tests/job_routes.rs`.
+
+**Interfaces:** Produces `Write::Scale`, `TRIGGER_JOB_SCALING`, `POST`/`PUT /v1/job/{job_id}/scale` (Q42).
+
+- [ ] **Step 1: write the tests:**
+  - commit: `scale_registers_the_new_count` (next version, `job-scaling` evaluation); `scale_to_the_same_count_keeps_the_version`; `scale_to_zero`; `scale_is_rejected_during_a_deployment`; `scale_respects_the_policy_bounds` (min 1, max 3: 0 and 4 rejected, 3 accepted); `enforce_index_is_checked`; `an_unknown_group_is_rejected`.
+  - http: `scale_answers_like_register`; `scale_without_count_writes_nothing` (state index unchanged, `EvalID: ""`); `scale_request_errors` (no group, negative count, no message: 400 with the Q42 texts; missing job 404; active deployment 400 `ERR_SCALE_DEPLOYMENT`).
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: scale task groups`.
+
+### Task 35: Validate
+
+**Files:** Modify `job_routes.rs`; Test `crates/ronin-http/tests/job_routes.rs`.
+
+**Interfaces:** Produces `POST`/`PUT /v1/validate/job` (Q43).
+
+- [ ] **Step 1: write the tests:** `a_valid_job_validates` (`ValidationErrors: null`, `Error: ""`, `DriverConfigValidated: false`, `Warnings: ""`, status 200, no `X-Nomad-Index`); `an_invalid_job_lists_its_problems` (no task groups: `ValidationErrors: ["Missing job task groups"]`, `Error` the recorded multierror text); `a_bare_job_body_validates_too`; `a_malformed_body_is_400`; `validate_writes_nothing`. Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): validate jobs`.
+
+### Task 36: Periodic force
+
+**Files:** Modify `crates/ronin-server/src/periodic.rs`, `leader.rs`; modify `crates/ronin-http/src/lib.rs` (`Api::leader`), `job_routes.rs`, `crates/ronin/src/agent.rs` (set `leader`), `crates/ronin-http/tests/common/mod.rs` (a new `leading_api() -> (Api, Arc<LocalLog>, Arc<FakeClock>)` like `writable_api_with_clock`, with `leader` set and leadership established by `Leader::establish`; the existing helper stays without leadership, so the other write tests are unchanged); Test `crates/ronin-server/tests/periodic.rs` (adapt the force tests), `crates/ronin-http/tests/job_routes.rs`.
+
+**Interfaces:** Consumes `Write::Launches` (Task 20). Produces the changed `force`/`force_periodic` (return `Launch`), `Api::leader`, `POST`/`PUT /v1/job/{job_id}/periodic/force` (Q44).
+
+- [ ] **Step 1: write the tests:**
+  - server: `a_forced_launch_is_not_queued` (after `force`, `take()` is empty; a second `force` in the same second is `Exists`); adapt the existing force tests to the `Launch` return.
+  - http: `periodic_force_launches_a_child` (the child `<parent>/periodic-<unix>` exists with `ParentID`, its evaluation is `periodic-job`, the answer's `EvalID`/`EvalCreateIndex`/`Index` match it); `a_forced_launch_is_written_once` (after the outbox loop runs, still one child and one evaluation); `periodic_force_errors` (missing job 404; a non-periodic job 500 `job is not periodic`; twice in one second 500 `job "…" already exists`; an `Api` without a leader 500 `No cluster leader`).
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: force periodic launches over HTTP`.
+
+### Task 37: Dispatch
+
+**Files:** Create `crates/ronin-server/src/dispatch.rs` (register in `lib.rs`); modify `commit.rs`, `job_routes.rs`; Test `crates/ronin-server/tests/dispatch.rs`, `crates/ronin-server/tests/commit.rs`, `crates/ronin-http/tests/job_routes.rs`.
+
+**Interfaces:** Produces `dispatched_child`, `DispatchRequest`, `DispatchError`, `Write::Dispatch`, `CommitError::Duplicate`; `POST`/`PUT /v1/job/{job_id}/dispatch` and `/dispatch/payload` (Q45).
+
+- [ ] **Step 1: write the tests:**
+  - dispatch: `the_child_follows_the_docs_id` (`example/dispatch-1767225600-0000000a`-style for a fixed time and suffix); `a_prefix_template_goes_into_the_id`; `meta_is_overlaid`; `payload_rules` (forbidden/required/optional); `meta_rules` (missing required, unexpected key; texts with sorted keys); `a_non_parameterized_or_stopped_parent_is_refused`.
+  - commit: `dispatch_registers_the_child_and_its_evaluation`; `a_second_dispatch_with_the_token_is_a_duplicate`; `a_parent_stopped_before_the_write_is_rejected`.
+  - http: `dispatch_answers_the_docs_shape`; `payload_size_limit` (16384 bytes accepted, 16385 is 400 `ERR_PAYLOAD_SIZE`); `bad_base64_is_400`; `the_raw_payload_route`; `idempotent_dispatch_names_the_existing_child`; `the_parent_summary_counts_children`; `dispatch_of_a_missing_job_is_404`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: dispatch parameterized jobs`.
+
+### Task 38: The job routes on the dev agent
+
+**Files:** Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write `job_routes_end_to_end`** on a dev agent with one test node:
+  - register a service job (count 1), then `POST …/scale` to 2: the `job-scaling` evaluation completes with two allocations placed, and `GET …/scale` says `Desired: 2`;
+  - `POST …/revert` to version 0: version 2 has count 1, and its evaluation stops one allocation;
+  - `POST …/stable` on version 2: `GET /v1/job/:id` reads `Stable: true`;
+  - register a parameterized batch job and dispatch it: the child's evaluation completes with one allocation;
+  - register a periodic batch job (enabled, hourly) and force it: the child and its evaluation exist once;
+  - `POST /v1/validate/job` with the register body: no errors.
+- [ ] **Step 2: run → PASS (Tasks 32–37 did the work),** all gates, coverage baseline, `./dev compat-api` (`example-status` still passes), and mutants on `job_routes.rs`, `dispatch.rs` and the changed parts of `commit.rs` and `periodic.rs`.
+- [ ] **Step 3: commit** `test: the job routes on the dev agent`.
+
+### H9 Review Focus
+
+- **A revert racing a register:** `EnforcePriorVersion` is checked inside the write, never only against the route's snapshot (Task 32, `enforce_prior_version_is_checked_in_the_write`).
+- **A dispatch whose parent is stopped or purged between the route's checks and the write, or two dispatches with one idempotency token:** one child at most, and no child of a stopped parent (Task 37, commit tests).
+- **A payload at the size limit:** the limit is on decoded bytes: 16384 accepted, 16385 refused (Task 37, `payload_size_limit`).
+- **A forced periodic launch:** written once, by the route, and not again by the outbox loop; a second force in the same second is an error, not a second child (Task 36).
+- **Scaling to 0, or past a scaling policy, or during a deployment:** 0 is a valid count; out-of-bounds and active-deployment scales are 400 and write nothing (Task 34).
