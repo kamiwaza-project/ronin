@@ -10,6 +10,7 @@
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
+pub mod filter;
 pub mod go;
 // coverage-exempt: generated from docs/protocol/schema by `cargo xtask structs-gen`; its
 // gate is the byte-identical round trip of every captured object (tests/corpus.rs) and

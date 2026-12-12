@@ -12,6 +12,7 @@ publish.workspace = true
 base64.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
+regex.workspace = true
 ronin-codec.workspace = true
 serde.workspace = true
 

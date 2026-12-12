@@ -2109,6 +2109,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "proptest",
+ "regex",
  "ronin-codec",
  "ronin-testkit",
  "serde",
