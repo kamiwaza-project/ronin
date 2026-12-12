@@ -286,7 +286,7 @@ fn report_tells_the_leader() {
         .unwrap();
     l.apply_plans(&store.reader().snapshot());
     let outbox = l.take_outbox();
-    let writes = writes_of(outbox);
+    let writes = writes_of(outbox, &SeqIdGen::default());
     assert_eq!(writes.len(), 1);
     let mut txn = store.txn(10).unwrap();
     let mut applied = apply(&mut txn, writes.into_iter().next().unwrap(), NOW).unwrap();
@@ -316,17 +316,22 @@ fn writes_of_keeps_the_outbox_order() {
         evals: vec![(ticket(), EvalWrites::default())],
         ..Default::default()
     };
-    let kinds: Vec<&str> = writes_of(outbox)
+    let kinds: Vec<&str> = writes_of(outbox, &SeqIdGen::default())
         .iter()
         .map(|w| match w {
             Write::Cancel(_) => "cancel",
             Write::Failed(_) => "failed",
             Write::Plan(..) => "plan",
             Write::Evals(..) => "evals",
+            Write::Expired(_) => "expired",
+            Write::Drain(_) => "drain",
+            Write::Launches(_) => "launches",
+            Write::Gc(_) => "gc",
+            Write::Deployments(_) => "deployments",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);
-    assert!(writes_of(Outbox::default()).is_empty());
+    assert!(writes_of(Outbox::default(), &SeqIdGen::default()).is_empty());
 }
 
 // req: STS-4 (edge cases: an unknown deployment to cancel, a description
@@ -390,4 +395,690 @@ fn report_passes_jobs_and_nodes() {
         0,
         "a non-periodic job is not launched"
     );
+}
+
+mod outbox_parts {
+    use std::time::Duration;
+
+    use super::*;
+    use ronin_server::commit::{DRAIN_COMPLETE, NODE_STATUS_DOWN};
+    use ronin_server::deployments::{AllocHealth, DeploymentUpdate, DeploymentWrites, Promotion};
+    use ronin_server::drainer::DrainWrites;
+    use ronin_server::eval_writes::TRIGGER_PERIODIC_JOB;
+    use ronin_server::gc::{GcPlan, JobTarget, Target};
+    use ronin_server::heartbeat::Expired;
+    use ronin_server::periodic::Launch;
+    use ronin_structs::{DeploymentState, DisconnectStrategy, DrainStrategy, Node, TaskGroup};
+
+    fn node(id: &str) -> Node {
+        Node {
+            id: id.into(),
+            status: "ready".into(),
+            scheduling_eligibility: "eligible".into(),
+            create_index: 3,
+            modify_index: 3,
+            ..Default::default()
+        }
+    }
+
+    fn with(store: &mut StateStore, write: impl FnOnce(&mut ronin_state::Txn<'_>)) {
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        write(&mut txn);
+        txn.commit();
+    }
+
+    // req: STS-4 (expired heartbeats write node statuses)
+    #[test]
+    fn expired_nodes_go_down_or_disconnect() {
+        let mut store = store();
+        let disconnecting = Job {
+            id: "keep".into(),
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                disconnect: Some(Box::new(DisconnectStrategy {
+                    lost_after: 60_000_000_000,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }]),
+            ..job()
+        };
+        with(&mut store, |t| {
+            t.upsert_node(node("n1"));
+            t.upsert_node(node("n2"));
+            t.upsert_node(node("n3"));
+            t.upsert_alloc(Allocation {
+                id: "k".into(),
+                job_id: "keep".into(),
+                node_id: "n3".into(),
+                client_status: "running".into(),
+                job: Some(Box::new(disconnecting)),
+                ..alloc("k", 4)
+            });
+        });
+        let applied = commit(
+            &mut store,
+            Write::Expired(vec![
+                Expired::Missed("n1".into()),
+                Expired::LostAfter("n2".into()),
+                Expired::Missed("n3".into()),
+                Expired::Missed("gone".into()),
+            ]),
+        );
+        let s = store.reader().snapshot();
+        for (id, status) in [
+            ("n1", NODE_STATUS_DOWN),
+            ("n2", NODE_STATUS_DOWN),
+            ("n3", "disconnected"),
+        ] {
+            let n = s.node(id).unwrap();
+            assert_eq!((n.status.as_str(), n.modify_index), (status, 10), "{id}");
+            assert_eq!(n.status_updated_at, NOW / 1_000_000_000);
+        }
+        assert_eq!(applied.nodes.len(), 3);
+        assert_eq!(
+            applied.disconnected,
+            [("n3".to_string(), Duration::from_secs(60))]
+        );
+    }
+
+    // req: STS-4 (drain writes mark migrations and complete drains)
+    #[test]
+    fn drains_mark_and_complete() {
+        let mut store = store();
+        with(&mut store, |t| {
+            t.upsert_node(Node {
+                drain: true,
+                scheduling_eligibility: "ineligible".into(),
+                drain_strategy: Some(Box::new(DrainStrategy::default())),
+                ..node("n1")
+            });
+        });
+        let applied = commit(
+            &mut store,
+            Write::Drain(DrainWrites {
+                migrate: vec!["a0".into(), "gone".into()],
+                evals: vec![Arc::new(eval("d1", "pending", 0))],
+                complete: vec!["n1".into(), "gone".into()],
+            }),
+        );
+        let s = store.reader().snapshot();
+        let a0 = s.alloc("a0").unwrap();
+        assert_eq!(
+            (a0.desired_transition.migrate, a0.alloc_modify_index),
+            (Some(true), 10)
+        );
+        let n1 = s.node("n1").unwrap();
+        assert!(n1.drain_strategy.is_none());
+        assert!(!n1.drain);
+        assert_eq!(n1.scheduling_eligibility, "ineligible", "stays ineligible");
+        let last = n1.last_drain.as_ref().unwrap();
+        assert_eq!(last.status, DRAIN_COMPLETE);
+        assert_eq!(
+            last.updated_at,
+            ronin_structs::go::GoTime::from_unix(NOW / 1_000_000_000, 0)
+        );
+        assert_eq!(n1.modify_index, 10);
+        assert_eq!(s.eval("d1").unwrap().create_index, 10);
+        assert_eq!((applied.nodes.len(), applied.evals.len()), (1, 1));
+    }
+
+    // req: STS-4 (a periodic launch registers its child with an evaluation)
+    #[test]
+    fn launches_register_their_children() {
+        let mut store = store();
+        let child = Job {
+            id: "web/periodic-1".into(),
+            parent_id: "web".into(),
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count: 1,
+                ..Default::default()
+            }]),
+            ..job()
+        };
+        let launch = Launch {
+            child: Arc::new(child),
+            launch_time: jiff::Timestamp::UNIX_EPOCH,
+            forced: false,
+        };
+        let applied = commit(&mut store, Write::Launches(vec![(launch, "ev-1".into())]));
+        let s = store.reader().snapshot();
+        let child = s.job("default", "web/periodic-1").unwrap();
+        assert_eq!(
+            (
+                child.version,
+                child.create_index,
+                child.job_modify_index,
+                child.status.as_str()
+            ),
+            (0, 10, 10, "pending")
+        );
+        assert_eq!(child.submit_time, NOW);
+        assert!(s.job_version("default", "web/periodic-1", 0).is_some());
+        assert!(s.job_summary("default", "web/periodic-1").is_some());
+        let e = s.eval("ev-1").unwrap();
+        assert_eq!(
+            (
+                e.triggered_by.as_str(),
+                e.status.as_str(),
+                e.job_modify_index,
+                e.r#type.as_str(),
+                e.priority
+            ),
+            (TRIGGER_PERIODIC_JOB, "pending", 10, "service", 50)
+        );
+        assert_eq!((e.create_time, e.modify_time), (NOW, NOW));
+        assert!(applied.jobs.iter().any(|j| j.id == "web/periodic-1"));
+        assert_eq!(applied.evals.len(), 1);
+    }
+
+    // req: STS-4 (GC deletes what is still as it was judged)
+    #[test]
+    fn gc_deletes_targets_still_as_judged() {
+        let mut store = store();
+        with(&mut store, |t| {
+            t.upsert_job_version(job());
+            t.upsert_node(node("n1"));
+            t.upsert_node(node("n2"));
+            t.upsert_job(Job {
+                id: "stale".into(),
+                modify_index: 9,
+                ..job()
+            });
+        });
+        let target = |id: &str, modify_index: u64| Target {
+            id: id.into(),
+            modify_index,
+        };
+        let job_target = |id: &str, modify_index: u64| JobTarget {
+            namespace: "default".into(),
+            id: id.into(),
+            modify_index,
+        };
+        let mut txn = store.txn(10).unwrap();
+        txn.upsert_job_summary(ronin_structs::JobSummary {
+            job_id: "web".into(),
+            namespace: "default".into(),
+            ..Default::default()
+        });
+        txn.commit();
+        let mut txn = store.txn(11).unwrap();
+        let applied = apply(
+            &mut txn,
+            Write::Gc(GcPlan {
+                jobs: vec![job_target("web", 0), job_target("stale", 3)],
+                evals: vec![target("e1", 3), target("gone", 1)],
+                allocs: vec![target("a0", 3)],
+                deployments: vec![target("d0", 2)],
+                nodes: vec![target("n1", 3), target("n2", 1)],
+            }),
+            NOW,
+        )
+        .unwrap();
+        txn.commit();
+        let s = store.reader().snapshot();
+        assert!(s.job("default", "web").is_none());
+        assert!(s.job_version("default", "web", 0).is_none());
+        assert!(s.job_summary("default", "web").is_none());
+        assert!(
+            s.job("default", "stale").is_some(),
+            "changed since it was judged"
+        );
+        assert!(s.eval("e1").is_none());
+        assert!(s.alloc("a0").is_none());
+        assert!(s.deployment("d0").is_some(), "changed since it was judged");
+        assert!(s.node("n1").is_none());
+        assert!(s.node("n2").is_some());
+        assert_eq!(
+            applied.removed_jobs,
+            [("default".to_string(), "web".to_string())]
+        );
+    }
+
+    // req: STS-4 (deployment writes: updates, promotions, stability,
+    // reverts, allocation health, evaluations)
+    #[test]
+    #[allow(clippy::too_many_lines)] // one deployment write, every part of it
+    fn deployment_writes() {
+        let mut store = store();
+        let v0 = Job {
+            version: 0,
+            priority: 40,
+            ..job()
+        };
+        let v1 = Job {
+            version: 1,
+            priority: 50,
+            create_index: 2,
+            ..job()
+        };
+        with(&mut store, |t| {
+            t.upsert_job_version(v0);
+            t.upsert_job_version(v1.clone());
+            t.upsert_job(v1);
+            t.upsert_deployment(Deployment {
+                id: "d0".into(),
+                namespace: "default".into(),
+                job_id: "web".into(),
+                job_version: 1,
+                status: "running".into(),
+                task_groups: Some(IndexMap::from([(
+                    "g".to_string(),
+                    Some(DeploymentState::default()),
+                )])),
+                create_index: 3,
+                modify_index: 4,
+                ..Default::default()
+            });
+        });
+        let at = jiff::Timestamp::from_second(1_767_225_600).unwrap();
+        let applied = commit(
+            &mut store,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![
+                    DeploymentUpdate {
+                        id: "d0".into(),
+                        modify_index: 4,
+                        status: "failed".into(),
+                        status_description: "Failed due to unhealthy allocations".into(),
+                        promote: vec![Promotion {
+                            group: "g".into(),
+                            require_progress_by: Some(at),
+                        }],
+                        revert_to: Some(0),
+                        stable: true,
+                    },
+                    DeploymentUpdate {
+                        id: "d0".into(),
+                        modify_index: 1,
+                        status: "successful".into(),
+                        status_description: "stale".into(),
+                        promote: vec![],
+                        revert_to: None,
+                        stable: false,
+                    },
+                ],
+                alloc_health: vec![
+                    AllocHealth {
+                        alloc_id: "a0".into(),
+                        healthy: true,
+                        at,
+                    },
+                    AllocHealth {
+                        alloc_id: "gone".into(),
+                        healthy: false,
+                        at,
+                    },
+                ],
+                evals: vec![Arc::new(eval("w1", "pending", 0))],
+            }),
+        );
+        let s = store.reader().snapshot();
+        let d = s.deployment("d0").unwrap();
+        assert_eq!(
+            (
+                d.status.as_str(),
+                d.status_description.as_str(),
+                d.modify_index
+            ),
+            ("failed", "Failed due to unhealthy allocations", 10)
+        );
+        let g = d.task_groups.as_ref().unwrap()["g"].clone().unwrap();
+        assert!(g.promoted);
+        assert_eq!(
+            g.require_progress_by,
+            ronin_structs::go::GoTime::from_unix(1_767_225_600, 0)
+        );
+        assert!(s.job_version("default", "web", 1).unwrap().stable);
+        let reverted = s.job("default", "web").unwrap();
+        assert_eq!(
+            (
+                reverted.version,
+                reverted.priority,
+                reverted.job_modify_index,
+                reverted.stable
+            ),
+            (2, 40, 10, false),
+            "a new version with version 0's specification"
+        );
+        assert!(s.job_version("default", "web", 2).is_some());
+        let health = s.alloc("a0").unwrap().deployment_status.clone().unwrap();
+        assert_eq!((health.healthy, health.modify_index), (Some(true), 10));
+        assert_eq!(
+            health.timestamp,
+            ronin_structs::go::GoTime::from_unix(1_767_225_600, 0)
+        );
+        assert_eq!(s.eval("w1").unwrap().create_index, 10);
+        assert!(applied.jobs.iter().any(|j| j.version == 2));
+    }
+
+    // req: STS-4 (a stable mark on the current version marks the job too)
+    #[test]
+    fn stable_marks_the_current_job() {
+        let mut store = store();
+        with(&mut store, |t| {
+            t.upsert_job_version(job());
+            t.upsert_deployment(Deployment {
+                id: "d1".into(),
+                namespace: "default".into(),
+                job_id: "web".into(),
+                job_version: 0,
+                status: "running".into(),
+                modify_index: 4,
+                ..Default::default()
+            });
+        });
+        commit(
+            &mut store,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![DeploymentUpdate {
+                    id: "d1".into(),
+                    modify_index: 4,
+                    status: "successful".into(),
+                    status_description: "Deployment completed successfully".into(),
+                    promote: vec![Promotion {
+                        group: "missing".into(),
+                        require_progress_by: None,
+                    }],
+                    revert_to: Some(7),
+                    stable: true,
+                }],
+                ..Default::default()
+            }),
+        );
+        let s = store.reader().snapshot();
+        let j = s.job("default", "web").unwrap();
+        assert!(j.stable);
+        assert_eq!(j.modify_index, 10);
+        assert_eq!(j.version, 0, "an unknown version to revert to is ignored");
+    }
+
+    // req: STS-4 (the other side of each rule)
+    #[test]
+    #[allow(clippy::too_many_lines)] // one state, every rule's other side
+    fn the_other_side_of_each_rule() {
+        let mut store = store();
+        let started = ronin_structs::go::GoTime::from_unix(100, 0);
+        with(&mut store, |t| {
+            t.upsert_node(Node {
+                last_drain: Some(Box::new(ronin_structs::DrainMetadata {
+                    started_at: started,
+                    status: "draining".into(),
+                    ..Default::default()
+                })),
+                ..node("n1")
+            });
+            t.upsert_job(Job {
+                id: "web/periodic-1".into(),
+                create_index: 2,
+                ..job()
+            });
+            t.upsert_deployment(Deployment {
+                id: "d1".into(),
+                namespace: "default".into(),
+                job_id: "web".into(),
+                job_version: 5,
+                status: "running".into(),
+                task_groups: Some(IndexMap::from([(
+                    "g".to_string(),
+                    Some(DeploymentState::default()),
+                )])),
+                modify_index: 4,
+                ..Default::default()
+            });
+        });
+        let child = Job {
+            id: "web/periodic-1".into(),
+            ..job()
+        };
+        let mut txn = store.txn(10).unwrap();
+        apply(
+            &mut txn,
+            Write::Drain(DrainWrites {
+                complete: vec!["n1".into()],
+                ..Default::default()
+            }),
+            NOW,
+        )
+        .unwrap();
+        apply(
+            &mut txn,
+            Write::Launches(vec![(
+                Launch {
+                    child: Arc::new(child),
+                    launch_time: jiff::Timestamp::UNIX_EPOCH,
+                    forced: true,
+                },
+                "ev-2".into(),
+            )]),
+            NOW,
+        )
+        .unwrap();
+        apply(
+            &mut txn,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![DeploymentUpdate {
+                    id: "d1".into(),
+                    modify_index: 4,
+                    status: "running".into(),
+                    status_description: "Deployment is running".into(),
+                    promote: vec![Promotion {
+                        group: "g".into(),
+                        require_progress_by: None,
+                    }],
+                    revert_to: None,
+                    stable: true,
+                }],
+                ..Default::default()
+            }),
+            NOW,
+        )
+        .unwrap();
+        apply(
+            &mut txn,
+            Write::Gc(GcPlan {
+                allocs: vec![Target {
+                    id: "a0".into(),
+                    modify_index: 1,
+                }],
+                deployments: vec![Target {
+                    id: "d0".into(),
+                    modify_index: 3,
+                }],
+                ..Default::default()
+            }),
+            NOW,
+        )
+        .unwrap();
+        txn.commit();
+        let s = store.reader().snapshot();
+        let n1 = s.node("n1").unwrap();
+        assert_eq!(n1.last_drain.as_ref().unwrap().started_at, started, "kept");
+        assert_eq!(
+            s.job("default", "web/periodic-1").unwrap().create_index,
+            2,
+            "kept"
+        );
+        let d1 = s.deployment("d1").unwrap();
+        let g = d1.task_groups.as_ref().unwrap()["g"].clone().unwrap();
+        assert!(g.promoted);
+        assert_eq!(g.require_progress_by, ronin_structs::go::GoTime::default());
+        assert!(
+            !s.job("default", "web").unwrap().stable,
+            "another version is current"
+        );
+        assert!(s.alloc("a0").is_some(), "changed since it was judged");
+        assert!(s.deployment("d0").is_none());
+    }
+
+    // req: STS-4 (no stable mark unless asked; a canary keeps its mark)
+    #[test]
+    fn stability_only_when_asked_and_canaries_stay_canaries() {
+        let mut store = store();
+        with(&mut store, |t| {
+            t.upsert_job_version(job());
+            t.upsert_alloc(Allocation {
+                deployment_status: Some(Box::new(ronin_structs::AllocDeploymentStatus {
+                    canary: true,
+                    ..Default::default()
+                })),
+                ..alloc("c1", 4)
+            });
+            t.upsert_deployment(Deployment {
+                id: "d1".into(),
+                namespace: "default".into(),
+                job_id: "web".into(),
+                status: "running".into(),
+                modify_index: 4,
+                ..Default::default()
+            });
+        });
+        commit(
+            &mut store,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![DeploymentUpdate {
+                    id: "d1".into(),
+                    modify_index: 4,
+                    status: "running".into(),
+                    status_description: String::new(),
+                    promote: vec![],
+                    revert_to: None,
+                    stable: false,
+                }],
+                alloc_health: vec![AllocHealth {
+                    alloc_id: "c1".into(),
+                    healthy: false,
+                    at: jiff::Timestamp::UNIX_EPOCH,
+                }],
+                ..Default::default()
+            }),
+        );
+        let s = store.reader().snapshot();
+        assert!(!s.job_version("default", "web", 0).unwrap().stable);
+        let c1 = s.alloc("c1").unwrap().deployment_status.clone().unwrap();
+        assert_eq!((c1.canary, c1.healthy), (true, Some(false)));
+    }
+
+    // req: STS-4 (a revert takes the old specification, but keeps what
+    // belongs to the job: its creation, status and submission, and is not
+    // stable)
+    #[test]
+    fn a_revert_keeps_the_jobs_own_fields() {
+        let mut store = store();
+        let rev = |version: u64| Job {
+            id: "rev".into(),
+            version,
+            ..job()
+        };
+        with(&mut store, |t| {
+            t.upsert_job_version(Job {
+                priority: 10,
+                stable: true,
+                status: "dead".into(),
+                submit_time: 3,
+                ..rev(0)
+            });
+            let current = Job {
+                create_index: 2,
+                status: "running".into(),
+                submit_time: 7,
+                ..rev(1)
+            };
+            t.upsert_job_version(current.clone());
+            t.upsert_job(current);
+            t.upsert_deployment(Deployment {
+                id: "dr".into(),
+                namespace: "default".into(),
+                job_id: "rev".into(),
+                job_version: 1,
+                status: "running".into(),
+                modify_index: 4,
+                ..Default::default()
+            });
+        });
+        commit(
+            &mut store,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![DeploymentUpdate {
+                    id: "dr".into(),
+                    modify_index: 4,
+                    status: "failed".into(),
+                    status_description: "Failed due to progress deadline".into(),
+                    promote: vec![],
+                    revert_to: Some(0),
+                    stable: false,
+                }],
+                ..Default::default()
+            }),
+        );
+        let j = store
+            .reader()
+            .snapshot()
+            .job("default", "rev")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (
+                j.version,
+                j.priority,
+                j.stable,
+                j.create_index,
+                j.modify_index
+            ),
+            (2, 10, false, 2, 10)
+        );
+        assert_eq!((j.status.as_str(), j.submit_time), ("running", 7));
+    }
+
+    // req: STS-4 (a disconnected node is reported with its lost_after)
+    #[test]
+    fn report_passes_disconnected_nodes() {
+        let mut l = leader();
+        let applied = Applied {
+            disconnected: vec![("n1".into(), Duration::from_secs(60))],
+            ..Applied::default()
+        };
+        report(&mut l, &applied, 10);
+    }
+
+    // req: STS-4 (every outbox field becomes a write)
+    #[test]
+    fn writes_of_covers_every_field() {
+        let ids = SeqIdGen::default();
+        let outbox = Outbox {
+            expired: vec![Expired::Missed("n1".into())],
+            drain: DrainWrites {
+                complete: vec!["n1".into()],
+                ..Default::default()
+            },
+            launches: vec![Launch {
+                child: Arc::new(job()),
+                launch_time: jiff::Timestamp::UNIX_EPOCH,
+                forced: false,
+            }],
+            gc: GcPlan {
+                evals: vec![Target {
+                    id: "e".into(),
+                    modify_index: 1,
+                }],
+                ..Default::default()
+            },
+            deployments: DeploymentWrites {
+                evals: vec![Arc::new(eval("w", "pending", 0))],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let writes = writes_of(outbox, &ids);
+        assert_eq!(writes.len(), 5);
+        match &writes[2] {
+            Write::Launches(l) => assert_eq!(
+                l[0].1,
+                ronin_core::IdGen::generate(&SeqIdGen::default()).to_string()
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
 }

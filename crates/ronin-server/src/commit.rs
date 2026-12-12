@@ -15,14 +15,26 @@
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
+use ronin_core::IdGen;
 use ronin_state::{State, Txn};
-use ronin_structs::{Allocation, Deployment, Evaluation, Job, Node};
+use ronin_structs::go::GoTime;
+use ronin_structs::{
+    AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, Evaluation, Job, Node,
+};
 
 use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
+use crate::deployments::DeploymentWrites;
+use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
-use crate::leader::Outbox;
-use crate::summary::refresh;
+use crate::eval_writes::TRIGGER_PERIODIC_JOB;
+use crate::gc::GcPlan;
+use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
+use crate::leader::{EVAL_PENDING, Outbox};
+use crate::periodic::Launch;
+use crate::summary::{JOB_PENDING, refresh};
 
 /// Evaluation status: replaced by a newer one of its job.
 pub const EVAL_CANCELED: &str = "canceled";
@@ -46,6 +58,16 @@ pub enum Write {
     Cancel(Vec<Arc<Evaluation>>),
     /// Evaluations that reached the delivery limit: written as failed.
     Failed(Vec<Arc<Evaluation>>),
+    /// Expired node timers: the nodes go down or disconnect.
+    Expired(Vec<Expired>),
+    /// Drain migrations and completed drains.
+    Drain(DrainWrites),
+    /// Periodic child jobs, each with its evaluation's ID.
+    Launches(Vec<(Launch, String)>),
+    /// Objects to delete.
+    Gc(GcPlan),
+    /// Deployment changes.
+    Deployments(DeploymentWrites),
 }
 
 /// What a write changed, for [`report`].
@@ -61,6 +83,8 @@ pub struct Applied {
     pub removed_jobs: Vec<(String, String)>,
     /// Nodes written.
     pub nodes: Vec<Arc<Node>>,
+    /// Nodes written as disconnected, with how long until they are lost.
+    pub disconnected: Vec<(String, Duration)>,
 }
 
 /// Why a write could not be applied.
@@ -98,6 +122,17 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
         Write::Cancel(evals) => end(txn, &evals, EVAL_CANCELED, now, &mut applied),
         Write::Failed(evals) => end(txn, &evals, EVAL_FAILED, now, &mut applied),
+        Write::Expired(expired) => expire(txn, &expired, now, &mut applied),
+        Write::Drain(drain) => drains(txn, drain, now, &mut applied, &mut allocs_written),
+        Write::Launches(launches) => {
+            for (launch, eval_id) in launches {
+                launch_child(txn, &launch, eval_id, now, &mut applied);
+            }
+        }
+        Write::Gc(plan) => collect(txn, &plan, &mut applied),
+        Write::Deployments(writes) => {
+            deployments(txn, writes, &mut applied, &mut allocs_written);
+        }
     }
     debug_assert_eq!(txn.index(), index);
     // Every job whose allocations or evaluations changed gets its summary
@@ -227,6 +262,315 @@ fn latest(state: &State, e: &Evaluation) -> Evaluation {
         .map_or_else(|| e.clone(), |c| c.as_ref().clone())
 }
 
+/// Node status: gone.
+pub const NODE_STATUS_DOWN: &str = "down";
+/// Node status: missed heartbeats, allocations kept for a while.
+pub const NODE_STATUS_DISCONNECTED: &str = "disconnected";
+/// `LastDrain.Status` of a finished drain.
+pub const DRAIN_COMPLETE: &str = "complete";
+
+fn go_time(t: jiff::Timestamp) -> GoTime {
+    GoTime::from_unix(
+        t.as_second(),
+        u32::try_from(t.subsec_nanosecond()).unwrap_or(0),
+    )
+}
+
+fn now_time(now: i64) -> GoTime {
+    GoTime::from_unix(
+        now.div_euclid(NANOS),
+        u32::try_from(now.rem_euclid(NANOS)).unwrap_or(0),
+    )
+}
+
+const NANOS: i64 = 1_000_000_000;
+
+/// Writes `node` with its indexes stamped; returns it as written.
+fn node(txn: &mut Txn<'_>, mut n: Node) -> Arc<Node> {
+    let index = txn.index();
+    n.create_index = created(txn.state().node(&n.id).map(|o| o.create_index), index);
+    n.modify_index = index;
+    let n = Arc::new(n);
+    txn.upsert_node(Arc::clone(&n));
+    n
+}
+
+/// Expired timers: a missed heartbeat as [`missed_heartbeat`] decides, a
+/// passed `lost_after` as down. Nodes the state no longer has are skipped.
+fn expire(txn: &mut Txn<'_>, expired: &[Expired], now: i64, applied: &mut Applied) {
+    for e in expired {
+        let (id, status) = match e {
+            Expired::Missed(id) => match missed_heartbeat(txn.state(), id) {
+                MissedHeartbeat::Down => (id, NODE_STATUS_DOWN),
+                MissedHeartbeat::Disconnected { lost_after } => {
+                    applied.disconnected.push((id.clone(), lost_after));
+                    (id, NODE_STATUS_DISCONNECTED)
+                }
+            },
+            Expired::LostAfter(id) => (id, NODE_STATUS_DOWN),
+        };
+        let Some(current) = txn.state().node(id).map(|n| n.as_ref().clone()) else {
+            applied.disconnected.retain(|(d, _)| d != id);
+            continue;
+        };
+        applied.nodes.push(node(
+            txn,
+            Node {
+                status: status.to_owned(),
+                status_updated_at: now.div_euclid(NANOS),
+                ..current
+            },
+        ));
+    }
+}
+
+/// Drain migrations (marked `DesiredTransition.Migrate`) with their
+/// evaluations, and completed drains (strategy cleared, `LastDrain`
+/// complete; the node stays ineligible).
+fn drains(
+    txn: &mut Txn<'_>,
+    drain: DrainWrites,
+    now: i64,
+    applied: &mut Applied,
+    allocs_written: &mut Vec<(String, String)>,
+) {
+    for id in &drain.migrate {
+        let Some(a) = txn.state().alloc(id).map(|a| a.as_ref().clone()) else {
+            continue;
+        };
+        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
+        let mut marked = a;
+        marked.desired_transition.migrate = Some(true);
+        alloc(txn, marked);
+    }
+    for e in drain.evals {
+        applied.evals.push(eval(txn, e.as_ref().clone()));
+    }
+    for id in &drain.complete {
+        let Some(n) = txn.state().node(id).map(|n| n.as_ref().clone()) else {
+            continue;
+        };
+        let last = n.last_drain.clone().map(|b| *b).unwrap_or_default();
+        applied.nodes.push(node(
+            txn,
+            Node {
+                drain: false,
+                drain_strategy: None,
+                last_drain: Some(Box::new(DrainMetadata {
+                    status: DRAIN_COMPLETE.to_owned(),
+                    updated_at: now_time(now),
+                    ..last
+                })),
+                ..n
+            },
+        ));
+    }
+}
+
+/// Registers `job` at the write's index: version stored with it, status
+/// `pending`, submitted `now`; returns it as written.
+fn register_job(txn: &mut Txn<'_>, mut job: Job, now: i64) -> Arc<Job> {
+    let index = txn.index();
+    job.create_index = created(
+        txn.state()
+            .job(&job.namespace, &job.id)
+            .map(|o| o.create_index),
+        index,
+    );
+    job.modify_index = index;
+    job.job_modify_index = index;
+    JOB_PENDING.clone_into(&mut job.status);
+    job.submit_time = now;
+    let job = Arc::new(job);
+    txn.upsert_job_version(Arc::clone(&job));
+    txn.upsert_job(Arc::clone(&job));
+    job
+}
+
+/// A new `pending` evaluation `id` of `job`, triggered by `trigger`.
+fn job_eval(id: String, job: &Job, trigger: &str, now: i64) -> Evaluation {
+    Evaluation {
+        id,
+        namespace: job.namespace.clone(),
+        job_id: job.id.clone(),
+        r#type: job.r#type.clone(),
+        priority: job.priority,
+        job_modify_index: job.job_modify_index,
+        status: EVAL_PENDING.to_owned(),
+        triggered_by: trigger.to_owned(),
+        create_time: now,
+        modify_time: now,
+        ..Default::default()
+    }
+}
+
+/// A periodic child job, registered, with its evaluation.
+fn launch_child(
+    txn: &mut Txn<'_>,
+    launch: &Launch,
+    eval_id: String,
+    now: i64,
+    applied: &mut Applied,
+) {
+    let child = register_job(txn, launch.child.as_ref().clone(), now);
+    let e = job_eval(eval_id, &child, TRIGGER_PERIODIC_JOB, now);
+    applied.evals.push(eval(txn, e));
+    applied.jobs.push(child);
+}
+
+/// Deletes the targets that are still at the `ModifyIndex` they were judged
+/// at; a job goes with its versions and summary.
+fn collect(txn: &mut Txn<'_>, plan: &GcPlan, applied: &mut Applied) {
+    for t in &plan.jobs {
+        let current = txn.state().job(&t.namespace, &t.id).map(|j| j.modify_index);
+        if current != Some(t.modify_index) {
+            continue;
+        }
+        let versions: Vec<u64> = txn
+            .state()
+            .job_versions(&t.namespace, &t.id)
+            .map(|j| j.version)
+            .collect();
+        for v in versions {
+            txn.delete_job_version(&t.namespace, &t.id, v);
+        }
+        txn.delete_job_summary(&t.namespace, &t.id);
+        txn.delete_job(&t.namespace, &t.id);
+        applied
+            .removed_jobs
+            .push((t.namespace.clone(), t.id.clone()));
+    }
+    for t in &plan.evals {
+        if txn.state().eval(&t.id).map(|e| e.modify_index) == Some(t.modify_index) {
+            txn.delete_eval(&t.id);
+        }
+    }
+    for t in &plan.allocs {
+        if txn.state().alloc(&t.id).map(|a| a.modify_index) == Some(t.modify_index) {
+            txn.delete_alloc(&t.id);
+        }
+    }
+    for t in &plan.deployments {
+        if txn.state().deployment(&t.id).map(|d| d.modify_index) == Some(t.modify_index) {
+            txn.delete_deployment(&t.id);
+        }
+    }
+    for t in &plan.nodes {
+        if txn.state().node(&t.id).map(|n| n.modify_index) == Some(t.modify_index) {
+            txn.delete_node(&t.id);
+        }
+    }
+}
+
+/// Deployment changes (each only if the deployment is still at the index
+/// it was decided at), allocation health, and their evaluations.
+fn deployments(
+    txn: &mut Txn<'_>,
+    writes: DeploymentWrites,
+    applied: &mut Applied,
+    allocs_written: &mut Vec<(String, String)>,
+) {
+    for u in writes.updates {
+        let Some(d) = txn
+            .state()
+            .deployment(&u.id)
+            .filter(|d| d.modify_index == u.modify_index)
+            .map(|d| d.as_ref().clone())
+        else {
+            continue;
+        };
+        let mut d = Deployment {
+            status: u.status,
+            status_description: u.status_description,
+            ..d
+        };
+        for p in &u.promote {
+            if let Some(Some(g)) = d.task_groups.as_mut().and_then(|g| g.get_mut(&p.group)) {
+                g.promoted = true;
+                if let Some(at) = p.require_progress_by {
+                    g.require_progress_by = go_time(at);
+                }
+            }
+        }
+        if u.stable {
+            mark_stable(txn, &d, applied);
+        }
+        if let Some(version) = u.revert_to {
+            revert(txn, &d, version, applied);
+        }
+        deployment(txn, d);
+    }
+    for h in writes.alloc_health {
+        let Some(mut a) = txn.state().alloc(&h.alloc_id).map(|a| a.as_ref().clone()) else {
+            continue;
+        };
+        let canary = a.deployment_status.as_ref().is_some_and(|s| s.canary);
+        a.deployment_status = Some(Box::new(AllocDeploymentStatus {
+            healthy: Some(h.healthy),
+            timestamp: go_time(h.at),
+            modify_index: txn.index(),
+            canary,
+        }));
+        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
+        alloc(txn, a);
+    }
+    for e in writes.evals {
+        applied.evals.push(eval(txn, e.as_ref().clone()));
+    }
+}
+
+/// Marks the deployment's job version stable, and the job if it still is
+/// that version.
+fn mark_stable(txn: &mut Txn<'_>, d: &Deployment, applied: &mut Applied) {
+    if let Some(v) = txn
+        .state()
+        .job_version(&d.namespace, &d.job_id, d.job_version)
+    {
+        txn.upsert_job_version(Job {
+            stable: true,
+            ..v.as_ref().clone()
+        });
+    }
+    if let Some(j) = txn
+        .state()
+        .job(&d.namespace, &d.job_id)
+        .filter(|j| j.version == d.job_version)
+        .map(|j| j.as_ref().clone())
+    {
+        let job = Arc::new(Job {
+            stable: true,
+            modify_index: txn.index(),
+            ..j
+        });
+        txn.upsert_job(Arc::clone(&job));
+        applied.jobs.push(job);
+    }
+}
+
+/// Rolls the job back to `version`: a new version with its specification.
+fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied) {
+    let index = txn.index();
+    let (Some(old), Some(current)) = (
+        txn.state().job_version(&d.namespace, &d.job_id, version),
+        txn.state().job(&d.namespace, &d.job_id),
+    ) else {
+        return;
+    };
+    let job = Arc::new(Job {
+        version: current.version + 1,
+        stable: false,
+        create_index: current.create_index,
+        modify_index: index,
+        job_modify_index: index,
+        status: current.status.clone(),
+        submit_time: current.submit_time,
+        ..old.as_ref().clone()
+    });
+    txn.upsert_job_version(Arc::clone(&job));
+    txn.upsert_job(Arc::clone(&job));
+    applied.jobs.push(job);
+}
+
 /// Tells `leader` what a write committed at `index` changed: the tickets'
 /// outcomes, then the evaluations, jobs and nodes. Tickets the leader no
 /// longer waits for are ignored.
@@ -246,17 +590,41 @@ pub fn report(leader: &mut Leader, applied: &Applied, index: u64) {
     for n in &applied.nodes {
         leader.node_committed(n, index);
     }
+    for (id, lost_after) in &applied.disconnected {
+        leader.node_disconnected(id, *lost_after);
+    }
 }
 
-/// The writes of `outbox`, in the order of its fields.
+/// The writes of `outbox`, in the order of its fields; each periodic
+/// launch's evaluation gets an ID from `ids`.
 #[must_use]
-pub fn writes_of(outbox: Outbox) -> Vec<Write> {
+pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     let mut writes = Vec::new();
     if !outbox.cancel.is_empty() {
         writes.push(Write::Cancel(outbox.cancel));
     }
     if !outbox.failed.is_empty() {
         writes.push(Write::Failed(outbox.failed));
+    }
+    if !outbox.expired.is_empty() {
+        writes.push(Write::Expired(outbox.expired));
+    }
+    if !outbox.drain.is_empty() {
+        writes.push(Write::Drain(outbox.drain));
+    }
+    if !outbox.launches.is_empty() {
+        let launches = outbox
+            .launches
+            .into_iter()
+            .map(|l| (l, ids.generate().to_string()))
+            .collect();
+        writes.push(Write::Launches(launches));
+    }
+    if !outbox.gc.is_empty() {
+        writes.push(Write::Gc(outbox.gc));
+    }
+    if !outbox.deployments.is_empty() {
+        writes.push(Write::Deployments(outbox.deployments));
     }
     writes.extend(outbox.plans.into_iter().map(|(t, r)| Write::Plan(t, r)));
     writes.extend(outbox.evals.into_iter().map(|(t, w)| Write::Evals(t, w)));
