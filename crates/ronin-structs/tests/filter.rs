@@ -88,6 +88,53 @@ fn selectors_and_values() {
     );
 }
 
+// req: API-005 (a bare value may hold `[`; a field may be named like a
+// keyword; identifiers may be non-ASCII)
+#[test]
+fn grammar_edges() {
+    assert_eq!(expr("Name == a[b"), m(&["Name"], Op::Equal, Some("a[b")));
+    assert_eq!(expr("Name == [x]"), m(&["Name"], Op::Equal, Some("[x]")));
+    assert_eq!(expr("not == x"), m(&["not"], Op::Equal, Some("x")));
+    assert_eq!(expr("not != x"), m(&["not"], Op::NotEqual, Some("x")));
+    assert_eq!(expr("not is empty"), m(&["not"], Op::IsEmpty, None));
+    assert_eq!(expr("not is not empty"), m(&["not"], Op::IsNotEmpty, None));
+    assert_eq!(
+        expr("not not == x"),
+        Expr::Not(Box::new(m(&["not"], Op::Equal, Some("x"))))
+    );
+    assert_eq!(expr("not in Tags"), m(&["Tags"], Op::In, Some("not")));
+    assert_eq!(
+        expr("not not in Tags"),
+        m(&["Tags"], Op::NotIn, Some("not"))
+    );
+    assert_eq!(expr("in == x"), m(&["in"], Op::Equal, Some("x")));
+    assert_eq!(
+        expr("and == x and or == y"),
+        Expr::And(
+            Box::new(m(&["and"], Op::Equal, Some("x"))),
+            Box::new(m(&["or"], Op::Equal, Some("y")))
+        )
+    );
+    assert_eq!(
+        expr("Meta.größe == x"),
+        m(&["Meta", "größe"], Op::Equal, Some("x"))
+    );
+    assert_eq!(expr("Größe == x"), m(&["Größe"], Op::Equal, Some("x")));
+    assert_eq!(
+        expr("not is not contains x"),
+        Expr::Not(Box::new(m(&["is"], Op::NotContains, Some("x"))))
+    );
+    let Err(FilterError::Parse { at, .. }) = parse("Meta[\"open == x") else {
+        panic!("parsed");
+    };
+    assert_eq!(at, 5, "an open key points at its quote");
+    assert_eq!(
+        expr("not is == x"),
+        Expr::Not(Box::new(m(&["is"], Op::Equal, Some("x"))))
+    );
+    assert!(parse("Meta[team] == x").is_err());
+}
+
 // req: API-005 (not binds tighter than and, and tighter than or)
 #[test]
 fn precedence_and_grouping() {
@@ -219,6 +266,36 @@ mod evaluation {
                 "{src}: {:?}",
                 eval(src)
             );
+        }
+    }
+
+    // req: API-005 (integers compare exactly, also beyond 2^53)
+    #[test]
+    fn integers_compare_exactly() {
+        let big = json!({
+            "Big": 9_007_199_254_740_993_u64,
+            "Neg": -9_007_199_254_740_993_i64,
+            "Max": u64::MAX,
+            "Priority": 50
+        });
+        let on = |src: &str| parse(src).unwrap().matches(&big).unwrap();
+        for src in [
+            "Big == 9007199254740993",
+            "Neg == -9007199254740993",
+            "Max == 18446744073709551615",
+            "Big != 9007199254740992",
+            "Priority == 50.0",
+            "Priority == 5e1",
+        ] {
+            assert!(on(src), "{src}");
+        }
+        for src in [
+            "Big == 9007199254740992",
+            "Neg == -9007199254740992",
+            "Max == 18446744073709551614",
+            "Neg == 18446744073709551615",
+        ] {
+            assert!(!on(src), "{src}");
         }
     }
 

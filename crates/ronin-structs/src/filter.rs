@@ -7,8 +7,12 @@
 //! `V not in S`, `S contains V`, `S not contains V`, `S matches V` and
 //! `S not matches V`, with a selector `S` (identifiers joined by `.` or
 //! followed by `["key"]`) and a value `V` (a double-quoted string with `\"`
-//! and `\\` escapes, a backtick raw string, or a bare word). Keywords are
-//! lowercase. A `matches` value is a regular expression, compiled here.
+//! and `\\` escapes, a backtick raw string, or a bare word, which may hold
+//! `[`). Identifiers are Unicode letters, digits and `_`. Keywords are
+//! lowercase; a field may be named like one (`not` is a field's name or
+//! value when `==`, `!=`, `is [not] empty` or `[not] in` follows). Numbers
+//! compare as integers when both sides are, else as floats. A `matches`
+//! value is a regular expression, compiled here.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -172,10 +176,7 @@ fn equal(field: Option<&Value>, value: &str) -> Result<bool, &'static str> {
     match field {
         None => Ok(false),
         Some(Value::String(s)) => Ok(s == value),
-        Some(Value::Number(n)) => value
-            .parse::<f64>()
-            .map(|v| n.as_f64() == Some(v))
-            .map_err(|_| "the value is not a number"),
+        Some(Value::Number(n)) => number_equal(n, value),
         Some(Value::Bool(b)) => match value {
             "true" => Ok(*b),
             "false" => Ok(!*b),
@@ -183,6 +184,21 @@ fn equal(field: Option<&Value>, value: &str) -> Result<bool, &'static str> {
         },
         Some(_) => Err("== needs a string, number or bool"),
     }
+}
+
+/// `n == value`: as integers when both are, so integers beyond 2^53
+/// compare exactly; else as floats.
+fn number_equal(n: &serde_json::Number, value: &str) -> Result<bool, &'static str> {
+    if let (Some(a), Ok(b)) = (n.as_i64(), value.parse::<i64>()) {
+        return Ok(a == b);
+    }
+    if let (Some(a), Ok(b)) = (n.as_u64(), value.parse::<u64>()) {
+        return Ok(a == b);
+    }
+    value
+        .parse::<f64>()
+        .map(|v| n.as_f64() == Some(v))
+        .map_err(|_| "the value is not a number")
 }
 
 /// Whether `field` has no value or is an empty string, list or object.
@@ -336,6 +352,11 @@ fn word(chars: &mut Chars<'_>) -> Result<Kind, FilterError> {
         chars.next();
         text.push(c);
         match c {
+            // A `[` not opening a quoted key is part of a bare value.
+            '[' if chars.peek().map(|&(_, n)| n) != Some('"') => {
+                valid = false;
+                current.push(c);
+            }
             '.' | '[' => {
                 if !after_key {
                     valid &= is_ident(&current);
@@ -343,10 +364,9 @@ fn word(chars: &mut Chars<'_>) -> Result<Kind, FilterError> {
                 }
                 after_key = false;
                 if c == '[' {
-                    let Some((quote_at, '"')) = chars.next() else {
-                        return Err(parse_error(at, "expected a quoted key"));
-                    };
-                    let key = string(chars, quote_at, '"')?;
+                    // The `"` after this one-byte `[` (the arm above).
+                    chars.next();
+                    let key = string(chars, at + 1, '"')?;
                     if chars.next().map(|(_, c)| c) != Some(']') {
                         return Err(parse_error(at, "expected ]"));
                     }
@@ -373,10 +393,8 @@ fn word(chars: &mut Chars<'_>) -> Result<Kind, FilterError> {
 
 fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
 struct Parser {
@@ -431,8 +449,21 @@ impl Parser {
         Ok(left)
     }
 
+    /// Whether the `not` next is a field's name or the value of `not in`,
+    /// not the operator: it is when `==`, `!=`, `is [not] empty` or
+    /// `[not] in` follows.
+    fn not_is_operand(&self) -> bool {
+        matches!(self.peek_at(1), Some(Kind::Equal | Kind::NotEqual))
+            || self.keyword(1, "in")
+            || (self.keyword(1, "not") && self.keyword(2, "in"))
+            || (self.keyword(1, "is")
+                && (self.keyword(2, "empty")
+                    || (self.keyword(2, "not") && self.keyword(3, "empty"))))
+    }
+
     fn unary(&mut self) -> Result<Expr, FilterError> {
-        let nested = self.keyword(0, "not") || self.peek() == Some(&Kind::Open);
+        let nested =
+            (self.keyword(0, "not") && !self.not_is_operand()) || self.peek() == Some(&Kind::Open);
         if !nested {
             return self.matching();
         }
