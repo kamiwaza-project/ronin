@@ -65,6 +65,9 @@ pub enum ApiError {
     /// 500: the request failed validation.
     #[error("{}", multierror(.0))]
     Invalid(Vec<String>),
+    /// 500 with this text: the request was refused.
+    #[error("{0}")]
+    Refused(String),
     /// 500: the server failed to answer ([`ERR_INTERNAL`]).
     #[error("{ERR_INTERNAL}")]
     Internal,
@@ -79,7 +82,9 @@ impl IntoResponse for ApiError {
                 known_leader,
                 ..
             } => (StatusCode::NOT_FOUND, Some((*index, *known_leader))),
-            Self::Invalid(_) | Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, None),
+            Self::Invalid(_) | Self::Refused(_) | Self::Internal => {
+                (StatusCode::INTERNAL_SERVER_ERROR, None)
+            }
         };
         let mut r = (status, self.to_string()).into_response();
         let headers = r.headers_mut();

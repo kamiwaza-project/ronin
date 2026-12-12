@@ -30,7 +30,9 @@ use crate::applier::{PlanResult, Ticket};
 use crate::deployments::DeploymentWrites;
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
-use crate::eval_writes::{TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER, TRIGGER_PERIODIC_JOB};
+use crate::eval_writes::{
+    TRIGGER_ALLOC_STOP, TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER, TRIGGER_PERIODIC_JOB,
+};
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
 use crate::leader::{EVAL_PENDING, Outbox};
@@ -91,6 +93,20 @@ pub enum Write {
         job_id: String,
         /// Whether to delete the job instead of stopping it.
         purge: bool,
+        /// The evaluation's ID.
+        eval_id: String,
+    },
+    /// A node's scheduling eligibility (plan Q27).
+    Eligibility {
+        /// The node's ID.
+        node_id: String,
+        /// `eligible` or `ineligible`.
+        eligibility: String,
+    },
+    /// An allocation stop (plan Q28), with its evaluation's ID.
+    StopAlloc {
+        /// The allocation's ID.
+        alloc_id: String,
         /// The evaluation's ID.
         eval_id: String,
     },
@@ -198,6 +214,17 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
                 &mut allocs_written,
             )?;
             let e = job_eval(eval_id, &e, TRIGGER_JOB_REGISTER, now);
+            applied.evals.push(eval(txn, e));
+        }
+        Write::Eligibility {
+            node_id,
+            eligibility,
+        } => applied
+            .nodes
+            .push(set_eligibility(txn, node_id, eligibility)?),
+        Write::StopAlloc { alloc_id, eval_id } => {
+            let job = stop_alloc(txn, alloc_id, &mut allocs_written)?;
+            let e = job_eval(eval_id, &job, TRIGGER_ALLOC_STOP, now);
             applied.evals.push(eval(txn, e));
         }
     }
@@ -572,6 +599,50 @@ fn evaluate(
             alloc(txn, a);
         }
     }
+    Ok(job)
+}
+
+/// Sets the node `id`'s scheduling eligibility (plan Q27).
+fn set_eligibility(
+    txn: &mut Txn<'_>,
+    id: String,
+    eligibility: String,
+) -> Result<Arc<Node>, CommitError> {
+    let mut n = txn
+        .state()
+        .node(&id)
+        .map(|n| n.as_ref().clone())
+        .ok_or(CommitError::NotFound { what: "node", id })?;
+    n.scheduling_eligibility = eligibility;
+    Ok(node(txn, n))
+}
+
+/// Marks the allocation `id` to migrate (plan Q28); returns its job to
+/// evaluate: the stored one, else the one it carries, else just its
+/// namespace and ID.
+fn stop_alloc(
+    txn: &mut Txn<'_>,
+    id: String,
+    allocs_written: &mut Vec<(String, String)>,
+) -> Result<Job, CommitError> {
+    let mut a = txn
+        .state()
+        .alloc(&id)
+        .map(|a| a.as_ref().clone())
+        .ok_or(CommitError::NotFound { what: "alloc", id })?;
+    let job = txn
+        .state()
+        .job(&a.namespace, &a.job_id)
+        .map(|j| j.as_ref().clone())
+        .or_else(|| a.job.as_deref().cloned())
+        .unwrap_or_else(|| Job {
+            namespace: a.namespace.clone(),
+            id: a.job_id.clone(),
+            ..Job::default()
+        });
+    a.desired_transition.migrate = Some(true);
+    allocs_written.push((a.namespace.clone(), a.job_id.clone()));
+    alloc(txn, a);
     Ok(job)
 }
 

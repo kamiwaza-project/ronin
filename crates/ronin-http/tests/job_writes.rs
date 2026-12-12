@@ -13,7 +13,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use common::{recorded, text, writable_api};
+use common::{json_of, recorded, send, text, writable_api};
 use ronin_http::{Api, router};
 use ronin_server::log::{LocalLog, Log};
 use serde_json::{Value, json};
@@ -37,23 +37,6 @@ fn request_body(name: &str) -> Value {
         .unwrap()
         .to_owned();
     serde_json::from_str(&body).unwrap()
-}
-
-async fn send(api: Api, method: &str, uri: &str, body: &Value) -> Response {
-    router(api)
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(uri)
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-}
-
-async fn json_of(r: Response) -> Value {
-    serde_json::from_str(&text(r).await).unwrap()
 }
 
 async fn register(api: &Api, body: &Value) -> Value {

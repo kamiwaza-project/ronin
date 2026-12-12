@@ -113,6 +113,10 @@ pub fn router(api: Api) -> Router {
     Router::new()
         .route("/v1/allocations", get(allocs::list))
         .route("/v1/allocation/{alloc_id}", get(allocs::read))
+        .route(
+            "/v1/allocation/{alloc_id}/stop",
+            post(writes::stop_alloc).put(writes::stop_alloc),
+        )
         .route("/v1/evaluations", get(evals::list))
         .route("/v1/evaluations/count", get(evals::count))
         .route("/v1/evaluation/{eval_id}", get(evals::read))
@@ -122,6 +126,10 @@ pub fn router(api: Api) -> Router {
         )
         .route("/v1/nodes", get(nodes::list))
         .route("/v1/node/{node_id}", get(nodes::read))
+        .route(
+            "/v1/node/{node_id}/eligibility",
+            post(writes::eligibility).put(writes::eligibility),
+        )
         .route("/v1/node/{node_id}/allocations", get(nodes::allocations))
         .route("/v1/status/leader", get(status::leader))
         .route("/v1/status/peers", get(status::peers))

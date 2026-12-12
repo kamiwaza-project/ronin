@@ -11,7 +11,9 @@ use axum::response::Response;
 use ronin_jobspec::validate::validate;
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
-use ronin_structs::{JobDeregisterResponse, JobRegisterResponse};
+use ronin_structs::{
+    AllocStopResponse, JobDeregisterResponse, JobRegisterResponse, NodeEligibilityUpdateResponse,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -178,4 +180,74 @@ pub async fn evaluate(
         ..JobRegisterResponse::default()
     };
     Ok(json_write(index, &body))
+}
+
+/// The node scheduling eligibilities (plan Q27).
+pub const ELIGIBILITIES: [&str; 2] = ["eligible", "ineligible"];
+
+/// The body of a node eligibility update (public API docs; `NodeID` and
+/// the rest are ignored: the path names the node).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct EligibilityBody {
+    #[serde(rename = "Eligibility")]
+    eligibility: String,
+}
+
+/// `POST`/`PUT /v1/node/:node_id/eligibility`: sets the node's scheduling
+/// eligibility (plan Q27); the answer is the recorded zeros.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed body; [`ApiError::Refused`]
+/// (the recorded text) for an eligibility other than [`ELIGIBILITIES`];
+/// [`ApiError::NotFound`] for a missing node; [`ApiError::Internal`] when
+/// the write fails.
+pub async fn eligibility(
+    State(api): State<Api>,
+    Path(node_id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: EligibilityBody =
+        serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
+    if !ELIGIBILITIES.contains(&request.eligibility.as_str()) {
+        return Err(ApiError::Refused(format!(
+            "invalid scheduling eligibility {:?}",
+            request.eligibility
+        )));
+    }
+    let (index, _) = api
+        .log
+        .write(Write::Eligibility {
+            node_id,
+            eligibility: request.eligibility,
+        })
+        .await
+        .map_err(|e| refused(&api, e))?;
+    let body = NodeEligibilityUpdateResponse {
+        index,
+        ..NodeEligibilityUpdateResponse::default()
+    };
+    Ok(json_write(index, &body))
+}
+
+/// `POST`/`PUT /v1/allocation/:alloc_id/stop`: marks the allocation to
+/// migrate and evaluates its job (plan Q28).
+///
+/// # Errors
+/// [`ApiError::NotFound`] for a missing allocation; [`ApiError::Internal`]
+/// when the write fails.
+pub async fn stop_alloc(
+    State(api): State<Api>,
+    Path(alloc_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let eval_id = api.ids.generate().to_string();
+    let (index, _) = api
+        .log
+        .write(Write::StopAlloc {
+            alloc_id,
+            eval_id: eval_id.clone(),
+        })
+        .await
+        .map_err(|e| refused(&api, e))?;
+    Ok(json_write(index, &AllocStopResponse { eval_id, index }))
 }

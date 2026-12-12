@@ -329,7 +329,11 @@ fn writes_of_keeps_the_outbox_order() {
             Write::Gc(_) => "gc",
             Write::Deployments(_) => "deployments",
             Write::UpsertNode(_) => "node",
-            Write::Register { .. } | Write::Deregister { .. } | Write::Evaluate { .. } => "request",
+            Write::Register { .. }
+            | Write::Deregister { .. }
+            | Write::Evaluate { .. }
+            | Write::Eligibility { .. }
+            | Write::StopAlloc { .. } => "request",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);
@@ -1381,6 +1385,149 @@ mod stop_purge_evaluate {
             let mut store = store();
             assert_eq!(try_commit(&mut store, write), not_found);
             assert_eq!(store.reader().snapshot().index(), 3, "nothing written");
+        }
+    }
+}
+
+mod eligibility_and_alloc_stop {
+    use super::*;
+    use ronin_server::commit::CommitError;
+    use ronin_server::eval_writes::TRIGGER_ALLOC_STOP;
+    use ronin_structs::Node;
+
+    fn try_commit(store: &mut StateStore, write: Write) -> Result<Applied, CommitError> {
+        let mut txn = store.txn(10).unwrap();
+        let applied = apply(&mut txn, write, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    fn eligibility(node_id: &str, value: &str) -> Write {
+        Write::Eligibility {
+            node_id: node_id.into(),
+            eligibility: value.into(),
+        }
+    }
+
+    fn stop(alloc_id: &str) -> Write {
+        Write::StopAlloc {
+            alloc_id: alloc_id.into(),
+            eval_id: "s1".into(),
+        }
+    }
+
+    // req: STS-4 (a node's eligibility is written and reported)
+    #[test]
+    fn eligibility_is_written() {
+        let mut store = store();
+        let mut txn = store.txn(4).unwrap();
+        txn.upsert_node(Node {
+            id: "n1".into(),
+            scheduling_eligibility: "eligible".into(),
+            create_index: 4,
+            modify_index: 4,
+            ..Default::default()
+        });
+        txn.commit();
+        let applied = commit(&mut store, eligibility("n1", "ineligible"));
+        let n = store.reader().snapshot().node("n1").unwrap().clone();
+        assert_eq!(
+            (
+                n.scheduling_eligibility.as_str(),
+                n.modify_index,
+                n.create_index
+            ),
+            ("ineligible", 10, 4)
+        );
+        assert_eq!(applied.nodes, vec![n]);
+        assert!(applied.evals.is_empty());
+    }
+
+    // req: STS-4 (an allocation stop marks it to migrate and evaluates its
+    // job with alloc-stop)
+    #[test]
+    fn an_allocation_stop_marks_and_evaluates() {
+        let mut store = store();
+        let mut txn = store.txn(4).unwrap();
+        txn.upsert_job(Job {
+            job_modify_index: 2,
+            priority: 70,
+            ..job()
+        });
+        txn.commit();
+        let applied = commit(&mut store, stop("a0"));
+        let s = store.reader().snapshot();
+        let a = s.alloc("a0").unwrap();
+        assert_eq!(
+            (
+                a.desired_transition.migrate,
+                a.modify_index,
+                a.alloc_modify_index
+            ),
+            (Some(true), 10, 10)
+        );
+        let e = s.eval("s1").unwrap();
+        assert_eq!(
+            (
+                e.triggered_by.as_str(),
+                e.namespace.as_str(),
+                e.job_id.as_str(),
+                e.job_modify_index,
+                e.priority,
+                e.status.as_str()
+            ),
+            (TRIGGER_ALLOC_STOP, "default", "web", 2, 70, "pending")
+        );
+        assert_eq!(applied.evals.len(), 1);
+    }
+
+    // req: STS-4 (an allocation whose job is gone is evaluated from the
+    // job it carries, or from its own namespace and job ID)
+    #[test]
+    fn an_allocation_stop_without_its_job() {
+        for (carried, priority) in [
+            (
+                Some(Box::new(Job {
+                    priority: 60,
+                    ..job()
+                })),
+                60,
+            ),
+            (None, 0),
+        ] {
+            let mut store = StateStore::new();
+            let mut txn = store.txn(3).unwrap();
+            txn.upsert_alloc(Allocation {
+                job: carried,
+                ..alloc("a0", 3)
+            });
+            txn.commit();
+            commit(&mut store, stop("a0"));
+            let s = store.reader().snapshot();
+            let e = s.eval("s1").unwrap();
+            assert_eq!(
+                (e.namespace.as_str(), e.job_id.as_str(), e.priority),
+                ("default", "web", priority)
+            );
+        }
+    }
+
+    // req: STS-4 (a write naming a missing node or allocation is refused)
+    #[test]
+    fn missing_nodes_and_allocations_are_not_found() {
+        for (write, what, id) in [
+            (eligibility("nope", "eligible"), "node", "nope"),
+            (stop("nope"), "alloc", "nope"),
+        ] {
+            let mut store = store();
+            assert_eq!(
+                try_commit(&mut store, write),
+                Err(CommitError::NotFound {
+                    what,
+                    id: id.into()
+                })
+            );
+            assert_eq!(store.reader().snapshot().index(), 3);
         }
     }
 }
