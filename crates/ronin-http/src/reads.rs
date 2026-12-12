@@ -20,7 +20,7 @@ use serde::Deserialize;
 use crate::Api;
 use crate::allocs::stub;
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
 /// The query parameters of the jobs reads.
@@ -195,14 +195,14 @@ pub async fn list(
     } else {
         state.jobs_by_prefix(&q.namespace, &q.prefix).collect()
     };
-    let stubs: Vec<(String, JobListStub)> = jobs
+    let stubs: Vec<(Key, JobListStub)> = jobs
         .into_iter()
         .map(|j| {
             let summary = state.job_summary(&j.namespace, &j.id);
             let key = if any {
-                format!("{}.{}", j.namespace, j.id)
+                vec![j.namespace.clone(), j.id.clone()]
             } else {
-                j.id.clone()
+                vec![j.id.clone()]
             };
             (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
         })

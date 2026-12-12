@@ -193,3 +193,233 @@ fn json_list_names_the_next_page() {
             .is_none()
     );
 }
+
+mod paging {
+    use super::*;
+    use ronin_http::listing::HEADER_NEXT_TOKEN;
+
+    /// Evaluations e1…e5, and allocations ok1, f1, ok2, f2, ok3, f3 (the
+    /// f* failed), at index 5.
+    fn many() -> StateStore {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(5).unwrap();
+        for i in 1..=5 {
+            txn.upsert_eval(Evaluation {
+                id: format!("e{i}"),
+                namespace: "default".into(),
+                ..Default::default()
+            });
+        }
+        for (id, status) in [
+            ("ok1", "running"),
+            ("f1", "failed"),
+            ("ok2", "running"),
+            ("f2", "failed"),
+            ("ok3", "running"),
+            ("f3", "failed"),
+        ] {
+            txn.upsert_alloc(Allocation {
+                id: id.into(),
+                namespace: "default".into(),
+                client_status: status.into(),
+                ..Default::default()
+            });
+        }
+        txn.commit();
+        store
+    }
+
+    /// The IDs of the page `uri` answers over `store`, and its token.
+    async fn page(store: &StateStore, uri: &str) -> (Vec<String>, Option<String>) {
+        let r = get(common::api(store), uri).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        let token = r
+            .headers()
+            .get(HEADER_NEXT_TOKEN)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let ids = json_of(r)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["ID"].as_str().unwrap().to_owned())
+            .collect();
+        (ids, token)
+    }
+
+    // req: API-006 (pages follow the token, and together are the list)
+    #[tokio::test]
+    async fn pages_follow_the_next_token() {
+        let store = many();
+        let (p1, t1) = page(&store, "/v1/evaluations?per_page=2").await;
+        assert_eq!(p1, ["e1", "e2"]);
+        assert_eq!(t1.as_deref(), Some("e3"));
+        let (p2, t2) = page(&store, "/v1/evaluations?per_page=2&next_token=e3").await;
+        assert_eq!(p2, ["e3", "e4"]);
+        assert_eq!(t2.as_deref(), Some("e5"));
+        let (p3, t3) = page(&store, "/v1/evaluations?per_page=2&next_token=e5").await;
+        assert_eq!(p3, ["e5"]);
+        assert_eq!(t3, None);
+        let (all, none) = page(&store, "/v1/evaluations").await;
+        assert_eq!([p1, p2, p3].concat(), all);
+        assert_eq!(none, None);
+    }
+
+    // req: API-006 (reverse lists the other way, paged the same)
+    #[tokio::test]
+    async fn reverse_pages() {
+        let store = many();
+        let (p1, t1) = page(&store, "/v1/evaluations?per_page=2&reverse=true").await;
+        assert_eq!(p1, ["e5", "e4"]);
+        assert_eq!(t1.as_deref(), Some("e3"));
+        let (p2, t2) = page(
+            &store,
+            "/v1/evaluations?per_page=2&reverse=true&next_token=e3",
+        )
+        .await;
+        assert_eq!(p2, ["e3", "e2"]);
+        assert_eq!(t2.as_deref(), Some("e1"));
+        let (p3, t3) = page(
+            &store,
+            "/v1/evaluations?per_page=2&reverse=true&next_token=e1",
+        )
+        .await;
+        assert_eq!(p3, ["e1"]);
+        assert_eq!(t3, None);
+        let (all, _) = page(&store, "/v1/evaluations?reverse=true").await;
+        assert_eq!(all, ["e5", "e4", "e3", "e2", "e1"]);
+    }
+
+    // req: API-006 (a token whose item went away continues after it)
+    #[tokio::test]
+    async fn a_token_of_a_deleted_item_continues() {
+        let mut store = many();
+        let (_, token) = page(&store, "/v1/evaluations?per_page=2").await;
+        assert_eq!(token.as_deref(), Some("e3"));
+        let mut txn = store.txn(6).unwrap();
+        txn.delete_eval("e3");
+        txn.commit();
+        let (p2, t2) = page(&store, "/v1/evaluations?per_page=2&next_token=e3").await;
+        assert_eq!(p2, ["e4", "e5"]);
+        assert_eq!(t2, None);
+        let (back, _) = page(&store, "/v1/evaluations?reverse=true&next_token=e3").await;
+        assert_eq!(back, ["e2", "e1"], "and backwards, before it");
+    }
+
+    // req: API-005, API-006 (filtering comes first: a page holds matches)
+    #[tokio::test]
+    async fn filter_then_page() {
+        let store = many();
+        let filter = q("ClientStatus == \"failed\"");
+        let (p1, t1) = page(
+            &store,
+            &format!("/v1/allocations?filter={filter}&per_page=2"),
+        )
+        .await;
+        assert_eq!(p1, ["f1", "f2"]);
+        assert_eq!(t1.as_deref(), Some("f3"));
+        let (p2, t2) = page(
+            &store,
+            &format!("/v1/allocations?filter={filter}&per_page=2&next_token=f3"),
+        )
+        .await;
+        assert_eq!(p2, ["f3"]);
+        assert_eq!(t2, None);
+    }
+
+    // req: API-006 (jobs across namespaces page by `<namespace>.<id>`)
+    #[tokio::test]
+    async fn jobs_across_namespaces_page() {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(5).unwrap();
+        for (ns, id) in [
+            ("default", "api"),
+            ("default", "web"),
+            ("default-x", "api"),
+            ("other", "a.b"),
+            ("other", "api"),
+        ] {
+            txn.upsert_job(Job {
+                id: id.into(),
+                namespace: ns.into(),
+                ..Default::default()
+            });
+        }
+        txn.commit();
+        let mut seen = Vec::new();
+        let mut tokens = Vec::new();
+        let mut next: Option<String> = None;
+        for _ in 0..10 {
+            let uri = match &next {
+                None => "/v1/jobs?namespace=*&per_page=1".to_owned(),
+                Some(t) => format!("/v1/jobs?namespace=*&per_page=1&next_token={t}"),
+            };
+            let r = get(common::api(&store), &uri).await;
+            next = r
+                .headers()
+                .get(HEADER_NEXT_TOKEN)
+                .map(|v| v.to_str().unwrap().to_owned());
+            let body = json_of(r).await;
+            let item = &body.as_array().unwrap()[0];
+            seen.push(format!(
+                "{}/{}",
+                item["Namespace"].as_str().unwrap(),
+                item["ID"].as_str().unwrap()
+            ));
+            match &next {
+                Some(t) => tokens.push(t.clone()),
+                None => break,
+            }
+        }
+        assert!(next.is_none(), "the pages end");
+        assert_eq!(
+            seen,
+            [
+                "default/api",
+                "default/web",
+                "default-x/api",
+                "other/a.b",
+                "other/api"
+            ],
+            "namespace, then ID, though `-` sorts before `.`"
+        );
+        assert_eq!(
+            tokens,
+            ["default.web", "default-x.api", "other.a.b", "other.api"]
+        );
+        let mut solo = StateStore::new();
+        let mut txn = solo.txn(5).unwrap();
+        for id in ["a.a", "a.b", "api"] {
+            txn.upsert_job(Job {
+                id: id.into(),
+                namespace: "default".into(),
+                ..Default::default()
+            });
+        }
+        txn.commit();
+        let (ids, _) = page(&solo, "/v1/jobs?next_token=a.b").await;
+        assert_eq!(
+            ids,
+            ["a.b", "api"],
+            "one namespace: the token is the whole ID"
+        );
+        let (one, t) = page(&store, "/v1/jobs?per_page=1").await;
+        assert_eq!(one, ["api"], "one namespace: IDs");
+        assert_eq!(t.as_deref(), Some("web"), "one namespace: IDs");
+    }
+
+    // req: API-006 (per_page 0 is everything; a malformed one is a 400;
+    // count ignores the page)
+    #[tokio::test]
+    async fn per_page_edges() {
+        let store = many();
+        let (all, t) = page(&store, "/v1/evaluations?per_page=0").await;
+        assert_eq!((all.len(), t), (5, None));
+        let (exact, t) = page(&store, "/v1/evaluations?per_page=5").await;
+        assert_eq!((exact.len(), t), (5, None), "no token when nothing follows");
+        let r = get(common::api(&store), "/v1/evaluations?per_page=x").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = get(common::api(&store), "/v1/evaluations/count?per_page=1").await;
+        assert_eq!(json_of(r).await["Count"], 5, "count ignores paging");
+    }
+}

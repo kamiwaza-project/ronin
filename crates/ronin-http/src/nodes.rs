@@ -14,7 +14,7 @@ use ronin_structs::{Allocation, Node, NodeListStub};
 use serde::Deserialize;
 
 use crate::Api;
-use crate::listing::{ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, json_read};
 
@@ -96,9 +96,9 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Nodes]);
-    let stubs: Vec<(String, NodeListStub)> = state
+    let stubs: Vec<(Key, NodeListStub)> = state
         .nodes_by_prefix(&q.prefix)
-        .map(|n| (n.id.clone(), node_stub(n, q.resources, q.os)))
+        .map(|n| (vec![n.id.clone()], node_stub(n, q.resources, q.os)))
         .collect();
     let (page, next) = list_page(stubs, &l)?;
     Ok(json_list(index, api.known_leader(), &page, next.as_deref()))

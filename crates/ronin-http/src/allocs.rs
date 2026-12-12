@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -59,10 +59,10 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Allocs]);
-    let stubs: Vec<(String, AllocListStub)> = state
+    let stubs: Vec<(Key, AllocListStub)> = state
         .allocs_by_prefix(&q.prefix)
         .filter(|a| q.namespace == NAMESPACE_ANY || a.namespace == q.namespace)
-        .map(|a| (a.id.clone(), stub(a, q.resources)))
+        .map(|a| (vec![a.id.clone()], stub(a, q.resources)))
         .collect();
     let (page, next) = list_page(stubs, &l)?;
     Ok(json_list(index, api.known_leader(), &page, next.as_deref()))

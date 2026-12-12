@@ -162,7 +162,9 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
-    let evals = listed(&state, &q).map(|e| (e.id.clone(), e)).collect();
+    let evals = listed(&state, &q)
+        .map(|e| (vec![e.id.clone()], e))
+        .collect();
     let (page, next) = list_page(evals, &l)?;
     Ok(json_list(index, api.known_leader(), &page, next.as_deref()))
 }
@@ -180,7 +182,10 @@ pub async fn count(
 ) -> Result<Response, ApiError> {
     let state = api.reader().snapshot();
     let index = read_index(&state, &[Table::Evals]);
-    let matching = filtered(listed(&state, &q).map(|e| (e.id.clone(), e)).collect(), &l)?;
+    let evals = listed(&state, &q)
+        .map(|e| (vec![e.id.clone()], e))
+        .collect();
+    let matching = filtered(evals, &l)?;
     let body = EvalCount {
         count: u64::try_from(matching.len()).unwrap_or(u64::MAX),
         index,
