@@ -786,3 +786,232 @@ async fn a_halted_log_refuses_a_forced_launch() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(text.contains("disk gone"), "{text}");
 }
+
+mod dispatch {
+    use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use ronin_server::log::Log;
+
+    /// A register body for the parameterized batch job `param`.
+    fn param(payload: &str, required: &[&str]) -> Value {
+        let mut body = web(1);
+        body["Job"]["ID"] = json!("param");
+        body["Job"]["Name"] = json!("param");
+        body["Job"]["Type"] = json!("batch");
+        body["Job"]["ParameterizedJob"] = json!({"Payload": payload, "MetaRequired": required});
+        body
+    }
+
+    const NOW: i64 = 1_767_225_600;
+
+    async fn dispatched(api: &Api, uri: &str, body: &Value) -> Value {
+        ok(api, "POST", uri, body).await
+    }
+
+    // req: API-001 (a dispatch answers the docs' keys; the child and its
+    // evaluation are written)
+    #[tokio::test]
+    async fn dispatch_answers_the_docs_shape() {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("optional", &["k"])).await;
+        let got = dispatched(
+            &api,
+            "/v1/job/param/dispatch",
+            &json!({"Payload": STANDARD.encode("hi"), "Meta": {"k": "v"}}),
+        )
+        .await;
+        assert_eq!(
+            keys(&got),
+            [
+                "DispatchedJobID",
+                "EvalCreateIndex",
+                "EvalID",
+                "Index",
+                "JobCreateIndex",
+                "KnownLeader",
+                "LastContact",
+                "NextToken"
+            ]
+        );
+        assert_eq!(
+            (&got["EvalCreateIndex"], &got["JobCreateIndex"]),
+            (&got["Index"], &got["Index"])
+        );
+        let id = got["DispatchedJobID"].as_str().unwrap();
+        assert!(id.starts_with(&format!("param/dispatch-{NOW}-")), "{id}");
+        assert_eq!(id.len(), format!("param/dispatch-{NOW}-").len() + 8);
+        let s = log.reader().snapshot();
+        let child = s.job("default", id).unwrap();
+        assert_eq!(child.payload.as_ref().unwrap().0, b"hi");
+        assert_eq!(child.meta.as_ref().unwrap()["k"], "v");
+        assert_eq!(s.eval(got["EvalID"].as_str().unwrap()).unwrap().job_id, id);
+        let read = ok(
+            &api,
+            "GET",
+            &format!("/v1/job/{}", id.replace('/', "%2F")),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(read["ParentID"], "param");
+        let put = send(
+            api,
+            "PUT",
+            "/v1/job/param/dispatch?idempotency_token=",
+            &json!({"Meta": {"k": "w"}, "IdPrefixTemplate": "t"}),
+        )
+        .await;
+        assert_eq!(put.status(), StatusCode::OK);
+        assert!(
+            json_of(put).await["DispatchedJobID"]
+                .as_str()
+                .unwrap()
+                .starts_with("param/dispatch-t-")
+        );
+    }
+
+    // req: API-003 (the 16 KiB limit is on decoded bytes)
+    #[tokio::test]
+    async fn payload_size_limit() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("", &[])).await;
+        let body = |n: usize| json!({"Payload": STANDARD.encode(vec![b'x'; n])});
+        dispatched(&api, "/v1/job/param/dispatch", &body(16384)).await;
+        let (status, text) =
+            status_and_text(&api, "POST", "/v1/job/param/dispatch", &body(16385)).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                "payload exceeds maximum size of 16384 bytes"
+            )
+        );
+    }
+
+    // req: API-003 (a payload that is not base64, or a body that is no
+    // JSON, is a 400)
+    #[tokio::test]
+    async fn bad_base64_is_400() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("", &[])).await;
+        for body in [json!({"Payload": "%%%"}), json!("x")] {
+            let (status, text) =
+                status_and_text(&api, "POST", "/v1/job/param/dispatch", &body).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (StatusCode::BAD_REQUEST, "failed to parse request body"),
+                "{body}"
+            );
+        }
+    }
+
+    // req: API-001 (dispatch/payload takes the raw body as the payload)
+    #[tokio::test]
+    async fn the_raw_payload_route() {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("required", &[])).await;
+        let r = common::send_raw(
+            api.clone(),
+            "POST",
+            "/v1/job/param/dispatch/payload",
+            b"anything at all",
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let id = json_of(r).await["DispatchedJobID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let s = log.reader().snapshot();
+        assert_eq!(
+            s.job("default", &id).unwrap().payload.as_ref().unwrap().0,
+            b"anything at all"
+        );
+        let r = common::send_raw(api, "PUT", "/v1/job/param/dispatch/payload", b"").await;
+        assert_eq!(
+            (r.status(), text(r).await.as_str()),
+            (StatusCode::BAD_REQUEST, "payload is required")
+        );
+    }
+
+    // req: API-001 (a second dispatch with the token names the first child
+    // and writes nothing, Q45)
+    #[tokio::test]
+    async fn idempotent_dispatch_names_the_existing_child() {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("", &[])).await;
+        let first = dispatched(
+            &api,
+            "/v1/job/param/dispatch?idempotency_token=tok",
+            &json!({}),
+        )
+        .await;
+        let index = log.reader().snapshot().index();
+        let again = dispatched(
+            &api,
+            "/v1/job/param/dispatch?idempotency_token=tok",
+            &json!({}),
+        )
+        .await;
+        assert_eq!(log.reader().snapshot().index(), index);
+        assert_eq!(
+            (
+                &again["DispatchedJobID"],
+                &again["JobCreateIndex"],
+                &again["EvalID"],
+                &again["EvalCreateIndex"],
+                &again["Index"]
+            ),
+            (
+                &first["DispatchedJobID"],
+                &first["JobCreateIndex"],
+                &json!(""),
+                &json!(0),
+                &json!(index)
+            )
+        );
+    }
+
+    // req: API-001 (the parent's summary counts its dispatched children)
+    #[tokio::test]
+    async fn the_parent_summary_counts_children() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("", &[])).await;
+        dispatched(&api, "/v1/job/param/dispatch", &json!({})).await;
+        let summary = ok(&api, "GET", "/v1/job/param/summary", &Value::Null).await;
+        assert_eq!(summary["Children"]["Pending"], 1);
+    }
+
+    // req: API-003 (dispatch errors: missing job 404; the route's 400s)
+    #[tokio::test]
+    async fn dispatch_of_a_missing_job_is_404() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        ok(&api, "PUT", "/v1/jobs", &param("forbidden", &["k"])).await;
+        for (uri, body, want) in [
+            (
+                "/v1/job/gone/dispatch",
+                json!({}),
+                (StatusCode::NOT_FOUND, "job not found"),
+            ),
+            (
+                "/v1/job/web/dispatch",
+                json!({}),
+                (StatusCode::BAD_REQUEST, "job is not parameterized"),
+            ),
+            (
+                "/v1/job/param/dispatch",
+                json!({}),
+                (StatusCode::BAD_REQUEST, "missing required meta keys: k"),
+            ),
+            (
+                "/v1/job/param/dispatch",
+                json!({"Payload": STANDARD.encode("x"), "Meta": {"k": "v"}}),
+                (StatusCode::BAD_REQUEST, "payload is not allowed"),
+            ),
+        ] {
+            let (status, text) = status_and_text(&api, "POST", uri, &body).await;
+            assert_eq!((status, text.as_str()), want, "{uri} {body}");
+        }
+    }
+}

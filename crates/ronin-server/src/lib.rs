@@ -25,6 +25,7 @@ pub mod blocked;
 pub mod broker;
 pub mod commit;
 pub mod deployments;
+pub mod dispatch;
 pub mod drainer;
 pub mod eval_writes;
 pub mod gc;

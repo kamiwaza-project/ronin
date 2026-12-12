@@ -481,6 +481,20 @@ pub async fn send(api: Api, method: &str, uri: &str, body: &Value) -> Response {
         .unwrap()
 }
 
+/// `method uri` against `api` with the raw `body`.
+pub async fn send_raw(api: Api, method: &str, uri: &str, body: &[u8]) -> Response {
+    router(api)
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::from(body.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 /// The JSON body of `r`.
 pub async fn json_of(r: Response) -> Value {
     serde_json::from_str(&text(r).await).unwrap()

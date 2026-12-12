@@ -23,6 +23,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net"] }
 
 [dev-dependencies]
+base64.workspace = true
 http-body-util = "0.1.5"
 jiff.workspace = true
 ronin-testkit.workspace = true

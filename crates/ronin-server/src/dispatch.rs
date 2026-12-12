@@ -1,0 +1,144 @@
+//! Dispatching parameterized jobs (public Jobs API docs, "Dispatch Job";
+//! jobspec `parameterized` block docs; jobs HTTP API plan Q45).
+//!
+//! A parameterized job is a template: each dispatch derives a child job
+//! from it, with the dispatch's payload and meta. The docs fix the payload
+//! limit (16 KiB) and the ID form of their sample
+//! (`example/dispatch-1485408778-81644024`); the rest is provisional:
+//!
+//! - the child's ID is `<parent>/dispatch-<unix seconds>-<suffix>`, or
+//!   `<parent>/dispatch-<template>-<unix seconds>-<suffix>` with an
+//!   `IdPrefixTemplate`; the suffix is the first 8 hex digits of a new
+//!   UUID;
+//! - the child is the parent's spec, `Dispatched`, without the
+//!   `parameterized` block, with `ParentID`, the payload and the parent's
+//!   meta overlaid with the dispatch meta;
+//! - `payload = "forbidden"` refuses a payload, `"required"` refuses none,
+//!   `"optional"` (the default) takes either;
+//! - every `meta_required` key must be given, and no key outside
+//!   `meta_required` and `meta_optional` may be.
+
+use std::collections::BTreeMap;
+
+use ronin_structs::Job;
+use ronin_structs::go::Bytes;
+
+/// The most payload bytes a dispatch may carry (public API docs).
+pub const MAX_PAYLOAD: usize = 16384;
+
+/// A dispatch: what the request asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchRequest {
+    /// The payload, decoded.
+    pub payload: Vec<u8>,
+    /// The dispatch meta.
+    pub meta: BTreeMap<String, String>,
+    /// Goes into the child's ID when set.
+    pub id_prefix_template: String,
+    /// Identifies the dispatch; the commit layer refuses a second child
+    /// with the same token.
+    pub idempotency_token: String,
+}
+
+/// Why a job cannot be dispatched as asked (provisional texts, plan Q45).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DispatchError {
+    /// The job has no `parameterized` block.
+    #[error("job is not parameterized")]
+    NotParameterized,
+    /// The job is stopped.
+    #[error("can't dispatch a stopped job")]
+    Stopped,
+    /// A payload for a job whose payload is `forbidden`.
+    #[error("payload is not allowed")]
+    PayloadForbidden,
+    /// No payload for a job whose payload is `required`.
+    #[error("payload is required")]
+    PayloadRequired,
+    /// More than [`MAX_PAYLOAD`] bytes.
+    #[error("payload exceeds maximum size of 16384 bytes")]
+    PayloadSize,
+    /// These `meta_required` keys are missing (sorted).
+    #[error("missing required meta keys: {}", .0.join(", "))]
+    MetaMissing(Vec<String>),
+    /// These keys are neither required nor optional (sorted).
+    #[error("unexpected meta keys: {}", .0.join(", "))]
+    MetaUnexpected(Vec<String>),
+}
+
+/// The child `request` dispatches from `parent` at `now_unix` (seconds),
+/// with the ID suffix `suffix` (module docs).
+///
+/// # Errors
+/// [`DispatchError`] when the parent or the request does not allow it.
+pub fn dispatched_child(
+    parent: &Job,
+    request: &DispatchRequest,
+    now_unix: i64,
+    suffix: &str,
+) -> Result<Job, DispatchError> {
+    let config = parent
+        .parameterized_job
+        .as_deref()
+        .ok_or(DispatchError::NotParameterized)?;
+    if parent.stop {
+        return Err(DispatchError::Stopped);
+    }
+    let has_payload = !request.payload.is_empty();
+    match config.payload.as_str() {
+        "forbidden" if has_payload => return Err(DispatchError::PayloadForbidden),
+        "required" if !has_payload => return Err(DispatchError::PayloadRequired),
+        _ => {}
+    }
+    if request.payload.len() > MAX_PAYLOAD {
+        return Err(DispatchError::PayloadSize);
+    }
+    let required = config.meta_required.as_deref().unwrap_or_default();
+    let optional = config.meta_optional.as_deref().unwrap_or_default();
+    let mut missing: Vec<String> = required
+        .iter()
+        .filter(|k| !request.meta.contains_key(*k))
+        .cloned()
+        .collect();
+    missing.sort();
+    if !missing.is_empty() {
+        return Err(DispatchError::MetaMissing(missing));
+    }
+    let unexpected: Vec<String> = request
+        .meta
+        .keys()
+        .filter(|k| !required.contains(k) && !optional.contains(k))
+        .cloned()
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(DispatchError::MetaUnexpected(unexpected));
+    }
+    let id = if request.id_prefix_template.is_empty() {
+        format!("{}/dispatch-{now_unix}-{suffix}", parent.id)
+    } else {
+        format!(
+            "{}/dispatch-{}-{now_unix}-{suffix}",
+            parent.id, request.id_prefix_template
+        )
+    };
+    let mut meta = parent.meta.clone().unwrap_or_default();
+    meta.extend(request.meta.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Ok(Job {
+        id: id.clone(),
+        name: id,
+        parent_id: parent.id.clone(),
+        dispatched: true,
+        parameterized_job: None,
+        payload: has_payload.then(|| Bytes(request.payload.clone())),
+        meta: (!meta.is_empty()).then_some(meta),
+        dispatch_idempotency_token: request.idempotency_token.clone(),
+        version: 0,
+        create_index: 0,
+        modify_index: 0,
+        job_modify_index: 0,
+        stable: false,
+        version_tag: None,
+        submit_time: 0,
+        ..parent.clone()
+    })
+}

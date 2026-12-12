@@ -10,9 +10,12 @@ use ronin_jobspec::validate::validate as problems_of;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use ronin_server::commit::{VersionRef, Write};
+use ronin_server::commit::{CommitError, VersionRef, Write};
+use ronin_server::dispatch::{DispatchRequest, dispatched_child};
+use ronin_server::log::LogError;
 use ronin_server::periodic::ForceError;
 use ronin_state::{State as JobState, Table};
+use ronin_structs::go::Bytes as GoBytes;
 use ronin_structs::{Job, JobRegisterResponse};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -464,4 +467,134 @@ pub async fn periodic_force(
         ..PeriodicForceResponse::default()
     };
     Ok(json_write(index, &body))
+}
+
+/// The body of a dispatch (public API docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct DispatchBody {
+    payload: Option<GoBytes>,
+    meta: BTreeMap<String, String>,
+    id_prefix_template: String,
+}
+
+/// The query of a dispatch (public API docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct DispatchQuery {
+    /// Identifies the dispatch: a second one with the same token
+    /// dispatches nothing.
+    pub idempotency_token: String,
+}
+
+/// The answer of a dispatch (public API docs; plan Q45, Q46).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct JobDispatchResponse {
+    /// The child's ID.
+    #[serde(rename = "DispatchedJobID")]
+    pub dispatched_job_id: String,
+    /// The write's index, 0 for an earlier dispatch.
+    pub eval_create_index: u64,
+    /// The child's evaluation, empty for an earlier dispatch.
+    #[serde(rename = "EvalID")]
+    pub eval_id: String,
+    /// The write's index, or the state's for an earlier dispatch.
+    pub index: u64,
+    /// The child's `CreateIndex`.
+    pub job_create_index: u64,
+    /// Always false, as in the recorded write answers.
+    pub known_leader: bool,
+    /// Always 0.
+    pub last_contact: u64,
+    /// Always empty.
+    pub next_token: String,
+}
+
+/// `POST`/`PUT /v1/job/:job_id/dispatch`: dispatches a child of the
+/// parameterized job (plan Q45). The payload is base64.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a malformed body or a dispatch the job does
+/// not allow; [`ApiError::NotFound`] for a missing job.
+pub async fn dispatch(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+    Query(q): Query<DispatchQuery>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: DispatchBody = body_of(&body)?;
+    let request = DispatchRequest {
+        payload: request.payload.map(|p| p.0).unwrap_or_default(),
+        meta: request.meta,
+        id_prefix_template: request.id_prefix_template,
+        idempotency_token: q.idempotency_token,
+    };
+    dispatched(&api, &scope.namespace, &job_id, &request).await
+}
+
+/// `POST`/`PUT /v1/job/:job_id/dispatch/payload`: as [`dispatch`], with
+/// the raw body as the payload and no meta.
+///
+/// # Errors
+/// As [`dispatch`].
+pub async fn dispatch_payload(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(scope): Query<Scope>,
+    Query(q): Query<DispatchQuery>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request = DispatchRequest {
+        payload: body.to_vec(),
+        idempotency_token: q.idempotency_token,
+        ..DispatchRequest::default()
+    };
+    dispatched(&api, &scope.namespace, &job_id, &request).await
+}
+
+/// Dispatches `request` from the job `job_id` in `namespace` and answers.
+async fn dispatched(
+    api: &Api,
+    namespace: &str,
+    job_id: &str,
+    request: &DispatchRequest,
+) -> Result<Response, ApiError> {
+    let state = api.reader().snapshot();
+    let parent = state.job(namespace, job_id).ok_or(ApiError::NotFound {
+        what: "job",
+        index: state.index(),
+        known_leader: api.known_leader(),
+    })?;
+    let suffix: String = api.ids.generate().to_string().chars().take(8).collect();
+    let child = dispatched_child(parent, request, api.clock.now().as_second(), &suffix)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let child_id = child.id.clone();
+    let eval_id = api.ids.generate().to_string();
+    let written = api
+        .log
+        .write(Write::Dispatch {
+            child: Box::new(child),
+            eval_id: eval_id.clone(),
+        })
+        .await;
+    let body = match written {
+        Ok((index, _)) => JobDispatchResponse {
+            dispatched_job_id: child_id,
+            eval_create_index: index,
+            eval_id,
+            index,
+            job_create_index: index,
+            ..JobDispatchResponse::default()
+        },
+        Err(LogError::Commit(CommitError::Duplicate { id, create_index })) => JobDispatchResponse {
+            dispatched_job_id: id,
+            index: api.reader().snapshot().index(),
+            job_create_index: create_index,
+            ..JobDispatchResponse::default()
+        },
+        Err(e) => return Err(refused(api, &e)),
+    };
+    Ok(json_write(body.index, &body))
 }

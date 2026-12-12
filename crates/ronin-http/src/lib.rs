@@ -179,6 +179,14 @@ pub fn router(api: Api) -> Router {
             post(job_routes::periodic_force).put(job_routes::periodic_force),
         )
         .route(
+            "/v1/job/{job_id}/dispatch",
+            post(job_routes::dispatch).put(job_routes::dispatch),
+        )
+        .route(
+            "/v1/job/{job_id}/dispatch/payload",
+            post(job_routes::dispatch_payload).put(job_routes::dispatch_payload),
+        )
+        .route(
             "/v1/validate/job",
             post(job_routes::validate).put(job_routes::validate),
         )

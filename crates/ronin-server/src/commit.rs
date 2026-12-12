@@ -28,6 +28,7 @@ use ronin_structs::{
 use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
 use crate::deployments::{DEPLOYMENT_RUNNING, DeploymentWrites};
+use crate::dispatch::DispatchError;
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
 use crate::eval_writes::{
@@ -156,6 +157,15 @@ pub enum Write {
         /// The evaluation's ID.
         eval_id: String,
     },
+    /// A dispatched child of a parameterized job (plan Q45), with its
+    /// evaluation's ID. The parent is checked again, and a child with the
+    /// same non-empty idempotency token is a [`CommitError::Duplicate`].
+    Dispatch {
+        /// The child, from [`crate::dispatch::dispatched_child`].
+        child: Box<Job>,
+        /// The evaluation's ID.
+        eval_id: String,
+    },
     /// A version's stability (plan Q40).
     Stability {
         /// The job's namespace.
@@ -234,6 +244,15 @@ pub enum CommitError {
     /// error, plan Q47).
     #[error("{0}")]
     Rejected(String),
+    /// A dispatch whose idempotency token an existing child carries: that
+    /// child (plan Q45).
+    #[error("job {id} was already dispatched")]
+    Duplicate {
+        /// The existing child's ID.
+        id: String,
+        /// Its `CreateIndex`.
+        create_index: u64,
+    },
     /// The write names an object the state does not have.
     #[error("{what} {id} not found")]
     NotFound {
@@ -344,6 +363,17 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             let job = scaled(txn, (&namespace, &job_id), &group, count, enforce_index)?;
             let eval_id = (!is_parent(&job)).then_some(eval_id);
             register(txn, job, eval_id, TRIGGER_JOB_SCALING, now, &mut applied);
+        }
+        Write::Dispatch { child, eval_id } => {
+            dispatchable(txn, &child)?;
+            register(
+                txn,
+                *child,
+                Some(eval_id),
+                TRIGGER_JOB_REGISTER,
+                now,
+                &mut applied,
+            );
         }
         Write::Stability {
             namespace,
@@ -718,6 +748,31 @@ fn register(
         applied.evals.push(eval(txn, e));
     }
     applied.jobs.push(job);
+}
+
+/// Whether the state still allows dispatching `child` (plan Q45): its
+/// parent is a running parameterized job, and no child carries its token.
+fn dispatchable(txn: &Txn<'_>, child: &Job) -> Result<(), CommitError> {
+    let parent = stored_job(txn, (&child.namespace, &child.parent_id))?;
+    let refused = |e: DispatchError| Err(CommitError::Rejected(e.to_string()));
+    if parent.parameterized_job.is_none() {
+        return refused(DispatchError::NotParameterized);
+    }
+    if parent.stop {
+        return refused(DispatchError::Stopped);
+    }
+    let token = &child.dispatch_idempotency_token;
+    let earlier = txn
+        .state()
+        .children(&child.namespace, &child.parent_id)
+        .find(|c| !token.is_empty() && c.dispatch_idempotency_token == *token);
+    match earlier {
+        Some(c) => Err(CommitError::Duplicate {
+            id: c.id.clone(),
+            create_index: c.create_index,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The job `key` with `group` at `count` (plan Q42), if the state allows
