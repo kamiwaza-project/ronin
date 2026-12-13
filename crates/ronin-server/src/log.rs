@@ -130,9 +130,13 @@ impl LocalLog {
         let index = txn.index();
         commit::apply(&mut txn, write, now)
             .map(|applied| {
-                txn.commit();
-                self.handle
-                    .with(|leader| commit::report(leader, &applied, index));
+                let state = txn.commit();
+                self.handle.with(|leader| {
+                    commit::report(leader, &applied, index);
+                    // Deployments move on what the commit changed (H11
+                    // Task 49); without one running this is a no-op.
+                    leader.watch_deployments(&state);
+                });
                 (index, applied)
             })
             .map_err(LogError::from)

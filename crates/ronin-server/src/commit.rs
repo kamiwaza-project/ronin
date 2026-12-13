@@ -1166,9 +1166,10 @@ fn deployments(
             status_description: u.status_description,
             ..d
         };
-        for p in &u.promote {
+        let promoted = u.promote.iter().map(|p| (p, true));
+        for (p, promote) in promoted.chain(u.restarted.iter().map(|p| (p, false))) {
             if let Some(Some(g)) = d.task_groups.as_mut().and_then(|g| g.get_mut(&p.group)) {
-                g.promoted = true;
+                g.promoted |= promote;
                 if let Some(at) = p.require_progress_by {
                     g.require_progress_by = go_time(at);
                 }

@@ -51,9 +51,24 @@
 //!   stale only makes the schedulers look once more;
 //! - a group with no allocation yet has no progress deadline.
 //!
-//! Pausing and resuming, and unblocking multiregion deployments, wait for
-//! the protocol docs: their status values are not documented. Cancelling
-//! a deployment for a newer job version is the schedulers' part.
+//! Recorded against the 2.0.7 reference (`deployments.toml`, jobs HTTP API
+//! plan Q67–Q69):
+//!
+//! - pausing sets `paused`, "Deployment is paused", with no evaluation;
+//!   resuming sets `running`, "Deployment is running", with an evaluation,
+//!   and restarts every group's progress deadline (provisional). A paused
+//!   deployment does not move: [`DeploymentWatcher::update`] passes it
+//!   over (provisional, after the public `deployment pause` docs);
+//! - a promotion names every group with waiting canaries, or the named
+//!   ones of those; other names are passed over, and promoting nothing is
+//!   an update that changes only the index, with an evaluation. A
+//!   promotion while paused stays paused;
+//! - promote, pause, fail and set health refuse a terminal deployment
+//!   (`successful`, `failed`, `cancelled`) with `can't {action} terminal
+//!   deployment`; they work on a paused one.
+//!
+//! Unblocking multiregion deployments waits for multiregion. Cancelling a
+//! deployment for a newer job version is the schedulers' part.
 //!
 //! The watcher keeps no deployment state of its own: [`DeploymentWatcher::update`]
 //! recomputes from the committed state. Each update it asks for names the
@@ -77,6 +92,8 @@ use crate::leader::{EVAL_PENDING, wall_deadline};
 
 /// Deployment status: rolling out.
 pub const DEPLOYMENT_RUNNING: &str = "running";
+/// Deployment status: paused by hand (recorded).
+pub const DEPLOYMENT_PAUSED: &str = "paused";
 /// Deployment status: done.
 pub const DEPLOYMENT_SUCCESSFUL: &str = "successful";
 /// Deployment status: given up.
@@ -89,6 +106,13 @@ const DESC_SUCCESSFUL: &str = "Deployment completed successfully";
 const DESC_UNHEALTHY: &str = "Failed due to unhealthy allocations";
 const DESC_PROGRESS: &str = "Failed due to progress deadline";
 const DESC_MARKED_FAILED: &str = "Deployment marked as failed";
+/// The description of a paused deployment (recorded).
+pub const DESC_PAUSED: &str = "Deployment is paused";
+/// The description of a resumed or promoted deployment (recorded).
+pub const DESC_RESUMED: &str = "Deployment is running";
+
+/// The statuses of a deployment that has ended.
+const TERMINAL: [&str; 3] = [DEPLOYMENT_SUCCESSFUL, DEPLOYMENT_FAILED, "cancelled"];
 
 /// A change to a deployment, to apply only if it is still at
 /// `modify_index`.
@@ -104,6 +128,8 @@ pub struct DeploymentUpdate {
     pub status_description: String,
     /// Groups to mark promoted.
     pub promote: Vec<Promotion>,
+    /// Groups whose progress deadline restarts, unpromoted (a resume).
+    pub restarted: Vec<Promotion>,
     /// Roll the job back to this version (a new version with its
     /// specification).
     pub revert_to: Option<u64>,
@@ -160,23 +186,18 @@ pub enum DeploymentError {
     /// No such deployment.
     #[error("deployment not found")]
     NotFound,
-    /// The deployment has ended.
-    #[error("deployment is {0}, not running")]
-    NotRunning(String),
-    /// A group the deployment does not have.
-    #[error("deployment has no task group {0:?}")]
-    UnknownGroup(String),
-    /// Nothing to promote: no group has canaries waiting.
-    #[error("no canaries to promote")]
-    NoCanaries,
-    /// A group named for promotion has no canaries waiting.
-    #[error("task group {0:?} has no canaries to promote")]
-    NotWaiting(String),
+    /// The deployment has ended (recorded texts).
+    #[error("can't {action} terminal deployment")]
+    Terminal {
+        /// What was asked: `promote`, `pause`, `fail`, or `set health of`
+        /// (provisional).
+        action: &'static str,
+    },
     /// A group's canaries are not all placed and healthy yet.
     #[error("task group {0:?} has canaries that are not healthy")]
     CanariesNotHealthy(String),
-    /// An allocation not part of the deployment.
-    #[error("allocation {0:?} is not part of the deployment")]
+    /// An allocation not part of the deployment (recorded text).
+    #[error("unknown alloc {0:?}")]
     UnknownAlloc(String),
     /// An allocation marked both healthy and unhealthy.
     #[error("allocation {0:?} marked both healthy and unhealthy")]
@@ -505,23 +526,28 @@ impl DeploymentWatcher {
         self.writes.updates.push(update);
     }
 
-    fn running<'a>(
+    /// The deployment `id`, if it has not ended; `action` names the
+    /// request in the error.
+    fn active<'a>(
         &self,
         state: &'a State,
         id: &str,
+        action: &'static str,
     ) -> Result<&'a Arc<Deployment>, DeploymentError> {
         if !self.enabled {
             return Err(DeploymentError::NotLeader);
         }
         let d = state.deployment(id).ok_or(DeploymentError::NotFound)?;
-        if d.status != DEPLOYMENT_RUNNING {
-            return Err(DeploymentError::NotRunning(d.status.clone()));
+        if TERMINAL.contains(&d.status.as_str()) {
+            return Err(DeploymentError::Terminal { action });
         }
         Ok(d)
     }
 
-    /// Promotes the canaries of `groups`, or of every group waiting for
-    /// promotion when `None` (`deployment promote`).
+    /// Promotes the canaries of `groups` (those of them with canaries
+    /// waiting; other names are passed over), or of every group waiting
+    /// for promotion when `None` (`deployment promote`). Promoting nothing
+    /// is no error (recorded).
     ///
     /// # Errors
     /// See [`DeploymentError`].
@@ -531,32 +557,57 @@ impl DeploymentWatcher {
         id: &str,
         only: Option<&[String]>,
     ) -> Result<DeploymentUpdate, DeploymentError> {
-        let d = self.running(state, id)?;
+        let d = self.active(state, id, "promote")?;
         let all = groups(state, d);
-        if let Some(names) = only
-            && let Some(unknown) = names.iter().find(|n| !all.iter().any(|g| g.name == *n))
-        {
-            return Err(DeploymentError::UnknownGroup(unknown.clone()));
-        }
-        if let Some(names) = only
-            && let Some(g) = all
-                .iter()
-                .find(|g| !g.wants_canaries() && names.iter().any(|n| n == g.name))
-        {
-            return Err(DeploymentError::NotWaiting(g.name.to_owned()));
-        }
         let chosen: Vec<&Group<'_>> = all
             .iter()
             .filter(|g| g.wants_canaries())
             .filter(|g| only.is_none_or(|names| names.iter().any(|n| n == g.name)))
             .collect();
-        if chosen.is_empty() {
-            return Err(DeploymentError::NoCanaries);
-        }
         if let Some(g) = chosen.iter().find(|g| !g.canaries_ready()) {
             return Err(DeploymentError::CanariesNotHealthy(g.name.to_owned()));
         }
-        let update = promotion(d, &chosen, self.clock.now());
+        let update = if chosen.is_empty() {
+            status(d, &d.status, d.status_description.clone())
+        } else {
+            promotion(d, &chosen, self.clock.now())
+        };
+        self.ask(update.clone());
+        self.evaluate(state, d);
+        Ok(update)
+    }
+
+    /// Pauses the deployment, or resumes it (`deployment pause`, recorded):
+    /// a resume restarts each group's progress deadline and asks the
+    /// schedulers to look again.
+    ///
+    /// # Errors
+    /// See [`DeploymentError`].
+    pub fn pause(
+        &mut self,
+        state: &State,
+        id: &str,
+        pause: bool,
+    ) -> Result<DeploymentUpdate, DeploymentError> {
+        let d = self.active(state, id, "pause")?;
+        if pause {
+            let update = status(d, DEPLOYMENT_PAUSED, DESC_PAUSED.to_owned());
+            self.ask(update.clone());
+            return Ok(update);
+        }
+        let now = self.clock.now();
+        let update = DeploymentUpdate {
+            restarted: groups(state, d)
+                .iter()
+                .filter_map(|g| {
+                    g.restarted(now).map(|by| Promotion {
+                        group: g.name.to_owned(),
+                        require_progress_by: Some(by),
+                    })
+                })
+                .collect(),
+            ..status(d, DEPLOYMENT_RUNNING, DESC_RESUMED.to_owned())
+        };
         self.ask(update.clone());
         self.evaluate(state, d);
         Ok(update)
@@ -568,7 +619,7 @@ impl DeploymentWatcher {
     /// # Errors
     /// See [`DeploymentError`].
     pub fn fail(&mut self, state: &State, id: &str) -> Result<DeploymentUpdate, DeploymentError> {
-        let d = self.running(state, id)?;
+        let d = self.active(state, id, "fail")?;
         let update = failure(state, d, &groups(state, d), DESC_MARKED_FAILED);
         self.ask(update.clone());
         self.evaluate(state, d);
@@ -588,7 +639,7 @@ impl DeploymentWatcher {
         healthy: &[String],
         unhealthy: &[String],
     ) -> Result<Option<DeploymentUpdate>, DeploymentError> {
-        let d = self.running(state, id)?;
+        let d = self.active(state, id, "set health of")?;
         if let Some(both) = healthy.iter().find(|a| unhealthy.contains(a)) {
             return Err(DeploymentError::Conflict(both.clone()));
         }
@@ -630,6 +681,7 @@ fn status(d: &Deployment, status: &str, description: String) -> DeploymentUpdate
         status: status.to_owned(),
         status_description: description,
         promote: Vec::new(),
+        restarted: Vec::new(),
         revert_to: None,
         stable: false,
     }
@@ -648,7 +700,9 @@ fn failure(state: &State, d: &Deployment, groups: &[Group<'_>], why: &str) -> De
     }
 }
 
-/// The groups are promoted; each one's progress deadline restarts now.
+/// The groups are promoted; each one's progress deadline restarts now. A
+/// running deployment says "Deployment is running"; a paused one stays
+/// paused (recorded).
 fn promotion(d: &Deployment, groups: &[&Group<'_>], now: Timestamp) -> DeploymentUpdate {
     DeploymentUpdate {
         promote: groups
@@ -658,6 +712,10 @@ fn promotion(d: &Deployment, groups: &[&Group<'_>], now: Timestamp) -> Deploymen
                 require_progress_by: g.restarted(now),
             })
             .collect(),
-        ..status(d, DEPLOYMENT_RUNNING, String::new())
+        ..if d.status == DEPLOYMENT_PAUSED {
+            status(d, DEPLOYMENT_PAUSED, d.status_description.clone())
+        } else {
+            status(d, DEPLOYMENT_RUNNING, DESC_RESUMED.to_owned())
+        }
     }
 }

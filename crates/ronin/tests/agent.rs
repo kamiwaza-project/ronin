@@ -766,3 +766,71 @@ async fn job_routes_end_to_end() {
     assert_eq!(validated["ValidationErrors"], serde_json::Value::Null);
     agent.stop().await.unwrap();
 }
+
+// req: spec 05 §3 (the dev agent watches deployments: one whose progress
+// deadline has passed fails without a client; jobs HTTP API plan Task 49)
+#[tokio::test]
+async fn the_dev_agent_watches_deployments() {
+    use indexmap::IndexMap;
+    use ronin_server::applier::{PlanQueue, PlanResult};
+    use ronin_server::commit::Write;
+    use ronin_server::plan_request::PlanRequest;
+    use ronin_structs::{AllocDeploymentStatus, Allocation, Deployment, DeploymentState};
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let log = agent.log();
+    log.write(Write::UpsertNode(Box::new(test_node())))
+        .await
+        .unwrap();
+    // Let the leader establish itself first: establishing looks at the
+    // deployments once, and the commits must be what moves this one.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let deployment = Deployment {
+        id: "d1".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        status: "running".into(),
+        task_groups: Some(IndexMap::from([(
+            "g".to_owned(),
+            Some(DeploymentState {
+                desired_total: 1,
+                progress_deadline: 1,
+                ..Default::default()
+            }),
+        )])),
+        ..Default::default()
+    };
+    let alloc = Allocation {
+        id: "a1".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        task_group: "g".into(),
+        deployment_id: "d1".into(),
+        node_id: "n1".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        deployment_status: Some(Box::new(AllocDeploymentStatus::default())),
+        ..Default::default()
+    };
+    let result = PlanResult {
+        committed: PlanRequest {
+            upsert: IndexMap::from([("n1".to_owned(), vec![alloc])]),
+            deployment: Some(deployment),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    log.write(Write::Plan(PlanQueue::default().ticket(), result))
+        .await
+        .unwrap();
+    let mut status = String::new();
+    for _ in 0..100 {
+        let d = log.reader().snapshot().deployment("d1").cloned().unwrap();
+        status = format!("{} | {}", d.status, d.status_description);
+        if d.status == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, "failed | Failed due to progress deadline");
+    agent.stop().await.unwrap();
+}

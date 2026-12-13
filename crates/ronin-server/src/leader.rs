@@ -734,6 +734,26 @@ impl Leader {
         self.deployments.promote(state, id, groups)
     }
 
+    /// Pauses or resumes a deployment (`deployment pause`); see
+    /// [`DeploymentWatcher::pause`].
+    ///
+    /// # Errors
+    /// See [`DeploymentError`].
+    pub fn pause_deployment(
+        &mut self,
+        state: &State,
+        id: &str,
+        pause: bool,
+    ) -> Result<DeploymentUpdate, DeploymentError> {
+        self.deployments.pause(state, id, pause)
+    }
+
+    /// Takes the deployment writes collected so far, for a caller that
+    /// writes them itself (a deployment route).
+    pub fn take_deployment_writes(&mut self) -> DeploymentWrites {
+        self.deployments.take()
+    }
+
     /// Fails a deployment (`deployment fail`); see
     /// [`DeploymentWatcher::fail`].
     ///

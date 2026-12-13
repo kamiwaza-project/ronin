@@ -225,6 +225,7 @@ fn a_deployment_succeeds_when_every_group_is_healthy_and_its_version_is_stable()
     assert_eq!(
         out.updates,
         [DeploymentUpdate {
+            restarted: vec![],
             id: "d1".into(),
             modify_index: 20,
             status: "successful".into(),
@@ -486,19 +487,6 @@ fn promoting_by_hand_needs_healthy_canaries() {
     let web = ["web".to_string()];
     assert_eq!(w.promote(&s, "nope", None), Err(DeploymentError::NotFound));
     assert_eq!(
-        w.promote(&s, "d1", Some(&["db".to_string()])),
-        Err(DeploymentError::UnknownGroup("db".into()))
-    );
-    assert_eq!(
-        w.promote(&s, "d1", Some(&["plain".to_string()])),
-        Err(DeploymentError::NotWaiting("plain".into()))
-    );
-    let plain = state(deployment(vec![("plain", group(1))]), vec![], vec![]);
-    assert_eq!(
-        w.promote(&plain, "d1", None),
-        Err(DeploymentError::NoCanaries)
-    );
-    assert_eq!(
         w.promote(&s, "d1", None),
         Err(DeploymentError::CanariesNotHealthy("api".into()))
     );
@@ -518,7 +506,7 @@ fn promoting_by_hand_needs_healthy_canaries() {
     );
     assert_eq!(
         w.promote(&done, "d1", None),
-        Err(DeploymentError::NotRunning("successful".into()))
+        Err(DeploymentError::Terminal { action: "promote" })
     );
 }
 
@@ -641,6 +629,14 @@ fn the_leader_watches_deployments_while_it_leads() {
     l.set_alloc_health(&s, "d1", &["c1".into()], &[]).unwrap();
     assert_eq!(l.take_outbox().deployments.alloc_health.len(), 1);
 
+    // A route writes what it asked for itself: pausing, then taking the
+    // watcher's writes, leaves none for the outbox.
+    let u = l.pause_deployment(&s, "d1", true).unwrap();
+    assert_eq!(u.status, "paused");
+    let taken = l.take_deployment_writes();
+    assert_eq!(taken.updates, [u]);
+    assert!(l.take_outbox().deployments.is_empty());
+
     l.revoke();
     assert!(!l.deployments().enabled());
 }
@@ -672,6 +668,7 @@ fn any_write_makes_the_writes_not_empty() {
     for w in [
         DeploymentWrites {
             updates: vec![DeploymentUpdate {
+                restarted: vec![],
                 id: "d".into(),
                 modify_index: 1,
                 status: "failed".into(),
@@ -775,18 +772,238 @@ fn a_deployment_without_task_groups_is_left_alone() {
     assert_eq!(update(&mut w, &state(none, vec![], vec![])), None);
 }
 
-// req: spec 05 §3 (deployment watcher: canaries and promotion)
+// req: spec 05 §3 (deployment watcher: canaries and promotion; plan Q69:
+// named groups without waiting canaries, or unknown, are passed over)
 #[test]
-fn promoting_a_named_group_without_waiting_canaries_is_refused() {
+fn named_groups_without_waiting_canaries_are_passed_over() {
     let (mut w, _) = watcher();
     let s = state(
         deployment(vec![("web", canaries(false)), ("plain", group(1))]),
         vec![canary(healthy_at("c1", "web", 1))],
         vec![],
     );
+    let u = w
+        .promote(
+            &s,
+            "d1",
+            Some(&["web".to_string(), "plain".to_string(), "db".to_string()]),
+        )
+        .unwrap();
     assert_eq!(
-        w.promote(&s, "d1", Some(&["web".to_string(), "plain".to_string()])),
-        Err(DeploymentError::NotWaiting("plain".into()))
+        u.promote
+            .iter()
+            .map(|p| p.group.as_str())
+            .collect::<Vec<_>>(),
+        ["web"]
+    );
+    assert_eq!(
+        (u.status.as_str(), u.status_description.as_str()),
+        ("running", "Deployment is running")
+    );
+}
+
+// req: spec 05 §3 (plan Q69, recorded: a promotion of nothing (no groups,
+// only unknown ones, no canaries) is no error: an update that changes
+// nothing but the index, and an evaluation)
+#[test]
+fn an_empty_promotion_is_ok() {
+    let d = Deployment {
+        status_description: "Deployment is running but requires manual promotion".into(),
+        ..deployment(vec![("web", canaries(false)), ("plain", group(1))])
+    };
+    let s = state(d, vec![canary(healthy_at("c1", "web", 1))], vec![]);
+    for only in [
+        Some(vec!["db".to_string()]),
+        Some(vec!["plain".to_string()]),
+        Some(vec![]),
+    ] {
+        let (mut w, _) = watcher();
+        let u = w.promote(&s, "d1", only.as_deref()).unwrap();
+        assert_eq!(u.promote, [], "{only:?}");
+        assert_eq!(
+            (u.status.as_str(), u.status_description.as_str()),
+            (
+                "running",
+                "Deployment is running but requires manual promotion"
+            )
+        );
+        assert_eq!(w.take().evals.len(), 1);
+    }
+    let plain = state(deployment(vec![("plain", group(1))]), vec![], vec![]);
+    let (mut w, _) = watcher();
+    assert_eq!(w.promote(&plain, "d1", None).unwrap().promote, []);
+}
+
+/// The deployment `d1` paused.
+fn paused(groups: Vec<(&str, DeploymentState)>) -> Deployment {
+    Deployment {
+        status: "paused".into(),
+        status_description: "Deployment is paused".into(),
+        ..deployment(groups)
+    }
+}
+
+// req: spec 05 §3 (plan Q68, recorded: pause sets paused without an
+// evaluation, twice is fine; resume sets running "Deployment is running"
+// with an evaluation)
+#[test]
+fn pause_and_resume() {
+    let (mut w, _) = watcher();
+    let s = state(
+        deployment(vec![("web", group(1))]),
+        vec![alloc("a1", "web", None)],
+        vec![],
+    );
+    let u = w.pause(&s, "d1", true).unwrap();
+    assert_eq!(
+        (u.status.as_str(), u.status_description.as_str()),
+        ("paused", "Deployment is paused")
+    );
+    let out = w.take();
+    assert_eq!((out.updates.len(), out.evals.len()), (1, 0));
+    let s = state(
+        paused(vec![("web", group(1))]),
+        vec![alloc("a1", "web", None)],
+        vec![],
+    );
+    assert_eq!(w.pause(&s, "d1", true).unwrap().status, "paused");
+    w.take();
+    let u = w.pause(&s, "d1", false).unwrap();
+    assert_eq!(
+        (u.status.as_str(), u.status_description.as_str()),
+        ("running", "Deployment is running")
+    );
+    let out = w.take();
+    assert_eq!((out.updates.len(), out.evals.len()), (1, 1));
+    assert_eq!(out.evals[0].triggered_by, "deployment-watcher");
+}
+
+// req: spec 05 §3 (plan Q68, provisional: a paused deployment does not
+// move: auto-promotion, success and its progress deadline wait)
+#[test]
+fn a_paused_deployment_does_not_move() {
+    let (mut w, clock) = watcher();
+    let s = state(
+        paused(vec![("web", canaries(true)), ("api", group(1))]),
+        vec![canary(healthy_at("c1", "web", 1)), alloc("a1", "api", None)],
+        vec![],
+    );
+    clock.advance(Duration::from_mins(60));
+    w.update(&s);
+    assert_eq!(w.take(), ronin_server::DeploymentWrites::default());
+    assert_eq!(w.next_deadline(), None);
+}
+
+// req: spec 05 §3 (plan Q68, provisional: resuming restarts each group's
+// progress deadline, so a deadline that passed while paused does not fail
+// the deployment at once)
+#[test]
+fn resume_restarts_the_deadline() {
+    let (mut w, clock) = watcher();
+    clock.advance(Duration::from_mins(60));
+    let s = state(
+        paused(vec![
+            ("web", group(2)),
+            (
+                "none",
+                DeploymentState {
+                    progress_deadline: 0,
+                    ..group(1)
+                },
+            ),
+        ]),
+        vec![alloc("a1", "web", None)],
+        vec![],
+    );
+    let u = w.pause(&s, "d1", false).unwrap();
+    let now = clock.now();
+    let mut restarted = u.restarted.clone();
+    restarted.sort_by(|a, b| a.group.cmp(&b.group));
+    assert_eq!(
+        restarted,
+        [Promotion {
+            group: "web".into(),
+            require_progress_by: Some(now + Duration::from_mins(10)),
+        }]
+    );
+    assert_eq!(u.promote, [], "resuming promotes nothing");
+}
+
+// req: spec 05 §3 (plan Q68, recorded: a promotion while paused is written
+// and the deployment stays paused)
+#[test]
+fn promotion_while_paused_stays_paused() {
+    let (mut w, _) = watcher();
+    let s = state(
+        paused(vec![("web", canaries(false))]),
+        vec![canary(healthy_at("c1", "web", 1))],
+        vec![],
+    );
+    let u = w.promote(&s, "d1", None).unwrap();
+    assert_eq!(u.promote[0].group, "web");
+    assert_eq!(
+        (u.status.as_str(), u.status_description.as_str()),
+        ("paused", "Deployment is paused")
+    );
+}
+
+// req: spec 05 §3 (plan Q68, provisional: fail and allocation health work
+// on a paused deployment as on a running one)
+#[test]
+fn fail_and_health_work_while_paused() {
+    let (mut w, _) = watcher();
+    let s = state(
+        paused(vec![("web", group(1))]),
+        vec![alloc("a1", "web", None)],
+        vec![],
+    );
+    assert_eq!(w.fail(&s, "d1").unwrap().status, "failed");
+    let (mut w, _) = watcher();
+    let failed = w
+        .set_alloc_health(&s, "d1", &[], &["a1".into()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status, "failed");
+}
+
+// req: spec 05 §3 (recorded: a terminal deployment refuses each action with
+// its own text; an unknown allocation is `unknown alloc "<id>"`)
+#[test]
+fn terminal_deployments_name_the_action() {
+    for status in ["successful", "failed", "cancelled"] {
+        let (mut w, _) = watcher();
+        let s = state(
+            Deployment {
+                status: status.into(),
+                ..deployment(vec![("web", group(1))])
+            },
+            vec![],
+            vec![],
+        );
+        for (got, text) in [
+            (
+                w.promote(&s, "d1", None).unwrap_err(),
+                "can't promote terminal deployment",
+            ),
+            (
+                w.pause(&s, "d1", true).unwrap_err(),
+                "can't pause terminal deployment",
+            ),
+            (
+                w.pause(&s, "d1", false).unwrap_err(),
+                "can't pause terminal deployment",
+            ),
+            (
+                w.fail(&s, "d1").unwrap_err(),
+                "can't fail terminal deployment",
+            ),
+        ] {
+            assert_eq!(got.to_string(), text, "{status}");
+        }
+    }
+    assert_eq!(
+        DeploymentError::UnknownAlloc("x".into()).to_string(),
+        r#"unknown alloc "x""#
     );
 }
 

@@ -682,6 +682,7 @@ mod outbox_parts {
             Write::Deployments(DeploymentWrites {
                 updates: vec![
                     DeploymentUpdate {
+                        restarted: vec![],
                         id: "d0".into(),
                         modify_index: 4,
                         status: "failed".into(),
@@ -694,6 +695,7 @@ mod outbox_parts {
                         stable: true,
                     },
                     DeploymentUpdate {
+                        restarted: vec![],
                         id: "d0".into(),
                         modify_index: 1,
                         status: "successful".into(),
@@ -782,6 +784,7 @@ mod outbox_parts {
             &mut store,
             Write::Deployments(DeploymentWrites {
                 updates: vec![DeploymentUpdate {
+                    restarted: vec![],
                     id: "d1".into(),
                     modify_index: 4,
                     status: "successful".into(),
@@ -868,6 +871,7 @@ mod outbox_parts {
             &mut txn,
             Write::Deployments(DeploymentWrites {
                 updates: vec![DeploymentUpdate {
+                    restarted: vec![],
                     id: "d1".into(),
                     modify_index: 4,
                     status: "running".into(),
@@ -947,6 +951,7 @@ mod outbox_parts {
             &mut store,
             Write::Deployments(DeploymentWrites {
                 updates: vec![DeploymentUpdate {
+                    restarted: vec![],
                     id: "d1".into(),
                     modify_index: 4,
                     status: "running".into(),
@@ -1012,6 +1017,7 @@ mod outbox_parts {
             &mut store,
             Write::Deployments(DeploymentWrites {
                 updates: vec![DeploymentUpdate {
+                    restarted: vec![],
                     id: "dr".into(),
                     modify_index: 4,
                     status: "failed".into(),
