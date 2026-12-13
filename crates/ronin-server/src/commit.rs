@@ -28,7 +28,7 @@ use ronin_structs::{
 use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
 use crate::deployments::{DEPLOYMENT_RUNNING, DeploymentWrites};
-use crate::dispatch::DispatchError;
+use crate::dispatch::{DispatchRequest, dispatched_child};
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
 use crate::eval_writes::{
@@ -166,12 +166,21 @@ pub enum Write {
         /// The evaluation's ID.
         eval_id: String,
     },
-    /// A dispatched child of a parameterized job (plan Q45), with its
-    /// evaluation's ID. The parent is checked again, and a child with the
-    /// same non-empty idempotency token is a [`CommitError::Duplicate`].
+    /// A dispatch of a parameterized job (plan Q45), with its evaluation's
+    /// ID. The child is derived from the stored parent in the write
+    /// ([`crate::dispatch::dispatched_child`]), and a child with the same
+    /// non-empty idempotency token is a [`CommitError::Duplicate`].
     Dispatch {
-        /// The child, from [`crate::dispatch::dispatched_child`].
-        child: Box<Job>,
+        /// The parent's namespace.
+        namespace: String,
+        /// The parent's ID.
+        parent_id: String,
+        /// The dispatch.
+        request: DispatchRequest,
+        /// The dispatch's time, in Unix seconds (in the child's ID).
+        now_unix: i64,
+        /// The child ID's suffix.
+        suffix: String,
         /// The evaluation's ID.
         eval_id: String,
     },
@@ -383,11 +392,18 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             let eval_id = (!is_parent(&job)).then_some(eval_id);
             register(txn, job, eval_id, TRIGGER_JOB_SCALING, now, &mut applied);
         }
-        Write::Dispatch { child, eval_id } => {
-            dispatchable(txn, &child)?;
+        Write::Dispatch {
+            namespace,
+            parent_id,
+            request,
+            now_unix,
+            suffix,
+            eval_id,
+        } => {
+            let child = dispatchable(txn, (&namespace, &parent_id), &request, now_unix, &suffix)?;
             register(
                 txn,
-                *child,
+                child,
                 Some(eval_id),
                 TRIGGER_JOB_REGISTER,
                 now,
@@ -769,28 +785,29 @@ fn register(
     applied.jobs.push(job);
 }
 
-/// Whether the state still allows dispatching `child` (plan Q45): its
-/// parent is a running parameterized job, and no child carries its token.
-fn dispatchable(txn: &Txn<'_>, child: &Job) -> Result<(), CommitError> {
-    let parent = stored_job(txn, (&child.namespace, &child.parent_id))?;
-    let refused = |e: DispatchError| Err(CommitError::Rejected(e.to_string()));
-    if parent.parameterized_job.is_none() {
-        return refused(DispatchError::NotParameterized);
-    }
-    if parent.stop {
-        return refused(DispatchError::Stopped);
-    }
+/// The child `request` dispatches from the stored parent `key` (plan
+/// Q45), unless a child already carries its idempotency token.
+fn dispatchable(
+    txn: &Txn<'_>,
+    key: (&str, &str),
+    request: &DispatchRequest,
+    now_unix: i64,
+    suffix: &str,
+) -> Result<Job, CommitError> {
+    let parent = stored_job(txn, key)?;
+    let child = dispatched_child(&parent, request, now_unix, suffix)
+        .map_err(|e| CommitError::Rejected(e.to_string()))?;
     let token = &child.dispatch_idempotency_token;
     let earlier = txn
         .state()
-        .children(&child.namespace, &child.parent_id)
+        .children(key.0, key.1)
         .find(|c| !token.is_empty() && c.dispatch_idempotency_token == *token);
     match earlier {
         Some(c) => Err(CommitError::Duplicate {
             id: c.id.clone(),
             create_index: c.create_index,
         }),
-        None => Ok(()),
+        None => Ok(child),
     }
 }
 

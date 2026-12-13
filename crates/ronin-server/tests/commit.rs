@@ -2224,6 +2224,7 @@ mod scale {
 mod dispatch {
     use super::*;
     use ronin_server::commit::CommitError;
+    use ronin_server::dispatch::DispatchRequest;
     use ronin_server::eval_writes::TRIGGER_JOB_REGISTER;
     use ronin_structs::ParameterizedJobConfig;
 
@@ -2244,52 +2245,54 @@ mod dispatch {
         }
     }
 
-    fn child(id: &str, token: &str) -> Job {
-        Job {
-            id: id.into(),
-            name: id.into(),
+    /// A dispatch of `param` at second 1 with ID suffix `suffix`.
+    fn dispatch(suffix: &str, token: &str) -> Write {
+        Write::Dispatch {
+            namespace: "default".into(),
             parent_id: "param".into(),
-            dispatched: true,
-            parameterized_job: None,
-            dispatch_idempotency_token: token.into(),
-            ..parent()
+            request: DispatchRequest {
+                idempotency_token: token.into(),
+                ..DispatchRequest::default()
+            },
+            now_unix: 1,
+            suffix: suffix.into(),
+            eval_id: format!("e-{suffix}"),
         }
     }
 
-    fn dispatch(child: Job) -> Write {
-        Write::Dispatch {
-            child: Box::new(child),
-            eval_id: "d1".into(),
-        }
+    fn register(store: &mut StateStore, job: Job) {
+        write(
+            store,
+            Write::Register {
+                job: Box::new(job),
+                eval_id: None,
+            },
+        )
+        .unwrap();
     }
 
     /// The parameterized `param` at index 1.
     fn stored() -> StateStore {
         let mut store = StateStore::new();
-        write(
-            &mut store,
-            Write::Register {
-                job: Box::new(parent()),
-                eval_id: None,
-            },
-        )
-        .unwrap();
+        register(&mut store, parent());
         store
     }
 
-    // req: STS-4 (a dispatch registers the child as a new job with a
-    // job-register evaluation; the parent's summary counts it)
+    // req: STS-4 (a dispatch derives the child from the stored parent and
+    // registers it with a job-register evaluation; the parent's summary
+    // counts it)
     #[test]
     fn dispatch_registers_the_child_and_its_evaluation() {
         let mut store = stored();
-        let applied = write(&mut store, dispatch(child("param/dispatch-1-a", ""))).unwrap();
+        let applied = write(&mut store, dispatch("a", "")).unwrap();
         let s = store.reader().snapshot();
         let c = s.job("default", "param/dispatch-1-a").unwrap();
         assert_eq!(
             (c.version, c.create_index, c.status.as_str()),
             (0, 2, "pending")
         );
-        let e = s.eval("d1").unwrap();
+        assert!(c.dispatched);
+        let e = s.eval("e-a").unwrap();
         assert_eq!(
             (e.triggered_by.as_str(), e.job_id.as_str()),
             (TRIGGER_JOB_REGISTER, "param/dispatch-1-a")
@@ -2304,19 +2307,19 @@ mod dispatch {
     #[test]
     fn a_second_dispatch_with_the_token_is_a_duplicate() {
         let mut store = stored();
-        write(&mut store, dispatch(child("param/dispatch-1-a", "tok"))).unwrap();
+        write(&mut store, dispatch("a", "tok")).unwrap();
         let index = store.reader().snapshot().index();
         assert_eq!(
-            write(&mut store, dispatch(child("param/dispatch-2-b", "tok"))).unwrap_err(),
+            write(&mut store, dispatch("b", "tok")).unwrap_err(),
             CommitError::Duplicate {
                 id: "param/dispatch-1-a".into(),
                 create_index: 2
             }
         );
         assert_eq!(store.reader().snapshot().index(), index);
-        write(&mut store, dispatch(child("param/dispatch-3-c", "other"))).unwrap();
-        write(&mut store, dispatch(child("param/dispatch-4-d", ""))).unwrap();
-        write(&mut store, dispatch(child("param/dispatch-5-e", ""))).unwrap();
+        write(&mut store, dispatch("c", "other")).unwrap();
+        write(&mut store, dispatch("d", "")).unwrap();
+        write(&mut store, dispatch("e", "")).unwrap();
         assert_eq!(
             store
                 .reader()
@@ -2327,49 +2330,67 @@ mod dispatch {
         );
     }
 
-    // req: STS-4 (the parent is checked again in the write: stopped, no
-    // longer parameterized, or gone)
+    // req: STS-4 (the parent is checked in the write: stopped, no longer
+    // parameterized, or gone)
     #[test]
     fn a_parent_stopped_before_the_write_is_rejected() {
         let mut store = stored();
-        write(
+        register(
             &mut store,
-            Write::Register {
-                job: Box::new(Job {
-                    stop: true,
-                    ..parent()
-                }),
-                eval_id: None,
+            Job {
+                stop: true,
+                ..parent()
             },
-        )
-        .unwrap();
+        );
         assert_eq!(
-            write(&mut store, dispatch(child("param/dispatch-1-a", ""))).unwrap_err(),
+            write(&mut store, dispatch("a", "")).unwrap_err(),
             CommitError::Rejected("can't dispatch a stopped job".into())
         );
-        write(
+        register(
             &mut store,
-            Write::Register {
-                job: Box::new(Job {
-                    parameterized_job: None,
-                    ..parent()
-                }),
-                eval_id: None,
+            Job {
+                parameterized_job: None,
+                ..parent()
             },
-        )
-        .unwrap();
+        );
         assert_eq!(
-            write(&mut store, dispatch(child("param/dispatch-1-a", ""))).unwrap_err(),
+            write(&mut store, dispatch("a", "")).unwrap_err(),
             CommitError::Rejected("job is not parameterized".into())
         );
-        let orphan = Job {
+        let orphan = Write::Dispatch {
+            namespace: "default".into(),
             parent_id: "gone".into(),
-            ..child("gone/dispatch-1-a", "")
+            request: DispatchRequest::default(),
+            now_unix: 1,
+            suffix: "a".into(),
+            eval_id: "e".into(),
         };
         assert!(matches!(
-            write(&mut store, dispatch(orphan)).unwrap_err(),
+            write(&mut store, orphan).unwrap_err(),
             CommitError::NotFound { what: "job", .. }
         ));
+    }
+
+    // req: STS-4 (the stored parent's meta and payload rules apply in the
+    // write: a register that adds a required key between the route's read
+    // and the write refuses the dispatch)
+    #[test]
+    fn the_write_applies_the_stored_parents_rules() {
+        let mut store = stored();
+        register(
+            &mut store,
+            Job {
+                parameterized_job: Some(Box::new(ParameterizedJobConfig {
+                    meta_required: Some(vec!["k".into()]),
+                    ..ParameterizedJobConfig::default()
+                })),
+                ..parent()
+            },
+        );
+        assert_eq!(
+            write(&mut store, dispatch("a", "")).unwrap_err(),
+            CommitError::Rejected("missing required meta keys: k".into())
+        );
     }
 }
 

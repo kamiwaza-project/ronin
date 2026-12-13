@@ -889,9 +889,11 @@ fn a_launch_on_its_way_in_another_namespace_does_not_count() {
         ..parent.clone()
     };
     d.upsert(Arc::new(parent.clone()));
-    d.force(&state(vec![other]), "other", "report").unwrap();
+    // The whole state: both namespaces' parents.
+    let both = state(vec![parent, other]);
+    d.force(&both, "other", "report").unwrap();
     clock.advance(Duration::from_secs(3600));
-    d.tick(&state(vec![parent]));
+    d.tick(&both);
     let launched = d.take();
     assert_eq!(launched.len(), 1, "the forced one is the caller's to write");
     assert_eq!(launched[0].child.namespace, "default");

@@ -307,20 +307,16 @@ fn test_job() -> ronin_structs::Job {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_dev_agent_runs_a_scheduler() {
     use ronin_server::commit::Write;
-    use ronin_server::periodic::Launch;
     let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
     let log = agent.log();
     log.write(Write::UpsertNode(Box::new(test_node())))
         .await
         .unwrap();
-    log.write(Write::Launches(vec![(
-        Launch {
-            child: Arc::new(test_job()),
-            launch_time: jiff::Timestamp::UNIX_EPOCH,
-            forced: false,
-        },
-        "00000000-0000-0000-0000-0000000000e1".into(),
-    )]))
+    // A job and its pending evaluation in one write.
+    log.write(Write::Register {
+        job: Box::new(test_job()),
+        eval_id: Some("00000000-0000-0000-0000-0000000000e1".into()),
+    })
     .await
     .unwrap();
     let reader = log.reader();

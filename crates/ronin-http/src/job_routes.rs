@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use ronin_server::LeaderHandle;
 use ronin_server::commit::{CommitError, ERR_SCALE_NO_SUCH_GROUP, VersionRef, Write};
-use ronin_server::dispatch::{DispatchRequest, dispatched_child};
+use ronin_server::dispatch::DispatchRequest;
 use ronin_server::log::LogError;
 use ronin_server::periodic::{ForceError, Launch};
 use ronin_state::{State as JobState, Table};
@@ -89,7 +89,7 @@ pub async fn revert(
     let (index, applied) = api
         .log
         .write(Write::Revert {
-            namespace: scope.namespace.clone(),
+            namespace: scope.namespace,
             job_id: job_id.clone(),
             target,
             enforce_prior: request.enforce_prior_version,
@@ -99,7 +99,7 @@ pub async fn revert(
         .map_err(|e| refused(&api, &e))?;
     Ok(json_write(
         index,
-        &evaluated_answer(index, &applied, (&scope.namespace, &job_id), eval_id),
+        &evaluated_answer(index, &applied, eval_id),
     ))
 }
 
@@ -336,7 +336,7 @@ pub async fn scale(
     let (index, applied) = api
         .log
         .write(Write::Scale {
-            namespace: scope.namespace.clone(),
+            namespace: scope.namespace,
             job_id: job_id.clone(),
             group: group.clone(),
             count,
@@ -347,28 +347,24 @@ pub async fn scale(
         .map_err(|e| refused(&api, &e))?;
     Ok(json_write(
         index,
-        &evaluated_answer(index, &applied, (&scope.namespace, &job_id), eval_id),
+        &evaluated_answer(index, &applied, eval_id),
     ))
 }
 
-/// Register's answer to a write at `index` of the job `(namespace, id)`
-/// that may have written the evaluation `eval_id` (none for parents).
+/// Register's answer to a write at `index` of a job that may have written
+/// the evaluation `eval_id` (none for parents).
 fn evaluated_answer(
     index: u64,
     applied: &ronin_server::commit::Applied,
-    (namespace, job_id): (&str, &str),
     eval_id: String,
 ) -> JobRegisterResponse {
     let evaluated = applied.evals.iter().any(|e| e.id == eval_id);
-    let written = applied
-        .jobs
-        .iter()
-        .find(|j| j.namespace == namespace && j.id == job_id);
     JobRegisterResponse {
         eval_create_index: if evaluated { index } else { 0 },
         eval_id: if evaluated { eval_id } else { String::new() },
         index,
-        job_modify_index: written.map_or(index, |j| j.job_modify_index),
+        // A written job's JobModifyIndex is the write's index (plan Q23).
+        job_modify_index: index,
         ..JobRegisterResponse::default()
     }
 }
@@ -567,7 +563,7 @@ pub async fn dispatch(
         id_prefix_template: request.id_prefix_template,
         idempotency_token: q.idempotency_token,
     };
-    dispatched(&api, &scope.namespace, &job_id, &request).await
+    dispatched(&api, &scope.namespace, &job_id, request).await
 }
 
 /// `POST`/`PUT /v1/job/:job_id/dispatch/payload`: as [`dispatch`], with
@@ -587,7 +583,7 @@ pub async fn dispatch_payload(
         idempotency_token: q.idempotency_token,
         ..DispatchRequest::default()
     };
-    dispatched(&api, &scope.namespace, &job_id, &request).await
+    dispatched(&api, &scope.namespace, &job_id, request).await
 }
 
 /// Dispatches `request` from the job `job_id` in `namespace` and answers.
@@ -595,29 +591,30 @@ async fn dispatched(
     api: &Api,
     namespace: &str,
     job_id: &str,
-    request: &DispatchRequest,
+    request: DispatchRequest,
 ) -> Result<Response, ApiError> {
-    let state = api.reader().snapshot();
-    let parent = state.job(namespace, job_id).ok_or(ApiError::NotFound {
-        what: "job",
-        index: state.index(),
-        known_leader: api.known_leader(),
-    })?;
     let suffix: String = api.ids.generate().to_string().chars().take(8).collect();
-    let child = dispatched_child(parent, request, api.clock.now().as_second(), &suffix)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let child_id = child.id.clone();
     let eval_id = api.ids.generate().to_string();
     let written = api
         .log
         .write(Write::Dispatch {
-            child: Box::new(child),
+            namespace: namespace.to_owned(),
+            parent_id: job_id.to_owned(),
+            request,
+            now_unix: api.clock.now().as_second(),
+            suffix,
             eval_id: eval_id.clone(),
         })
         .await;
     let body = match written {
-        Ok((index, _)) => JobDispatchResponse {
-            dispatched_job_id: child_id,
+        Ok((index, applied)) => JobDispatchResponse {
+            // The child is the job its evaluation is for.
+            dispatched_job_id: applied
+                .evals
+                .iter()
+                .find(|e| e.id == eval_id)
+                .map(|e| e.job_id.clone())
+                .unwrap_or_default(),
             eval_create_index: index,
             eval_id,
             index,
