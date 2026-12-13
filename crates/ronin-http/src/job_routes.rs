@@ -10,7 +10,7 @@ use ronin_jobspec::validate::validate as problems_of;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use ronin_server::commit::{CommitError, VersionRef, Write};
+use ronin_server::commit::{CommitError, ERR_SCALE_NO_SUCH_GROUP, VersionRef, Write};
 use ronin_server::dispatch::{DispatchRequest, dispatched_child};
 use ronin_server::log::LogError;
 use ronin_server::periodic::ForceError;
@@ -88,8 +88,8 @@ pub async fn revert(
     let (index, applied) = api
         .log
         .write(Write::Revert {
-            namespace: scope.namespace,
-            job_id,
+            namespace: scope.namespace.clone(),
+            job_id: job_id.clone(),
             target,
             enforce_prior: request.enforce_prior_version,
             eval_id: eval_id.clone(),
@@ -98,7 +98,7 @@ pub async fn revert(
         .map_err(|e| refused(&api, &e))?;
     Ok(json_write(
         index,
-        &evaluated_answer(index, &applied, eval_id),
+        &evaluated_answer(index, &applied, (&scope.namespace, &job_id), eval_id),
     ))
 }
 
@@ -279,7 +279,8 @@ pub async fn scale_status_read(
 #[serde(default, rename_all = "PascalCase")]
 struct ScaleBody {
     count: Option<i64>,
-    target: BTreeMap<String, String>,
+    /// `null` is an absent map, as Go encodes a nil map.
+    target: Option<BTreeMap<String, String>>,
     message: String,
     error: String,
     enforce_index: bool,
@@ -300,7 +301,8 @@ pub async fn scale(
 ) -> Result<Response, ApiError> {
     let request: ScaleBody = body_of(&body)?;
     let bad = |text: &str| Err(ApiError::BadRequest(text.to_owned()));
-    let Some(group) = request.target.get("Group").filter(|g| !g.is_empty()) else {
+    let target = request.target.unwrap_or_default();
+    let Some(group) = target.get("Group").filter(|g| !g.is_empty()) else {
         return bad(ERR_SCALE_NO_GROUP);
     };
     if request.count.is_some_and(|c| c < 0) {
@@ -319,6 +321,9 @@ pub async fn scale(
                 index: state.index(),
                 known_leader: api.known_leader(),
             })?;
+        if !job.task_groups.iter().flatten().any(|g| g.name == *group) {
+            return bad(ERR_SCALE_NO_SUCH_GROUP);
+        }
         let body = JobRegisterResponse {
             index: state.index(),
             job_modify_index: job.job_modify_index,
@@ -330,8 +335,8 @@ pub async fn scale(
     let (index, applied) = api
         .log
         .write(Write::Scale {
-            namespace: scope.namespace,
-            job_id,
+            namespace: scope.namespace.clone(),
+            job_id: job_id.clone(),
             group: group.clone(),
             count,
             enforce_index: request.enforce_index.then_some(request.job_modify_index),
@@ -341,23 +346,28 @@ pub async fn scale(
         .map_err(|e| refused(&api, &e))?;
     Ok(json_write(
         index,
-        &evaluated_answer(index, &applied, eval_id),
+        &evaluated_answer(index, &applied, (&scope.namespace, &job_id), eval_id),
     ))
 }
 
-/// Register's answer to a write at `index` that may have written the
-/// evaluation `eval_id` (none for parents).
+/// Register's answer to a write at `index` of the job `(namespace, id)`
+/// that may have written the evaluation `eval_id` (none for parents).
 fn evaluated_answer(
     index: u64,
     applied: &ronin_server::commit::Applied,
+    (namespace, job_id): (&str, &str),
     eval_id: String,
 ) -> JobRegisterResponse {
     let evaluated = applied.evals.iter().any(|e| e.id == eval_id);
+    let written = applied
+        .jobs
+        .iter()
+        .find(|j| j.namespace == namespace && j.id == job_id);
     JobRegisterResponse {
         eval_create_index: if evaluated { index } else { 0 },
         eval_id: if evaluated { eval_id } else { String::new() },
         index,
-        job_modify_index: applied.jobs.first().map_or(index, |j| j.job_modify_index),
+        job_modify_index: written.map_or(index, |j| j.job_modify_index),
         ..JobRegisterResponse::default()
     }
 }
@@ -474,7 +484,8 @@ pub async fn periodic_force(
 #[serde(default, rename_all = "PascalCase")]
 struct DispatchBody {
     payload: Option<GoBytes>,
-    meta: BTreeMap<String, String>,
+    /// `null` is an absent map, as Go encodes a nil map.
+    meta: Option<BTreeMap<String, String>>,
     id_prefix_template: String,
 }
 
@@ -527,7 +538,7 @@ pub async fn dispatch(
     let request: DispatchBody = body_of(&body)?;
     let request = DispatchRequest {
         payload: request.payload.map(|p| p.0).unwrap_or_default(),
-        meta: request.meta,
+        meta: request.meta.unwrap_or_default(),
         id_prefix_template: request.id_prefix_template,
         idempotency_token: q.idempotency_token,
     };

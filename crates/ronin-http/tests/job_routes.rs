@@ -1025,3 +1025,59 @@ mod dispatch {
         }
     }
 }
+
+mod deferred_minors {
+    use super::*;
+    use ronin_http::job_routes::ERR_SCALE_NO_GROUP;
+    use ronin_server::commit::ERR_SCALE_NO_SUCH_GROUP;
+
+    // req: API-003 (a JSON null map is an absent map, as Go encodes a nil
+    // map: Target null is the missing-group 400, Meta null dispatches)
+    #[tokio::test]
+    async fn null_maps_are_absent_maps() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        let (status, text) = status_and_text(
+            &api,
+            "POST",
+            "/v1/job/web/scale",
+            &json!({"Count": 1, "Target": null, "Message": "x"}),
+        )
+        .await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::BAD_REQUEST, ERR_SCALE_NO_GROUP)
+        );
+        let mut param = web(1);
+        param["Job"]["ID"] = json!("param");
+        param["Job"]["Type"] = json!("batch");
+        param["Job"]["ParameterizedJob"] = json!({});
+        ok(&api, "PUT", "/v1/jobs", &param).await;
+        let got = ok(
+            &api,
+            "POST",
+            "/v1/job/param/dispatch",
+            &json!({"Meta": null, "Payload": null}),
+        )
+        .await;
+        assert_ne!(got["DispatchedJobID"], "");
+    }
+
+    // req: API-003 (a scale without Count still names an existing group)
+    #[tokio::test]
+    async fn scale_without_count_checks_the_group() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        let (status, text) = status_and_text(
+            &api,
+            "POST",
+            "/v1/job/web/scale",
+            &json!({"Target": {"Group": "nope"}, "Message": "x"}),
+        )
+        .await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::BAD_REQUEST, ERR_SCALE_NO_SUCH_GROUP)
+        );
+    }
+}
