@@ -168,6 +168,26 @@ fn slash_and_deployment_routes() -> Router<Api> {
             get(deployments::allocations),
         )
         .route("/v1/job/{job_id}/deployments", get(deployments::of_job))
+        .route(
+            "/v1/deployment/pause/{deployment_id}",
+            post(deployments::pause).put(deployments::pause),
+        )
+        .route(
+            "/v1/deployment/promote/{deployment_id}",
+            post(deployments::promote).put(deployments::promote),
+        )
+        .route(
+            "/v1/deployment/fail/{deployment_id}",
+            post(deployments::fail).put(deployments::fail),
+        )
+        .route(
+            "/v1/deployment/allocation-health/{deployment_id}",
+            post(deployments::allocation_health).put(deployments::allocation_health),
+        )
+        .route(
+            "/v1/deployment/unblock/{deployment_id}",
+            post(deployments::unblock).put(deployments::unblock),
+        )
 }
 
 /// The routes and the conventions of every route.

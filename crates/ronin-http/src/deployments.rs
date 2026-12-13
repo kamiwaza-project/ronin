@@ -8,20 +8,35 @@
 //! when missing; `GET /v1/deployment/allocations/:id` is its allocations as
 //! stubs, `[]` for a missing deployment; `GET /v1/job/:id/deployments` is a
 //! job's deployments by ID.
+//!
+//! The writes (`POST`/`PUT /v1/deployment/{pause,promote,fail,
+//! allocation-health,unblock}/:id`, plan Q67–Q70) check the body's
+//! `DeploymentID` against the path, then ask the leader's deployment
+//! watcher. The watcher's writes still queued from earlier commits are
+//! written first, so the request is decided on the state they leave; the
+//! request's own writes then go in one write, whose index the answer
+//! carries.
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use ronin_state::Table;
+use ronin_server::commit::Write;
+use ronin_server::{DeploymentError, DeploymentUpdate, DeploymentWrites, Leader};
+use ronin_state::{State as Snapshot, Table};
 use ronin_structs::{AllocListStub, Allocation, Deployment};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
+use crate::job_routes::ERR_NO_LEADER;
+use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{ListQuery, index_key, json_list, list_page, uuid_prefix};
 use crate::reads::read_index;
-use crate::response::{ApiError, default_namespace, json_read, namespace};
+use crate::response::{ApiError, default_namespace, json_read, json_write, namespace};
+use crate::writes::refused;
 
 /// 500: a deployment read without an ID (recorded, plan Q65).
 pub const ERR_NO_DEPLOYMENT_ID: &str = "missing deployment ID";
@@ -144,4 +159,262 @@ pub async fn of_job(
         Ok(json_read(index, api.known_leader(), &listed))
     })
     .await
+}
+
+/// 400: a write body without `DeploymentID` (recorded).
+pub const ERR_NO_ID: &str = "DeploymentID must be specified";
+/// 400: a write body naming another deployment than the path (recorded).
+pub const ERR_OTHER_ID: &str = "Deployment ID does not match";
+/// 500: unblocking a deployment that has ended (recorded).
+pub const ERR_UNBLOCK_TERMINAL: &str = "can't unblock terminal deployment";
+
+/// The answer of every deployment write (recorded key order).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DeploymentUpdateResponse {
+    /// The index the deployment was written at.
+    #[serde(rename = "DeploymentModifyIndex")]
+    pub deployment_modify_index: u64,
+    /// The index of the evaluation written with it, 0 without one.
+    #[serde(rename = "EvalCreateIndex")]
+    pub eval_create_index: u64,
+    /// The evaluation written with it, empty without one.
+    #[serde(rename = "EvalID")]
+    pub eval_id: String,
+    /// The write's index.
+    #[serde(rename = "Index")]
+    pub index: u64,
+    /// The job version rolled back to, if any.
+    #[serde(rename = "RevertedJobVersion")]
+    pub reverted_job_version: Option<u64>,
+}
+
+/// The body of `pause`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentPauseRequest {
+    /// The deployment; must be the path's.
+    #[serde(rename = "DeploymentID")]
+    pub deployment_id: String,
+    /// Pause, or resume.
+    #[serde(rename = "Pause")]
+    pub pause: bool,
+}
+
+/// The body of `promote`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentPromoteRequest {
+    /// The deployment; must be the path's.
+    #[serde(rename = "DeploymentID")]
+    pub deployment_id: String,
+    /// Promote every group with canaries.
+    #[serde(rename = "All")]
+    pub all: bool,
+    /// Else the groups to promote.
+    #[serde(rename = "Groups")]
+    pub groups: Option<Vec<String>>,
+}
+
+/// The body of `allocation-health`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentAllocHealthRequest {
+    /// The deployment; must be the path's.
+    #[serde(rename = "DeploymentID")]
+    pub deployment_id: String,
+    /// Allocations to mark healthy.
+    #[serde(rename = "HealthyAllocationIDs")]
+    pub healthy: Option<Vec<String>>,
+    /// Allocations to mark unhealthy.
+    #[serde(rename = "UnhealthyAllocationIDs")]
+    pub unhealthy: Option<Vec<String>>,
+}
+
+/// The body of `fail` and `unblock`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentSpecificRequest {
+    /// The deployment; must be the path's.
+    #[serde(rename = "DeploymentID")]
+    pub deployment_id: String,
+}
+
+/// A write body naming its deployment.
+trait Names {
+    fn deployment_id(&self) -> &str;
+}
+
+impl Names for DeploymentPauseRequest {
+    fn deployment_id(&self) -> &str {
+        &self.deployment_id
+    }
+}
+
+impl Names for DeploymentPromoteRequest {
+    fn deployment_id(&self) -> &str {
+        &self.deployment_id
+    }
+}
+
+impl Names for DeploymentAllocHealthRequest {
+    fn deployment_id(&self) -> &str {
+        &self.deployment_id
+    }
+}
+
+impl Names for DeploymentSpecificRequest {
+    fn deployment_id(&self) -> &str {
+        &self.deployment_id
+    }
+}
+
+/// `body` parsed, naming the path's deployment `id` (recorded checks).
+fn checked<T: DeserializeOwned + Names>(id: &str, body: &[u8]) -> Result<T, ApiError> {
+    let request: T =
+        serde_json::from_slice(body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
+    if request.deployment_id().is_empty() {
+        return Err(ApiError::BadRequest(ERR_NO_ID.to_owned()));
+    }
+    if request.deployment_id() != id {
+        return Err(ApiError::BadRequest(ERR_OTHER_ID.to_owned()));
+    }
+    Ok(request)
+}
+
+/// The answer to a deployment request the watcher refused.
+fn refusal(e: &DeploymentError) -> ApiError {
+    match e {
+        DeploymentError::NotLeader => ApiError::Refused(ERR_NO_LEADER.to_owned()),
+        other => ApiError::Refused(other.to_string()),
+    }
+}
+
+/// Writes `writes` through the API's log; its index and evaluation.
+async fn write(api: &Api, writes: DeploymentWrites) -> Result<(u64, Option<String>), ApiError> {
+    let eval = writes.evals.first().map(|e| e.id.clone());
+    let (index, _) = api
+        .log
+        .write(Write::Deployments(writes))
+        .await
+        .map_err(|e| refused(api, &e))?;
+    Ok((index, eval))
+}
+
+/// Asks the leader's watcher `ask` on the state left by the writes it
+/// still had queued, and writes what it decided (module docs).
+async fn ask(
+    api: &Api,
+    ask: impl FnOnce(&mut Leader, &Snapshot) -> Result<Option<DeploymentUpdate>, DeploymentError>,
+) -> Result<Response, ApiError> {
+    let leader = api
+        .leader
+        .as_ref()
+        .ok_or_else(|| ApiError::Refused(ERR_NO_LEADER.to_owned()))?;
+    let queued = leader.with(Leader::take_deployment_writes);
+    if !queued.is_empty() {
+        write(api, queued).await?;
+    }
+    let state = api.reader().snapshot();
+    let (decided, writes) = leader.with(|l| (ask(l, &state), l.take_deployment_writes()));
+    let update = decided.map_err(|e| refusal(&e))?;
+    let reverted = update.as_ref().and_then(|u| u.revert_to);
+    let (index, eval) = write(api, writes).await?;
+    let body = DeploymentUpdateResponse {
+        deployment_modify_index: index,
+        eval_create_index: if eval.is_some() { index } else { 0 },
+        eval_id: eval.unwrap_or_default(),
+        index,
+        reverted_job_version: reverted,
+    };
+    Ok(json_write(index, &body))
+}
+
+/// `POST`/`PUT /v1/deployment/pause/:id`: pauses or resumes (Q68).
+///
+/// # Errors
+/// 400 for the body checks; 500 for an unknown or terminal deployment, or
+/// without a leader.
+pub async fn pause(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: DeploymentPauseRequest = checked(&id, &body)?;
+    ask(&api, |l, s| {
+        l.pause_deployment(s, &id, request.pause).map(Some)
+    })
+    .await
+}
+
+/// `POST`/`PUT /v1/deployment/promote/:id`: promotes the canaries of every
+/// group (`All`) or of `Groups` (Q69).
+///
+/// # Errors
+/// As [`pause`].
+pub async fn promote(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: DeploymentPromoteRequest = checked(&id, &body)?;
+    let groups = (!request.all).then(|| request.groups.unwrap_or_default());
+    ask(&api, |l, s| {
+        l.promote_deployment(s, &id, groups.as_deref()).map(Some)
+    })
+    .await
+}
+
+/// `POST`/`PUT /v1/deployment/fail/:id`: fails the deployment, rolling
+/// back with auto-revert.
+///
+/// # Errors
+/// As [`pause`].
+pub async fn fail(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let _: DeploymentSpecificRequest = checked(&id, &body)?;
+    ask(&api, |l, s| l.fail_deployment(s, &id).map(Some)).await
+}
+
+/// `POST`/`PUT /v1/deployment/allocation-health/:id`: sets the health of
+/// the deployment's allocations; an unhealthy one fails it.
+///
+/// # Errors
+/// As [`pause`]; 500 `unknown alloc "<id>"` for an allocation it does not
+/// have.
+pub async fn allocation_health(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: DeploymentAllocHealthRequest = checked(&id, &body)?;
+    let healthy = request.healthy.unwrap_or_default();
+    let unhealthy = request.unhealthy.unwrap_or_default();
+    ask(&api, |l, s| {
+        l.set_alloc_health(s, &id, &healthy, &unhealthy)
+    })
+    .await
+}
+
+/// `POST`/`PUT /v1/deployment/unblock/:id`: the OSS answer, every field
+/// zero, for a deployment that has not ended (Q70).
+///
+/// # Errors
+/// As [`pause`].
+pub async fn unblock(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let _: DeploymentSpecificRequest = checked(&id, &body)?;
+    let state = api.reader().snapshot();
+    let d = state
+        .deployment(&id)
+        .ok_or_else(|| refusal(&DeploymentError::NotFound))?;
+    if ["successful", "failed", "cancelled"].contains(&d.status.as_str()) {
+        return Err(ApiError::Refused(ERR_UNBLOCK_TERMINAL.to_owned()));
+    }
+    Ok(json_write(0, &DeploymentUpdateResponse::default()))
 }

@@ -232,3 +232,473 @@ async fn deployment_reads_block() {
     assert_eq!(r.headers()["x-nomad-index"], second.to_string().as_str());
     assert_eq!(json_of(r).await["Status"], "paused");
 }
+
+mod writes {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use ronin_http::router;
+    use ronin_server::applier::{PlanQueue, PlanResult};
+    use ronin_server::commit::Write;
+    use ronin_server::log::{LocalLog, Log};
+    use ronin_server::plan_request::PlanRequest;
+    use ronin_structs::{AllocDeploymentStatus, Allocation, DeploymentState, Job, Node, TaskGroup};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    const MANUAL: &str = "Deployment is running but requires manual promotion";
+
+    /// Deployment `d1` of `web` version 1 with `status`: group `g` of 2,
+    /// one canary wanted, placed as `c1`.
+    fn deployment(status: &str, description: &str, auto_revert: bool) -> Deployment {
+        Deployment {
+            id: "d1".into(),
+            namespace: "default".into(),
+            job_id: "web".into(),
+            job_version: 1,
+            status: status.into(),
+            status_description: description.into(),
+            task_groups: Some(indexmap::IndexMap::from([(
+                "g".to_owned(),
+                Some(DeploymentState {
+                    desired_canaries: 1,
+                    desired_total: 2,
+                    placed_allocs: 1,
+                    placed_canaries: Some(vec!["c1".into()]),
+                    progress_deadline: 600_000_000_000,
+                    auto_revert,
+                    ..Default::default()
+                }),
+            )])),
+            ..Default::default()
+        }
+    }
+
+    /// The healthy canary `c1` of `d1`.
+    fn canary() -> Allocation {
+        Allocation {
+            id: "c1".into(),
+            namespace: "default".into(),
+            job_id: "web".into(),
+            task_group: "g".into(),
+            deployment_id: "d1".into(),
+            node_id: "n1".into(),
+            desired_status: "run".into(),
+            client_status: "running".into(),
+            deployment_status: Some(Box::new(AllocDeploymentStatus {
+                canary: true,
+                healthy: Some(true),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// A leading API whose state holds `d`, the canary and node `n1`.
+    async fn seeded(d: Deployment) -> (ronin_http::Api, Arc<LocalLog>) {
+        let (api, log, _clock) = common::leading_api();
+        log.write(Write::UpsertNode(Box::new(Node {
+            id: "n1".into(),
+            status: "ready".into(),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+        let result = PlanResult {
+            committed: PlanRequest {
+                upsert: indexmap::IndexMap::from([("n1".to_owned(), vec![canary()])]),
+                deployment: Some(d),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        log.write(Write::Plan(PlanQueue::default().ticket(), result))
+            .await
+            .unwrap();
+        (api, log)
+    }
+
+    async fn post(api: &ronin_http::Api, uri: &str, body: &str) -> Response {
+        router(api.clone())
+            .oneshot(
+                Request::post(uri)
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    use axum::response::Response;
+
+    fn dep(log: &LocalLog) -> Arc<Deployment> {
+        log.reader().snapshot().deployment("d1").cloned().unwrap()
+    }
+
+    /// Asserts that the write answer `got` has the recorded `step`'s form:
+    /// the same keys in order, an evaluation or none, the reverted
+    /// version, `Index` = `DeploymentModifyIndex` = the header.
+    fn same_form(got: &Value, index: &str, step: &str) {
+        let want = &recorded("deployments", step)["body"];
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(got), keys(want), "{step}");
+        assert_eq!(got["EvalID"] == "", want["EvalID"] == "", "{step}: EvalID");
+        assert_eq!(
+            got["EvalCreateIndex"] == 0,
+            want["EvalCreateIndex"] == 0,
+            "{step}: EvalCreateIndex"
+        );
+        assert_eq!(
+            got["RevertedJobVersion"], want["RevertedJobVersion"],
+            "{step}"
+        );
+        assert_eq!(got["Index"], got["DeploymentModifyIndex"], "{step}");
+        assert_eq!(got["Index"].to_string(), index, "{step}");
+    }
+
+    /// The status, description and promotion of the recorded read `step`.
+    fn recorded_state(step: &str) -> (String, String, bool) {
+        let b = &recorded("deployments", step)["body"];
+        (
+            b["Status"].as_str().unwrap().to_owned(),
+            b["StatusDescription"].as_str().unwrap().to_owned(),
+            b["TaskGroups"]["g"]["Promoted"].as_bool().unwrap(),
+        )
+    }
+
+    fn state_of(d: &Deployment) -> (String, String, bool) {
+        let g = d.task_groups.as_ref().unwrap()["g"].as_ref().unwrap();
+        (d.status.clone(), d.status_description.clone(), g.promoted)
+    }
+
+    // req: API-002 (the recorded deployment writes: unblock, pause, the
+    // promotions of nothing and of all while paused, resume; each answers
+    // as recorded and leaves the deployment as the next recorded read)
+    #[tokio::test]
+    async fn deployment_writes_match_the_recording() {
+        let (api, log) = seeded(deployment("running", MANUAL, false)).await;
+        let r = post(
+            &api,
+            "/v1/deployment/unblock/d1",
+            r#"{"DeploymentID": "d1"}"#,
+        )
+        .await;
+        assert_eq!(r.headers()["x-nomad-index"], "0");
+        assert_eq!(
+            json_of(r).await,
+            recorded("deployments", "unblock-running")["body"]
+        );
+        for (uri, body, step, read) in [
+            (
+                "pause",
+                r#"{"DeploymentID": "d1", "Pause": true}"#,
+                "pause",
+                Some("read-paused"),
+            ),
+            (
+                "pause",
+                r#"{"DeploymentID": "d1", "Pause": true}"#,
+                "pause-again",
+                None,
+            ),
+            (
+                "promote",
+                r#"{"DeploymentID": "d1"}"#,
+                "promote-nothing",
+                None,
+            ),
+            (
+                "promote",
+                r#"{"DeploymentID": "d1", "Groups": ["nope"]}"#,
+                "promote-unknown-group",
+                Some("read-not-promoted"),
+            ),
+            (
+                "promote",
+                r#"{"DeploymentID": "d1", "All": true}"#,
+                "promote-all-paused",
+                Some("read-promoted-paused"),
+            ),
+            (
+                "pause",
+                r#"{"DeploymentID": "d1", "Pause": false}"#,
+                "resume",
+                Some("read-resumed"),
+            ),
+        ] {
+            let r = post(&api, &format!("/v1/deployment/{uri}/d1"), body).await;
+            assert_eq!(r.status(), StatusCode::OK, "{step}");
+            let index = r.headers()["x-nomad-index"].to_str().unwrap().to_owned();
+            same_form(&json_of(r).await, &index, step);
+            assert_eq!(dep(&log).modify_index.to_string(), index, "{step}: written");
+            if let Some(read) = read {
+                assert_eq!(state_of(&dep(&log)), recorded_state(read), "{read}");
+            }
+        }
+    }
+
+    // req: API-003 (the recorded body checks; a body that is not JSON is a
+    // 400 with ronin's own text, plan Q67)
+    #[tokio::test]
+    async fn body_checks() {
+        let (api, _log) = seeded(deployment("running", MANUAL, false)).await;
+        for (body, step) in [
+            (r#"{"Pause": false}"#, "pause-no-id"),
+            (
+                r#"{"DeploymentID": "other", "Pause": false}"#,
+                "pause-other-id",
+            ),
+        ] {
+            let r = post(&api, "/v1/deployment/pause/d1", body).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{step}");
+            assert_eq!(
+                text(r).await,
+                recorded("deployments", step)["body"]["raw"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+        let r = post(&api, "/v1/deployment/pause/d1", "not json").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(text(r).await, ronin_http::jobs::ERR_BAD_BODY);
+        // Every write checks its body the same way.
+        for uri in ["promote", "fail", "allocation-health", "unblock"] {
+            for (body, want) in [
+                ("{}", ronin_http::deployments::ERR_NO_ID),
+                (
+                    r#"{"DeploymentID": "other"}"#,
+                    ronin_http::deployments::ERR_OTHER_ID,
+                ),
+            ] {
+                let r = post(&api, &format!("/v1/deployment/{uri}/d1"), body).await;
+                assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri} {body}");
+                assert_eq!(text(r).await, want, "{uri} {body}");
+            }
+        }
+    }
+
+    // req: API-003 (unknown and terminal deployments: the recorded 500s)
+    #[tokio::test]
+    async fn unknown_and_terminal_deployments() {
+        let (api, _log) = seeded(deployment("running", MANUAL, false)).await;
+        let zero = "00000000-0000-0000-0000-000000000000";
+        for uri in ["fail", "unblock", "pause", "promote", "allocation-health"] {
+            let r = post(
+                &api,
+                &format!("/v1/deployment/{uri}/{zero}"),
+                &format!(r#"{{"DeploymentID": "{zero}"}}"#),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(
+                text(r).await,
+                recorded("deployments", "fail-missing")["body"]["raw"]
+                    .as_str()
+                    .unwrap(),
+                "{uri}"
+            );
+        }
+        let (api, _log) = seeded(deployment(
+            "successful",
+            "Deployment completed successfully",
+            false,
+        ))
+        .await;
+        for (uri, body, step) in [
+            (
+                "promote",
+                r#"{"DeploymentID": "d1", "All": true}"#,
+                "promote-terminal",
+            ),
+            (
+                "pause",
+                r#"{"DeploymentID": "d1", "Pause": true}"#,
+                "pause-terminal",
+            ),
+            ("fail", r#"{"DeploymentID": "d1"}"#, "fail-terminal"),
+            ("unblock", r#"{"DeploymentID": "d1"}"#, "unblock-terminal"),
+        ] {
+            let r = post(&api, &format!("/v1/deployment/{uri}/d1"), body).await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{step}");
+            assert_eq!(
+                text(r).await,
+                recorded("deployments", step)["body"]["raw"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+    }
+
+    // req: API-002, API-003 (allocation health as recorded: an unknown
+    // allocation is a 500; the canary marked unhealthy fails the deployment)
+    #[tokio::test]
+    async fn allocation_health_as_recorded() {
+        let (api, log) = seeded(deployment("running", MANUAL, false)).await;
+        let r = post(
+            &api,
+            "/v1/deployment/allocation-health/d1",
+            r#"{"DeploymentID": "d1", "HealthyAllocationIDs": ["x"]}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(text(r).await, r#"unknown alloc "x""#);
+        let r = post(
+            &api,
+            "/v1/deployment/allocation-health/d1",
+            r#"{"DeploymentID": "d1", "UnhealthyAllocationIDs": ["c1"]}"#,
+        )
+        .await;
+        let index = r.headers()["x-nomad-index"].to_str().unwrap().to_owned();
+        same_form(&json_of(r).await, &index, "health-unhealthy");
+        let (status, description, _) = recorded_state("read-unhealthy");
+        let d = dep(&log);
+        assert_eq!(
+            (d.status.clone(), d.status_description.clone()),
+            (status, description)
+        );
+        let c1 = log.reader().snapshot().alloc("c1").cloned().unwrap();
+        assert_eq!(c1.deployment_status.as_ref().unwrap().healthy, Some(false));
+    }
+
+    fn job(count: i64) -> Job {
+        Job {
+            id: "web".into(),
+            name: "web".into(),
+            namespace: "default".into(),
+            r#type: "service".into(),
+            priority: 50,
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }
+    }
+
+    // req: API-002 (fail with auto-revert, as recorded: RevertedJobVersion,
+    // the description's suffix, and a new job version copied from it)
+    #[tokio::test]
+    async fn fail_with_auto_revert() {
+        let (api, log) = seeded(deployment("running", MANUAL, true)).await;
+        log.write(Write::Register {
+            job: Box::new(job(1)),
+            eval_id: None,
+        })
+        .await
+        .unwrap();
+        log.write(Write::Stability {
+            namespace: "default".into(),
+            job_id: "web".into(),
+            version: 0,
+            stable: true,
+        })
+        .await
+        .unwrap();
+        log.write(Write::Register {
+            job: Box::new(job(3)),
+            eval_id: None,
+        })
+        .await
+        .unwrap();
+        let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer = json_of(r).await;
+        assert_eq!(answer["RevertedJobVersion"], 0);
+        assert_eq!(
+            dep(&log).status_description,
+            "Deployment marked as failed - rolling back to job version 0"
+        );
+        let s = log.reader().snapshot();
+        let web = s.job("default", "web").unwrap();
+        assert_eq!(web.version, 2);
+        assert_eq!(web.task_groups.as_ref().unwrap()[0].count, 1);
+    }
+
+    // req: API-002 (resume, promote, fail and unhealthy write a
+    // deployment-watcher evaluation in the same write; pause writes none)
+    #[tokio::test]
+    async fn a_write_carries_its_evaluation() {
+        for (uri, body, evaluates) in [
+            ("pause", r#"{"DeploymentID": "d1", "Pause": true}"#, false),
+            ("pause", r#"{"DeploymentID": "d1", "Pause": false}"#, true),
+            ("promote", r#"{"DeploymentID": "d1", "All": true}"#, true),
+            ("fail", r#"{"DeploymentID": "d1"}"#, true),
+            (
+                "allocation-health",
+                r#"{"DeploymentID": "d1", "UnhealthyAllocationIDs": ["c1"]}"#,
+                true,
+            ),
+        ] {
+            let (api, log) = seeded(deployment("running", MANUAL, false)).await;
+            let answer = json_of(post(&api, &format!("/v1/deployment/{uri}/d1"), body).await).await;
+            let index = answer["Index"].as_u64().unwrap();
+            let s = log.reader().snapshot();
+            let evals: Vec<_> = s
+                .evals()
+                .filter(|e| e.create_index == index && e.triggered_by == "deployment-watcher")
+                .collect();
+            assert_eq!(evals.len(), usize::from(evaluates), "{uri} {body}");
+            if evaluates {
+                assert_eq!(answer["EvalID"], evals[0].id.as_str());
+                assert_eq!(answer["EvalCreateIndex"], index);
+            }
+        }
+    }
+
+    // req: API-002 (a watcher update queued for the deployment's ModifyIndex
+    // when a fail lands is written first; the fail is decided on what it
+    // left, and nothing is applied twice)
+    #[tokio::test]
+    async fn a_stale_watcher_update_is_dropped() {
+        // Running, healthy canary, not yet "requires manual promotion": the
+        // watcher queues that update on the seeding commit.
+        let (api, log) = seeded(deployment("running", "Deployment is running", false)).await;
+        let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let index = json_of(r).await["Index"].as_u64().unwrap();
+        let d = dep(&log);
+        assert_eq!(
+            (
+                d.status.as_str(),
+                d.status_description.as_str(),
+                d.modify_index
+            ),
+            ("failed", "Deployment marked as failed", index)
+        );
+        let left = api
+            .leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::take_deployment_writes);
+        assert_eq!(left.updates, []);
+    }
+
+    // req: API-003 (without a leader, or with one that does not lead, a
+    // deployment write is refused)
+    #[tokio::test]
+    async fn a_write_needs_a_leader() {
+        let (api, _log) = common::writable_api();
+        let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(text(r).await, ronin_http::job_routes::ERR_NO_LEADER);
+        let (api, _log) = seeded(deployment("running", MANUAL, false)).await;
+        api.leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::revoke);
+        let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(text(r).await, ronin_http::job_routes::ERR_NO_LEADER);
+    }
+
+    // req: API-003 (a write the log refuses is a 500, nothing written)
+    #[tokio::test]
+    async fn a_refused_write_is_a_500() {
+        let (api, log) = seeded(deployment("running", MANUAL, false)).await;
+        log.halt("stopped");
+        let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(dep(&log).status, "running");
+    }
+}
