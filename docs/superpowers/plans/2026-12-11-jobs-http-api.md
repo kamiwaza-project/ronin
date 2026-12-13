@@ -46,6 +46,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H8 | Blocking queries, filters and pagination | `index`/`wait` on every state read, go-bexpr `filter` (`ronin-structs::filter`) and `per_page`/`next_token`/`reverse` on the list routes | — (only `list-filtered` is recorded; the rest is provisional from the public API docs, Q32–Q38) |
 | H9 | The remaining job routes | `revert`, `stable`, `scale` (read and write), `periodic/force`, `dispatch` (+`/payload`) and `/v1/validate/job` | — (none is recorded; all provisional from the public API docs, Q39–Q47) |
 | H10 | Request and response conventions | recorded against the 2.0.7 reference: `pretty`, gzip and deflate responses, `X-Nomad-LastContact` on state reads, `Vary` and `X-Nomad-Protocol` headers, token headers ignored, `HEAD` refused (API-004, API-008 compression); the recorder learns raw and compressed bodies | — (CORS and `http_api_response_headers` need agent config files; ACL enforcement waits for the ACL milestone) |
+| H11 | Follow-ups and deployments | the recorded differences of existing routes (empty-table index 0, list order and `<CreateIndex>.<ID>` tokens, UUID prefix errors, `evaluate` with a body, trailing-slash redirects) and the deployment routes (`/v1/deployments`, `/v1/deployment/:id`, `/allocations`, pause, promote, fail, allocation-health, unblock; `/v1/job/:id/deployments`), all recorded against 2.0.7 | — (no dev-agent replay of deployments: they need a client) |
 
 ## Open Questions
 
@@ -1464,3 +1465,298 @@ Not in H10: CORS and `http_api_response_headers` (API-008) are agent configurati
 - **`pretty` on bodies that are not JSON objects:** a JSON string (`/v1/status/leader`), an empty list, and a text error (Task 40).
 - **Headers the middlewares must not drop or duplicate:** `X-Nomad-Index`, `X-Nomad-KnownLeader`, `X-Nomad-NextToken`, and a single `Content-Length` (or none) after re-encoding and compression (Tasks 40, 41).
 - **`HEAD` and `OPTIONS` on routes with several methods** (`/v1/jobs` has GET, PUT and POST): `HEAD` is the recorded 405. `OPTIONS` stays what axum answers today unless Task 39 records otherwise (Task 41).
+
+## H11: Follow-ups and deployments
+
+Two parts, both taken from the 2.0.7 reference instead of guessed (CR-2):
+
+- the differences H10 recorded in existing routes (`followups.toml`), and more of the same family found on 2026-12-13;
+- the deployment route group: public API docs https://developer.hashicorp.com/nomad/api-docs/deployments for routes and bodies, the reference for everything else.
+
+On 2026-12-13 a service job with `Canary: 1` and `HealthCheck: task_states` was driven through five versions with `curl` against the `nomad-reference` compose service. Task 44 turns the list below into recordings. The recording is the reference; where it differs from this list, the recording wins.
+
+**Decided by the user (2026-12-13):** follow the reference on the empty-table index. Spec 04 BQ-2 becomes "never goes backwards; a table never written answers 0, as 2.0.7 does" (Task 45).
+
+**Observed: existing routes**
+
+- **Empty tables:** a read of a table never written answers `X-Nomad-Index: 0` (`followups.toml`).
+- **List order and tokens:**
+  - `/v1/evaluations`, `/v1/allocations` and `/v1/deployments` list by `CreateIndex`, then ID, not by ID.
+  - Their next token is `<CreateIndex>.<ID>` of the first item of the next page. With `reverse=true` the order and the token turn around.
+  - A token's index is compared as a number (`100.a` after index 81 gives `[]`).
+  - A token without `.` starts at that index (`58` lists from 58 on).
+  - A token that is no number (`x`) gives `[]`, status 200.
+  - `/v1/jobs` and `/v1/nodes` keep their ID order.
+  - `/v1/job/:id/deployments` lists by ID.
+- **UUID prefixes:**
+  - On `/v1/evaluations`, `/v1/allocations`, `/v1/nodes` and `/v1/deployments`, `prefix` is a UUID prefix. Hyphens are dropped (`c-d` = `cd`).
+  - An odd number of hex digits is 500 `<what> lookup failed: index error: Input (without hyphens) must be even length`.
+  - A non-hex character is 500 `<what> lookup failed: index error: Invalid UUID: encoding/hex: invalid byte: U+0078 'x'`, with the character and its code point.
+  - `<what>` is `eval`, `alloc` and `node`. `/v1/deployments` has no `<what> lookup failed: ` lead.
+  - `/v1/jobs?prefix=w` is a plain string prefix.
+- **`evaluate` with a body:** `{}` is 400 `Job ID must be specified`, and an empty body evaluates (`followups.toml`). Task 44 records `{"JobID": "other"}` and `{"JobID": <the path's>}`.
+- **Trailing slashes:**
+  - `GET /v1/job` is 307 with `Location: /v1/job/`, `text/html; charset=utf-8` and the body `<a href="/v1/job/">Temporary Redirect</a>.` plus `\n\n`.
+  - `/v1/job/` is the read of the job `""`: 404 `job not found` with the read headers.
+  - `/v1/jobs/` is an unknown path.
+  - Task 44 records the other prefixes ronin serves.
+
+**Observed: deployments**
+
+- **Reads:**
+  - `GET /v1/deployment/:id` returns the deployment. Its read headers are as for other reads. A missing ID is 404 `deployment not found`.
+  - `GET /v1/deployment/allocations/:id` returns allocation stubs as in `/v1/allocations`. A missing ID is 200 `[]`.
+  - `GET /v1/deployments` and `GET /v1/job/:id/deployments` are as above.
+- **Writes:**
+  - All writes answer `{"DeploymentModifyIndex", "EvalCreateIndex", "EvalID", "Index", "RevertedJobVersion"}` (`null` unless reverted), with `X-Nomad-Index` = `Index`.
+  - Body checks:
+    - a body without `DeploymentID` is 400 `DeploymentID must be specified`;
+    - another ID than the path's is 400 `Deployment ID does not match`;
+    - a body that is not JSON is 400 with the Go decoder's text (provisional: ronin keeps `ERR_BAD_BODY`).
+  - Errors:
+    - an unknown deployment is 500 `deployment not found`;
+    - a terminal one is 500 `can't promote terminal deployment`, `can't pause terminal deployment` or `can't fail terminal deployment`.
+- **`pause`:**
+  - `{"Pause": true}` sets status `paused`, "Deployment is paused", with no evaluation (`EvalID ""`, `EvalCreateIndex 0`). Pausing twice is fine and takes a new index.
+  - `{"Pause": false}` sets `running`, "Deployment is running", plus an evaluation. The "requires manual promotion" text does not come back.
+- **`promote`:**
+  - `{"All": true}` promotes every group with canaries, also while `paused`, which stays `paused`. An evaluation follows.
+  - With neither `All` nor `Groups`, or only unknown `Groups`, the answer is still 200 with an evaluation and nothing is promoted.
+  - Promoted canaries let the rollout finish: `successful`, "Deployment completed successfully".
+- **`fail`:** a running deployment becomes `failed`, "Deployment marked as failed", plus an evaluation. With `AutoRevert` the description gains ` - rolling back to job version N`, `RevertedJobVersion` is N, and the job gets a new version that is a copy of N.
+- **`allocation-health`:**
+  - `UnhealthyAllocationIDs: [canary]` fails the deployment: "Failed due to unhealthy allocations", `UnhealthyAllocs 1`, plus an evaluation.
+  - An unknown allocation is 500 `unknown alloc "<id>"`.
+- **`unblock`** of a deployment that is not multiregion: 200 with every field zero (`EvalID ""`), `X-Nomad-Index: 0`.
+
+Not in H11:
+
+- a dev-agent replay of deployments: the dev agent has no client, so no allocation ever becomes healthy;
+- multiregion;
+- deployment GC;
+- the job's `deployment` read (H4).
+
+### H11 Open Questions
+
+- **Q61 (BQ-2 revised, recorded; user decision 2026-12-13):** `read_index` is `max_index` over the route's tables without a minimum. A table never written gives 0, and so does an empty list. Q7 otherwise stands. Blocking with `index=0` still never blocks.
+- **Q62 (list order, recorded):**
+  - Evaluations, allocations and deployments list by `(CreateIndex, ID)`.
+  - Their position key, and so their next token, is `<CreateIndex>.<ID>`. A token parses as `<u64>` or `<u64>.<rest>` and compares by number, then by the text after the `.`.
+  - A token that does not parse gives an empty page.
+  - Jobs, nodes and a job's deployments keep Q35 (ID). Q8 and Q35 are revised for the three lists.
+  - With `prefix`, the order stays `(CreateIndex, ID)`. This is provisional: two items sharing a prefix cannot be recorded deterministically.
+- **Q63 (UUID prefixes, recorded):** the check runs before the lookup, on the prefix with hyphens dropped.
+  - It fails on a non-hex character first (that character's error), then on odd length.
+  - Texts: `ERR_PREFIX_ODD = "index error: Input (without hyphens) must be even length"`, `ERR_PREFIX_HEX = "index error: Invalid UUID: encoding/hex: invalid byte: U+{code:04X} '{char}'"`.
+  - The status is 500.
+  - The leads are per route: `eval lookup failed: `, `alloc lookup failed: `, `node lookup failed: `, none for deployments.
+  - Which check wins when a prefix has both faults is provisional, unless Task 44 records `xyz`.
+- **Q64 (`evaluate` body, recorded per Task 44):** an empty body evaluates. A JSON body needs `JobID`, otherwise 400 `Job ID must be specified`. Another ID than the path's follows the Task 44 recording; until then it is provisional, 400 `Job ID does not match`.
+- **Q65 (trailing slash, recorded per Task 44):** for each path prefix ronin serves below (`/v1/job`, `/v1/node`, `/v1/allocation`, `/v1/evaluation`, `/v1/deployment`) the bare prefix is 307 to the prefix plus `/`. The query is kept as Go keeps it (Task 44 records `/v1/job?pretty`). Every method redirects. `<prefix>/` reads the object `""`: 404 with the route's own not-found text and read headers. Prefixes the recording answers differently follow the recording.
+- **Q66 (deployment reads, recorded):** as observed. `/v1/deployment/:id` blocks on `Deployment`. `/v1/deployment/allocations/:id` blocks on `Allocs` and lists the stubs of `allocs_by_deployment` in `(CreateIndex, ID)` order (provisional; one item recorded).
+- **Q67 (deployment writes, recorded):**
+  - The body checks come first, then the deployment's lookup and terminal check (`successful`, `failed`, `cancelled`).
+  - Every write that leads to an evaluation writes the `deployment-watcher` evaluation in the same write as the deployment change.
+  - `RevertedJobVersion` is `null` unless a revert is written.
+  - The JSON keys are in the order shown, as the reference sends them.
+- **Q68 (pause, recorded; provisional where marked):** status `paused` / `DESC_PAUSED = "Deployment is paused"`, and resume gives `running` / `DESC_RESUMED = "Deployment is running"`. While paused (provisional; the public `deployment pause` docs say a paused deployment makes no progress):
+  - the watcher does not move it;
+  - its progress deadlines do not run;
+  - health changes are still counted.
+  - A promotion is written and the status stays `paused`.
+  - `fail` and `allocation-health` work on a paused deployment as on a running one (provisional; not observed).
+- **Q69 (promote, recorded; provisional where marked):**
+  - Promotion targets every group with canaries (`All`) or the named groups that exist and have canaries. Names that do not exist are ignored.
+  - An empty target is no error: 200, plus an evaluation, and the deployment's `ModifyIndex` moves.
+  - Canaries that are not all healthy stay what the watcher says today (`DeploymentError::Unhealthy`, 500, its text provisional): the reference was not seen in that state.
+- **Q70 (unblock, recorded):** the OSS answer, every field zero and `X-Nomad-Index: 0`, whatever the deployment. Task 44 records an unknown ID too.
+
+### H11 Interfaces
+
+- **`xtask::fixtures`:**
+  - the HTTP transport no longer follows redirects (`max_redirects(0)`), so a 307 is recorded as it is;
+  - a capture of a JSON number is substituted as its decimal text.
+- **`ronin-http::reads::read_index`** loses `.max(1)` (Q61).
+- **`ronin-http::listing`:**
+  - `pub fn uuid_prefix(prefix: &str, lead: &str) -> Result<String, ApiError>`: the prefix without hyphens, or `ApiError::Failed(lead + text)` per Q63.
+  - `pub fn index_key(create_index: u64, id: &str) -> Vec<String>` and a token parser, so that `page` orders and compares `(u64, String)` keys for these lists (Q62).
+  - `ApiError` gains `Failed(String)`: 500 with that text as text/plain (the existing `Internal` carries no text). The deployment write errors use it too.
+- **`ronin-http::deployments`** (new) holds the deployment handlers and their local types:
+  - `DeploymentUpdateResponse`;
+  - the request bodies `DeploymentPauseRequest { DeploymentID, Pause }`, `DeploymentPromoteRequest { DeploymentID, All, Groups }`, `DeploymentAllocHealthRequest { DeploymentID, HealthyAllocationIDs, UnhealthyAllocationIDs }` and `DeploymentSpecificRequest { DeploymentID }` (fail, unblock).
+- **`ronin-server::deployments`:**
+  - `DEPLOYMENT_PAUSED`, `DESC_PAUSED`, `DESC_RESUMED`;
+  - `DeploymentWatcher::pause(&mut self, state: &State, id: &str, pause: bool) -> Result<DeploymentUpdate, DeploymentError>`;
+  - `promote` takes `only: Option<&[String]>` as today, but an empty target is `Ok` (Q69);
+  - `DeploymentError::Terminal { action: &'static str }` displays `can't {action} terminal deployment` (`promote`, `pause`, `fail`) and replaces `NotRunning` for terminal deployments;
+  - `DeploymentError::UnknownAlloc(String)` displays `unknown alloc "{id}"`;
+  - the Leader wrapper is `Leader::pause_deployment`.
+- **The dev agent** calls `Leader::watch_deployments` after every committed write that touches `Deployment` or `Allocs`, and at the watcher's `next_deadline`, so deployments move without a client too: a progress deadline still fails them.
+- **Route writes:** a deployment route asks the leader for the change (`api.leader.with(|l| …)`) and takes the watcher's collected writes (`DeploymentWatcher::take`), then writes them as `Write::Deployments` through the log. It answers from that write's index. The outbox never writes the same update twice, because `take` empties it.
+
+### Task 44: Record the follow-ups and deployments
+
+**Files:**
+- Modify `xtask/src/fixtures.rs` (no redirects, number captures).
+- Modify `fixtures/api/scenarios/followups.toml` (steps `evaluate-other-id`, `evaluate-same-id`).
+- Modify `fixtures/api/scenarios/conventions.toml`:
+  - redirect steps: `GET /v1/job`, `/v1/job?pretty`, `PUT /v1/job`, `/v1/node`, `/v1/allocation`, `/v1/evaluation`, `/v1/deployment`, `/v1/job/`, `/v1/node/`, `/v1/deployment/`; raw; keep `location`;
+  - prefix steps: `/v1/evaluations?prefix=4`, `?prefix=4x`, `?prefix=xyz`, `?prefix=4-f`, the same for allocations, nodes and deployments, `/v1/jobs?prefix=w`;
+  - `POST /v1/deployment/unblock/<zero UUID>` with its body.
+  
+  All of these are client-free, so CI replays them against the dev agent.
+- Create `fixtures/api/scenarios/lists.toml`:
+  - three batch jobs (`raw_exec /bin/true`, count 1) registered one after another, each waited for `complete`;
+  - `/v1/evaluations` and `/v1/allocations` in full;
+  - `?per_page=2` with the next page through a token built from captures (`${idx}.${id}` of the third item), `?reverse=true&per_page=2`, a token without `.`, `?next_token=x`, `?next_token=100000.a`;
+  - `x-nomad-nexttoken` stays volatile (its index shifts between runs), so the token form is pinned by the page the captured token selects.
+- Create `fixtures/api/scenarios/deployments.toml`:
+  - the observed lifecycle with `time_keys` (`CreateTime`, `ModifyTime`, `RequireProgressBy`, `Timestamp`, `SubmitTime`, …) and `volatile_keys` (`TaskStates`);
+  - `wait` steps on `/v1/job/web/deployment` (`/Status` equals `successful`; `/TaskGroups/g/HealthyAllocs` equals 1);
+  - captures for the deployment and canary IDs;
+  - no step whose list order depends on UUIDs.
+- Record each scenario twice with `fixtures/api/record.sh` and compare with `fixtures diff`.
+- Modify `docs/protocol/http-api.md`: a "Deployments" section, the list-order, prefix and redirect facts, covered routes, open items.
+
+**Interfaces:** Produces the recordings Tasks 45–51 test against. If a recording differs from the H11 observed list, update the Q in this plan (Q61–Q70) in the same commit and say so in the ledger.
+
+- [ ] **Step 1: write the recorder tests:** `redirects_are_recorded_not_followed` (a 307 from a stub transport keeps its status, `location` header and raw body); `number_captures_substitute_as_decimal`. Run `./dev cargo test -p xtask fixtures` → FAIL.
+- [ ] **Step 2: implement.** Run → PASS.
+- [ ] **Step 3: write the scenarios, record twice each, diff → ok;** update the docs and, where recordings differ, Q61–Q70.
+- [ ] **Step 4: commit** `feat(xtask): record redirects; deployments, lists and follow-up scenarios`.
+
+### Task 45: The empty-table index and the evaluate body
+
+**Files:**
+- Modify `docs/spec/04-compatibility.md` (BQ-2 per Q61, citing `followups.toml`).
+- Modify `crates/ronin-http/src/reads.rs` (`read_index`) and `crates/ronin-http/src/writes.rs` (`evaluate`, Q64).
+- Test `crates/ronin-http/tests/reads.rs` (or wherever the index tests live), `tests/writes.rs`, `crates/ronin/tests/agent.rs` (`a_dev_agent_serves_the_api` now expects `x-nomad-index: 0`).
+
+- [ ] **Step 1: write the tests:**
+  - `an_empty_table_answers_index_0`: the recorded `empty-jobs` step, also a 404 on an empty table;
+  - `evaluate_body_rules`: `{}` is 400 `Job ID must be specified`; empty body and the same `JobID` evaluate; another `JobID` as recorded.
+  - `blocking_on_an_empty_table`: `?index=0` answers at once; `?index=1` on an empty table waits for the first write.
+  
+  Adjust the tests that pinned 1. Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `fix(http): empty tables answer index 0; evaluate checks its body`.
+
+### Task 46: List order, tokens and UUID prefixes
+
+**Files:**
+- Modify `crates/ronin-http/src/listing.rs`, `evals.rs`, `allocs.rs`, `nodes.rs`, `response.rs` (`Failed`).
+- Test `crates/ronin-http/tests/listing.rs` or the H8 pagination tests, plus a new `tests/lists.rs` against `lists.json`.
+
+**Interfaces:** Produces `uuid_prefix`, `index_key`, and the token parser (Q62, Q63) that Task 48 reuses.
+
+- [ ] **Step 1: write the tests:**
+  - `lists_follow_the_recording`: the `lists.toml` steps on a state seeded with the recorded evaluations and allocations, compared after normalization;
+  - `tokens_compare_by_number` (`100.a` past every index → `[]`; `9.z` before `10.a`);
+  - `a_token_without_a_dot_starts_at_its_index`;
+  - `a_token_that_is_no_number_is_an_empty_page`;
+  - `reverse_turns_order_and_token`;
+  - `uuid_prefixes_as_recorded`: each recorded prefix step, all four leads, `c-d` = `cd`, `xyz` per the recording;
+  - `job_and_node_lists_keep_id_order`.
+  
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `fix(http): list order, tokens and UUID prefixes as recorded`.
+
+### Task 47: Trailing-slash redirects
+
+**Files:** Modify `crates/ronin-http/src/lib.rs` (a route per bare prefix in `routes`, answering Q65 for every method; the `<prefix>/` reads); Test `tests/conventions.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `bare_prefixes_redirect`: each recorded redirect step: status, `Location`, content type and raw body, also for `PUT` and with a query;
+  - `a_slash_reads_the_empty_id`: `/v1/job/` is 404 `job not found` with LastContact, and the other recorded `<prefix>/` steps likewise;
+  - `/v1/jobs/` stays an unknown path.
+  
+  Run → FAIL.
+- [ ] **Step 2: implement.** The redirect is a handler, not axum's `NormalizePath` (that would also touch `/v1/jobs/`). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): trailing-slash redirects as recorded`.
+
+### Task 48: Deployment reads
+
+**Files:** Create `crates/ronin-http/src/deployments.rs` (routes in `routes`); Test `crates/ronin-http/tests/deployments.rs`, with deployments and allocations seeded from `deployments.json` through `tests/common`'s state builder.
+
+**Interfaces:** Produces `GET /v1/deployments`, `GET /v1/deployment/{id}`, `GET /v1/deployment/allocations/{id}` and `GET /v1/job/{job_id}/deployments` (Q66; lists via Task 46's helpers; `/v1/deployments` takes `prefix` with no lead, `filter`, `per_page`, `next_token` and `reverse`).
+
+- [ ] **Step 1: write the tests:**
+  - `deployment_reads_match_the_recording` (each recorded read step);
+  - `a_missing_deployment_is_404`;
+  - `allocations_of_a_missing_deployment_are_empty`;
+  - `deployments_list_by_create_index`;
+  - `job_deployments_list_by_id`;
+  - `deployment_reads_block` (a write to the deployment wakes `/v1/deployment/{id}?index=…`);
+  - `deployments_filter` (a bexpr on `Status`).
+  
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): deployment reads`.
+
+### Task 49: The watcher pauses, promotes as recorded and runs in the dev agent
+
+**Files:**
+- Modify `crates/ronin-server/src/deployments.rs` (Q68, Q69, the new errors) and `leader.rs` (`pause_deployment`).
+- Modify `crates/ronin/src/agent.rs`, or wherever the dev agent's log loop lives (watch after commits, wake at the deadline).
+- Test `crates/ronin-server/tests/deployments.rs` (or the watcher's existing table tests), `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `pause_and_resume` (paused / "Deployment is paused", no evaluation; resume → running / "Deployment is running" + evaluation; pausing twice is `Ok`);
+  - `a_paused_deployment_does_not_move` (healthy canaries with `auto_promote`, a passed progress deadline: nothing is asked while paused);
+  - `promotion_while_paused_stays_paused`;
+  - `an_empty_promotion_is_ok` (no groups, unknown group: `Ok`, an evaluation, nothing promoted);
+  - `resume_restarts_the_deadline` (a deadline that passed while paused does not fail the deployment on resume; it runs again from the resume);
+  - `fail_and_health_work_while_paused`;
+  - `terminal_deployments_name_the_action` (the three texts);
+  - `unknown_alloc_health` (`unknown alloc "<id>"`);
+  - agent: `the_dev_agent_watches_deployments` (a deployment seeded through the log with a progress deadline fails once the clock passes it).
+  
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(server): pause deployments and promote as recorded; the dev agent watches them`.
+
+### Task 50: Deployment writes
+
+**Files:** Modify `crates/ronin-http/src/deployments.rs`; Test `crates/ronin-http/tests/deployments.rs`.
+
+**Interfaces:** Produces `POST`/`PUT /v1/deployment/{pause,promote,fail,allocation-health,unblock}/{id}` (Q67–Q70).
+
+- [ ] **Step 1: write the tests:**
+  - `deployment_writes_match_the_recording`: each recorded write step on the seeded state: status, body after normalization, `X-Nomad-Index`, and the deployment's status and description read back;
+  - `body_checks` (no ID, another ID, not JSON);
+  - `unknown_and_terminal_deployments` (500 texts);
+  - `fail_with_auto_revert` (`RevertedJobVersion` N, the description suffix, a new job version copied from N);
+  - `unblock_is_all_zero`;
+  - `a_write_carries_its_evaluation` (resume, promote, fail and unhealthy all write a `deployment-watcher` evaluation in the same index; pause writes none);
+  - `a_stale_watcher_update_is_dropped` (the watcher holds an update for the deployment's `ModifyIndex` when a fail lands; the update is not applied after it).
+  
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): deployment writes`.
+
+### Task 51: Replay and close
+
+**Files:** Test `crates/ronin/tests/agent.rs`; `devenv/scripts/compat-api.sh` unchanged (the new `conventions` steps ride along).
+
+- [ ] **Step 1: write `followups_over_a_socket`:**
+  - against a fresh dev agent, `GET /v1/jobs` is index 0;
+  - `GET /v1/job` is 307 to `/v1/job/`;
+  - `GET /v1/evaluations?prefix=4` is the recorded 500;
+  - `GET /v1/deployments` is `[]`;
+  - `POST /v1/deployment/unblock/<zero UUID>` is all zero.
+  
+  Run → PASS.
+- [ ] **Step 2:** run:
+  - `./dev compat-api`: `example-status` and `conventions` pass with the new steps;
+  - all gates and the coverage baseline;
+  - mutants on `listing.rs`, `deployments.rs` (http and server), `reads.rs` and the redirect code.
+- [ ] **Step 3: commit** `test: follow-ups and deployments against the dev agent`.
+
+### H11 Review Focus
+
+- **A token from before this milestone** (a bare ID from an old client): it parses as no number and gives an empty page, not a 500 or the whole list (Task 46, `a_token_that_is_no_number_is_an_empty_page`).
+- **A deployment write racing the watcher:** a promote or fail lands while the watcher has an update queued for the same `ModifyIndex`. The stale one is dropped by the index check and nothing is applied twice (Task 50, `a_stale_watcher_update_is_dropped`).
+- **Pausing, then a passed progress deadline, then resuming:** the deployment does not fail at once on resume. Its deadline restarts from the resume (provisional, Task 49, `resume_restarts_the_deadline`).
+- **Index 0 on a blocking read of an empty table:** `?index=0` never blocks, and `?index=1` on an empty table waits for the first write (Task 45).
+- **A redirect with a body-carrying method:** `PUT /v1/job` with a JSON body is the recorded 307, and the body is not read (Task 47).
