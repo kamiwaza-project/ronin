@@ -173,3 +173,190 @@ mod pretty {
         assert_eq!(list[0]["ID"], json!("a"));
     }
 }
+
+mod compression {
+    use super::*;
+    use std::io::Read as _;
+
+    fn decoded(coding: Option<&str>, body: &[u8]) -> String {
+        let mut text = String::new();
+        match coding {
+            Some("gzip") => {
+                flate2::read::GzDecoder::new(body)
+                    .read_to_string(&mut text)
+                    .unwrap();
+            }
+            Some("deflate") => {
+                flate2::read::DeflateDecoder::new(body)
+                    .read_to_string(&mut text)
+                    .unwrap();
+            }
+            None => text = String::from_utf8(body.to_vec()).unwrap(),
+            Some(other) => panic!("coding {other}"),
+        }
+        text
+    }
+
+    /// The coding (if any) and decoded body of `GET uri` with
+    /// `Accept-Encoding: accept`.
+    async fn fetch(api: &Api, uri: &str, accept: &str) -> (Option<String>, String) {
+        let r = call(api, "GET", uri, &[("accept-encoding", accept)], "").await;
+        let coding = header(&r, "content-encoding").map(str::to_owned);
+        let body = bytes(r).await;
+        let text = decoded(coding.as_deref(), &body);
+        (coding, text)
+    }
+
+    // req: API-008 (compression follows Accept-Encoding as recorded: gzip,
+    // raw deflate, the highest q wins; q=0, *, and upper case are not
+    // compressed)
+    #[tokio::test]
+    async fn compression_follows_accept_encoding() {
+        let (api, _log) = writable_api();
+        let plain =
+            String::from_utf8(bytes(call(&api, "GET", "/v1/status/peers", &[], "").await).await)
+                .unwrap();
+        for (step, accept) in [
+            ("gzip", "gzip"),
+            ("deflate", "deflate"),
+            ("deflate-preferred", "deflate, gzip;q=0.5"),
+            ("gzip-refused", "gzip;q=0"),
+            ("star", "*"),
+            ("upper-case", "GZIP"),
+        ] {
+            let want = recorded("conventions", step);
+            let (coding, text) = fetch(&api, "/v1/status/peers", accept).await;
+            assert_eq!(
+                coding.as_deref(),
+                want["headers"]["content-encoding"].as_str(),
+                "{accept}"
+            );
+            assert_eq!(text, plain, "{accept}");
+        }
+        let (coding, text) = fetch(&api, "/v1/job/gone", "gzip").await;
+        assert_eq!((coding.as_deref(), text), (Some("gzip"), raw("gzip-error")));
+    }
+
+    // req: API-008 (forms not recorded: a tie prefers gzip; parameters with
+    // spaces; a malformed q refuses the coding; unknown codings are
+    // ignored; several headers are read together)
+    #[tokio::test]
+    async fn accept_encoding_forms() {
+        let (api, _log) = writable_api();
+        for (accept, want) in [
+            ("gzip, deflate", Some("gzip")),
+            ("deflate, gzip", Some("gzip")),
+            ("gzip ; q=0.5, deflate;q=0.4", Some("gzip")),
+            ("gzip;q=x", None),
+            ("gzip;q=0.0", None),
+            ("br, zstd", None),
+            ("", None),
+            ("deflate;q=1.0, gzip;q=0.9", Some("deflate")),
+            ("gzip;q=1.000", Some("gzip")),
+            ("gzip;q=1.5", None),
+            ("gzip;q=0.0001", None),
+            ("gzip;q=10", None),
+            ("gzip;q=.5", None),
+            ("gzip;q=0.a", None),
+            ("gzip;level=1", Some("gzip")),
+        ] {
+            let (coding, _) = fetch(&api, "/v1/status/peers", accept).await;
+            assert_eq!(coding.as_deref(), want, "{accept:?}");
+        }
+        let r = call(
+            &api,
+            "GET",
+            "/v1/status/peers",
+            &[("accept-encoding", "br"), ("accept-encoding", "deflate")],
+            "",
+        )
+        .await;
+        assert_eq!(header(&r, "content-encoding"), Some("deflate"));
+    }
+
+    // req: API-008 (a pretty answer is compressed after formatting)
+    #[tokio::test]
+    async fn compressed_pretty() {
+        let (api, _log) = writable_api();
+        let (coding, text) = fetch(&api, "/v1/status/peers?pretty", "gzip").await;
+        assert_eq!(
+            (coding.as_deref(), text),
+            (Some("gzip"), raw("gzip-pretty"))
+        );
+    }
+}
+
+mod shared_headers {
+    use super::*;
+
+    /// A read, a write, a 404, a 500 and a status route.
+    async fn five(api: &Api) -> Vec<Response> {
+        vec![
+            call(api, "GET", "/v1/jobs", &[], "").await,
+            call(api, "PUT", "/v1/jobs", &[], REGISTER).await,
+            call(api, "GET", "/v1/job/gone", &[], "").await,
+            call(
+                api,
+                "POST",
+                "/v1/node/n1/eligibility",
+                &[],
+                r#"{"Eligibility":"maybe"}"#,
+            )
+            .await,
+            call(api, "GET", "/v1/status/leader", &[], "").await,
+        ]
+    }
+
+    // req: API-008 (every answer carries Vary: Accept-Encoding)
+    #[tokio::test]
+    async fn vary_on_every_response() {
+        let (api, _log) = writable_api();
+        for r in five(&api).await {
+            assert_eq!(
+                header(&r, "vary"),
+                Some("Accept-Encoding"),
+                "{}",
+                r.status()
+            );
+        }
+    }
+
+    // req: API-004 (every answer carries X-Nomad-Protocol, as recorded)
+    #[tokio::test]
+    async fn the_protocol_header() {
+        let (api, _log) = writable_api();
+        let want = recorded("conventions", "status")["headers"]["x-nomad-protocol"].clone();
+        for r in five(&api).await {
+            assert_eq!(
+                header(&r, "x-nomad-protocol"),
+                want.as_str(),
+                "{}",
+                r.status()
+            );
+        }
+    }
+
+    // req: API-001 (HEAD is refused as recorded: 405, empty, text/plain)
+    #[tokio::test]
+    async fn head_is_refused() {
+        let (api, _log) = writable_api();
+        for (uri, step) in [
+            ("/v1/job/gone", "head-read"),
+            ("/v1/status/peers", "head-status"),
+            ("/v1/jobs", "head-read"),
+        ] {
+            let want = recorded("conventions", step);
+            let r = call(&api, "HEAD", uri, &[], "").await;
+            assert_eq!(
+                u64::from(r.status().as_u16()),
+                want["status"].as_u64().unwrap(),
+                "{uri}"
+            );
+            assert_eq!(
+                header(&r, "content-type"),
+                want["headers"]["content-type"].as_str()
+            );
+            assert_eq!(bytes(r).await, b"", "{uri}");
+        }
+    }
+}

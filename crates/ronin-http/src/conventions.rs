@@ -1,17 +1,23 @@
 //! Conventions every route shares, as the 2.0.7 reference answers them
 //! (recorded scenario `conventions.toml`; jobs HTTP API plan H10, Q48–Q54).
 //!
-//! `pretty` formats a JSON body with a 4-space indent and a trailing
-//! newline, keeping its key order; any other body passes unchanged.
+//! Outermost first: [`compress`] gzips or deflates what the client accepts
+//! and marks every answer `Vary: Accept-Encoding`; [`protocol_and_head`]
+//! names the HTTP version in `X-Nomad-Protocol` and refuses `HEAD`;
+//! [`pretty`] formats a JSON body with a 4-space indent and a trailing
+//! newline, keeping its key order. The middlewares buffer whole bodies,
+//! which suits every route so far; streaming routes (API-007) need
+//! streaming compression.
 
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, VARY};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::de::IgnoredAny;
 
-use crate::response::pretty_flag;
+use crate::response::{TEXT_PLAIN, pretty_flag};
 
 /// The value of the query parameter `key` in `query`: `Some("")` for a bare
 /// key, `None` when it is absent.
@@ -104,4 +110,129 @@ pub async fn pretty(request: Request, next: Next) -> Response {
         Body::from(bytes)
     };
     Response::from_parts(parts, body)
+}
+
+/// A content coding the API compresses with (Q50).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coding {
+    /// gzip.
+    Gzip,
+    /// Raw DEFLATE (RFC 1951), as the reference sends it.
+    Deflate,
+}
+
+impl Coding {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Deflate => "deflate",
+        }
+    }
+}
+
+/// A q-value in thousandths (`1` → 1000, `0.5` → 500): at most one digit
+/// before the point and three after (RFC 9110); anything else is `None`.
+fn thousandths(q: &str) -> Option<u32> {
+    let (whole, fraction) = q.split_once('.').unwrap_or((q, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.len() != 1 || fraction.len() > 3 || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let padded = format!("{whole}{fraction:0<3}");
+    padded.parse().ok().filter(|q| *q <= 1000)
+}
+
+/// The coding `accept` (the request's `Accept-Encoding` values, joined)
+/// asks for (Q50): `gzip` or `deflate`, matched case-sensitively, with
+/// their q-values (default 1; 0 or a malformed q refuses); the highest q
+/// wins, gzip on a tie; `*` and other codings are ignored.
+#[must_use]
+pub fn negotiate(accept: &str) -> Option<Coding> {
+    accept
+        .split(',')
+        .filter_map(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            let coding = match parts.next() {
+                Some("gzip") => Coding::Gzip,
+                Some("deflate") => Coding::Deflate,
+                _ => return None,
+            };
+            let q = parts
+                .filter_map(|p| p.split_once('='))
+                .find(|(name, _)| name.trim() == "q")
+                .map_or(Some(1000), |(_, v)| thousandths(v.trim()))
+                .unwrap_or(0);
+            (q > 0).then_some((q, coding == Coding::Gzip, coding))
+        })
+        .max_by_key(|(q, gzip, _)| (*q, *gzip))
+        .map(|(_, _, coding)| coding)
+}
+
+/// `bytes` compressed with `coding`.
+fn compressed(coding: Coding, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let level = flate2::Compression::default();
+    // Writing into a Vec cannot fail.
+    match coding {
+        Coding::Gzip => {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), level);
+            let _ = e.write_all(bytes);
+            e.finish().unwrap_or_default()
+        }
+        Coding::Deflate => {
+            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), level);
+            let _ = e.write_all(bytes);
+            e.finish().unwrap_or_default()
+        }
+    }
+}
+
+/// Compresses every answer the request accepts compressed, and marks every
+/// answer `Vary: Accept-Encoding` (Q50).
+pub async fn compress(request: Request, next: Next) -> Response {
+    let accept = request
+        .headers()
+        .get_all(ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    let coding = negotiate(&accept);
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
+    let Some(coding) = coding else {
+        return response;
+    };
+    let (mut parts, body) = response.into_parts();
+    // Answers are built in memory, so reading them back cannot fail.
+    let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
+    parts.headers.remove(CONTENT_LENGTH);
+    parts
+        .headers
+        .insert(CONTENT_ENCODING, HeaderValue::from_static(coding.name()));
+    Response::from_parts(parts, Body::from(compressed(coding, &bytes)))
+}
+
+/// The header naming the request's HTTP version on every answer (Q53).
+pub const HEADER_PROTOCOL: &str = "x-nomad-protocol";
+
+/// Adds [`HEADER_PROTOCOL`] to every answer and refuses `HEAD` with an
+/// empty 405 (Q53, Q54).
+pub async fn protocol_and_head(request: Request, next: Next) -> Response {
+    let protocol = HeaderValue::from_str(&format!("{:?}", request.version()))
+        .unwrap_or_else(|_| HeaderValue::from_static("HTTP/1.1"));
+    let mut response = if request.method() == Method::HEAD {
+        let mut refused = Response::new(Body::empty());
+        *refused.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+        refused
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static(TEXT_PLAIN));
+        refused
+    } else {
+        next.run(request).await
+    };
+    response.headers_mut().insert(HEADER_PROTOCOL, protocol);
+    response
 }

@@ -192,5 +192,7 @@ pub fn router(api: Api) -> Router {
             post(job_routes::validate).put(job_routes::validate),
         )
         .layer(axum::middleware::from_fn(conventions::pretty))
+        .layer(axum::middleware::from_fn(conventions::protocol_and_head))
+        .layer(axum::middleware::from_fn(conventions::compress))
         .with_state(api)
 }
