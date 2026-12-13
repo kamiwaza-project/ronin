@@ -107,12 +107,25 @@ async fn conventions_over_a_socket() {
     ] {
         assert!(format!("{head}\r\n").contains(line), "{line} in {head}");
     }
-    let body = raw_body(&head, &raw[split + 4..]);
+    let gzipped = raw_body(&head, &raw[split + 4..]);
     let mut text = String::new();
-    flate2::read::GzDecoder::new(body.as_slice())
+    flate2::read::GzDecoder::new(gzipped.as_slice())
         .read_to_string(&mut text)
         .unwrap();
     assert_eq!(text, "[]\n");
+    // HEAD and a method the path does not take: the recorded 405, no Allow;
+    // HEAD keeps the length of "Invalid method" and sends no body.
+    let head = request(agent.http_addr, "HEAD", "/v1/jobs", "")
+        .await
+        .to_lowercase();
+    assert!(head.starts_with("http/1.1 405"), "{head}");
+    assert!(head.contains("content-length: 14\r\n"), "{head}");
+    assert!(!head.contains("allow:"), "{head}");
+    assert_eq!(body(&head), "");
+    let options = request(agent.http_addr, "OPTIONS", "/v1/jobs", "").await;
+    assert!(options.starts_with("HTTP/1.1 405"), "{options}");
+    assert!(!options.to_lowercase().contains("allow:"), "{options}");
+    assert_eq!(body(&options), "Invalid method");
     agent.stop().await.unwrap();
 }
 

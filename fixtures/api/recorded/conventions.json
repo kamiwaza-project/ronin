@@ -544,6 +544,105 @@
         },
         "status": 405
       }
+    },
+    {
+      "name": "options-jobs",
+      "request": {
+        "body": null,
+        "method": "OPTIONS",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "method-refused",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "method-refused-gzip",
+      "request": {
+        "body": null,
+        "method": "PATCH",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "body": {
+            "raw": "Invalid method"
+          },
+          "encoding": "gzip"
+        },
+        "headers": {
+          "content-encoding": "gzip",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "unknown-path",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/nope"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "vary": "Accept-Encoding"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "unknown-path-gzip",
+      "request": {
+        "body": null,
+        "method": "OPTIONS",
+        "path": "/v1/nope"
+      },
+      "response": {
+        "body": {
+          "body": {
+            "raw": ""
+          },
+          "encoding": "gzip"
+        },
+        "headers": {
+          "content-encoding": "gzip",
+          "vary": "Accept-Encoding"
+        },
+        "status": 404
+      }
     }
   ]
 }

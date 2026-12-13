@@ -118,6 +118,15 @@ pub async fn serve(
 
 /// The `/v1` routes over `api`.
 pub fn router(api: Api) -> Router {
+    // axum sets `Allow` on a 405 after every layer of the routes; only a
+    // router around them can take it away again (recorded: no `Allow`).
+    Router::new()
+        .fallback_service(routes(api))
+        .layer(axum::middleware::from_fn(conventions::without_allow))
+}
+
+/// The routes and the conventions of every route.
+fn routes(api: Api) -> Router {
     Router::new()
         .route("/v1/allocations", get(allocs::list))
         .route("/v1/allocation/{alloc_id}", get(allocs::read))
@@ -192,7 +201,7 @@ pub fn router(api: Api) -> Router {
             post(job_routes::validate).put(job_routes::validate),
         )
         .layer(axum::middleware::from_fn(conventions::pretty))
-        .layer(axum::middleware::from_fn(conventions::protocol_and_head))
+        .route_layer(axum::middleware::from_fn(conventions::protocol_and_methods))
         .layer(axum::middleware::from_fn(conventions::compress))
         .with_state(api)
 }

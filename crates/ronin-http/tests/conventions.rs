@@ -171,6 +171,25 @@ mod pretty {
         let list: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(list.as_array().unwrap().len(), 1);
         assert_eq!(list[0]["ID"], json!("a"));
+        // Formatted and compressed: the next token and the index survive.
+        let r = call(
+            &api,
+            "GET",
+            "/v1/jobs?pretty&per_page=1",
+            &[("accept-encoding", "gzip")],
+            "",
+        )
+        .await;
+        assert_eq!(header(&r, "x-nomad-nexttoken"), Some("b"));
+        assert!(header(&r, "x-nomad-index").is_some());
+        assert_eq!(header(&r, "content-encoding"), Some("gzip"));
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut flate2::read::GzDecoder::new(bytes(r).await.as_slice()),
+            &mut text,
+        )
+        .unwrap();
+        assert!(text.starts_with("[\n    {\n"), "{text}");
     }
 }
 
@@ -260,6 +279,7 @@ mod compression {
             ("gzip;q=0.a", None),
             ("gzip;level=1", Some("gzip")),
             ("gzip;Q=0", None),
+            ("gzip;q=+.5", None),
             ("gzip;Q=0.1, deflate", Some("deflate")),
         ] {
             let (coding, _) = fetch(&api, "/v1/status/peers", accept).await;
@@ -338,7 +358,8 @@ mod shared_headers {
         }
     }
 
-    // req: API-001 (HEAD is refused as recorded: 405, empty, text/plain)
+    // req: API-001 (HEAD is refused like any other method, as recorded: 405,
+    // text/plain, no body, the length of "Invalid method")
     #[tokio::test]
     async fn head_is_refused() {
         let (api, _log) = writable_api();
@@ -358,7 +379,61 @@ mod shared_headers {
                 header(&r, "content-type"),
                 want["headers"]["content-type"].as_str()
             );
+            assert_eq!(header(&r, "content-length"), Some("14"), "{uri}");
             assert_eq!(bytes(r).await, b"", "{uri}");
+        }
+    }
+
+    // req: API-001 (a method a route does not take is refused as recorded:
+    // 405 "Invalid method", text/plain, no Allow, the protocol header; an
+    // unknown path is an empty 404 with neither; both compressed when asked)
+    #[tokio::test]
+    async fn refused_methods_and_unknown_paths() {
+        use std::io::Read as _;
+        let (api, _log) = writable_api();
+        for (method, uri, accept, step) in [
+            ("OPTIONS", "/v1/jobs", "", "options-jobs"),
+            ("DELETE", "/v1/status/peers", "", "method-refused"),
+            ("PATCH", "/v1/job/gone", "gzip", "method-refused-gzip"),
+            ("GET", "/v1/nope", "", "unknown-path"),
+            ("OPTIONS", "/v1/nope", "gzip", "unknown-path-gzip"),
+        ] {
+            let want = recorded("conventions", step);
+            let headers: Vec<(&str, &str)> = if accept.is_empty() {
+                vec![]
+            } else {
+                vec![("accept-encoding", accept)]
+            };
+            let r = call(&api, method, uri, &headers, "").await;
+            assert_eq!(
+                u64::from(r.status().as_u16()),
+                want["status"].as_u64().unwrap(),
+                "{step}"
+            );
+            for name in [
+                "content-type",
+                "content-encoding",
+                "vary",
+                "x-nomad-protocol",
+                "allow",
+            ] {
+                assert_eq!(
+                    header(&r, name),
+                    want["headers"][name].as_str(),
+                    "{step}: {name}"
+                );
+            }
+            let gzip = header(&r, "content-encoding") == Some("gzip");
+            let body = bytes(r).await;
+            let mut text = String::new();
+            if gzip {
+                flate2::read::GzDecoder::new(body.as_slice())
+                    .read_to_string(&mut text)
+                    .unwrap();
+            } else {
+                text = String::from_utf8(body).unwrap();
+            }
+            assert_eq!(text, raw(step), "{step}");
         }
     }
 }

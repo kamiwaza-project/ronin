@@ -433,6 +433,18 @@ async fn a_dropped_request_unregisters() {
 // its request: the server can shut down at once, and no watch is left)
 #[tokio::test]
 async fn a_closed_connection_unregisters() {
+    closed_connection_unregisters("").await;
+}
+
+// req: BQ-1, API-008 (the same with a compressed answer asked for: the
+// compression waits for the answer, so the dropped request drops its watch)
+#[tokio::test]
+async fn a_closed_connection_unregisters_compressed() {
+    closed_connection_unregisters("Accept-Encoding: gzip\r\n").await;
+}
+
+/// A blocking request with `headers` whose client goes away while it waits.
+async fn closed_connection_unregisters(headers: &str) {
     use tokio::io::AsyncWriteExt;
     let (api, log, _clock) = setup().await;
     let before = log.reader().watch_registrations();
@@ -446,7 +458,8 @@ async fn a_closed_connection_unregisters() {
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     client
         .write_all(
-            format!("GET /v1/jobs?wait=1m&index={now} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+            format!("GET /v1/jobs?wait=1m&index={now} HTTP/1.1\r\nHost: x\r\n{headers}\r\n")
+                .as_bytes(),
         )
         .await
         .unwrap();

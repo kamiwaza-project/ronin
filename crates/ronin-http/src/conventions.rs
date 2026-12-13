@@ -2,16 +2,23 @@
 //! (recorded scenario `conventions.toml`; jobs HTTP API plan H10, Q48–Q54).
 //!
 //! Outermost first: [`compress`] gzips or deflates what the client accepts
-//! and marks every answer `Vary: Accept-Encoding`; [`protocol_and_head`]
-//! names the HTTP version in `X-Nomad-Protocol` and refuses `HEAD`;
+//! and marks every answer `Vary: Accept-Encoding`; [`protocol_and_methods`],
+//! on matched paths only, names the HTTP version in `X-Nomad-Protocol` and
+//! refuses `HEAD` and any method the path does not take with
+//! [`INVALID_METHOD`] (an unknown path is axum's empty 404 without it);
 //! [`pretty`] formats a JSON body with a 4-space indent and a trailing
 //! newline, keeping its key order. The middlewares buffer whole bodies,
 //! which suits every route so far; streaming routes (API-007) need
-//! streaming compression.
+//! streaming compression. Formatting and compressing run on tokio's
+//! blocking pool, so a large answer does not hold up an async worker; a
+//! formatted, compressed answer still holds about three times its
+//! minimized size in memory while it is built.
 
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, VARY};
+use axum::http::header::{
+    ACCEPT_ENCODING, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, VARY,
+};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -103,13 +110,36 @@ pub async fn pretty(request: Request, next: Next) -> Response {
     let (mut parts, body) = response.into_parts();
     // Answers are built in memory, so reading them back cannot fail.
     let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
-    let body = if serde_json::from_slice::<IgnoredAny>(&bytes).is_ok() {
-        parts.headers.remove(CONTENT_LENGTH);
-        Body::from(indent(&bytes))
-    } else {
-        Body::from(bytes)
+    let formatted = off_worker(move || Formatted {
+        indented: serde_json::from_slice::<IgnoredAny>(&bytes)
+            .is_ok()
+            .then(|| indent(&bytes)),
+        original: bytes,
+    })
+    .await;
+    let body = match formatted.indented {
+        Some(indented) => {
+            parts.headers.remove(CONTENT_LENGTH);
+            Body::from(indented)
+        }
+        None => Body::from(formatted.original),
     };
     Response::from_parts(parts, body)
+}
+
+/// A JSON body, and its indented form when it is valid JSON.
+#[derive(Default)]
+struct Formatted {
+    indented: Option<Vec<u8>>,
+    original: axum::body::Bytes,
+}
+
+/// Runs `work` on tokio's blocking pool, so a large body does not hold up
+/// an async worker. `work` does not panic, so it only fails to finish when
+/// the runtime shuts down; the answer is then `T`'s default (empty), which
+/// no client is left to read.
+async fn off_worker<T: Default + Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work).await.unwrap_or_default()
 }
 
 /// A content coding the API compresses with (Q50).
@@ -209,30 +239,55 @@ pub async fn compress(request: Request, next: Next) -> Response {
     let (mut parts, body) = response.into_parts();
     // Answers are built in memory, so reading them back cannot fail.
     let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
+    let body = off_worker(move || compressed(coding, &bytes)).await;
     parts.headers.remove(CONTENT_LENGTH);
     parts
         .headers
         .insert(CONTENT_ENCODING, HeaderValue::from_static(coding.name()));
-    Response::from_parts(parts, Body::from(compressed(coding, &bytes)))
+    Response::from_parts(parts, Body::from(body))
 }
 
 /// The header naming the request's HTTP version on every answer (Q53).
 pub const HEADER_PROTOCOL: &str = "x-nomad-protocol";
 
-/// Adds [`HEADER_PROTOCOL`] to every answer and refuses `HEAD` with an
-/// empty 405 (Q53, Q54).
-pub async fn protocol_and_head(request: Request, next: Next) -> Response {
+/// Takes away the `Allow` header axum puts on a 405: the reference
+/// answers without one (recorded steps `options-jobs`, `method-refused*`).
+pub async fn without_allow(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().remove(ALLOW);
+    response
+}
+
+/// The text of a refused method's 405 (recorded).
+pub const INVALID_METHOD: &str = "Invalid method";
+
+/// The recorded 405: text/plain [`INVALID_METHOD`], no `Allow`.
+fn invalid_method() -> Response {
+    let mut refused = Response::new(Body::from(INVALID_METHOD));
+    *refused.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    refused
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(TEXT_PLAIN));
+    refused
+}
+
+/// On a matched path (a route layer): adds [`HEADER_PROTOCOL`] and refuses
+/// `HEAD` (which axum would answer from `GET`) and every method the path
+/// does not take with [`invalid_method`] (Q53, Q54; recorded steps
+/// `head-*`, `options-jobs`, `method-refused*`). hyper drops a HEAD
+/// answer's body and keeps its length.
+pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
     let protocol = HeaderValue::from_str(&format!("{:?}", request.version()))
         .unwrap_or_else(|_| HeaderValue::from_static("HTTP/1.1"));
     let mut response = if request.method() == Method::HEAD {
-        let mut refused = Response::new(Body::empty());
-        *refused.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
-        refused
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static(TEXT_PLAIN));
-        refused
+        invalid_method()
     } else {
-        next.run(request).await
+        let response = next.run(request).await;
+        if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+            invalid_method()
+        } else {
+            response
+        }
     };
     response.headers_mut().insert(HEADER_PROTOCOL, protocol);
     response

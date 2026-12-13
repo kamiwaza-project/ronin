@@ -1,16 +1,17 @@
 # Request and response conventions every route shares (jobs HTTP API plan
 # H10, Q48–Q54): `pretty`, compression, X-Nomad-LastContact, the protocol
-# header, token headers and HEAD. Source: the public HTTP API overview,
+# header, token headers, HEAD and other
+# refused methods, unknown paths. Source: the public HTTP API overview,
 # https://developer.hashicorp.com/nomad/api-docs (pretty, gzip, tokens,
 # LastContact); the details are what the 2.0.7 reference answers.
 # Bodies with indexes inside them are avoided where the body is kept raw,
 # so the recording is deterministic against any agent.
 name = "conventions"
-description = "pretty, compression, LastContact, protocol header, tokens, HEAD"
+description = "pretty, compression, LastContact, protocol header, tokens, refused methods"
 
 [normalize]
 index_keys = ["x-nomad-index", "Index", "EvalCreateIndex", "JobModifyIndex"]
-headers = ["content-type", "content-encoding", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact", "x-nomad-protocol"]
+headers = ["content-type", "content-encoding", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact", "x-nomad-protocol", "allow"]
 addresses = true
 
 # A job that is never placed (no node matches), so nothing changes the jobs
@@ -175,3 +176,40 @@ name = "head-status"
 method = "HEAD"
 path = "/v1/status/peers"
 raw = true
+
+# --- other refused methods and unknown paths ---
+[[step]]
+name = "options-jobs"
+method = "OPTIONS"
+path = "/v1/jobs"
+raw = true
+expect_status = 405
+
+[[step]]
+name = "method-refused"
+method = "DELETE"
+path = "/v1/status/peers"
+raw = true
+expect_status = 405
+
+[[step]]
+name = "method-refused-gzip"
+method = "PATCH"
+path = "/v1/job/gone"
+headers = { "Accept-Encoding" = "gzip" }
+raw = true
+expect_status = 405
+
+[[step]]
+name = "unknown-path"
+path = "/v1/nope"
+raw = true
+expect_status = 404
+
+[[step]]
+name = "unknown-path-gzip"
+method = "OPTIONS"
+path = "/v1/nope"
+headers = { "Accept-Encoding" = "gzip" }
+raw = true
+expect_status = 404

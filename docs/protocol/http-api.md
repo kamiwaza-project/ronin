@@ -61,7 +61,9 @@ Recorded 2026-12-13. The public HTTP API overview (https://developer.hashicorp.c
   - Tiny bodies and text 404s are compressed too.
 - **`X-Nomad-LastContact: 0`:** on every state read, 200 or 404, plain, `stale` or blocking. It is not on status routes or writes.
 - **Tokens:** without ACLs, `X-Nomad-Token`, `Authorization: Bearer …`, `Authorization: Basic …` and `?token=` are ignored; the answer is the same as without them.
-- **`HEAD`:** 405 with an empty body and `text/plain; charset=utf-8`, also on routes that answer `GET`.
+- **Refused methods:** a method a known path does not take, `HEAD` and `OPTIONS` included, is 405 `Invalid method` with `text/plain; charset=utf-8`, `Vary` and `X-Nomad-Protocol`, and no `Allow` header (steps `options-jobs`, `method-refused`, `method-refused-gzip`, `head-*`). A `HEAD` answer sends no body but keeps the length of `Invalid method` (`Content-Length: 14`, 39 when gzipped; seen with curl, not in the recording).
+- **Unknown paths:** an empty 404 with `Vary` only: no `Content-Type`, no `X-Nomad-Protocol`, whatever the method; gzipped when asked (steps `unknown-path`, `unknown-path-gzip`).
+- **Trailing slashes (curl, not recorded, not built):** `GET /v1/job` answers 307 to `/v1/job/`, and `/v1/job/` is the read of a job with an empty ID (404 `job not found` with the read headers); `/v1/jobs/` is an unknown path.
 
 ### Differences from earlier assumptions (`followups.toml`)
 
@@ -84,7 +86,7 @@ Recorded 2026-12-13, for a later ronin milestone:
 | Nodes (`nodes.toml`) | `GET /v1/nodes` (+`resources`), `GET /v1/node/:id` (+missing), `/allocations`, `POST /v1/node/:id/eligibility` (both values, invalid) |
 | Evaluations (`evaluations.toml`) | `GET /v1/evaluation/:id` (+`related`, missing), `/allocations`, `GET /v1/evaluations` (+`filter`), `/count`, `POST /v1/job/:id/evaluate` |
 | Status (`example-status.toml`) | `/v1/status/leader`, `/v1/status/peers` |
-| Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens and `HEAD` on status and job reads |
+| Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens, `HEAD`, refused methods and unknown paths |
 | Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with `{}` |
 
 ## Open items (Phase 1)
