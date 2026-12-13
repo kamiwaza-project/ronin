@@ -13,6 +13,13 @@ use tokio::task::JoinError;
 /// The namespace a request without one works in.
 pub const DEFAULT_NAMESPACE: &str = "default";
 
+/// Whether a flag query parameter such as `pretty` is on: present, with
+/// any value but exactly `0` (recorded, plan Q48).
+#[must_use]
+pub fn pretty_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v != "0")
+}
+
 /// The index header of reads and writes.
 pub const HEADER_INDEX: &str = "x-nomad-index";
 /// The leader header of reads.

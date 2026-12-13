@@ -18,6 +18,7 @@
 
 pub mod allocs;
 pub mod blocking;
+pub mod conventions;
 pub mod evals;
 pub mod job_routes;
 pub mod jobs;
@@ -190,5 +191,6 @@ pub fn router(api: Api) -> Router {
             "/v1/validate/job",
             post(job_routes::validate).put(job_routes::validate),
         )
+        .layer(axum::middleware::from_fn(conventions::pretty))
         .with_state(api)
 }
