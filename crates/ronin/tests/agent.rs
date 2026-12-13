@@ -834,3 +834,39 @@ async fn the_dev_agent_watches_deployments() {
     assert_eq!(status, "failed | Failed due to progress deadline");
     agent.stop().await.unwrap();
 }
+
+// req: API-001, API-004, BQ-2 (the H11 follow-ups over a real socket: an
+// empty table is index 0, a bare prefix redirects, a short UUID prefix is
+// the recorded 500, deployments list and unblock; jobs HTTP API Task 51)
+#[tokio::test]
+async fn followups_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let jobs = request(addr, "GET", "/v1/jobs", "").await.to_lowercase();
+    assert!(jobs.contains("x-nomad-index: 0\r\n"), "{jobs}");
+    let redirect = request(addr, "GET", "/v1/job", "").await;
+    assert!(redirect.starts_with("HTTP/1.1 307"), "{redirect}");
+    assert!(
+        redirect.to_lowercase().contains("location: /v1/job/\r\n"),
+        "{redirect}"
+    );
+    let prefix = request(addr, "GET", "/v1/evaluations?prefix=4", "").await;
+    assert!(prefix.starts_with("HTTP/1.1 500"), "{prefix}");
+    assert_eq!(
+        body(&prefix),
+        "eval lookup failed: index error: Input (without hyphens) must be even length"
+    );
+    let deployments = request(addr, "GET", "/v1/deployments", "").await;
+    assert_eq!(body(&deployments), "[]");
+    let zero = "00000000-0000-0000-0000-000000000000";
+    let unblock = request(
+        addr,
+        "POST",
+        &format!("/v1/deployment/unblock/{zero}"),
+        &format!(r#"{{"DeploymentID": "{zero}"}}"#),
+    )
+    .await;
+    assert!(unblock.starts_with("HTTP/1.1 500"), "{unblock}");
+    assert_eq!(body(&unblock), "deployment not found");
+    agent.stop().await.unwrap();
+}

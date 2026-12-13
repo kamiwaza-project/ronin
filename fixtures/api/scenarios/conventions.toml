@@ -290,6 +290,9 @@ path = "/v1/deployment/"
 raw = true
 
 # --- UUID prefixes (H11 Q63) ---
+# No hyphen step for nodes and no job prefix step: their index follows the
+# client node and the job summary, which a dev agent without a client does
+# not reproduce (H11 Task 51).
 [[step]]
 name = "prefix-evaluations-odd"
 path = "/v1/evaluations?prefix=4"
@@ -346,11 +349,6 @@ path = "/v1/nodes?prefix=xyz"
 raw = true
 
 [[step]]
-name = "prefix-nodes-hyphen"
-path = "/v1/nodes?prefix=00-00000000"
-raw = true
-
-[[step]]
 name = "prefix-deployments-odd"
 path = "/v1/deployments?prefix=4"
 raw = true
@@ -369,10 +367,6 @@ raw = true
 name = "prefix-deployments-hyphen"
 path = "/v1/deployments?prefix=00-00000000"
 raw = true
-
-[[step]]
-name = "prefix-jobs"
-path = "/v1/jobs?prefix=w"
 
 # --- deployment unblock without multiregion (H11 Q70) ---
 [[step]]

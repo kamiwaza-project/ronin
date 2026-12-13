@@ -1094,28 +1094,6 @@
       }
     },
     {
-      "name": "prefix-nodes-hyphen",
-      "request": {
-        "body": null,
-        "method": "GET",
-        "path": "/v1/nodes?prefix=00-00000000"
-      },
-      "response": {
-        "body": {
-          "raw": "[]"
-        },
-        "headers": {
-          "content-type": "application/json",
-          "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:3>",
-          "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0",
-          "x-nomad-protocol": "HTTP/1.1"
-        },
-        "status": 200
-      }
-    },
-    {
       "name": "prefix-deployments-odd",
       "request": {
         "body": null,
@@ -1187,26 +1165,6 @@
           "content-type": "application/json",
           "vary": "Accept-Encoding",
           "x-nomad-index": "0",
-          "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0",
-          "x-nomad-protocol": "HTTP/1.1"
-        },
-        "status": 200
-      }
-    },
-    {
-      "name": "prefix-jobs",
-      "request": {
-        "body": null,
-        "method": "GET",
-        "path": "/v1/jobs?prefix=w"
-      },
-      "response": {
-        "body": [],
-        "headers": {
-          "content-type": "application/json",
-          "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:2>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0",
           "x-nomad-protocol": "HTTP/1.1"

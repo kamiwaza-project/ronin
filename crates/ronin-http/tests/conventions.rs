@@ -580,6 +580,10 @@ mod uuid_prefixes {
                 ("both", "xyz"),
                 ("hyphen", "00-00000000"),
             ] {
+                if (route, tag) == ("nodes", "hyphen") {
+                    // Not recorded: its index follows the client node.
+                    continue;
+                }
                 let step = format!("prefix-{route}-{tag}");
                 let r = call(
                     &api,
