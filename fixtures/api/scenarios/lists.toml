@@ -1,0 +1,156 @@
+# List order and next tokens (jobs HTTP API plan H11, Q62). Three batch
+# jobs run to completion one after another, so each evaluation and each
+# allocation has its own CreateIndex and the lists are deterministic.
+# The next-token header is volatile (its index shifts between runs); the
+# token form is pinned by the page a token built from captures selects.
+name = "lists"
+description = "evaluations and allocations: order, next tokens, reverse, malformed tokens"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-nexttoken"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+volatile_keys = ["AllocationTime", "TaskStates", "x-nomad-nexttoken"]
+addresses = true
+
+[[step]]
+name = "register-l1"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "l1", "Name": "l1", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "complete-l1"
+path = "/v1/job/l1/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "complete", attempts = 60, interval_ms = 500 }
+
+[[step]]
+name = "register-l2"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "l2", "Name": "l2", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "complete-l2"
+path = "/v1/job/l2/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "complete", attempts = 60, interval_ms = 500 }
+
+[[step]]
+name = "register-l3"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "l3", "Name": "l3", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "complete-l3"
+path = "/v1/job/l3/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "complete", attempts = 60, interval_ms = 500 }
+
+[[step]]
+name = "evaluations"
+path = "/v1/evaluations"
+expect_status = 200
+capture = { evaluations_idx = "/2/CreateIndex", evaluations_id = "/2/ID" }
+
+[[step]]
+name = "evaluations-page"
+path = "/v1/evaluations?per_page=2"
+expect_status = 200
+
+[[step]]
+name = "evaluations-token"
+path = "/v1/evaluations?next_token=${evaluations_idx}.${evaluations_id}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "evaluations-reverse"
+path = "/v1/evaluations?reverse=true&per_page=2"
+expect_status = 200
+
+[[step]]
+name = "evaluations-reverse-token"
+path = "/v1/evaluations?reverse=true&next_token=${evaluations_idx}.${evaluations_id}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "evaluations-token-index-only"
+path = "/v1/evaluations?next_token=${evaluations_idx}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "evaluations-token-no-number"
+path = "/v1/evaluations?next_token=x"
+
+[[step]]
+name = "evaluations-token-far"
+path = "/v1/evaluations?next_token=100000.a"
+
+[[step]]
+name = "allocations"
+path = "/v1/allocations"
+expect_status = 200
+capture = { allocations_idx = "/2/CreateIndex", allocations_id = "/2/ID" }
+
+[[step]]
+name = "allocations-page"
+path = "/v1/allocations?per_page=2"
+expect_status = 200
+
+[[step]]
+name = "allocations-token"
+path = "/v1/allocations?next_token=${allocations_idx}.${allocations_id}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "allocations-reverse"
+path = "/v1/allocations?reverse=true&per_page=2"
+expect_status = 200
+
+[[step]]
+name = "allocations-reverse-token"
+path = "/v1/allocations?reverse=true&next_token=${allocations_idx}.${allocations_id}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "allocations-token-index-only"
+path = "/v1/allocations?next_token=${allocations_idx}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "allocations-token-no-number"
+path = "/v1/allocations?next_token=x"
+
+[[step]]
+name = "allocations-token-far"
+path = "/v1/allocations?next_token=100000.a"

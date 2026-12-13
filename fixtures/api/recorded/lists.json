@@ -1,0 +1,1441 @@
+{
+  "scenario": "lists",
+  "steps": [
+    {
+      "name": "register-l1",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "l1",
+            "Name": "l1",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:1>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "complete-l1",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/l1/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "l1",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Name": "l1.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-l2",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "l2",
+            "Name": "l2",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:5>",
+          "EvalID": "<uuid:4>",
+          "Index": "<index:5>",
+          "JobModifyIndex": "<index:5>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "complete-l2",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/l2/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:4>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:5>",
+            "JobID": "l2",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:8>",
+            "ModifyTime": "<time>",
+            "Name": "l2.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:8>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-l3",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "l3",
+            "Name": "l3",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:9>",
+          "EvalID": "<uuid:6>",
+          "Index": "<index:9>",
+          "JobModifyIndex": "<index:9>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "complete-l3",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/l3/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:10>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:7>",
+            "JobID": "l3",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:12>",
+            "ModifyTime": "<time>",
+            "Name": "l3.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:1>",
+            "JobID": "l1",
+            "JobModifyIndex": "<index:1>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:1>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:4>",
+            "JobID": "l2",
+            "JobModifyIndex": "<index:5>",
+            "ModifyIndex": "<index:7>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:5>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:9>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:6>",
+            "JobID": "l3",
+            "JobModifyIndex": "<index:9>",
+            "ModifyIndex": "<index:11>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:9>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?per_page=2"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:1>",
+            "JobID": "l1",
+            "JobModifyIndex": "<index:1>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:1>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:4>",
+            "JobID": "l2",
+            "JobModifyIndex": "<index:5>",
+            "ModifyIndex": "<index:7>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:5>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-token",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?next_token=${evaluations_idx}.${evaluations_id}"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:9>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:6>",
+            "JobID": "l3",
+            "JobModifyIndex": "<index:9>",
+            "ModifyIndex": "<index:11>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:9>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-reverse",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?reverse=true&per_page=2"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:9>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:6>",
+            "JobID": "l3",
+            "JobModifyIndex": "<index:9>",
+            "ModifyIndex": "<index:11>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:9>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:4>",
+            "JobID": "l2",
+            "JobModifyIndex": "<index:5>",
+            "ModifyIndex": "<index:7>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:5>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-reverse-token",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?reverse=true&next_token=${evaluations_idx}.${evaluations_id}"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:9>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:6>",
+            "JobID": "l3",
+            "JobModifyIndex": "<index:9>",
+            "ModifyIndex": "<index:11>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:9>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:4>",
+            "JobID": "l2",
+            "JobModifyIndex": "<index:5>",
+            "ModifyIndex": "<index:7>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:5>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:1>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:1>",
+            "JobID": "l1",
+            "JobModifyIndex": "<index:1>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:1>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-token-index-only",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?next_token=${evaluations_idx}"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:9>",
+            "CreateTime": "<time>",
+            "ID": "<uuid:6>",
+            "JobID": "l3",
+            "JobModifyIndex": "<index:9>",
+            "ModifyIndex": "<index:11>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:9>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-token-no-number",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?next_token=x"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-token-far",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?next_token=100000.a"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "l1",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Name": "l1.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:4>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:5>",
+            "JobID": "l2",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:8>",
+            "ModifyTime": "<time>",
+            "Name": "l2.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:10>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:7>",
+            "JobID": "l3",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:12>",
+            "ModifyTime": "<time>",
+            "Name": "l3.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?per_page=2"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "l1",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Name": "l1.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:4>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:5>",
+            "JobID": "l2",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:8>",
+            "ModifyTime": "<time>",
+            "Name": "l2.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-token",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?next_token=${allocations_idx}.${allocations_id}"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:10>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:7>",
+            "JobID": "l3",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:12>",
+            "ModifyTime": "<time>",
+            "Name": "l3.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-reverse",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?reverse=true&per_page=2"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:10>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:7>",
+            "JobID": "l3",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:12>",
+            "ModifyTime": "<time>",
+            "Name": "l3.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:4>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:5>",
+            "JobID": "l2",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:8>",
+            "ModifyTime": "<time>",
+            "Name": "l2.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-reverse-token",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?reverse=true&next_token=${allocations_idx}.${allocations_id}"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:10>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:7>",
+            "JobID": "l3",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:12>",
+            "ModifyTime": "<time>",
+            "Name": "l3.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:4>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:5>",
+            "JobID": "l2",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:8>",
+            "ModifyTime": "<time>",
+            "Name": "l2.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:1>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:2>",
+            "JobID": "l1",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Name": "l1.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-token-index-only",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?next_token=${allocations_idx}"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:10>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:7>",
+            "JobID": "l3",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:12>",
+            "ModifyTime": "<time>",
+            "Name": "l3.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:3>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-token-no-number",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?next_token=x"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-token-far",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?next_token=100000.a"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

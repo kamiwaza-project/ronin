@@ -233,6 +233,77 @@
         },
         "status": 400
       }
+    },
+    {
+      "name": "evaluate-other-id",
+      "request": {
+        "body": {
+          "JobID": "b"
+        },
+        "method": "POST",
+        "path": "/v1/job/a/evaluate"
+      },
+      "response": {
+        "body": {
+          "text": "JobID not same as job name"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "evaluate-same-id",
+      "request": {
+        "body": {
+          "JobID": "a"
+        },
+        "method": "POST",
+        "path": "/v1/job/a/evaluate"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:5>",
+          "EvalID": "<uuid:4>",
+          "Index": "<index:5>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluate-empty-body",
+      "request": {
+        "body": null,
+        "method": "POST",
+        "path": "/v1/job/a/evaluate"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:6>",
+          "EvalID": "<uuid:5>",
+          "Index": "<index:6>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>"
+        },
+        "status": 200
+      }
     }
   ]
 }

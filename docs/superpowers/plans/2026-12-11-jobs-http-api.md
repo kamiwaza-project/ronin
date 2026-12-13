@@ -1527,7 +1527,7 @@ On 2026-12-13 a service job with `Canary: 1` and `HealthCheck: task_states` was 
 - **`allocation-health`:**
   - `UnhealthyAllocationIDs: [canary]` fails the deployment: "Failed due to unhealthy allocations", `UnhealthyAllocs 1`, plus an evaluation.
   - An unknown allocation is 500 `unknown alloc "<id>"`.
-- **`unblock`** of a deployment that is not multiregion: 200 with every field zero (`EvalID ""`), `X-Nomad-Index: 0`.
+- **`unblock`** of a running deployment that is not multiregion: 200 with every field zero (`EvalID ""`), `X-Nomad-Index: 0`. Unknown and terminal deployments are 500 (Q70, recorded).
 
 Not in H11:
 
@@ -1546,13 +1546,21 @@ Not in H11:
   - Jobs, nodes and a job's deployments keep Q35 (ID). Q8 and Q35 are revised for the three lists.
   - With `prefix`, the order stays `(CreateIndex, ID)`. This is provisional: two items sharing a prefix cannot be recorded deterministically.
 - **Q63 (UUID prefixes, recorded):** the check runs before the lookup, on the prefix with hyphens dropped.
-  - It fails on a non-hex character first (that character's error), then on odd length.
+  - It fails on odd length first, then on the first non-hex character (that character's error). Recorded: `xyz` gives the length error.
   - Texts: `ERR_PREFIX_ODD = "index error: Input (without hyphens) must be even length"`, `ERR_PREFIX_HEX = "index error: Invalid UUID: encoding/hex: invalid byte: U+{code:04X} '{char}'"`.
   - The status is 500.
   - The leads are per route: `eval lookup failed: `, `alloc lookup failed: `, `node lookup failed: `, none for deployments.
-  - Which check wins when a prefix has both faults is provisional, unless Task 44 records `xyz`.
-- **Q64 (`evaluate` body, recorded per Task 44):** an empty body evaluates. A JSON body needs `JobID`, otherwise 400 `Job ID must be specified`. Another ID than the path's follows the Task 44 recording; until then it is provisional, 400 `Job ID does not match`.
-- **Q65 (trailing slash, recorded per Task 44):** for each path prefix ronin serves below (`/v1/job`, `/v1/node`, `/v1/allocation`, `/v1/evaluation`, `/v1/deployment`) the bare prefix is 307 to the prefix plus `/`. The query is kept as Go keeps it (Task 44 records `/v1/job?pretty`). Every method redirects. `<prefix>/` reads the object `""`: 404 with the route's own not-found text and read headers. Prefixes the recording answers differently follow the recording.
+- **Q64 (`evaluate` body, recorded):** an empty body evaluates. A JSON body needs `JobID`, otherwise 400 `Job ID must be specified`. Another ID than the path's is 400 `JobID not same as job name`. The same ID evaluates.
+- **Q65 (trailing slash, recorded):**
+  - For `/v1/job`, `/v1/node`, `/v1/allocation`, `/v1/evaluation` and `/v1/deployment`, the bare prefix is 307 to the prefix plus `/`, with the query kept (`Location: /v1/job/?pretty`). Every method redirects.
+  - `GET` carries `text/html; charset=utf-8` and `<a href="{location}">Temporary Redirect</a>.` plus `\n\n`. Other methods (`PUT` recorded) carry neither content type nor body.
+  - `<prefix>/` is the object read with the ID `""`, recorded per route:
+    - job: 404 `job not found`, with the read headers;
+    - node: 500 `missing node ID`;
+    - deployment: 500 `missing deployment ID`;
+    - allocation: 500 `alloc lookup failed: index error: UUID must be 36 characters`;
+    - evaluation: 500 `failed to lookup eval: eval lookup failed: index error: UUID must be 36 characters`.
+  - The allocation and evaluation texts name a length check, so any ID that is not 36 characters long gets them. This is a provisional generalisation: only `""` is recorded. A 36-character ID that is not found stays 404.
 - **Q66 (deployment reads, recorded):** as observed. `/v1/deployment/:id` blocks on `Deployment`. `/v1/deployment/allocations/:id` blocks on `Allocs` and lists the stubs of `allocs_by_deployment` in `(CreateIndex, ID)` order (provisional; one item recorded).
 - **Q67 (deployment writes, recorded):**
   - The body checks come first, then the deployment's lookup and terminal check (`successful`, `failed`, `cancelled`).
@@ -1569,7 +1577,7 @@ Not in H11:
   - Promotion targets every group with canaries (`All`) or the named groups that exist and have canaries. Names that do not exist are ignored.
   - An empty target is no error: 200, plus an evaluation, and the deployment's `ModifyIndex` moves.
   - Canaries that are not all healthy stay what the watcher says today (`DeploymentError::Unhealthy`, 500, its text provisional): the reference was not seen in that state.
-- **Q70 (unblock, recorded):** the OSS answer, every field zero and `X-Nomad-Index: 0`, whatever the deployment. Task 44 records an unknown ID too.
+- **Q70 (unblock, recorded):** an unknown deployment is 500 `deployment not found`, a terminal one 500 `can't unblock terminal deployment`. A running one (paused: provisional) gets the OSS answer: every field zero and `X-Nomad-Index: 0`.
 
 ### H11 Interfaces
 
@@ -1664,11 +1672,12 @@ Not in H11:
 
 ### Task 47: Trailing-slash redirects
 
-**Files:** Modify `crates/ronin-http/src/lib.rs` (a route per bare prefix in `routes`, answering Q65 for every method; the `<prefix>/` reads); Test `tests/conventions.rs`.
+**Files:** Modify `crates/ronin-http/src/lib.rs` (a route per bare prefix in `routes`, answering Q65 for every method; the `<prefix>/` reads), `allocs.rs`, `evals.rs`, `nodes.rs` (the empty and short IDs); Test `tests/conventions.rs`.
 
 - [ ] **Step 1: write the tests:**
   - `bare_prefixes_redirect`: each recorded redirect step: status, `Location`, content type and raw body, also for `PUT` and with a query;
-  - `a_slash_reads_the_empty_id`: `/v1/job/` is 404 `job not found` with LastContact, and the other recorded `<prefix>/` steps likewise;
+  - `a_slash_reads_the_empty_id`: each recorded `<prefix>/` step (status, text, headers);
+  - `short_alloc_and_eval_ids_are_500`: `/v1/allocation/abc` and `/v1/evaluation/abc` give the length texts; a 36-character unknown ID stays 404;
   - `/v1/jobs/` stays an unknown path.
   
   Run → FAIL.
@@ -1727,7 +1736,7 @@ Not in H11:
   - `body_checks` (no ID, another ID, not JSON);
   - `unknown_and_terminal_deployments` (500 texts);
   - `fail_with_auto_revert` (`RevertedJobVersion` N, the description suffix, a new job version copied from N);
-  - `unblock_is_all_zero`;
+  - `unblock_as_recorded` (running: all zero; unknown and terminal: the 500s);
   - `a_write_carries_its_evaluation` (resume, promote, fail and unhealthy all write a `deployment-watcher` evaluation in the same index; pause writes none);
   - `a_stale_watcher_update_is_dropped` (the watcher holds an update for the deployment's `ModifyIndex` when a fail lands; the update is not applied after it).
   
@@ -1744,7 +1753,7 @@ Not in H11:
   - `GET /v1/job` is 307 to `/v1/job/`;
   - `GET /v1/evaluations?prefix=4` is the recorded 500;
   - `GET /v1/deployments` is `[]`;
-  - `POST /v1/deployment/unblock/<zero UUID>` is all zero.
+  - `POST /v1/deployment/unblock/<zero UUID>` is the recorded 500 `deployment not found`.
   
   Run → PASS.
 - [ ] **Step 2:** run:

@@ -1,7 +1,8 @@
 # Request and response conventions every route shares (jobs HTTP API plan
 # H10, Q48–Q54): `pretty`, compression, X-Nomad-LastContact, the protocol
 # header, token headers, HEAD and other
-# refused methods, unknown paths. Source: the public HTTP API overview,
+# refused methods, unknown paths; trailing-slash redirects, UUID prefixes
+# and the OSS deployment unblock (H11 Task 44). Source: the public HTTP API overview,
 # https://developer.hashicorp.com/nomad/api-docs (pretty, gzip, tokens,
 # LastContact); the details are what the 2.0.7 reference answers.
 # Bodies with indexes inside them are avoided where the body is kept raw,
@@ -11,7 +12,7 @@ description = "pretty, compression, LastContact, protocol header, tokens, refuse
 
 [normalize]
 index_keys = ["x-nomad-index", "Index", "EvalCreateIndex", "JobModifyIndex"]
-headers = ["content-type", "content-encoding", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact", "x-nomad-protocol", "allow"]
+headers = ["content-type", "content-encoding", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact", "x-nomad-protocol", "allow", "location"]
 addresses = true
 
 # A job that is never placed (no node matches), so nothing changes the jobs
@@ -213,3 +214,169 @@ path = "/v1/nope"
 headers = { "Accept-Encoding" = "gzip" }
 raw = true
 expect_status = 404
+
+# --- trailing-slash redirects (H11 Q65) ---
+[[step]]
+name = "redirect-job"
+method = "GET"
+path = "/v1/job"
+raw = true
+
+[[step]]
+name = "redirect-job-query"
+method = "GET"
+path = "/v1/job?pretty"
+raw = true
+
+[[step]]
+name = "redirect-job-put"
+method = "PUT"
+path = "/v1/job"
+raw = true
+body = '{"Job": {"ID": "x"}}'
+
+[[step]]
+name = "redirect-node"
+method = "GET"
+path = "/v1/node"
+raw = true
+
+[[step]]
+name = "redirect-allocation"
+method = "GET"
+path = "/v1/allocation"
+raw = true
+
+[[step]]
+name = "redirect-evaluation"
+method = "GET"
+path = "/v1/evaluation"
+raw = true
+
+[[step]]
+name = "redirect-deployment"
+method = "GET"
+path = "/v1/deployment"
+raw = true
+
+[[step]]
+name = "slash-job"
+method = "GET"
+path = "/v1/job/"
+raw = true
+
+[[step]]
+name = "slash-node"
+method = "GET"
+path = "/v1/node/"
+raw = true
+
+[[step]]
+name = "slash-allocation"
+method = "GET"
+path = "/v1/allocation/"
+raw = true
+
+[[step]]
+name = "slash-evaluation"
+method = "GET"
+path = "/v1/evaluation/"
+raw = true
+
+[[step]]
+name = "slash-deployment"
+method = "GET"
+path = "/v1/deployment/"
+raw = true
+
+# --- UUID prefixes (H11 Q63) ---
+[[step]]
+name = "prefix-evaluations-odd"
+path = "/v1/evaluations?prefix=4"
+raw = true
+
+[[step]]
+name = "prefix-evaluations-hex"
+path = "/v1/evaluations?prefix=4x"
+raw = true
+
+[[step]]
+name = "prefix-evaluations-both"
+path = "/v1/evaluations?prefix=xyz"
+raw = true
+
+[[step]]
+name = "prefix-evaluations-hyphen"
+path = "/v1/evaluations?prefix=00-00000000"
+raw = true
+
+[[step]]
+name = "prefix-allocations-odd"
+path = "/v1/allocations?prefix=4"
+raw = true
+
+[[step]]
+name = "prefix-allocations-hex"
+path = "/v1/allocations?prefix=4x"
+raw = true
+
+[[step]]
+name = "prefix-allocations-both"
+path = "/v1/allocations?prefix=xyz"
+raw = true
+
+[[step]]
+name = "prefix-allocations-hyphen"
+path = "/v1/allocations?prefix=00-00000000"
+raw = true
+
+[[step]]
+name = "prefix-nodes-odd"
+path = "/v1/nodes?prefix=4"
+raw = true
+
+[[step]]
+name = "prefix-nodes-hex"
+path = "/v1/nodes?prefix=4x"
+raw = true
+
+[[step]]
+name = "prefix-nodes-both"
+path = "/v1/nodes?prefix=xyz"
+raw = true
+
+[[step]]
+name = "prefix-nodes-hyphen"
+path = "/v1/nodes?prefix=00-00000000"
+raw = true
+
+[[step]]
+name = "prefix-deployments-odd"
+path = "/v1/deployments?prefix=4"
+raw = true
+
+[[step]]
+name = "prefix-deployments-hex"
+path = "/v1/deployments?prefix=4x"
+raw = true
+
+[[step]]
+name = "prefix-deployments-both"
+path = "/v1/deployments?prefix=xyz"
+raw = true
+
+[[step]]
+name = "prefix-deployments-hyphen"
+path = "/v1/deployments?prefix=00-00000000"
+raw = true
+
+[[step]]
+name = "prefix-jobs"
+path = "/v1/jobs?prefix=w"
+
+# --- deployment unblock without multiregion (H11 Q70) ---
+[[step]]
+name = "unblock-unknown"
+method = "POST"
+path = "/v1/deployment/unblock/00000000-0000-0000-0000-000000000000"
+body = '{"DeploymentID": "00000000-0000-0000-0000-000000000000"}'

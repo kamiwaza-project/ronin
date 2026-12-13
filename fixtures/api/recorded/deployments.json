@@ -1,0 +1,1890 @@
+{
+  "scenario": "deployments",
+  "steps": [
+    {
+      "name": "register-v1",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "web",
+            "Name": "web",
+            "TaskGroups": [
+              {
+                "Count": 2,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Env": {
+                      "V": "1"
+                    },
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ],
+                "Update": {
+                  "AutoPromote": false,
+                  "Canary": 1,
+                  "HealthCheck": "task_states",
+                  "HealthyDeadline": 60000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 1000000000,
+                  "ProgressDeadline": 120000000000
+                }
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:1>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "first-successful",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/web/deployment"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:2>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:1>",
+          "JobSpecModifyIndex": "<index:1>",
+          "JobVersion": 0,
+          "ModifyIndex": "<index:3>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "successful",
+          "StatusDescription": "Deployment completed successfully",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 0,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 2,
+              "PlacedAllocs": 2,
+              "PlacedCanaries": null,
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-v2",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "web",
+            "Name": "web",
+            "TaskGroups": [
+              {
+                "Count": 2,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Env": {
+                      "V": "2"
+                    },
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ],
+                "Update": {
+                  "AutoPromote": false,
+                  "Canary": 1,
+                  "HealthCheck": "task_states",
+                  "HealthyDeadline": 60000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 1000000000,
+                  "ProgressDeadline": 120000000000
+                }
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:4>",
+          "EvalID": "<uuid:3>",
+          "Index": "<index:4>",
+          "JobModifyIndex": "<index:4>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "canary-healthy",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/web/deployment"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:6>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running but requires manual promotion",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:6>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running but requires manual promotion",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/allocations/<uuid:4>"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": {
+              "Canary": true,
+              "Healthy": true,
+              "ModifyIndex": "<index:6>",
+              "Timestamp": "<time>"
+            },
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:3>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:5>",
+            "JobID": "web",
+            "JobType": "service",
+            "JobVersion": 1,
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": "<time>",
+            "Name": "web.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:6>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "EvalPriority": 50,
+            "ID": "<uuid:2>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:1>",
+            "JobID": "web",
+            "JobModifyIndex": "<index:1>",
+            "JobSpecModifyIndex": "<index:1>",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Status": "successful",
+            "StatusDescription": "Deployment completed successfully",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 0,
+                "DesiredTotal": 2,
+                "HealthyAllocs": 2,
+                "PlacedAllocs": 2,
+                "PlacedCanaries": null,
+                "ProgressDeadline": 120000000000,
+                "Promoted": false,
+                "RequireProgressBy": "<time>",
+                "UnhealthyAllocs": 0
+              }
+            }
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "EvalPriority": 50,
+            "ID": "<uuid:4>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:1>",
+            "JobID": "web",
+            "JobModifyIndex": "<index:4>",
+            "JobSpecModifyIndex": "<index:4>",
+            "JobVersion": 1,
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Status": "running",
+            "StatusDescription": "Deployment is running but requires manual promotion",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 1,
+                "DesiredTotal": 2,
+                "HealthyAllocs": 1,
+                "PlacedAllocs": 1,
+                "PlacedCanaries": [
+                  "<uuid:5>"
+                ],
+                "ProgressDeadline": 120000000000,
+                "Promoted": false,
+                "RequireProgressBy": "<time>",
+                "UnhealthyAllocs": 0
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?per_page=1"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "EvalPriority": 50,
+            "ID": "<uuid:2>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:1>",
+            "JobID": "web",
+            "JobModifyIndex": "<index:1>",
+            "JobSpecModifyIndex": "<index:1>",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Status": "successful",
+            "StatusDescription": "Deployment completed successfully",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 0,
+                "DesiredTotal": 2,
+                "HealthyAllocs": 2,
+                "PlacedAllocs": 2,
+                "PlacedCanaries": null,
+                "ProgressDeadline": 120000000000,
+                "Promoted": false,
+                "RequireProgressBy": "<time>",
+                "UnhealthyAllocs": 0
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-token",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?next_token=${second_idx}.${second_id}"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "EvalPriority": 50,
+            "ID": "<uuid:4>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:1>",
+            "JobID": "web",
+            "JobModifyIndex": "<index:4>",
+            "JobSpecModifyIndex": "<index:4>",
+            "JobVersion": 1,
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Status": "running",
+            "StatusDescription": "Deployment is running but requires manual promotion",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 1,
+                "DesiredTotal": 2,
+                "HealthyAllocs": 1,
+                "PlacedAllocs": 1,
+                "PlacedCanaries": [
+                  "<uuid:5>"
+                ],
+                "ProgressDeadline": 120000000000,
+                "Promoted": false,
+                "RequireProgressBy": "<time>",
+                "UnhealthyAllocs": 0
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-reverse",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?reverse=true&per_page=1"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "EvalPriority": 50,
+            "ID": "<uuid:4>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:1>",
+            "JobID": "web",
+            "JobModifyIndex": "<index:4>",
+            "JobSpecModifyIndex": "<index:4>",
+            "JobVersion": 1,
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Status": "running",
+            "StatusDescription": "Deployment is running but requires manual promotion",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 1,
+                "DesiredTotal": 2,
+                "HealthyAllocs": 1,
+                "PlacedAllocs": 1,
+                "PlacedCanaries": [
+                  "<uuid:5>"
+                ],
+                "ProgressDeadline": 120000000000,
+                "Promoted": false,
+                "RequireProgressBy": "<time>",
+                "UnhealthyAllocs": 0
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "unblock-running",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/unblock/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": 0,
+          "EvalCreateIndex": 0,
+          "EvalID": "",
+          "Index": 0,
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pause",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>",
+          "Pause": true
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:7>",
+          "EvalCreateIndex": 0,
+          "EvalID": "",
+          "Index": "<index:7>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:7>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pause-again",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>",
+          "Pause": true
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:8>",
+          "EvalCreateIndex": 0,
+          "EvalID": "",
+          "Index": "<index:8>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:8>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-paused",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:8>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "paused",
+          "StatusDescription": "Deployment is paused",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:8>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "promote-nothing",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/promote/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:9>",
+          "EvalCreateIndex": "<index:9>",
+          "EvalID": "<uuid:7>",
+          "Index": "<index:9>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "promote-unknown-group",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>",
+          "Groups": [
+            "nope"
+          ]
+        },
+        "method": "POST",
+        "path": "/v1/deployment/promote/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:10>",
+          "EvalCreateIndex": "<index:10>",
+          "EvalID": "<uuid:8>",
+          "Index": "<index:10>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:10>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-not-promoted",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:10>",
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Status": "paused",
+          "StatusDescription": "Deployment is paused",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:10>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "promote-all-paused",
+      "request": {
+        "body": {
+          "All": true,
+          "DeploymentID": "<uuid:4>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/promote/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:11>",
+          "EvalCreateIndex": "<index:11>",
+          "EvalID": "<uuid:9>",
+          "Index": "<index:11>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-promoted-paused",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:11>",
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Status": "paused",
+          "StatusDescription": "Deployment is paused",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": true,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pause-no-id",
+      "request": {
+        "body": {
+          "Pause": false
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "DeploymentID must be specified"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "pause-other-id",
+      "request": {
+        "body": {
+          "DeploymentID": "other",
+          "Pause": false
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "Deployment ID does not match"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "pause-not-json",
+      "request": {
+        "body": {
+          "text": "not json"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "invalid character 'o' in literal null (expecting 'u')"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "resume",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>",
+          "Pause": false
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:12>",
+          "EvalCreateIndex": "<index:12>",
+          "EvalID": "<uuid:10>",
+          "Index": "<index:12>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-resumed",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:12>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": true,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "successful",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:4>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:4>",
+          "JobSpecModifyIndex": "<index:4>",
+          "JobVersion": 1,
+          "ModifyIndex": "<index:13>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "successful",
+          "StatusDescription": "Deployment completed successfully",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 2,
+              "PlacedAllocs": 2,
+              "PlacedCanaries": [
+                "<uuid:5>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": true,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:13>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "promote-terminal",
+      "request": {
+        "body": {
+          "All": true,
+          "DeploymentID": "<uuid:4>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/promote/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "can't promote terminal deployment"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "pause-terminal",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>",
+          "Pause": true
+        },
+        "method": "POST",
+        "path": "/v1/deployment/pause/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "can't pause terminal deployment"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "fail-terminal",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/fail/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "can't fail terminal deployment"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "read-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:11>"
+      },
+      "response": {
+        "body": {
+          "raw": "deployment not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:13>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "fail-missing",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:11>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/fail/<uuid:11>"
+      },
+      "response": {
+        "body": {
+          "raw": "deployment not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "allocations-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/allocations/<uuid:11>"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:13>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "unblock-terminal",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:4>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/unblock/<uuid:4>"
+      },
+      "response": {
+        "body": {
+          "raw": "can't unblock terminal deployment"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "register-v3",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "web",
+            "Name": "web",
+            "TaskGroups": [
+              {
+                "Count": 2,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Env": {
+                      "V": "3"
+                    },
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ],
+                "Update": {
+                  "AutoPromote": false,
+                  "Canary": 1,
+                  "HealthCheck": "task_states",
+                  "HealthyDeadline": 60000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 1000000000,
+                  "ProgressDeadline": 120000000000
+                }
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:14>",
+          "EvalID": "<uuid:12>",
+          "Index": "<index:14>",
+          "JobModifyIndex": "<index:14>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:14>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "canary-healthy-v3",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/web/deployment"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:15>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:13>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:14>",
+          "JobSpecModifyIndex": "<index:14>",
+          "JobVersion": 2,
+          "ModifyIndex": "<index:16>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running but requires manual promotion",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:14>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:16>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations-v3",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/allocations/<uuid:13>"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": "<index:15>",
+            "CreateTime": "<time>",
+            "DeploymentStatus": {
+              "Canary": true,
+              "Healthy": true,
+              "ModifyIndex": "<index:16>",
+              "Timestamp": "<time>"
+            },
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:12>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:14>",
+            "JobID": "web",
+            "JobType": "service",
+            "JobVersion": 2,
+            "ModifyIndex": "<index:16>",
+            "ModifyTime": "<time>",
+            "Name": "web.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:6>",
+            "NodeName": "nomad-reference",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": "<volatile>"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:16>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "health-unknown-alloc",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:13>",
+          "HealthyAllocationIDs": [
+            "<uuid:11>"
+          ]
+        },
+        "method": "POST",
+        "path": "/v1/deployment/allocation-health/<uuid:13>"
+      },
+      "response": {
+        "body": {
+          "raw": "unknown alloc \"<uuid:11>\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "health-unhealthy",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:13>",
+          "UnhealthyAllocationIDs": [
+            "<uuid:14>"
+          ]
+        },
+        "method": "POST",
+        "path": "/v1/deployment/allocation-health/<uuid:13>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:17>",
+          "EvalCreateIndex": "<index:17>",
+          "EvalID": "<uuid:15>",
+          "Index": "<index:17>",
+          "RevertedJobVersion": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:17>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-unhealthy",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:13>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:15>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:13>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:14>",
+          "JobSpecModifyIndex": "<index:14>",
+          "JobVersion": 2,
+          "ModifyIndex": "<index:17>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "failed",
+          "StatusDescription": "Failed due to unhealthy allocations",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 0,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:14>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 1
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:17>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-v4",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "web",
+            "Name": "web",
+            "TaskGroups": [
+              {
+                "Count": 2,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Env": {
+                      "V": "4"
+                    },
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ],
+                "Update": {
+                  "AutoPromote": false,
+                  "AutoRevert": true,
+                  "Canary": 1,
+                  "HealthCheck": "task_states",
+                  "HealthyDeadline": 60000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 1000000000,
+                  "ProgressDeadline": 120000000000
+                }
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:18>",
+          "EvalID": "<uuid:16>",
+          "Index": "<index:18>",
+          "JobModifyIndex": "<index:18>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:18>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "canary-healthy-v4",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/web/deployment"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:19>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:17>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:18>",
+          "JobSpecModifyIndex": "<index:18>",
+          "JobVersion": 3,
+          "ModifyIndex": "<index:20>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running but requires manual promotion",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": true,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:18>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fail",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:17>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/fail/<uuid:17>"
+      },
+      "response": {
+        "body": {
+          "DeploymentModifyIndex": "<index:21>",
+          "EvalCreateIndex": "<index:21>",
+          "EvalID": "<uuid:19>",
+          "Index": "<index:21>",
+          "RevertedJobVersion": 1
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:21>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-failed",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/<uuid:17>"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:19>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:17>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:1>",
+          "JobID": "web",
+          "JobModifyIndex": "<index:18>",
+          "JobSpecModifyIndex": "<index:18>",
+          "JobVersion": 3,
+          "ModifyIndex": "<index:21>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Status": "failed",
+          "StatusDescription": "Deployment marked as failed - rolling back to job version 1",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": true,
+              "DesiredCanaries": 1,
+              "DesiredTotal": 2,
+              "HealthyAllocs": 1,
+              "PlacedAllocs": 1,
+              "PlacedCanaries": [
+                "<uuid:18>"
+              ],
+              "ProgressDeadline": 120000000000,
+              "Promoted": false,
+              "RequireProgressBy": "<time>",
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:21>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "job-after-revert",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/web"
+      },
+      "response": {
+        "body": {
+          "Affinities": null,
+          "AllAtOnce": false,
+          "Constraints": null,
+          "ConsulNamespace": "",
+          "CreateIndex": "<index:1>",
+          "Datacenters": [
+            "*"
+          ],
+          "DispatchIdempotencyToken": "",
+          "Dispatched": false,
+          "ID": "web",
+          "JobModifyIndex": "<index:21>",
+          "Meta": null,
+          "ModifyIndex": "<index:21>",
+          "Multiregion": null,
+          "Name": "web",
+          "Namespace": "default",
+          "NodePool": "default",
+          "NomadTokenID": "",
+          "ParameterizedJob": null,
+          "ParentID": "",
+          "Payload": null,
+          "Periodic": null,
+          "Priority": 50,
+          "Region": "global",
+          "Spreads": null,
+          "Stable": true,
+          "Status": "running",
+          "StatusDescription": "",
+          "Stop": false,
+          "SubmitTime": "<time>",
+          "TaskGroups": [
+            {
+              "Affinities": null,
+              "Constraints": null,
+              "Consul": null,
+              "Count": 2,
+              "Disconnect": null,
+              "EphemeralDisk": {
+                "Migrate": false,
+                "SizeMB": 300,
+                "Sticky": false
+              },
+              "HasPerAllocVolumes": false,
+              "MaxClientDisconnect": null,
+              "MaxRunDuration": null,
+              "Meta": null,
+              "Migrate": {
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000
+              },
+              "Name": "g",
+              "Networks": null,
+              "PreventRescheduleOnLost": false,
+              "ReschedulePolicy": {
+                "Attempts": 0,
+                "Delay": 30000000000,
+                "DelayFunction": "exponential",
+                "Interval": 0,
+                "MaxDelay": 3600000000000,
+                "Unlimited": true
+              },
+              "RestartPolicy": {
+                "Attempts": 2,
+                "Delay": 15000000000,
+                "Interval": 1800000000000,
+                "Mode": "fail",
+                "RenderTemplates": false
+              },
+              "Scaling": null,
+              "Services": null,
+              "ShutdownDelay": null,
+              "Spreads": null,
+              "StopAfterClientDisconnect": null,
+              "Tasks": [
+                {
+                  "Actions": null,
+                  "Affinities": null,
+                  "Artifacts": null,
+                  "CSIPluginConfig": null,
+                  "Config": {
+                    "args": [
+                      "3600"
+                    ],
+                    "command": "/bin/sleep"
+                  },
+                  "Constraints": null,
+                  "Consul": null,
+                  "DispatchPayload": null,
+                  "Driver": "raw_exec",
+                  "Env": {
+                    "V": "2"
+                  },
+                  "Identities": null,
+                  "Identity": {
+                    "Audience": [
+                      "nomadproject.io"
+                    ],
+                    "ChangeMode": "",
+                    "ChangeSignal": "",
+                    "Env": false,
+                    "ExtraClaims": null,
+                    "File": false,
+                    "Filepath": "",
+                    "Name": "default",
+                    "ServiceName": "",
+                    "TTL": 0
+                  },
+                  "KillSignal": "",
+                  "KillTimeout": 5000000000,
+                  "Kind": "",
+                  "Leader": false,
+                  "Lifecycle": null,
+                  "LogConfig": {
+                    "Disabled": false,
+                    "MaxFileSizeMB": 10,
+                    "MaxFiles": 10
+                  },
+                  "Meta": null,
+                  "Name": "t",
+                  "Resources": {
+                    "CPU": 50,
+                    "Cores": 0,
+                    "Devices": null,
+                    "DiskMB": 0,
+                    "IOPS": 0,
+                    "MemoryMB": 32,
+                    "MemoryMaxMB": 0,
+                    "NUMA": null,
+                    "Networks": null,
+                    "SecretsMB": 0
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "ScalingPolicies": null,
+                  "Schedule": null,
+                  "Secrets": null,
+                  "Services": null,
+                  "ShutdownDelay": 0,
+                  "Templates": null,
+                  "User": "",
+                  "Vault": null,
+                  "VolumeMounts": null
+                }
+              ],
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 1,
+                "HealthCheck": "task_states",
+                "HealthyDeadline": 60000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 1000000000,
+                "ProgressDeadline": 120000000000,
+                "Stagger": 30000000000
+              },
+              "Volumes": null
+            }
+          ],
+          "Type": "service",
+          "UI": null,
+          "Update": {
+            "AutoPromote": false,
+            "AutoRevert": false,
+            "Canary": 0,
+            "HealthCheck": "",
+            "HealthyDeadline": 0,
+            "MaxParallel": 1,
+            "MinHealthyTime": 0,
+            "ProgressDeadline": 0,
+            "Stagger": 30000000000
+          },
+          "VaultNamespace": "",
+          "Version": 4,
+          "VersionTag": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:21>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

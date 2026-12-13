@@ -643,6 +643,597 @@
         },
         "status": 404
       }
+    },
+    {
+      "name": "redirect-job",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/job/",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "redirect-job-query",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job?pretty"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/job/?pretty\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/job/?pretty",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "redirect-job-put",
+      "request": {
+        "body": {
+          "Job": {
+            "ID": "x"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/job"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "location": "/v1/job/",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "redirect-node",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/node/\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/node/",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "redirect-allocation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocation"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/allocation/\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/allocation/",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "redirect-evaluation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/evaluation/\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/evaluation/",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "redirect-deployment",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/deployment/\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/deployment/",
+          "vary": "Accept-Encoding"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "slash-job",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/"
+      },
+      "response": {
+        "body": {
+          "raw": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "slash-node",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/"
+      },
+      "response": {
+        "body": {
+          "raw": "missing node ID"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "slash-allocation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocation/"
+      },
+      "response": {
+        "body": {
+          "raw": "alloc lookup failed: index error: UUID must be 36 characters"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "slash-evaluation",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/"
+      },
+      "response": {
+        "body": {
+          "raw": "failed to lookup eval: eval lookup failed: index error: UUID must be 36 characters"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "slash-deployment",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployment/"
+      },
+      "response": {
+        "body": {
+          "raw": "missing deployment ID"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-evaluations-odd",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?prefix=4"
+      },
+      "response": {
+        "body": {
+          "raw": "eval lookup failed: index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-evaluations-hex",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?prefix=4x"
+      },
+      "response": {
+        "body": {
+          "raw": "eval lookup failed: index error: Invalid UUID: encoding/hex: invalid byte: U+0078 'x'"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-evaluations-both",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?prefix=xyz"
+      },
+      "response": {
+        "body": {
+          "raw": "eval lookup failed: index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-evaluations-hyphen",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?prefix=00-00000000"
+      },
+      "response": {
+        "body": {
+          "raw": "[]"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-allocations-odd",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?prefix=4"
+      },
+      "response": {
+        "body": {
+          "raw": "alloc lookup failed: index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-allocations-hex",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?prefix=4x"
+      },
+      "response": {
+        "body": {
+          "raw": "alloc lookup failed: index error: Invalid UUID: encoding/hex: invalid byte: U+0078 'x'"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-allocations-both",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?prefix=xyz"
+      },
+      "response": {
+        "body": {
+          "raw": "alloc lookup failed: index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-allocations-hyphen",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations?prefix=00-00000000"
+      },
+      "response": {
+        "body": {
+          "raw": "[]"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-nodes-odd",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/nodes?prefix=4"
+      },
+      "response": {
+        "body": {
+          "raw": "node lookup failed: index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-nodes-hex",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/nodes?prefix=4x"
+      },
+      "response": {
+        "body": {
+          "raw": "node lookup failed: index error: Invalid UUID: encoding/hex: invalid byte: U+0078 'x'"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-nodes-both",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/nodes?prefix=xyz"
+      },
+      "response": {
+        "body": {
+          "raw": "node lookup failed: index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-nodes-hyphen",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/nodes?prefix=00-00000000"
+      },
+      "response": {
+        "body": {
+          "raw": "[]"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-deployments-odd",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?prefix=4"
+      },
+      "response": {
+        "body": {
+          "raw": "index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-deployments-hex",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?prefix=4x"
+      },
+      "response": {
+        "body": {
+          "raw": "index error: Invalid UUID: encoding/hex: invalid byte: U+0078 'x'"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-deployments-both",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?prefix=xyz"
+      },
+      "response": {
+        "body": {
+          "raw": "index error: Input (without hyphens) must be even length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-deployments-hyphen",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments?prefix=00-00000000"
+      },
+      "response": {
+        "body": {
+          "raw": "[]"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-jobs",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs?prefix=w"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "unblock-unknown",
+      "request": {
+        "body": {
+          "DeploymentID": "<uuid:2>"
+        },
+        "method": "POST",
+        "path": "/v1/deployment/unblock/<uuid:2>"
+      },
+      "response": {
+        "body": {
+          "text": "deployment not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
     }
   ]
 }

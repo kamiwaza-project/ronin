@@ -112,6 +112,10 @@ pub struct Step {
     /// JSON, for formatting that parsing would lose.
     #[serde(default)]
     pub raw: bool,
+    /// Record the path as written, `${var}` and all, instead of substituted:
+    /// for captured values that differ between runs (an index in a token).
+    #[serde(default)]
+    pub path_template: bool,
 }
 
 /// Repeat a request until a JSON pointer in the response equals a value.
@@ -236,6 +240,8 @@ impl Default for HttpTransport {
     fn default() -> Self {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // A redirect is an answer to record, not to follow.
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(30)))
             .build();
         Self {
@@ -376,7 +382,7 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
             .collect();
         steps.push(json!({
             "name": step.name,
-            "request": { "method": step.method, "path": path, "body": body.as_deref().map(parse_body) },
+            "request": { "method": step.method, "path": if step.path_template { &step.path } else { &path }, "body": body.as_deref().map(parse_body) },
             "response": { "status": exchange.status, "headers": recorded_headers, "body": response_body },
         }));
     }
@@ -669,6 +675,78 @@ mod tests {
 
     const UUID_A: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
     const UUID_B: &str = "ffffffff-0000-1111-2222-333333333333";
+
+    // req: CR-2 (a step whose path carries a captured index records the
+    // path as written, so the index's shift between runs is no difference)
+    #[test]
+    fn template_paths_record_the_template() {
+        let s = scenario(
+            r#"
+name = "t"
+[[step]]
+name = "a"
+path = "/v1/a"
+capture = { idx = "/Index" }
+[[step]]
+name = "b"
+path = "/v1/b?next_token=${idx}"
+path_template = true
+[[step]]
+name = "c"
+path = "/v1/c?next_token=${idx}"
+"#,
+        );
+        let fake = Fake::new(vec![
+            (200, &[], r#"{"Index": 21}"#),
+            (200, &[], "{}"),
+            (200, &[], "{}"),
+        ]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(
+            rec["steps"][1]["request"]["path"],
+            "/v1/b?next_token=${idx}"
+        );
+        assert_eq!(rec["steps"][2]["request"]["path"], "/v1/c?next_token=21");
+        assert_eq!(fake.seen.borrow()[1].1, "http://x/v1/b?next_token=21");
+    }
+
+    // req: CR-2 (a redirect is recorded as the reference answers it, not
+    // followed: H11 Task 44)
+    #[test]
+    fn redirects_are_recorded_not_followed() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            let body = "<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n";
+            write!(
+                stream,
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/job/\r\n\
+                 Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let reply = HttpTransport::default()
+            .send(
+                "GET",
+                &format!("http://{addr}/v1/job"),
+                &BTreeMap::new(),
+                None,
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(reply.status, 307);
+        assert_eq!(reply.headers["location"], "/v1/job/");
+        assert_eq!(
+            reply.body,
+            "<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n"
+        );
+    }
 
     #[test]
     fn waiting_steps_repeat_until_the_pointer_matches() {

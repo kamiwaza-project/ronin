@@ -2,7 +2,7 @@
 # follow-up (jobs HTTP API plan H10, "Observed, outside H10"). Not replayed
 # by compat-api.
 name = "followups"
-description = "index of an empty table, the evaluations next token, evaluate with {}"
+description = "index of an empty table, the evaluations next token, evaluate with a body"
 
 [normalize]
 index_keys = ["x-nomad-index", "Index", "EvalCreateIndex", "JobModifyIndex", "CreateIndex", "ModifyIndex", "SnapshotIndex"]
@@ -54,3 +54,21 @@ method = "POST"
 path = "/v1/job/a/evaluate"
 body = "{}"
 expect_status = 400
+
+# H11 Task 44: the body's JobID against the path's.
+[[step]]
+name = "evaluate-other-id"
+method = "POST"
+path = "/v1/job/a/evaluate"
+body = '{"JobID": "b"}'
+
+[[step]]
+name = "evaluate-same-id"
+method = "POST"
+path = "/v1/job/a/evaluate"
+body = '{"JobID": "a"}'
+
+[[step]]
+name = "evaluate-empty-body"
+method = "POST"
+path = "/v1/job/a/evaluate"

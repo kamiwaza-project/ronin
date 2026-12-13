@@ -1,0 +1,330 @@
+# The deployment routes (jobs HTTP API plan H11, Q66–Q70), driven as
+# observed on 2026-12-13: a service job with one canary through four
+# versions. Routes and bodies: https://developer.hashicorp.com/nomad/api-docs/deployments
+# Not replayed against the dev agent: it has no client, so no allocation
+# becomes healthy. /v1/job/web/deployments lists by ID, which random IDs
+# make non-deterministic, so it is not recorded here.
+name = "deployments"
+description = "deployment reads, pause, promote, fail, allocation health, unblock"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact", "x-nomad-nexttoken"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex", "DeploymentModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+volatile_keys = ["AllocationTime", "TaskStates", "x-nomad-nexttoken"]
+addresses = true
+
+[[step]]
+name = "register-v1"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 2,
+    "Update": {"MaxParallel": 1, "Canary": 1, "AutoPromote": false, "MinHealthyTime": 1000000000,
+      "HealthyDeadline": 60000000000, "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+    "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["3600"]},
+      "Env": {"V": "1"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "first-successful"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful", attempts = 120, interval_ms = 500 }
+
+[[step]]
+name = "register-v2"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 2,
+    "Update": {"MaxParallel": 1, "Canary": 1, "AutoPromote": false, "MinHealthyTime": 1000000000,
+      "HealthyDeadline": 60000000000, "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+    "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["3600"]},
+      "Env": {"V": "2"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "canary-healthy"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/TaskGroups/g/HealthyAllocs", equals = 1, attempts = 120, interval_ms = 500 }
+capture = { dep = "/ID" }
+
+[[step]]
+name = "read"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+
+[[step]]
+name = "allocations"
+path = "/v1/deployment/allocations/${dep}"
+expect_status = 200
+
+[[step]]
+name = "list"
+path = "/v1/deployments"
+expect_status = 200
+capture = { second_idx = "/1/CreateIndex", second_id = "/1/ID" }
+
+[[step]]
+name = "list-page"
+path = "/v1/deployments?per_page=1"
+expect_status = 200
+
+[[step]]
+name = "list-token"
+path = "/v1/deployments?next_token=${second_idx}.${second_id}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "list-reverse"
+path = "/v1/deployments?reverse=true&per_page=1"
+expect_status = 200
+
+[[step]]
+name = "unblock-running"
+method = "POST"
+path = "/v1/deployment/unblock/${dep}"
+body = '{"DeploymentID": "${dep}"}'
+expect_status = 200
+
+[[step]]
+name = "pause"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "${dep}", "Pause": true}'
+expect_status = 200
+
+[[step]]
+name = "pause-again"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "${dep}", "Pause": true}'
+expect_status = 200
+
+[[step]]
+name = "read-paused"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+
+[[step]]
+name = "promote-nothing"
+method = "POST"
+path = "/v1/deployment/promote/${dep}"
+body = '{"DeploymentID": "${dep}"}'
+expect_status = 200
+
+[[step]]
+name = "promote-unknown-group"
+method = "POST"
+path = "/v1/deployment/promote/${dep}"
+body = '{"DeploymentID": "${dep}", "Groups": ["nope"]}'
+expect_status = 200
+
+[[step]]
+name = "read-not-promoted"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+
+[[step]]
+name = "promote-all-paused"
+method = "POST"
+path = "/v1/deployment/promote/${dep}"
+body = '{"DeploymentID": "${dep}", "All": true}'
+expect_status = 200
+
+[[step]]
+name = "read-promoted-paused"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+
+[[step]]
+name = "pause-no-id"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"Pause": false}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "pause-other-id"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "other", "Pause": false}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "pause-not-json"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = 'not json'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "resume"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "${dep}", "Pause": false}'
+expect_status = 200
+
+[[step]]
+name = "read-resumed"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+
+[[step]]
+name = "successful"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful", attempts = 120, interval_ms = 500 }
+
+[[step]]
+name = "promote-terminal"
+method = "POST"
+path = "/v1/deployment/promote/${dep}"
+body = '{"DeploymentID": "${dep}", "All": true}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "pause-terminal"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "${dep}", "Pause": true}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "fail-terminal"
+method = "POST"
+path = "/v1/deployment/fail/${dep}"
+body = '{"DeploymentID": "${dep}"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "read-missing"
+path = "/v1/deployment/00000000-0000-0000-0000-000000000000"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "fail-missing"
+method = "POST"
+path = "/v1/deployment/fail/00000000-0000-0000-0000-000000000000"
+body = '{"DeploymentID": "00000000-0000-0000-0000-000000000000"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "allocations-missing"
+path = "/v1/deployment/allocations/00000000-0000-0000-0000-000000000000"
+expect_status = 200
+
+[[step]]
+name = "unblock-terminal"
+method = "POST"
+path = "/v1/deployment/unblock/${dep}"
+body = '{"DeploymentID": "${dep}"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "register-v3"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 2,
+    "Update": {"MaxParallel": 1, "Canary": 1, "AutoPromote": false, "MinHealthyTime": 1000000000,
+      "HealthyDeadline": 60000000000, "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+    "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["3600"]},
+      "Env": {"V": "3"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "canary-healthy-v3"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/TaskGroups/g/HealthyAllocs", equals = 1, attempts = 120, interval_ms = 500 }
+capture = { dep3 = "/ID" }
+
+[[step]]
+name = "allocations-v3"
+path = "/v1/deployment/allocations/${dep3}"
+expect_status = 200
+capture = { canary = "/0/ID" }
+
+[[step]]
+name = "health-unknown-alloc"
+method = "POST"
+path = "/v1/deployment/allocation-health/${dep3}"
+body = '{"DeploymentID": "${dep3}", "HealthyAllocationIDs": ["00000000-0000-0000-0000-000000000000"]}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "health-unhealthy"
+method = "POST"
+path = "/v1/deployment/allocation-health/${dep3}"
+body = '{"DeploymentID": "${dep3}", "UnhealthyAllocationIDs": ["${canary}"]}'
+expect_status = 200
+
+[[step]]
+name = "read-unhealthy"
+path = "/v1/deployment/${dep3}"
+expect_status = 200
+
+[[step]]
+name = "register-v4"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 2,
+    "Update": {"MaxParallel": 1, "Canary": 1, "AutoPromote": false, "AutoRevert": true, "MinHealthyTime": 1000000000,
+      "HealthyDeadline": 60000000000, "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+    "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["3600"]},
+      "Env": {"V": "4"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "canary-healthy-v4"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/TaskGroups/g/HealthyAllocs", equals = 1, attempts = 120, interval_ms = 500 }
+capture = { dep4 = "/ID" }
+
+[[step]]
+name = "fail"
+method = "POST"
+path = "/v1/deployment/fail/${dep4}"
+body = '{"DeploymentID": "${dep4}"}'
+expect_status = 200
+
+[[step]]
+name = "read-failed"
+path = "/v1/deployment/${dep4}"
+expect_status = 200
+
+[[step]]
+name = "job-after-revert"
+path = "/v1/job/web"
+expect_status = 200

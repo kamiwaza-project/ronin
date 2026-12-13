@@ -71,11 +71,37 @@ Recorded 2026-12-13, for a later ronin milestone:
 
 - A read of an empty table answers `X-Nomad-Index: 0` (`GET /v1/jobs` on a fresh agent).
 - `GET /v1/evaluations?per_page=1` answers `X-Nomad-Nexttoken` in the form `<CreateIndex>.<ID>` of the next evaluation (seen as `11.<uuid>` and `12.<uuid>`). The recording marks the header `<volatile>`, because the index inside the text shifts between runs.
-- `POST /v1/job/:id/evaluate` with the body `{}` is 400 `Job ID must be specified`; an empty body evaluates.
+- `POST /v1/job/:id/evaluate` with the body `{}` is 400 `Job ID must be specified`, `{"JobID": <other>}` is 400 `JobID not same as job name`; an empty body and the path's own `JobID` evaluate.
+
+### Lists, tokens and UUID prefixes (`lists.toml`, `conventions.toml`)
+
+Recorded 2026-12-13:
+
+- `/v1/evaluations`, `/v1/allocations` and `/v1/deployments` list by `CreateIndex`, then ID. Their next token is `<CreateIndex>.<ID>` of the first item of the next page; a token built that way selects exactly that item onward. With `reverse=true` the list runs downward from the token, the token itself included. A token's index is compared as a number (`100000.a` gives `[]`), a token without `.` starts at that index, and a token that is no number (`x`) gives `[]` with 200. `/v1/job/:id/deployments` lists by ID (seen with `curl`; not recordable deterministically).
+- On those three lists and `/v1/nodes`, `prefix` is a UUID prefix with hyphens dropped. An odd number of digits is 500 `<lead>index error: Input (without hyphens) must be even length`; then a non-hex character is 500 `<lead>index error: Invalid UUID: encoding/hex: invalid byte: U+0078 'x'`. The lead is `eval lookup failed: `, `alloc lookup failed: `, `node lookup failed: `, and empty for deployments. `xyz` gives the length error. `/v1/jobs?prefix=` is a plain string prefix.
+
+### Trailing slashes (`conventions.toml`)
+
+- `/v1/job`, `/v1/node`, `/v1/allocation`, `/v1/evaluation` and `/v1/deployment` are 307 to the same path with `/` appended, the query kept (`Location: /v1/job/?pretty`). A `GET` carries `text/html; charset=utf-8` and `<a href="/v1/job/">Temporary Redirect</a>.` plus `\n\n`; a `PUT` carries no content type and no body.
+- `<prefix>/` reads the ID `""`: job 404 `job not found` (read headers); node 500 `missing node ID`; deployment 500 `missing deployment ID`; allocation 500 `alloc lookup failed: index error: UUID must be 36 characters`; evaluation 500 `failed to lookup eval: eval lookup failed: index error: UUID must be 36 characters`.
+
+### Deployments (`deployments.toml`)
+
+Recorded 2026-12-13 with a service job of `Count: 2`, `Canary: 1`, `HealthCheck: task_states`, `MinHealthyTime: 1s`, through four versions. Routes and bodies: https://developer.hashicorp.com/nomad/api-docs/deployments.
+
+- `GET /v1/deployment/:id` answers the deployment with the read headers; a missing one is 404 `deployment not found`. `GET /v1/deployment/allocations/:id` answers allocation stubs; a missing deployment gives `[]`. `GET /v1/deployments` takes `prefix`, `per_page`, `next_token`, `reverse` as above.
+- Statuses and descriptions seen: `running` "Deployment is running but requires manual promotion" (canaries waiting), `running` "Deployment is running" (after a resume), `paused` "Deployment is paused", `successful` "Deployment completed successfully", `failed` "Failed due to unhealthy allocations", `failed` "Deployment marked as failed", with ` - rolling back to job version N` on an auto-revert.
+- Writes answer `{"DeploymentModifyIndex", "EvalCreateIndex", "EvalID", "Index", "RevertedJobVersion"}` with `X-Nomad-Index` = `Index`. Body checks: no `DeploymentID` is 400 `DeploymentID must be specified`, another one 400 `Deployment ID does not match`, a body that is not JSON 400 with the Go decoder's text.
+- `pause`: `Pause: true` writes `paused` without an evaluation (`EvalID ""`, `EvalCreateIndex 0`); pausing again writes again. `Pause: false` writes `running` "Deployment is running" with an evaluation.
+- `promote`: `All: true` promotes the canaries, also while paused (the status stays `paused`); no `All` and no `Groups`, or only unknown `Groups`, still write (new index, an evaluation) and promote nothing.
+- `fail` writes `failed` "Deployment marked as failed" with an evaluation; with `AutoRevert`, `RevertedJobVersion` names the version rolled back to and the description says so.
+- `allocation-health` with the canary in `UnhealthyAllocationIDs` fails the deployment ("Failed due to unhealthy allocations", `UnhealthyAllocs 1`); an unknown allocation is 500 `unknown alloc "<id>"`.
+- `unblock` of a running deployment that is not multiregion answers every field zero with `X-Nomad-Index: 0`.
+- Errors: an unknown deployment is 500 `deployment not found` (fail, unblock); a terminal one 500 `can't promote terminal deployment`, `can't pause terminal deployment`, `can't fail terminal deployment`, `can't unblock terminal deployment`.
 
 ### Ordering
 
-- With two allocations of one job (one stopped, one replacement), `GET /v1/job/:id/allocations` listed them in an order matching both ascending ID and ascending create index. *Open:* which key defines list order. Scenarios avoid recording lists whose order is not pinned.
+- With two allocations of one job (one stopped, one replacement), `GET /v1/job/:id/allocations` listed them in an order matching both ascending ID and ascending create index. *Open:* which key defines the order of a job's allocations and evaluations. The global lists are recorded above.
 
 ## Covered routes
 
@@ -86,11 +112,12 @@ Recorded 2026-12-13, for a later ronin milestone:
 | Nodes (`nodes.toml`) | `GET /v1/nodes` (+`resources`), `GET /v1/node/:id` (+missing), `/allocations`, `POST /v1/node/:id/eligibility` (both values, invalid) |
 | Evaluations (`evaluations.toml`) | `GET /v1/evaluation/:id` (+`related`, missing), `/allocations`, `GET /v1/evaluations` (+`filter`), `/count`, `POST /v1/job/:id/evaluate` |
 | Status (`example-status.toml`) | `/v1/status/leader`, `/v1/status/peers` |
-| Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens, `HEAD`, refused methods and unknown paths |
-| Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with `{}` |
+| Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens, `HEAD`, refused methods and unknown paths, trailing-slash redirects, UUID prefixes, `unblock` of an unknown deployment |
+| Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with a body |
+| Lists (`lists.toml`) | `GET /v1/evaluations` and `/v1/allocations`: order, `per_page`, `next_token`, `reverse`, malformed tokens |
+| Deployments (`deployments.toml`) | `GET /v1/deployments` (+`per_page`, `next_token`, `reverse`), `GET /v1/deployment/:id` (+missing), `/v1/deployment/allocations/:id` (+missing), `POST /v1/deployment/pause`, `promote`, `fail`, `allocation-health`, `unblock` (and their errors) |
 
 ## Open items (Phase 1)
 
-- Blocking queries (`index`, `wait`), ACL tokens with ACLs enabled, namespaces, and pagination tokens beyond the evaluations list.
-- The remaining route groups (deployments, variables, services, ACL, operator, agent, client FS/logs/exec, event stream).
-- List ordering rules.
+- Blocking queries (`index`, `wait`), ACL tokens with ACLs enabled, namespaces, and the order of a job's evaluations and allocations.
+- The remaining route groups (variables, services, ACL, operator, agent, client FS/logs/exec, event stream); multiregion deployments.
