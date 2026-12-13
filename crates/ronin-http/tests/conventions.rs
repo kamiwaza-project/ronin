@@ -438,6 +438,133 @@ mod shared_headers {
     }
 }
 
+mod trailing_slashes {
+    use super::*;
+
+    /// The recorded headers of a step that `r` must match: present with the
+    /// same value, or absent.
+    fn same_headers(r: &Response, step: &str) {
+        let want = recorded("conventions", step);
+        for name in [
+            "content-type",
+            "location",
+            "vary",
+            "x-nomad-protocol",
+            "x-nomad-lastcontact",
+            "x-nomad-knownleader",
+        ] {
+            assert_eq!(
+                header(r, name),
+                want["headers"][name].as_str(),
+                "{step}: {name}"
+            );
+        }
+        assert_eq!(
+            header(r, "x-nomad-index").is_some(),
+            want["headers"]["x-nomad-index"].is_string(),
+            "{step}: x-nomad-index"
+        );
+    }
+
+    /// The recorded body text of `step` (raw or text).
+    fn body_text(step: &str) -> String {
+        let body = &recorded("conventions", step)["body"];
+        body.get("raw")
+            .or_else(|| body.get("text"))
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned()
+    }
+
+    // req: API-001 (a bare prefix redirects to itself with `/`, the query
+    // kept; GET carries the HTML link, other methods nothing; plan Q65)
+    #[tokio::test]
+    async fn bare_prefixes_redirect() {
+        let (api, _log) = writable_api();
+        for (method, uri, step) in [
+            ("GET", "/v1/job", "redirect-job"),
+            ("GET", "/v1/job?pretty", "redirect-job-query"),
+            ("PUT", "/v1/job", "redirect-job-put"),
+            ("GET", "/v1/node", "redirect-node"),
+            ("GET", "/v1/allocation", "redirect-allocation"),
+            ("GET", "/v1/evaluation", "redirect-evaluation"),
+            ("GET", "/v1/deployment", "redirect-deployment"),
+        ] {
+            let r = call(&api, method, uri, &[], r#"{"Job": {"ID": "x"}}"#).await;
+            assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT, "{step}");
+            same_headers(&r, step);
+            assert_eq!(
+                String::from_utf8(bytes(r).await).unwrap(),
+                body_text(step),
+                "{step}"
+            );
+        }
+        let r = call(&api, "GET", "/v1/jobs/", &[], "").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "/v1/jobs/ is unknown");
+        assert_eq!(header(&r, "x-nomad-protocol"), None);
+    }
+
+    // req: API-001 (the link in a redirect is HTML-escaped as Go escapes
+    // it; a query with `&` and `'` keeps them in Location)
+    #[tokio::test]
+    async fn redirect_links_are_escaped() {
+        assert_eq!(
+            ronin_http::conventions::html_escaped(r#"/a?b=1&c='<>"'"#),
+            "/a?b=1&amp;c=&#39;&lt;&gt;&#34;&#39;"
+        );
+        let (api, _log) = writable_api();
+        let r = call(&api, "GET", "/v1/job?a=1&b='x'", &[], "").await;
+        assert_eq!(header(&r, "location"), Some("/v1/job/?a=1&b='x'"));
+        assert_eq!(
+            String::from_utf8(bytes(r).await).unwrap(),
+            "<a href=\"/v1/job/?a=1&amp;b=&#39;x&#39;\">Temporary Redirect</a>.\n\n"
+        );
+    }
+
+    // req: API-001, API-003 (`<prefix>/` reads the ID "": each route's
+    // recorded answer; plan Q65)
+    #[tokio::test]
+    async fn a_slash_reads_the_empty_id() {
+        let (api, _log) = writable_api();
+        for (uri, step) in [
+            ("/v1/job/", "slash-job"),
+            ("/v1/node/", "slash-node"),
+            ("/v1/allocation/", "slash-allocation"),
+            ("/v1/evaluation/", "slash-evaluation"),
+        ] {
+            let r = call(&api, "GET", uri, &[], "").await;
+            let want = recorded("conventions", step);
+            assert_eq!(
+                u64::from(r.status().as_u16()),
+                want["status"].as_u64().unwrap(),
+                "{step}"
+            );
+            same_headers(&r, step);
+            assert_eq!(
+                String::from_utf8(bytes(r).await).unwrap(),
+                body_text(step),
+                "{step}"
+            );
+        }
+    }
+
+    // req: API-003 (only the empty ID is the recorded length error: other
+    // unknown IDs, short or full, stay 404; plan Q65)
+    #[tokio::test]
+    async fn other_unknown_ids_stay_404() {
+        let (api, _log) = writable_api();
+        for uri in [
+            "/v1/allocation/abc",
+            "/v1/evaluation/abc",
+            "/v1/allocation/00000000-0000-0000-0000-000000000000",
+            "/v1/evaluation/00000000-0000-0000-0000-000000000000",
+        ] {
+            let r = call(&api, "GET", uri, &[], "").await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+}
+
 mod uuid_prefixes {
     use super::*;
 

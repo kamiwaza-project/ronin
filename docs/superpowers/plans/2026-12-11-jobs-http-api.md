@@ -1560,7 +1560,7 @@ Not in H11:
     - deployment: 500 `missing deployment ID`;
     - allocation: 500 `alloc lookup failed: index error: UUID must be 36 characters`;
     - evaluation: 500 `failed to lookup eval: eval lookup failed: index error: UUID must be 36 characters`.
-  - The allocation and evaluation texts name a length check, so any ID that is not 36 characters long gets them. This is a provisional generalisation: only `""` is recorded. A 36-character ID that is not found stays 404.
+  - The allocation and evaluation texts name a length check, but only `""` is recorded, and ronin's own fixtures read short IDs. So only `""` gets them (Task 47 ruling); every other unknown ID stays 404.
 - **Q66 (deployment reads, recorded):** as observed. `/v1/deployment/:id` blocks on `Deployment`. `/v1/deployment/allocations/:id` blocks on `Allocs` and lists the stubs of `allocs_by_deployment` in `(CreateIndex, ID)` order (provisional; one item recorded).
 - **Q67 (deployment writes, recorded):**
   - The body checks come first, then the deployment's lookup and terminal check (`successful`, `failed`, `cancelled`).
@@ -1677,7 +1677,7 @@ Not in H11:
 - [ ] **Step 1: write the tests:**
   - `bare_prefixes_redirect`: each recorded redirect step: status, `Location`, content type and raw body, also for `PUT` and with a query;
   - `a_slash_reads_the_empty_id`: each recorded `<prefix>/` step (status, text, headers);
-  - `short_alloc_and_eval_ids_are_500`: `/v1/allocation/abc` and `/v1/evaluation/abc` give the length texts; a 36-character unknown ID stays 404;
+  - `other_unknown_ids_stay_404`: `/v1/allocation/abc`, `/v1/evaluation/abc` and unknown full IDs stay 404;
   - `/v1/jobs/` stays an unknown path.
   
   Run → FAIL.

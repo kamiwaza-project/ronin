@@ -17,7 +17,7 @@
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::header::{
-    ACCEPT_ENCODING, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, VARY,
+    ACCEPT_ENCODING, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, VARY,
 };
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -249,6 +249,59 @@ pub async fn compress(request: Request, next: Next) -> Response {
 
 /// The header naming the request's HTTP version on every answer (Q53).
 pub const HEADER_PROTOCOL: &str = "x-nomad-protocol";
+
+/// The answer to a bare path prefix (`/v1/job`): 307 to the prefix with
+/// `/`, the query kept. `GET` and `HEAD` carry Go's link text as
+/// `text/html`, other methods nothing (recorded steps `redirect-*`, plan
+/// Q65). It runs outside the route layer: no `X-Nomad-Protocol`.
+pub async fn redirect(request: Request) -> Response {
+    let uri = request.uri();
+    let location = match uri.query() {
+        Some(query) => format!("{}/?{query}", uri.path()),
+        None => format!("{}/", uri.path()),
+    };
+    let link = matches!(*request.method(), Method::GET | Method::HEAD);
+    let mut response = if link {
+        Response::new(Body::from(format!(
+            "<a href=\"{}\">Temporary Redirect</a>.\n\n",
+            html_escaped(&location)
+        )))
+    } else {
+        Response::new(Body::empty())
+    };
+    *response.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+    if link {
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+    }
+    // A request path and query are visible ASCII, so a valid header value.
+    response.headers_mut().extend(
+        HeaderValue::from_str(&location)
+            .ok()
+            .map(|value| (LOCATION, value)),
+    );
+    response
+}
+
+/// `text` with `&`, `<`, `>`, `"` and `'` escaped as Go's HTML escaping
+/// does.
+#[must_use]
+pub fn html_escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&#34;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 /// Takes away the `Allow` header axum puts on a 405: the reference
 /// answers without one (recorded steps `options-jobs`, `method-refused*`).

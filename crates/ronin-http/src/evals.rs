@@ -114,6 +114,9 @@ pub async fn read(
     Query(q): Query<EvalQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
+    if eval_id.is_empty() {
+        return Err(ApiError::Refused(ERR_EVAL_ID_LENGTH.to_owned()));
+    }
     blocking(&api, &b, &[Table::Evals], |state| {
         let index = read_index(state, &[Table::Evals]);
         let eval = state.eval(&eval_id).ok_or(ApiError::NotFound {
@@ -151,6 +154,11 @@ pub async fn allocations(
     })
     .await
 }
+
+/// 500: an evaluation read without an ID (recorded, plan Q65; other IDs
+/// that are no UUID stay a 404).
+pub const ERR_EVAL_ID_LENGTH: &str =
+    "failed to lookup eval: eval lookup failed: index error: UUID must be 36 characters";
 
 /// The lead of an evaluation prefix's error (recorded, plan Q63).
 pub const PREFIX_LEAD: &str = "eval lookup failed: ";

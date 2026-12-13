@@ -33,6 +33,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::Path;
 use axum::routing::{get, post};
 use ronin_core::{Clock, IdGen, Rng};
 use ronin_server::LeaderHandle;
@@ -120,7 +121,16 @@ pub async fn serve(
 pub fn router(api: Api) -> Router {
     // axum sets `Allow` on a 405 after every layer of the routes; only a
     // router around them can take it away again (recorded: no `Allow`).
+    // Go's mux redirects a bare prefix before Nomad's handlers run, so the
+    // redirects sit outside the routes' layers, compressed only (plan Q65).
+    let bare = axum::routing::any(conventions::redirect)
+        .layer(axum::middleware::from_fn(conventions::compress));
     Router::new()
+        .route("/v1/job", bare.clone())
+        .route("/v1/node", bare.clone())
+        .route("/v1/allocation", bare.clone())
+        .route("/v1/evaluation", bare.clone())
+        .route("/v1/deployment", bare)
         .fallback_service(routes(api))
         .layer(axum::middleware::from_fn(conventions::without_allow))
 }
@@ -130,6 +140,23 @@ fn routes(api: Api) -> Router {
     Router::new()
         .route("/v1/allocations", get(allocs::list))
         .route("/v1/allocation/{alloc_id}", get(allocs::read))
+        // `<prefix>/` reads the ID "" (plan Q65).
+        .route(
+            "/v1/allocation/",
+            get(|s, b| allocs::read(s, Path(String::new()), b)),
+        )
+        .route(
+            "/v1/evaluation/",
+            get(|s, q, b| evals::read(s, Path(String::new()), q, b)),
+        )
+        .route(
+            "/v1/node/",
+            get(|s, b| nodes::read(s, Path(String::new()), b)),
+        )
+        .route(
+            "/v1/job/",
+            get(|s, q, b| reads::job(s, Path(String::new()), q, b)),
+        )
         .route(
             "/v1/allocation/{alloc_id}/stop",
             post(writes::stop_alloc).put(writes::stop_alloc),

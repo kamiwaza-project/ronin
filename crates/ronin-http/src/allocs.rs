@@ -17,6 +17,11 @@ use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, index_key, json_list, list_page, uuid_prefix};
 
+/// 500: an allocation read without an ID (recorded, plan Q65; other IDs
+/// that are no UUID stay a 404).
+pub const ERR_ALLOC_ID_LENGTH: &str =
+    "alloc lookup failed: index error: UUID must be 36 characters";
+
 /// The lead of an allocation prefix's error (recorded, plan Q63).
 pub const PREFIX_LEAD: &str = "alloc lookup failed: ";
 use crate::reads::read_index;
@@ -91,6 +96,9 @@ pub async fn read(
     Path(alloc_id): Path<String>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
+    if alloc_id.is_empty() {
+        return Err(ApiError::Refused(ERR_ALLOC_ID_LENGTH.to_owned()));
+    }
     blocking(&api, &b, &[Table::Allocs], |state| {
         let index = read_index(state, &[Table::Allocs]);
         let alloc = state.alloc(&alloc_id).ok_or(ApiError::NotFound {

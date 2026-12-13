@@ -17,6 +17,9 @@ use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::listing::{Key, ListQuery, json_list, list_page, uuid_prefix};
 
+/// 500: a node read without an ID (recorded, plan Q65).
+pub const ERR_NO_NODE_ID: &str = "missing node ID";
+
 /// The lead of a node prefix's error (recorded, plan Q63).
 pub const PREFIX_LEAD: &str = "node lookup failed: ";
 use crate::reads::read_index;
@@ -126,6 +129,9 @@ pub async fn read(
     Path(node_id): Path<String>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
+    if node_id.is_empty() {
+        return Err(ApiError::Refused(ERR_NO_NODE_ID.to_owned()));
+    }
     blocking(&api, &b, &[Table::Nodes], |state| {
         let index = read_index(state, &[Table::Nodes]);
         let node = state.node(&node_id).ok_or(ApiError::NotFound {
