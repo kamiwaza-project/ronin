@@ -53,7 +53,8 @@ async fn a_dev_agent_serves_the_api() {
     let peers = request(addr, "GET", "/v1/status/peers", "").await;
     assert_eq!(body(&peers), "[\"127.0.0.1:4647\"]");
     let jobs = request(addr, "GET", "/v1/jobs", "").await.to_lowercase();
-    assert!(jobs.contains("x-nomad-index: 1\r\n"), "{jobs}");
+    // A fresh agent: nothing wrote the jobs table (plan Q61).
+    assert!(jobs.contains("x-nomad-index: 0\r\n"), "{jobs}");
     assert!(jobs.contains("x-nomad-knownleader: true\r\n"), "{jobs}");
     assert_eq!(body(&jobs), "[]");
     agent.stop().await.unwrap();

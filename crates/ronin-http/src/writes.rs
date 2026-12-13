@@ -130,10 +130,17 @@ pub async fn deregister(
     Ok(json_write(index, &body))
 }
 
+/// 400: an `evaluate` body without `JobID` (recorded, plan Q64).
+pub const ERR_EVAL_NO_JOB_ID: &str = "Job ID must be specified";
+/// 400: an `evaluate` body whose `JobID` is not the path's (recorded).
+pub const ERR_EVAL_OTHER_JOB: &str = "JobID not same as job name";
+
 /// The body of `job evaluate` (public API docs; the rest is ignored).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct EvaluateBody {
+    #[serde(rename = "JobID")]
+    job_id: String,
     #[serde(rename = "EvalOptions")]
     options: EvalOptions,
 }
@@ -146,7 +153,8 @@ struct EvalOptions {
 }
 
 /// `POST`/`PUT /v1/job/:job_id/evaluate`: a new `job-register` evaluation
-/// of the job (plan Q26). An empty body evaluates without options.
+/// of the job (plan Q26). An empty body evaluates without options; a JSON
+/// body must name the path's job in `JobID` (plan Q64).
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] for a malformed body; [`ApiError::NotFound`]
@@ -160,7 +168,15 @@ pub async fn evaluate(
     let request: EvaluateBody = if body.is_empty() {
         EvaluateBody::default()
     } else {
-        serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?
+        let request: EvaluateBody = serde_json::from_slice(&body)
+            .map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
+        if request.job_id.is_empty() {
+            return Err(ApiError::BadRequest(ERR_EVAL_NO_JOB_ID.to_owned()));
+        }
+        if request.job_id != job_id {
+            return Err(ApiError::BadRequest(ERR_EVAL_OTHER_JOB.to_owned()));
+        }
+        request
     };
     let eval_id = api.ids.generate().to_string();
     let (index, applied) = api

@@ -175,6 +175,31 @@ async fn an_older_index_answers_at_once() {
     assert_eq!((r.status(), index_of(&r)), (StatusCode::OK, now));
 }
 
+// req: BQ-1, BQ-2 (an empty table answers index 0: `index=0` answers at
+// once; `index=1` answers once the index passes 1, so it waits past the
+// first write, which is index 1; plan Q61)
+#[tokio::test]
+async fn blocking_on_an_empty_table() {
+    let (api, log, _clock) = writable_api_with_clock();
+    let r = done_for("index=0", get(&api, "/v1/jobs?index=0&wait=1m")).await;
+    assert_eq!(index_of(&r), 0);
+    let r = get(&api, "/v1/jobs?index=1&wait=1m");
+    settle().await;
+    assert!(!r.is_finished(), "waits for the first write");
+    for (id, waits) in [("web", true), ("api", false)] {
+        log.write(Write::Register {
+            job: Box::new(job(id, 50)),
+            eval_id: None,
+        })
+        .await
+        .unwrap();
+        settle().await;
+        assert_eq!(!r.is_finished(), waits, "after {id}");
+    }
+    let r = done_for("index=1", r).await;
+    assert_eq!(index_of(&r), 2);
+}
+
 // req: BQ-1 (a change to what the query read wakes it)
 #[tokio::test]
 async fn a_change_wakes_the_query() {
@@ -346,8 +371,9 @@ async fn every_read_route_blocks() {
         assert_eq!(r.status(), StatusCode::OK, "{uri}");
         assert!(index_of(&r) > now, "{uri}");
     }
-    // The deployment read wakes on a deployment.
-    let now = current(&api, "/v1/job/web/deployment").await;
+    // The deployment read wakes on a deployment. Nothing wrote the table,
+    // so it reads index 0, and `index=0` never blocks: block on 1.
+    let now = current(&api, "/v1/job/web/deployment").await.max(1);
     let r = get(&api, &with_index("/v1/job/web/deployment?wait=1m", now));
     settle().await;
     assert!(!r.is_finished());

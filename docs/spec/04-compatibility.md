@@ -19,7 +19,7 @@ Compatibility is **proven by tests, not claimed**. Every surface below has a dif
 
 ### Blocking queries
 - **BQ-1** `?index=N&wait=D`: return immediately if the result index > N, otherwise block until the watched data changes or `wait` (default 5 min, max 10 min, plus jitter of `wait/16`) elapses. Return the current index.
-- **BQ-2** The returned index never goes backwards for the same query, and is never 0 (minimum 1).
+- **BQ-2** The returned index never goes backwards for the same query. A read of tables never written answers 0, as Nomad 2.0.7 does (recorded: `fixtures/api/recorded/followups.json`, step `empty-jobs`; decided 2026-12-13).
 - **BQ-3** Stale reads (`stale`) are served by followers. `X-Nomad-LastContact` is set.
 
 ## 2. Jobspec

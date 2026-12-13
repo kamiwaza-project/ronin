@@ -65,12 +65,15 @@ async fn reads_say_whether_a_leader_is_known() {
     }
 }
 
-// req: API-004 (an index is never 0: a table nothing wrote to reads 1)
+// req: API-004, BQ-2 (a table nothing wrote to reads index 0, as the
+// reference does: followups.toml step empty-jobs; plan Q61)
 #[tokio::test]
-async fn an_unwritten_table_reads_index_one() {
+async fn an_empty_table_answers_index_0() {
+    let want = common::recorded("followups", "empty-jobs");
+    assert_eq!(want["headers"]["x-nomad-index"], "0");
     for uri in ["/v1/jobs", "/v1/job/nope", "/v1/allocations"] {
         let r = get(api(SOME_ADDR, &[]), uri).await;
-        assert_eq!(r.headers()["x-nomad-index"], "1", "{uri}");
+        assert_eq!(r.headers()["x-nomad-index"], "0", "{uri}");
     }
 }
 

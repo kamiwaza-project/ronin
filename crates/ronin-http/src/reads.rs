@@ -46,11 +46,11 @@ pub struct ReadQuery {
     pub diff_version: Option<u64>,
 }
 
-/// The index of a read of `tables` (plan Q7), at least 1: an index of 0
-/// would tell a blocking client not to block (provisional).
+/// The index of a read of `tables` (plan Q7): 0 while none of them was
+/// ever written, as the reference answers (plan Q61, spec 04 BQ-2).
 #[must_use]
 pub fn read_index(state: &ronin_state::State, tables: &[Table]) -> u64 {
-    state.max_index(tables).max(1)
+    state.max_index(tables)
 }
 
 /// `GET /v1/job/:job_id`: the job.

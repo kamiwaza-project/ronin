@@ -338,12 +338,48 @@ async fn the_recorded_evaluate_answer() {
     );
 }
 
+// req: API-003 (the evaluate body as recorded: `{}` is 400 "Job ID must
+// be specified", another JobID 400 "JobID not same as job name"; the same
+// JobID and an empty body evaluate; plan Q64)
+#[tokio::test]
+async fn evaluate_body_rules() {
+    let (api, _log) = registered().await;
+    for (body, step) in [
+        (json!({}), "evaluate-empty-object"),
+        (json!({"JobID": "other"}), "evaluate-other-id"),
+    ] {
+        let want = recorded("followups", step);
+        let r = send(api.clone(), "POST", "/v1/job/fixture-jobs/evaluate", &body).await;
+        assert_eq!(
+            u64::from(r.status().as_u16()),
+            want["status"].as_u64().unwrap(),
+            "{step}"
+        );
+        assert_eq!(
+            text(r).await,
+            want["body"]["text"].as_str().unwrap(),
+            "{step}"
+        );
+    }
+    let r = send(
+        api,
+        "POST",
+        "/v1/job/fixture-jobs/evaluate",
+        &json!({"JobID": "fixture-jobs"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
 // req: API-003 (evaluate takes PUT, an empty body and ignores unknown
 // fields; a malformed body is a 400)
 #[tokio::test]
 async fn evaluate_bodies() {
     let (api, _log) = registered().await;
-    for (method, body) in [("PUT", Value::Null), ("POST", json!({"Other": 1}))] {
+    for (method, body) in [
+        ("PUT", Value::Null),
+        ("POST", json!({"JobID": "fixture-jobs", "Other": 1})),
+    ] {
         let r = router(api.clone())
             .oneshot(
                 Request::builder()
@@ -393,7 +429,7 @@ async fn force_reschedule_marks_failed_allocations() {
     log.write(Write::Plan(PlanQueue::default().ticket(), plan))
         .await
         .unwrap();
-    let body = json!({"EvalOptions": {"ForceReschedule": true}});
+    let body = json!({"EvalOptions": {"ForceReschedule": true}, "JobID": "fixture-jobs"});
     let answer = json_of(send(api, "POST", "/v1/job/fixture-jobs/evaluate", &body).await).await;
     let s = log.reader().snapshot();
     let a = s.alloc("af").unwrap();
@@ -413,7 +449,7 @@ async fn missing_jobs_are_404() {
         ("POST", "/v1/job/nope/evaluate"),
         ("DELETE", "/v1/job/fixture-jobs?namespace=other"),
     ] {
-        let r = send(api.clone(), method, uri, &json!({})).await;
+        let r = send(api.clone(), method, uri, &json!({"JobID": "nope"})).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {uri}");
         assert_eq!(r.headers()["x-nomad-index"], "1");
         assert_eq!(text(r).await, want["body"]["text"].as_str().unwrap());
@@ -443,7 +479,13 @@ async fn a_periodic_parent_is_not_evaluated() {
     let mut body = request_body("register");
     body["Job"]["Periodic"] = json!({"Enabled": true, "Spec": "*/5 * * * *", "SpecType": "cron"});
     register(&api, &body).await;
-    let r = send(api, "POST", "/v1/job/fixture-jobs/evaluate", &json!({})).await;
+    let r = send(
+        api,
+        "POST",
+        "/v1/job/fixture-jobs/evaluate",
+        &json!({"JobID": "fixture-jobs"}),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(text(r).await, ronin_server::commit::ERR_EVALUATE_PERIODIC);
     assert_eq!(log.reader().snapshot().evals().count(), 0);
