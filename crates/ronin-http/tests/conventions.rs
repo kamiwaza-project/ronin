@@ -259,6 +259,8 @@ mod compression {
             ("gzip;q=.5", None),
             ("gzip;q=0.a", None),
             ("gzip;level=1", Some("gzip")),
+            ("gzip;Q=0", None),
+            ("gzip;Q=0.1, deflate", Some("deflate")),
         ] {
             let (coding, _) = fetch(&api, "/v1/status/peers", accept).await;
             assert_eq!(coding.as_deref(), want, "{accept:?}");

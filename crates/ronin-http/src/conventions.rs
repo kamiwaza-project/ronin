@@ -144,7 +144,8 @@ fn thousandths(q: &str) -> Option<u32> {
 
 /// The coding `accept` (the request's `Accept-Encoding` values, joined)
 /// asks for (Q50): `gzip` or `deflate`, matched case-sensitively, with
-/// their q-values (default 1; 0 or a malformed q refuses); the highest q
+/// their q-values (`q` or `Q`, RFC 9110; default 1; 0 or a malformed q
+/// refuses); the highest q
 /// wins, gzip on a tie; `*` and other codings are ignored.
 #[must_use]
 pub fn negotiate(accept: &str) -> Option<Coding> {
@@ -159,7 +160,7 @@ pub fn negotiate(accept: &str) -> Option<Coding> {
             };
             let q = parts
                 .filter_map(|p| p.split_once('='))
-                .find(|(name, _)| name.trim() == "q")
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
                 .map_or(Some(1000), |(_, v)| thousandths(v.trim()))
                 .unwrap_or(0);
             (q > 0).then_some((q, coding == Coding::Gzip, coding))
