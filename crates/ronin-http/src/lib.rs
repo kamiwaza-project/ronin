@@ -19,6 +19,7 @@
 pub mod allocs;
 pub mod blocking;
 pub mod conventions;
+pub mod deployments;
 pub mod evals;
 pub mod job_routes;
 pub mod jobs;
@@ -135,11 +136,10 @@ pub fn router(api: Api) -> Router {
         .layer(axum::middleware::from_fn(conventions::without_allow))
 }
 
-/// The routes and the conventions of every route.
-fn routes(api: Api) -> Router {
+/// The `<prefix>/` reads of the ID "" and the deployment reads (plan
+/// Q65, Q66).
+fn slash_and_deployment_routes() -> Router<Api> {
     Router::new()
-        .route("/v1/allocations", get(allocs::list))
-        .route("/v1/allocation/{alloc_id}", get(allocs::read))
         // `<prefix>/` reads the ID "" (plan Q65).
         .route(
             "/v1/allocation/",
@@ -157,6 +157,24 @@ fn routes(api: Api) -> Router {
             "/v1/job/",
             get(|s, q, b| reads::job(s, Path(String::new()), q, b)),
         )
+        .route(
+            "/v1/deployment/",
+            get(|s, b| deployments::read(s, Path(String::new()), b)),
+        )
+        .route("/v1/deployments", get(deployments::list))
+        .route("/v1/deployment/{deployment_id}", get(deployments::read))
+        .route(
+            "/v1/deployment/allocations/{deployment_id}",
+            get(deployments::allocations),
+        )
+        .route("/v1/job/{job_id}/deployments", get(deployments::of_job))
+}
+
+/// The routes and the conventions of every route.
+fn routes(api: Api) -> Router {
+    Router::new()
+        .route("/v1/allocations", get(allocs::list))
+        .route("/v1/allocation/{alloc_id}", get(allocs::read))
         .route(
             "/v1/allocation/{alloc_id}/stop",
             post(writes::stop_alloc).put(writes::stop_alloc),
@@ -227,6 +245,7 @@ fn routes(api: Api) -> Router {
             "/v1/validate/job",
             post(job_routes::validate).put(job_routes::validate),
         )
+        .merge(slash_and_deployment_routes())
         .layer(axum::middleware::from_fn(conventions::pretty))
         .route_layer(axum::middleware::from_fn(conventions::protocol_and_methods))
         .layer(axum::middleware::from_fn(conventions::compress))

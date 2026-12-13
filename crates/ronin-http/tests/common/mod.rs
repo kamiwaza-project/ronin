@@ -280,6 +280,22 @@ impl Recorded {
         self.alloc_with_job(step, pointer, None)
     }
 
+    /// The allocation (or stub) at `pointer` in `step`, placed by the
+    /// deployment `deployment_id` (a stub does not say which), with `job`
+    /// as its job.
+    pub fn alloc_in_deployment(
+        self,
+        step: &str,
+        pointer: &str,
+        deployment_id: &str,
+        job: Job,
+    ) -> Self {
+        let mut alloc: Allocation = decode(&self.object(step, pointer));
+        deployment_id.clone_into(&mut alloc.deployment_id);
+        alloc.job = Some(Box::new(job));
+        self.at(alloc.modify_index, Box::new(move |t| t.upsert_alloc(alloc)))
+    }
+
     /// The state, and an [`Api`] over it.
     pub fn build(self) -> (Api, StateStore) {
         let mut store = StateStore::new();
@@ -501,4 +517,27 @@ pub async fn send_raw(api: Api, method: &str, uri: &str, body: &[u8]) -> Respons
 /// The JSON body of `r`.
 pub async fn json_of(r: Response) -> Value {
     serde_json::from_str(&text(r).await).unwrap()
+}
+
+/// Writes `deployment` through `log` as a plan does; the write's index.
+#[allow(dead_code, reason = "not every test file seeds deployments")]
+pub async fn seed_deployment(
+    log: &ronin_server::log::LocalLog,
+    deployment: ronin_structs::Deployment,
+) -> u64 {
+    use ronin_server::log::Log as _;
+    let result = ronin_server::applier::PlanResult {
+        committed: ronin_server::plan_request::PlanRequest {
+            deployment: Some(deployment),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    log.write(ronin_server::commit::Write::Plan(
+        ronin_server::applier::PlanQueue::default().ticket(),
+        result,
+    ))
+    .await
+    .unwrap()
+    .0
 }
