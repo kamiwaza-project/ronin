@@ -674,6 +674,62 @@ mod writes {
         assert_eq!(left.updates, []);
     }
 
+    // req: API-002 (watcher writes queued while a route asks are written
+    // even when the route's request fails: deployment `d1` auto-promotes on
+    // the seeding commit; writing that promotion makes the watcher queue its
+    // success; a refused request for the terminal `d2` must not drop it)
+    #[tokio::test]
+    async fn a_refused_request_keeps_the_watchers_writes() {
+        let (api, log, _clock) = common::leading_api();
+        log.write(Write::UpsertNode(Box::new(Node {
+            id: "n1".into(),
+            status: "ready".into(),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+        let done = Deployment {
+            id: "d2".into(),
+            ..deployment("successful", "Deployment completed successfully", false)
+        };
+        let mut auto = deployment("running", "Deployment is running", false);
+        if let Some(Some(g)) = auto.task_groups.as_mut().unwrap().get_mut("g") {
+            g.auto_promote = true;
+            g.desired_total = 1;
+        }
+        for (d, allocs) in [(done, vec![]), (auto, vec![canary()])] {
+            let result = PlanResult {
+                committed: PlanRequest {
+                    upsert: indexmap::IndexMap::from([("n1".to_owned(), allocs)]),
+                    deployment: Some(d),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            log.write(Write::Plan(PlanQueue::default().ticket(), result))
+                .await
+                .unwrap();
+        }
+        let r = post(
+            &api,
+            "/v1/deployment/promote/d2",
+            r#"{"DeploymentID": "d2", "All": true}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let queued = api
+            .leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::take_deployment_writes);
+        let d1 = dep(&log);
+        assert!(
+            d1.status == "successful" || queued.updates.iter().any(|u| u.status == "successful"),
+            "d1's success is written or still queued: {} {queued:?}",
+            d1.status
+        );
+    }
+
     // req: API-003 (without a leader, or with one that does not lead, a
     // deployment write is refused)
     #[tokio::test]

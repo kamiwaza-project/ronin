@@ -300,8 +300,19 @@ async fn write(api: &Api, writes: DeploymentWrites) -> Result<(u64, Option<Strin
     Ok((index, eval))
 }
 
+/// Writes `writes` unless there are none.
+async fn write_any(api: &Api, writes: DeploymentWrites) -> Result<(), ApiError> {
+    if !writes.is_empty() {
+        write(api, writes).await?;
+    }
+    Ok(())
+}
+
 /// Asks the leader's watcher `ask` on the state left by the writes it
-/// still had queued, and writes what it decided (module docs).
+/// still had queued, and writes what it decided (module docs). Whatever the
+/// watcher queued meanwhile is written too, even when `ask` refuses: the
+/// watcher does not ask for it again. The answer's evaluation is the
+/// request's own.
 async fn ask(
     api: &Api,
     ask: impl FnOnce(&mut Leader, &Snapshot) -> Result<Option<DeploymentUpdate>, DeploymentError>,
@@ -310,15 +321,23 @@ async fn ask(
         .leader
         .as_ref()
         .ok_or_else(|| ApiError::Refused(ERR_NO_LEADER.to_owned()))?;
-    let queued = leader.with(Leader::take_deployment_writes);
-    if !queued.is_empty() {
-        write(api, queued).await?;
-    }
+    write_any(api, leader.with(Leader::take_deployment_writes)).await?;
     let state = api.reader().snapshot();
-    let (decided, writes) = leader.with(|l| (ask(l, &state), l.take_deployment_writes()));
-    let update = decided.map_err(|e| refusal(&e))?;
+    let (meanwhile, decided, own) = leader.with(|l| {
+        let meanwhile = l.take_deployment_writes();
+        let decided = ask(l, &state);
+        (meanwhile, decided, l.take_deployment_writes())
+    });
+    write_any(api, meanwhile).await?;
+    let update = match decided {
+        Ok(update) => update,
+        Err(e) => {
+            write_any(api, own).await?;
+            return Err(refusal(&e));
+        }
+    };
     let reverted = update.as_ref().and_then(|u| u.revert_to);
-    let (index, eval) = write(api, writes).await?;
+    let (index, eval) = write(api, own).await?;
     let body = DeploymentUpdateResponse {
         deployment_modify_index: index,
         eval_create_index: if eval.is_some() { index } else { 0 },
