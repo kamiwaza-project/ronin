@@ -45,6 +45,32 @@ Response field sets, names and values are in the recordings, which are the refer
   - job without task groups: `1 error occurred:\n\t* Missing job task groups\n\n` (Go multierror format);
   - node eligibility `"maybe"`: `invalid scheduling eligibility "maybe"`.
 
+### Conventions on every route (`conventions.toml`)
+
+Recorded 2026-12-13. The public HTTP API overview (https://developer.hashicorp.com/nomad/api-docs) names `pretty`, gzip, the token headers and `X-Nomad-LastContact`; the details below are what the reference answers.
+
+- **Headers on every response:** `Vary: Accept-Encoding` and `X-Nomad-Protocol: HTTP/1.1` (reads, writes, errors, status routes, compressed or not).
+- **`pretty`:**
+  - Any presence of the key formats the JSON (`?pretty`, `?pretty=false`), unless the value is exactly `0`. A curl session also saw `=FALSE`, `=f`, `=no`, `=00`, `=1` and `=-1` format.
+  - The indent is 4 spaces and the body ends with `\n` (`[\n    "<addr>"\n]\n`, `"<addr>"\n`).
+  - Text errors are unchanged. Writes are formatted too (curl session).
+- **Compression:**
+  - `Accept-Encoding: gzip` gives `Content-Encoding: gzip`; `deflate` gives raw DEFLATE (RFC 1951, no zlib header).
+  - The highest q-value wins (`deflate, gzip;q=0.5` gives deflate).
+  - `gzip;q=0`, `*` and upper-case `GZIP` are not compressed.
+  - Tiny bodies and text 404s are compressed too.
+- **`X-Nomad-LastContact: 0`:** on every state read, 200 or 404, plain, `stale` or blocking. It is not on status routes or writes.
+- **Tokens:** without ACLs, `X-Nomad-Token`, `Authorization: Bearer …`, `Authorization: Basic …` and `?token=` are ignored; the answer is the same as without them.
+- **`HEAD`:** 405 with an empty body and `text/plain; charset=utf-8`, also on routes that answer `GET`.
+
+### Differences from earlier assumptions (`followups.toml`)
+
+Recorded 2026-12-13, for a later ronin milestone:
+
+- A read of an empty table answers `X-Nomad-Index: 0` (`GET /v1/jobs` on a fresh agent).
+- `GET /v1/evaluations?per_page=1` answers `X-Nomad-Nexttoken` in the form `<CreateIndex>.<ID>` of the next evaluation (seen as `11.<uuid>` and `12.<uuid>`). The recording marks the header `<volatile>`, because the index inside the text shifts between runs.
+- `POST /v1/job/:id/evaluate` with the body `{}` is 400 `Job ID must be specified`; an empty body evaluates.
+
 ### Ordering
 
 - With two allocations of one job (one stopped, one replacement), `GET /v1/job/:id/allocations` listed them in an order matching both ascending ID and ascending create index. *Open:* which key defines list order. Scenarios avoid recording lists whose order is not pinned.
@@ -58,9 +84,11 @@ Response field sets, names and values are in the recordings, which are the refer
 | Nodes (`nodes.toml`) | `GET /v1/nodes` (+`resources`), `GET /v1/node/:id` (+missing), `/allocations`, `POST /v1/node/:id/eligibility` (both values, invalid) |
 | Evaluations (`evaluations.toml`) | `GET /v1/evaluation/:id` (+`related`, missing), `/allocations`, `GET /v1/evaluations` (+`filter`), `/count`, `POST /v1/job/:id/evaluate` |
 | Status (`example-status.toml`) | `/v1/status/leader`, `/v1/status/peers` |
+| Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens and `HEAD` on status and job reads |
+| Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with `{}` |
 
 ## Open items (Phase 1)
 
-- Blocking queries (`index`, `wait`), stale reads, ACL tokens and namespaces, pagination (`per_page`, `next_token`).
+- Blocking queries (`index`, `wait`), ACL tokens with ACLs enabled, namespaces, and pagination tokens beyond the evaluations list.
 - The remaining route groups (deployments, variables, services, ACL, operator, agent, client FS/logs/exec, event stream).
 - List ordering rules.

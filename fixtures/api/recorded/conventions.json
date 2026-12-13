@@ -1,0 +1,549 @@
+{
+  "scenario": "conventions",
+  "steps": [
+    {
+      "name": "register",
+      "request": {
+        "body": {
+          "Job": {
+            "Constraints": [
+              {
+                "LTarget": "${attr.kernel.name}",
+                "Operand": "=",
+                "RTarget": "no-such-kernel"
+              }
+            ],
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "conventions",
+            "Name": "conventions",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:1>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pretty",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers?pretty"
+      },
+      "response": {
+        "body": {
+          "raw": "[\n    \"<addr>\"\n]\n"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pretty-false",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers?pretty=false"
+      },
+      "response": {
+        "body": {
+          "raw": "[\n    \"<addr>\"\n]\n"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pretty-zero",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers?pretty=0"
+      },
+      "response": {
+        "body": {
+          "raw": "[\"<addr>\"]"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pretty-string",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/leader?pretty"
+      },
+      "response": {
+        "body": {
+          "raw": "\"<addr>\"\n"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pretty-error",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone?pretty"
+      },
+      "response": {
+        "body": {
+          "raw": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "gzip",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": {
+          "body": [
+            "<addr>"
+          ],
+          "encoding": "gzip"
+        },
+        "headers": {
+          "content-encoding": "gzip",
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "deflate",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": {
+          "body": [
+            "<addr>"
+          ],
+          "encoding": "deflate"
+        },
+        "headers": {
+          "content-encoding": "deflate",
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "deflate-preferred",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": {
+          "body": [
+            "<addr>"
+          ],
+          "encoding": "deflate"
+        },
+        "headers": {
+          "content-encoding": "deflate",
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "gzip-refused",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": [
+          "<addr>"
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "star",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": [
+          "<addr>"
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upper-case",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": [
+          "<addr>"
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "gzip-error",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "body": {
+            "raw": "job not found"
+          },
+          "encoding": "gzip"
+        },
+        "headers": {
+          "content-encoding": "gzip",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "gzip-pretty",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/peers?pretty"
+      },
+      "response": {
+        "body": {
+          "body": {
+            "raw": "[\n    \"<addr>\"\n]\n"
+          },
+          "encoding": "gzip"
+        },
+        "headers": {
+          "content-encoding": "gzip",
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "read-stale",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone?stale"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "read-blocking",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone?index=1000000&wait=1s"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "status",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "response": {
+        "body": "<addr>",
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "token-header",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "token-bearer",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "token-basic",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "token-query",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/gone?token=x"
+      },
+      "response": {
+        "body": {
+          "text": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "head-read",
+      "request": {
+        "body": null,
+        "method": "HEAD",
+        "path": "/v1/job/gone"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "head-status",
+      "request": {
+        "body": null,
+        "method": "HEAD",
+        "path": "/v1/status/peers"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 405
+      }
+    }
+  ]
+}

@@ -1,0 +1,177 @@
+# Request and response conventions every route shares (jobs HTTP API plan
+# H10, Q48–Q54): `pretty`, compression, X-Nomad-LastContact, the protocol
+# header, token headers and HEAD. Source: the public HTTP API overview,
+# https://developer.hashicorp.com/nomad/api-docs (pretty, gzip, tokens,
+# LastContact); the details are what the 2.0.7 reference answers.
+# Bodies with indexes inside them are avoided where the body is kept raw,
+# so the recording is deterministic against any agent.
+name = "conventions"
+description = "pretty, compression, LastContact, protocol header, tokens, HEAD"
+
+[normalize]
+index_keys = ["x-nomad-index", "Index", "EvalCreateIndex", "JobModifyIndex"]
+headers = ["content-type", "content-encoding", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact", "x-nomad-protocol"]
+addresses = true
+
+# A job that is never placed (no node matches), so nothing changes the jobs
+# table after its registration.
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {
+  "ID": "conventions", "Name": "conventions", "Type": "batch", "Datacenters": ["*"],
+  "Constraints": [{"LTarget": "${attr.kernel.name}", "RTarget": "no-such-kernel", "Operand": "="}],
+  "TaskGroups": [{
+    "Name": "g", "Count": 1,
+    "Tasks": [{
+      "Name": "t", "Driver": "raw_exec",
+      "Config": {"command": "/bin/true"},
+      "Resources": {"CPU": 50, "MemoryMB": 32}
+    }]
+  }]
+}}
+'''
+expect_status = 200
+
+# --- pretty ---
+[[step]]
+name = "pretty"
+path = "/v1/status/peers?pretty"
+raw = true
+expect_status = 200
+
+[[step]]
+name = "pretty-false"
+path = "/v1/status/peers?pretty=false"
+raw = true
+expect_status = 200
+
+[[step]]
+name = "pretty-zero"
+path = "/v1/status/peers?pretty=0"
+raw = true
+expect_status = 200
+
+[[step]]
+name = "pretty-string"
+path = "/v1/status/leader?pretty"
+raw = true
+expect_status = 200
+
+[[step]]
+name = "pretty-error"
+path = "/v1/job/gone?pretty"
+raw = true
+expect_status = 404
+
+# --- compression ---
+[[step]]
+name = "gzip"
+path = "/v1/status/peers"
+headers = { "Accept-Encoding" = "gzip" }
+expect_status = 200
+
+[[step]]
+name = "deflate"
+path = "/v1/status/peers"
+headers = { "Accept-Encoding" = "deflate" }
+expect_status = 200
+
+[[step]]
+name = "deflate-preferred"
+path = "/v1/status/peers"
+headers = { "Accept-Encoding" = "deflate, gzip;q=0.5" }
+expect_status = 200
+
+[[step]]
+name = "gzip-refused"
+path = "/v1/status/peers"
+headers = { "Accept-Encoding" = "gzip;q=0" }
+expect_status = 200
+
+[[step]]
+name = "star"
+path = "/v1/status/peers"
+headers = { "Accept-Encoding" = "*" }
+expect_status = 200
+
+[[step]]
+name = "upper-case"
+path = "/v1/status/peers"
+headers = { "Accept-Encoding" = "GZIP" }
+expect_status = 200
+
+[[step]]
+name = "gzip-error"
+path = "/v1/job/gone"
+headers = { "Accept-Encoding" = "gzip" }
+raw = true
+expect_status = 404
+
+[[step]]
+name = "gzip-pretty"
+path = "/v1/status/peers?pretty"
+headers = { "Accept-Encoding" = "gzip" }
+raw = true
+expect_status = 200
+
+# --- X-Nomad-LastContact ---
+[[step]]
+name = "read"
+path = "/v1/job/gone"
+expect_status = 404
+
+[[step]]
+name = "read-stale"
+path = "/v1/job/gone?stale"
+expect_status = 404
+
+[[step]]
+name = "read-blocking"
+# An index far ahead: the read waits out its 1 s and answers then.
+path = "/v1/job/gone?index=1000000&wait=1s"
+expect_status = 404
+
+[[step]]
+name = "status"
+path = "/v1/status/leader"
+expect_status = 200
+
+# --- tokens ---
+[[step]]
+name = "token-header"
+path = "/v1/job/gone"
+headers = { "X-Nomad-Token" = "garbage" }
+expect_status = 404
+
+[[step]]
+name = "token-bearer"
+path = "/v1/job/gone"
+headers = { "Authorization" = "Bearer garbage" }
+expect_status = 404
+
+[[step]]
+name = "token-basic"
+path = "/v1/job/gone"
+headers = { "Authorization" = "Basic eDp5" }
+expect_status = 404
+
+[[step]]
+name = "token-query"
+path = "/v1/job/gone?token=x"
+expect_status = 404
+
+# --- HEAD ---
+[[step]]
+name = "head-read"
+method = "HEAD"
+path = "/v1/job/gone"
+raw = true
+
+[[step]]
+name = "head-status"
+method = "HEAD"
+path = "/v1/status/peers"
+raw = true

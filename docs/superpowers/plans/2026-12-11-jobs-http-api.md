@@ -1417,7 +1417,7 @@ Not in H10: CORS and `http_api_response_headers` (API-008) are agent configurati
   - `pretty_leaves_text_alone`: the 404 text is unchanged, and `X-Nomad-Index`, `X-Nomad-KnownLeader` and `X-Nomad-NextToken` survive; `Content-Length` is the new body's.
 
   Run `./dev cargo test -p ronin-http --test conventions` → FAIL.
-- [ ] **Step 2: implement `pretty`** (Q49; `serde_json::ser::PrettyFormatter::with_indent(b"    ")`, then `\n`; a body that is not JSON passes through). Run → PASS, gates.
+- [ ] **Step 2: implement `pretty`** (Q49; `serde_json`'s `PrettyFormatter::with_indent(b"    ")`, then `\n`; a body that is not JSON passes through). Run → PASS, gates.
 - [ ] **Step 3: commit** `feat(http): pretty JSON as recorded`.
 
 ### Task 41: Compression and the shared headers

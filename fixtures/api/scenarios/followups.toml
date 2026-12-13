@@ -1,0 +1,56 @@
+# Behaviour that differs from earlier ronin milestones, recorded for a
+# follow-up (jobs HTTP API plan H10, "Observed, outside H10"). Not replayed
+# by compat-api.
+name = "followups"
+description = "index of an empty table, the evaluations next token, evaluate with {}"
+
+[normalize]
+index_keys = ["x-nomad-index", "Index", "EvalCreateIndex", "JobModifyIndex", "CreateIndex", "ModifyIndex", "SnapshotIndex"]
+headers = ["content-type", "x-nomad-index", "x-nomad-nexttoken"]
+time_keys = ["CreateTime", "ModifyTime", "WaitUntil"]
+# The next token holds an index as text, which index normalisation cannot
+# reach, and indexes shift between runs. Observed form: "<CreateIndex>.<ID>"
+# of the next evaluation (docs/protocol/http-api.md).
+volatile_keys = ["AllocationTime", "x-nomad-nexttoken"]
+addresses = true
+
+[[step]]
+name = "empty-jobs"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "register-a"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "a", "Name": "a", "Type": "batch", "Datacenters": ["*"],
+  "Constraints": [{"LTarget": "${attr.kernel.name}", "RTarget": "no-such-kernel", "Operand": "="}],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "register-b"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "b", "Name": "b", "Type": "batch", "Datacenters": ["*"],
+  "Constraints": [{"LTarget": "${attr.kernel.name}", "RTarget": "no-such-kernel", "Operand": "="}],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step]]
+name = "evaluations-page"
+path = "/v1/evaluations?per_page=1"
+expect_status = 200
+
+[[step]]
+name = "evaluate-empty-object"
+method = "POST"
+path = "/v1/job/a/evaluate"
+body = "{}"
+expect_status = 400

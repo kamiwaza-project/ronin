@@ -1,0 +1,238 @@
+{
+  "scenario": "followups",
+  "steps": [
+    {
+      "name": "empty-jobs",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-a",
+      "request": {
+        "body": {
+          "Job": {
+            "Constraints": [
+              {
+                "LTarget": "${attr.kernel.name}",
+                "Operand": "=",
+                "RTarget": "no-such-kernel"
+              }
+            ],
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "a",
+            "Name": "a",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:1>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:1>",
+          "JobModifyIndex": "<index:1>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-b",
+      "request": {
+        "body": {
+          "Job": {
+            "Constraints": [
+              {
+                "LTarget": "${attr.kernel.name}",
+                "Operand": "=",
+                "RTarget": "no-such-kernel"
+              }
+            ],
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "b",
+            "Name": "b",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:3>",
+          "EvalID": "<uuid:2>",
+          "Index": "<index:3>",
+          "JobModifyIndex": "<index:3>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?per_page=1"
+      },
+      "response": {
+        "body": [
+          {
+            "BlockedEval": "<uuid:3>",
+            "CreateIndex": "<index:1>",
+            "CreateTime": "<time>",
+            "FailedTGAllocs": {
+              "g": {
+                "AllocationTime": "<volatile>",
+                "ClassExhausted": null,
+                "ClassFiltered": null,
+                "CoalescedFailures": 0,
+                "ConstraintFiltered": {
+                  "${attr.kernel.name} = no-such-kernel": 1
+                },
+                "DimensionExhausted": null,
+                "NodePool": "default",
+                "NodesAvailable": {
+                  "dc1": 1
+                },
+                "NodesEvaluated": 1,
+                "NodesExhausted": 0,
+                "NodesFiltered": 1,
+                "NodesInPool": 1,
+                "QuotaExhausted": null,
+                "ResourcesExhausted": null,
+                "ScoreMetaData": null,
+                "Scores": null
+              }
+            },
+            "ID": "<uuid:1>",
+            "JobID": "a",
+            "JobModifyIndex": "<index:1>",
+            "ModifyIndex": "<index:2>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 1
+            },
+            "SnapshotIndex": "<index:1>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-nexttoken": "<volatile>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluate-empty-object",
+      "request": {
+        "body": {},
+        "method": "POST",
+        "path": "/v1/job/a/evaluate"
+      },
+      "response": {
+        "body": {
+          "text": "Job ID must be specified"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    }
+  ]
+}

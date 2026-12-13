@@ -108,6 +108,10 @@ pub struct Step {
     pub capture: BTreeMap<String, String>,
     /// Repeat the request until the response matches.
     pub wait: Option<Wait>,
+    /// Record the body as its exact text (`{"raw": …}`) instead of parsed
+    /// JSON, for formatting that parsing would lose.
+    #[serde(default)]
+    pub raw: bool,
 }
 
 /// Repeat a request until a JSON pointer in the response equals a value.
@@ -268,13 +272,41 @@ impl Transport for HttpTransport {
             })
             .collect();
         let status = response.status().as_u16();
-        let body = response.body_mut().read_to_string()?;
+        let bytes = response.body_mut().read_to_vec()?;
+        let body = decode_body(
+            response
+                .headers()
+                .get("content-encoding")
+                .and_then(|v| v.to_str().ok()),
+            bytes,
+        )?;
         Ok(Exchange {
             status,
             headers,
             body,
         })
     }
+}
+
+/// `bytes` decoded per their `Content-Encoding`: gzip, or deflate as raw
+/// DEFLATE (RFC 1951, as the reference sends it); other codings are taken
+/// as they are.
+///
+/// # Errors
+/// Fails when the body does not decode, or is not UTF-8.
+pub fn decode_body(coding: Option<&str>, bytes: Vec<u8>) -> Result<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    match coding {
+        Some("gzip") => {
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_string(&mut text)?;
+        }
+        Some("deflate") => {
+            flate2::read::DeflateDecoder::new(bytes.as_slice()).read_to_string(&mut text)?;
+        }
+        _ => text = String::from_utf8(bytes).context("the body is not UTF-8")?,
+    }
+    Ok(text)
 }
 
 fn parse_body(text: &str) -> Value {
@@ -321,12 +353,21 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
                 exchange.body
             );
         }
-        let response_body = parse_body(&exchange.body);
+        let parsed = parse_body(&exchange.body);
         for (name, pointer) in &step.capture {
-            let value = capture(&response_body, pointer)
-                .with_context(|| format!("step {:?}", step.name))?;
+            let value =
+                capture(&parsed, pointer).with_context(|| format!("step {:?}", step.name))?;
             vars.insert(name.clone(), value);
         }
+        let body_form = if step.raw {
+            json!({ "raw": exchange.body })
+        } else {
+            parsed
+        };
+        let response_body = match exchange.headers.get("content-encoding") {
+            Some(coding) => json!({ "encoding": coding, "body": body_form }),
+            None => body_form,
+        };
         let recorded_headers: Map<String, Value> = exchange
             .headers
             .into_iter()
@@ -912,5 +953,111 @@ wait = { pointer = "/Status", equals = "running", attempts = 1 }
         assert!(Scenario::load(&dir.path().join("none.toml")).is_err());
         std::fs::write(dir.path().join("bad.toml"), "name = 1").unwrap();
         assert!(Scenario::load(&dir.path().join("bad.toml")).is_err());
+    }
+
+    // req: CR-2 (a raw step keeps the body's exact text, trailing newline
+    // included; addresses and UUIDs in it are still normalised)
+    #[test]
+    fn raw_bodies_keep_their_text() {
+        let s = scenario(
+            r#"
+name = "r"
+[normalize]
+addresses = true
+[[step]]
+name = "peers"
+path = "/v1/status/peers?pretty"
+raw = true
+[[step]]
+name = "parsed"
+path = "/v1/status/peers"
+"#,
+        );
+        let fake = Fake::new(vec![
+            (200, &[], "[\n    \"10.0.0.1:4647\"\n]\n"),
+            (200, &[], "[\"10.0.0.1:4647\"]"),
+        ]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(
+            rec["steps"][0]["response"]["body"],
+            json!({"raw": "[\n    \"<addr>\"\n]\n"})
+        );
+        assert_eq!(rec["steps"][1]["response"]["body"], json!(["<addr>"]));
+    }
+
+    // req: CR-2 (gzip and raw deflate bodies are decoded; the recording
+    // marks the coding next to the decoded body, raw or parsed)
+    #[test]
+    fn compressed_bodies_are_decoded_and_marked() {
+        use std::io::Write as _;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"[1]").unwrap();
+        let gz = gz.finish().unwrap();
+        let mut deflated =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        deflated.write_all(b"job not found").unwrap();
+        let deflated = deflated.finish().unwrap();
+        assert_eq!(decode_body(Some("gzip"), gz).unwrap(), "[1]");
+        assert_eq!(
+            decode_body(Some("deflate"), deflated).unwrap(),
+            "job not found"
+        );
+        assert_eq!(decode_body(None, b"plain".to_vec()).unwrap(), "plain");
+        assert_eq!(decode_body(Some("br"), b"x".to_vec()).unwrap(), "x");
+        assert!(decode_body(Some("gzip"), b"not gzip".to_vec()).is_err());
+        assert!(decode_body(None, vec![0xff, 0xfe]).is_err(), "not UTF-8");
+
+        let s = scenario(
+            r#"
+name = "c"
+[normalize]
+headers = ["content-encoding"]
+[[step]]
+name = "list"
+path = "/v1/jobs"
+headers = { "Accept-Encoding" = "gzip" }
+[[step]]
+name = "text"
+path = "/v1/job/gone"
+raw = true
+"#,
+        );
+        let fake = Fake::new(vec![
+            (200, &[("content-encoding", "gzip")], "[1]"),
+            (404, &[("content-encoding", "deflate")], "job not found"),
+        ]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(
+            rec["steps"][0]["response"]["body"],
+            json!({"encoding": "gzip", "body": [1]})
+        );
+        assert_eq!(
+            rec["steps"][0]["response"]["headers"]["content-encoding"],
+            "gzip"
+        );
+        assert_eq!(
+            rec["steps"][1]["response"]["body"],
+            json!({"encoding": "deflate", "body": {"raw": "job not found"}})
+        );
+        assert_eq!(fake.seen.borrow()[0].2["Accept-Encoding"], "gzip");
+    }
+
+    // req: CR-2 (diff tells raw texts and codings apart)
+    #[test]
+    fn diff_compares_raw_and_encoded_forms() {
+        let a = json!({"encoding": "gzip", "body": {"raw": "[]\n"}});
+        assert_eq!(diff(&a, &a), Vec::<String>::new());
+        let other_text = json!({"encoding": "gzip", "body": {"raw": "[]"}});
+        assert_eq!(
+            diff(&a, &other_text),
+            ["/body/raw: expected \"[]\\n\", got \"[]\""]
+        );
+        let other_coding = json!({"encoding": "deflate", "body": {"raw": "[]\n"}});
+        assert_eq!(diff(&a, &other_coding).len(), 1);
+        assert_eq!(
+            diff(&a, &json!({"raw": "[]\n"})).len(),
+            3,
+            "not encoded at all"
+        );
     }
 }
