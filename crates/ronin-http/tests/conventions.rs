@@ -13,7 +13,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use common::{SOME_ADDR, recorded, writable_api};
+use common::{SOME_ADDR, recorded, writable_api, writable_api_with_clock};
 use http_body_util::BodyExt;
 use ronin_http::response::pretty_flag;
 use ronin_http::{Api, router};
@@ -358,5 +358,102 @@ mod shared_headers {
             );
             assert_eq!(bytes(r).await, b"", "{uri}");
         }
+    }
+}
+
+mod last_contact_and_tokens {
+    use super::*;
+
+    // req: API-004, BQ-3 (every state read carries X-Nomad-LastContact: 0,
+    // 200 or 404, plain, stale or blocking; status routes and writes carry
+    // none, as recorded)
+    #[tokio::test]
+    async fn every_state_read_carries_last_contact() {
+        let (api, _log, clock) = writable_api_with_clock();
+        let register = call(&api, "PUT", "/v1/jobs", &[], REGISTER).await;
+        assert_eq!(
+            header(&register, "x-nomad-lastcontact"),
+            recorded("conventions", "register")["headers"]["x-nomad-lastcontact"].as_str()
+        );
+        for (uri, step) in [
+            ("/v1/job/gone", "read"),
+            ("/v1/job/gone?stale", "read-stale"),
+            ("/v1/job/gone?index=1000000&wait=10ms", "read-blocking"),
+            ("/v1/status/leader", "status"),
+        ] {
+            let want = recorded("conventions", step);
+            // The blocking read waits on the API's fake clock: run it on
+            // a task and move the clock past its wait.
+            let request = tokio::spawn({
+                let api = api.clone();
+                async move { call(&api, "GET", uri, &[], "").await }
+            });
+            while !request.is_finished() {
+                tokio::task::yield_now().await;
+                clock.advance(std::time::Duration::from_secs(1));
+            }
+            let r = request.await.unwrap();
+            assert_eq!(
+                header(&r, "x-nomad-lastcontact"),
+                want["headers"]["x-nomad-lastcontact"].as_str(),
+                "{uri}"
+            );
+        }
+        for uri in [
+            "/v1/jobs",
+            "/v1/job/web",
+            "/v1/evaluations/count",
+            "/v1/nodes",
+        ] {
+            let r = call(&api, "GET", uri, &[], "").await;
+            assert_eq!(r.status(), StatusCode::OK, "{uri}");
+            assert_eq!(header(&r, "x-nomad-lastcontact"), Some("0"), "{uri}");
+        }
+        let bad = call(&api, "GET", "/v1/jobs?index=x", &[], "").await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            header(&bad, "x-nomad-lastcontact"),
+            None,
+            "a malformed query is no read"
+        );
+    }
+
+    // req: API-004 (token headers and ?token= are ignored without ACLs, as
+    // recorded; a write with a token is written)
+    #[tokio::test]
+    async fn tokens_are_ignored() {
+        let (api, _log) = writable_api();
+        let plain = bytes(call(&api, "GET", "/v1/job/gone", &[], "").await).await;
+        for (uri, headers, step) in [
+            (
+                "/v1/job/gone",
+                vec![("x-nomad-token", "garbage")],
+                "token-header",
+            ),
+            (
+                "/v1/job/gone",
+                vec![("authorization", "Bearer garbage")],
+                "token-bearer",
+            ),
+            (
+                "/v1/job/gone",
+                vec![("authorization", "Basic eDp5")],
+                "token-basic",
+            ),
+            ("/v1/job/gone?token=x", vec![], "token-query"),
+        ] {
+            let want = recorded("conventions", step);
+            let r = call(&api, "GET", uri, &headers, "").await;
+            assert_eq!(
+                u64::from(r.status().as_u16()),
+                want["status"].as_u64().unwrap(),
+                "{step}"
+            );
+            assert_eq!(bytes(r).await, plain, "{step}");
+        }
+        let written = call(&api, "PUT", "/v1/jobs", &[("x-nomad-token", "t")], REGISTER).await;
+        assert_eq!(written.status(), StatusCode::OK);
+        let job = call(&api, "GET", "/v1/job/web", &[], "").await;
+        assert_eq!(job.status(), StatusCode::OK);
     }
 }

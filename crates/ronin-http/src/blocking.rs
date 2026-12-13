@@ -9,11 +9,13 @@
 //! `wait/16` has passed on the API's clock. Then it answers what it reads,
 //! which may carry the same index. A dropped request drops its watch.
 //! `stale` is accepted and changes nothing: the dev agent is the only
-//! server (Q37).
+//! server (Q37). Every answer, 200 or 404, carries `X-Nomad-LastContact:
+//! 0`, as the reference's reads do (Q51).
 
 use std::time::Duration;
 
-use axum::response::Response;
+use axum::http::HeaderValue;
+use axum::response::{IntoResponse, Response};
 use ronin_core::rng::below;
 use ronin_state::{Snapshot, Table, WatchSet};
 use serde::Deserialize;
@@ -21,6 +23,10 @@ use serde::Deserialize;
 use crate::Api;
 use crate::reads::read_index;
 use crate::response::ApiError;
+
+/// The header with the milliseconds since the leader last contacted the
+/// answering server (public API docs), on every state read.
+pub const HEADER_LAST_CONTACT: &str = "x-nomad-lastcontact";
 
 /// 400: `index` is not a number (provisional text).
 pub const ERR_BAD_INDEX: &str = "invalid index";
@@ -119,7 +125,22 @@ pub async fn blocking(
     tables: &[Table],
     read: impl Fn(&Snapshot) -> Result<Response, ApiError> + Sync,
 ) -> Result<Response, ApiError> {
-    block(api, q, tables, &read).await
+    with_last_contact(block(api, q, tables, &read).await)
+}
+
+/// A read's answer, 200 or 404, with [`HEADER_LAST_CONTACT`] `0`: the dev
+/// agent is its own leader (recorded, plan Q51). Other errors (a malformed
+/// query) are no read and stay as they are.
+fn with_last_contact(answer: Result<Response, ApiError>) -> Result<Response, ApiError> {
+    let mut response = match answer {
+        Ok(response) => response,
+        Err(e @ ApiError::NotFound { .. }) => e.into_response(),
+        Err(e) => return Err(e),
+    };
+    response
+        .headers_mut()
+        .insert(HEADER_LAST_CONTACT, HeaderValue::from_static("0"));
+    Ok(response)
 }
 
 /// [`blocking`], once for every route.

@@ -392,14 +392,15 @@ async fn a_404_blocks_too() {
     assert_eq!(done(r).await.status(), StatusCode::OK);
 }
 
-// req: BQ-3 (stale is accepted and changes nothing on the only server)
+// req: BQ-3 (stale is accepted and changes nothing on the only server;
+// every state read carries X-Nomad-LastContact: 0, as recorded)
 #[tokio::test]
-async fn stale_is_accepted() {
+async fn stale_reads_answer_like_others() {
     let (api, _log, _clock) = setup().await;
     let plain = text(done(get(&api, "/v1/job/web")).await).await;
     for uri in ["/v1/job/web?stale", "/v1/job/web?stale=true"] {
         let r = done(get(&api, uri)).await;
-        assert!(r.headers().get("x-nomad-lastcontact").is_none());
+        assert_eq!(r.headers()["x-nomad-lastcontact"], "0", "{uri}");
         assert_eq!(text(r).await, plain, "{uri}");
     }
 }
