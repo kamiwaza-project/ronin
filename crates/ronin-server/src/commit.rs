@@ -73,8 +73,17 @@ pub enum Write {
     Expired(Vec<Expired>),
     /// Drain migrations and completed drains.
     Drain(DrainWrites),
-    /// Periodic child jobs, each with its evaluation's ID.
+    /// Periodic child jobs, each with its evaluation's ID. A launch whose
+    /// parent was stopped or purged in the meantime is skipped.
     Launches(Vec<(Launch, String)>),
+    /// A forced periodic launch (plan Q44), with its evaluation's ID: as a
+    /// launch, but a stopped or purged parent refuses the write.
+    Forced {
+        /// The launch.
+        launch: Launch,
+        /// The evaluation's ID.
+        eval_id: String,
+    },
     /// Objects to delete.
     Gc(GcPlan),
     /// Deployment changes.
@@ -212,6 +221,10 @@ pub const ERR_EVALUATE_PERIODIC: &str = "can't evaluate periodic job";
 /// (provisional text).
 pub const ERR_EVALUATE_PARAMETERIZED: &str = "can't evaluate parameterized job";
 
+/// A forced launch whose parent stopped before its write (the text of
+/// `ForceError::Stopped`).
+pub const ERR_PARENT_STOPPED: &str = "job is stopped";
+
 /// What a missing job version is called in a 404 (`job version not found`,
 /// provisional, plan Q39).
 pub const WHAT_JOB_VERSION: &str = "job version";
@@ -292,8 +305,14 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         Write::Drain(drain) => drains(txn, drain, now, &mut applied, &mut allocs_written),
         Write::Launches(launches) => {
             for (launch, eval_id) in launches {
-                launch_child(txn, &launch, eval_id, now, &mut applied);
+                if launch_parent(txn, &launch).is_ok() {
+                    launch_child(txn, &launch, eval_id, now, &mut applied);
+                }
             }
+        }
+        Write::Forced { launch, eval_id } => {
+            launch_parent(txn, &launch)?;
+            launch_child(txn, &launch, eval_id, now, &mut applied);
         }
         Write::Gc(plan) => collect(txn, &plan, &mut applied, &mut allocs_written),
         Write::Deployments(writes) => {
@@ -1040,6 +1059,15 @@ fn remove_job(txn: &mut Txn<'_>, (namespace, id): (&str, &str), applied: &mut Ap
 }
 
 /// A periodic child job, registered, with its evaluation.
+/// Whether `launch`'s parent is still there and not stopped.
+fn launch_parent(txn: &Txn<'_>, launch: &Launch) -> Result<(), CommitError> {
+    let parent = stored_job(txn, (&launch.child.namespace, &launch.child.parent_id))?;
+    if parent.stop {
+        return Err(CommitError::Refused(ERR_PARENT_STOPPED));
+    }
+    Ok(())
+}
+
 fn launch_child(
     txn: &mut Txn<'_>,
     launch: &Launch,

@@ -456,15 +456,24 @@ impl PeriodicDispatcher {
         }
     }
 
+    /// Forgets `launch` (forced, its write failed or was dropped): it no
+    /// longer counts as on its way.
+    pub fn abandon(&mut self, launch: &Launch) {
+        self.pending
+            .remove(&(launch.child.namespace.clone(), launch.child.id.clone()));
+    }
+
     /// Takes the launches collected so far.
     pub fn take(&mut self) -> Vec<Launch> {
         std::mem::take(&mut self.launches)
     }
 
-    /// Forgets pending launches that reached the state.
+    /// Forgets pending launches that reached the state, and those whose
+    /// parent was stopped or purged (their writes skip them).
     fn prune(&mut self, state: &State) {
-        self.pending
-            .retain(|(ns, id), _| state.job(ns, id).is_none());
+        self.pending.retain(|(ns, id), parent| {
+            state.job(ns, id).is_none() && state.job(ns, parent).is_some_and(|p| !p.stop)
+        });
     }
 
     /// Whether the child job exists or is on its way.

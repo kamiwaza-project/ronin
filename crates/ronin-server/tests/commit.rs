@@ -329,6 +329,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::Revert { .. }
             | Write::Scale { .. }
             | Write::Dispatch { .. }
+            | Write::Forced { .. }
             | Write::Stability { .. } => "request",
         })
         .collect();
@@ -2369,5 +2370,111 @@ mod dispatch {
             write(&mut store, dispatch(orphan)).unwrap_err(),
             CommitError::NotFound { what: "job", .. }
         ));
+    }
+}
+
+mod forced_launches {
+    use super::*;
+    use ronin_server::Launch;
+    use ronin_server::commit::{CommitError, ERR_PARENT_STOPPED};
+    use ronin_structs::PeriodicConfig;
+
+    fn write(store: &mut StateStore, w: Write) -> Result<Applied, CommitError> {
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(&mut txn, w, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    fn parent(stop: bool) -> Job {
+        Job {
+            id: "cron".into(),
+            r#type: "batch".into(),
+            periodic: Some(Box::new(PeriodicConfig::default())),
+            stop,
+            ..job()
+        }
+    }
+
+    fn launch() -> Launch {
+        Launch {
+            child: Arc::new(Job {
+                id: "cron/periodic-1".into(),
+                parent_id: "cron".into(),
+                periodic: None,
+                ..parent(false)
+            }),
+            launch_time: jiff::Timestamp::from_second(1).unwrap(),
+            forced: true,
+        }
+    }
+
+    fn with_parent(stop: bool) -> StateStore {
+        let mut store = StateStore::new();
+        write(
+            &mut store,
+            Write::Register {
+                job: Box::new(parent(stop)),
+                eval_id: None,
+            },
+        )
+        .unwrap();
+        store
+    }
+
+    // req: STS-4 (an outbox launch whose parent was stopped or purged in
+    // the meantime is skipped, not written and not an error)
+    #[test]
+    fn a_launch_of_a_stopped_or_gone_parent_is_skipped() {
+        for mut store in [with_parent(true), StateStore::new()] {
+            let applied =
+                write(&mut store, Write::Launches(vec![(launch(), "l1".into())])).unwrap();
+            assert!(applied.evals.is_empty());
+            assert!(
+                store
+                    .reader()
+                    .snapshot()
+                    .job("default", "cron/periodic-1")
+                    .is_none()
+            );
+        }
+        let mut store = with_parent(false);
+        write(&mut store, Write::Launches(vec![(launch(), "l1".into())])).unwrap();
+        assert!(
+            store
+                .reader()
+                .snapshot()
+                .job("default", "cron/periodic-1")
+                .is_some()
+        );
+    }
+
+    // req: STS-4 (a forced launch re-checks its parent in the write: gone
+    // is not found, stopped is refused)
+    #[test]
+    fn a_forced_launch_rechecks_its_parent() {
+        let forced = || Write::Forced {
+            launch: launch(),
+            eval_id: "f1".into(),
+        };
+        assert!(matches!(
+            write(&mut StateStore::new(), forced()).unwrap_err(),
+            CommitError::NotFound { what: "job", .. }
+        ));
+        assert_eq!(
+            write(&mut with_parent(true), forced()).unwrap_err(),
+            CommitError::Refused(ERR_PARENT_STOPPED)
+        );
+        let mut store = with_parent(false);
+        let applied = write(&mut store, forced()).unwrap();
+        assert_eq!(applied.evals[0].id, "f1");
+        assert!(
+            store
+                .reader()
+                .snapshot()
+                .job("default", "cron/periodic-1")
+                .is_some()
+        );
     }
 }

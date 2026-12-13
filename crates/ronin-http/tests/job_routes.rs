@@ -787,6 +787,15 @@ async fn a_halted_log_refuses_a_forced_launch() {
         status_and_text(&api, "POST", "/v1/job/web/periodic/force", &Value::Null).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(text.contains("disk gone"), "{text}");
+    // The refused launch was abandoned: it no longer blocks a launch in
+    // the same second.
+    let state = api.reader().snapshot();
+    let again = api
+        .leader
+        .as_ref()
+        .unwrap()
+        .with(|l| l.force_periodic(&state, "default", "web"));
+    assert!(again.is_ok(), "{again:?}");
 }
 
 mod dispatch {

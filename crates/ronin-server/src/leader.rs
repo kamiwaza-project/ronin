@@ -46,8 +46,9 @@
 //!
 //! Periodic jobs launch from the [`PeriodicDispatcher`]: report job
 //! changes with [`Leader::job_committed`] and [`Leader::job_removed`];
-//! force a launch with [`Leader::force_periodic`]. Its launches go to the
-//! outbox too.
+//! force a launch with [`Leader::force_periodic`], whose caller writes it
+//! (and [`Leader::abandon_launch`]es it when the write fails). Its other
+//! launches go to the outbox too.
 //!
 //! Deployments are followed by the [`DeploymentWatcher`]: report state
 //! changes with [`Leader::watch_deployments`]; promote, fail and set
@@ -638,6 +639,12 @@ impl Leader {
         job_id: &str,
     ) -> Result<Launch, ForceError> {
         self.periodic.force(state, namespace, job_id)
+    }
+
+    /// Forgets a forced launch whose write failed; see
+    /// [`PeriodicDispatcher::abandon`].
+    pub fn abandon_launch(&mut self, launch: &Launch) {
+        self.periodic.abandon(launch);
     }
 
     /// Takes the Raft writes collected so far.

@@ -576,10 +576,14 @@ fn force_refuses_what_cannot_launch() {
     // Twice in the same second: the second would replace the first. The
     // same ID in another namespace is another job.
     force(&mut d, "twice").unwrap();
-    let other = state(vec![Job {
-        namespace: "other".into(),
-        ..hourly("twice")
-    }]);
+    // The whole state: both namespaces' jobs.
+    let other = state(vec![
+        hourly("twice"),
+        Job {
+            namespace: "other".into(),
+            ..hourly("twice")
+        },
+    ]);
     d.force(&other, "other", "twice").unwrap();
     assert!(matches!(force(&mut d, "twice"), Err(ForceError::Exists(_))));
     assert_eq!(d.take().len(), 0, "forced launches are not queued");
@@ -900,4 +904,42 @@ fn a_follower_ignores_job_removals() {
     l.job_removed("default", "a", 99);
     l.establish(&state(vec![hourly("a")]));
     assert_eq!(l.periodic().tracked(), 1);
+}
+
+// req: spec 05 §3 (periodic: a forced launch whose write failed is
+// abandoned, so it no longer counts as on its way)
+#[test]
+fn an_abandoned_launch_is_forgotten() {
+    let (mut d, _) = dispatcher();
+    let s = state(vec![hourly("p")]);
+    let launch = d.force(&s, "default", "p").unwrap();
+    assert!(matches!(
+        d.force(&s, "default", "p"),
+        Err(ForceError::Exists(_))
+    ));
+    d.abandon(&launch);
+    assert!(d.force(&s, "default", "p").is_ok());
+}
+
+// req: spec 05 §3 (periodic: launches on their way for a parent that was
+// stopped or purged are forgotten)
+#[test]
+fn launches_of_stopped_or_gone_parents_are_forgotten() {
+    for gone in [
+        state(vec![Job {
+            stop: true,
+            ..hourly("p")
+        }]),
+        state(vec![]),
+    ] {
+        let (mut d, _) = dispatcher();
+        let alive = state(vec![hourly("p")]);
+        d.force(&alive, "default", "p").unwrap();
+        // The parent stops (or goes) before the launch is written.
+        assert!(d.force(&gone, "default", "p").is_err());
+        assert!(
+            d.force(&alive, "default", "p").is_ok(),
+            "no longer on its way"
+        );
+    }
 }

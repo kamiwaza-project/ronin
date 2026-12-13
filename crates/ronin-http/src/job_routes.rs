@@ -10,10 +10,11 @@ use ronin_jobspec::validate::validate as problems_of;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use ronin_server::LeaderHandle;
 use ronin_server::commit::{CommitError, ERR_SCALE_NO_SUCH_GROUP, VersionRef, Write};
 use ronin_server::dispatch::{DispatchRequest, dispatched_child};
 use ronin_server::log::LogError;
-use ronin_server::periodic::ForceError;
+use ronin_server::periodic::{ForceError, Launch};
 use ronin_state::{State as JobState, Table};
 use ronin_structs::go::Bytes as GoBytes;
 use ronin_structs::{Job, JobRegisterResponse};
@@ -418,6 +419,22 @@ pub async fn validate(
 /// 500: no leader to launch through (provisional text, plan Q44).
 pub const ERR_NO_LEADER: &str = "No cluster leader";
 
+/// A forced launch until its write is committed: dropped before that (the
+/// write failed, or the request was dropped), it is abandoned, so it no
+/// longer counts as on its way.
+struct PendingLaunch<'a> {
+    leader: &'a LeaderHandle,
+    launch: Option<Launch>,
+}
+
+impl Drop for PendingLaunch<'_> {
+    fn drop(&mut self) {
+        if let Some(launch) = self.launch.take() {
+            self.leader.with(|l| l.abandon_launch(&launch));
+        }
+    }
+}
+
 /// The answer of a forced periodic launch (public API docs; plan Q44,
 /// Q46).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -464,12 +481,20 @@ pub async fn periodic_force(
             ForceError::NotLeader => no_leader(),
             other => ApiError::Refused(other.to_string()),
         })?;
+    let mut pending = PendingLaunch {
+        leader,
+        launch: Some(launch.clone()),
+    };
     let eval_id = api.ids.generate().to_string();
     let (index, _) = api
         .log
-        .write(Write::Launches(vec![(launch, eval_id.clone())]))
+        .write(Write::Forced {
+            launch,
+            eval_id: eval_id.clone(),
+        })
         .await
         .map_err(|e| refused(&api, &e))?;
+    pending.launch = None;
     let body = PeriodicForceResponse {
         eval_create_index: index,
         eval_id,
