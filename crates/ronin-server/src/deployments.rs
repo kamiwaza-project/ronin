@@ -422,6 +422,16 @@ impl DeploymentWatcher {
         std::mem::take(&mut self.writes)
     }
 
+    /// Puts taken writes back, ahead of any collected since: a writer
+    /// that could not write them (the watcher does not ask again).
+    pub fn requeue(&mut self, mut writes: DeploymentWrites) {
+        let later = std::mem::take(&mut self.writes);
+        writes.updates.extend(later.updates);
+        writes.alloc_health.extend(later.alloc_health);
+        writes.evals.extend(later.evals);
+        self.writes = writes;
+    }
+
     /// Recomputes the running deployments from the committed `state` and
     /// collects the writes they need. Call it after commits that change
     /// deployments or allocations, and at [`DeploymentWatcher::next_deadline`].

@@ -680,6 +680,51 @@ mod writes {
     // success; a refused request for the terminal `d2` must not drop it)
     #[tokio::test]
     async fn a_refused_request_keeps_the_watchers_writes() {
+        let (api, log) = racing().await;
+        let r = post(
+            &api,
+            "/v1/deployment/promote/d2",
+            r#"{"DeploymentID": "d2", "All": true}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let queued = api
+            .leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::take_deployment_writes);
+        let d1 = dep(&log);
+        assert!(
+            d1.status == "successful" || queued.updates.iter().any(|u| u.status == "successful"),
+            "d1's success is written or still queued: {} {queued:?}",
+            d1.status
+        );
+    }
+
+    // req: API-002 (a request whose update loses the race against a watcher
+    // update for the same ModifyIndex is decided again: failing `d1` while
+    // its success is queued answers as for the successful deployment, not a
+    // 200 for a failure that was never written)
+    #[tokio::test]
+    async fn a_lost_race_is_decided_again() {
+        let (api, log) = racing().await;
+        let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
+        let status = r.status();
+        let text = text(r).await;
+        assert_eq!(
+            (status, text.as_str()),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "can't fail terminal deployment"
+            )
+        );
+        assert_eq!(dep(&log).status, "successful");
+    }
+
+    /// A leading API with the terminal deployment `d2` and `d1`, which
+    /// auto-promotes on the seeding commit: writing that promotion makes the
+    /// watcher queue d1's success, inside a route's request.
+    async fn racing() -> (ronin_http::Api, Arc<LocalLog>) {
         let (api, log, _clock) = common::leading_api();
         log.write(Write::UpsertNode(Box::new(Node {
             id: "n1".into(),
@@ -710,24 +755,7 @@ mod writes {
                 .await
                 .unwrap();
         }
-        let r = post(
-            &api,
-            "/v1/deployment/promote/d2",
-            r#"{"DeploymentID": "d2", "All": true}"#,
-        )
-        .await;
-        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let queued = api
-            .leader
-            .as_ref()
-            .unwrap()
-            .with(ronin_server::Leader::take_deployment_writes);
-        let d1 = dep(&log);
-        assert!(
-            d1.status == "successful" || queued.updates.iter().any(|u| u.status == "successful"),
-            "d1's success is written or still queued: {} {queued:?}",
-            d1.status
-        );
+        (api, log)
     }
 
     // req: API-003 (without a leader, or with one that does not lead, a
@@ -756,5 +784,12 @@ mod writes {
         let r = post(&api, "/v1/deployment/fail/d1", r#"{"DeploymentID": "d1"}"#).await;
         assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(dep(&log).status, "running");
+        // The watcher's writes the route took are queued again, not lost.
+        let queued = api
+            .leader
+            .as_ref()
+            .unwrap()
+            .with(ronin_server::Leader::take_deployment_writes);
+        assert!(!queued.is_empty(), "{queued:?}");
     }
 }

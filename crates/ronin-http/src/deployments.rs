@@ -21,7 +21,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use ronin_server::commit::Write;
-use ronin_server::{DeploymentError, DeploymentUpdate, DeploymentWrites, Leader};
+use ronin_server::{DeploymentError, DeploymentUpdate, DeploymentWrites, Leader, LeaderHandle};
 use ronin_state::{State as Snapshot, Table};
 use ronin_structs::{AllocListStub, Allocation, Deployment};
 use serde::de::DeserializeOwned;
@@ -289,63 +289,87 @@ fn refusal(e: &DeploymentError) -> ApiError {
     }
 }
 
-/// Writes `writes` through the API's log; its index and evaluation.
-async fn write(api: &Api, writes: DeploymentWrites) -> Result<(u64, Option<String>), ApiError> {
+/// Writes `writes` through the API's log; its index and evaluation. Writes
+/// the log refuses go back to the leader's watcher, which does not ask for
+/// them again.
+async fn write(
+    api: &Api,
+    leader: &LeaderHandle,
+    writes: DeploymentWrites,
+) -> Result<(u64, Option<String>), ApiError> {
     let eval = writes.evals.first().map(|e| e.id.clone());
-    let (index, _) = api
-        .log
-        .write(Write::Deployments(writes))
-        .await
-        .map_err(|e| refused(api, &e))?;
-    Ok((index, eval))
+    match api.log.write(Write::Deployments(writes.clone())).await {
+        Ok((index, _)) => Ok((index, eval)),
+        Err(e) => {
+            leader.with(|l| l.requeue_deployment_writes(writes));
+            Err(refused(api, &e))
+        }
+    }
 }
 
 /// Writes `writes` unless there are none.
-async fn write_any(api: &Api, writes: DeploymentWrites) -> Result<(), ApiError> {
+async fn write_any(
+    api: &Api,
+    leader: &LeaderHandle,
+    writes: DeploymentWrites,
+) -> Result<(), ApiError> {
     if !writes.is_empty() {
-        write(api, writes).await?;
+        write(api, leader, writes).await?;
     }
     Ok(())
 }
+
+/// A request to the leader's deployment watcher, on a state.
+type Ask<'a> =
+    dyn Fn(&mut Leader, &Snapshot) -> Result<Option<DeploymentUpdate>, DeploymentError> + Sync + 'a;
 
 /// Asks the leader's watcher `ask` on the state left by the writes it
 /// still had queued, and writes what it decided (module docs). Whatever the
 /// watcher queued meanwhile is written too, even when `ask` refuses: the
 /// watcher does not ask for it again. The answer's evaluation is the
-/// request's own.
-async fn ask(
-    api: &Api,
-    ask: impl FnOnce(&mut Leader, &Snapshot) -> Result<Option<DeploymentUpdate>, DeploymentError>,
-) -> Result<Response, ApiError> {
+/// request's own. When the request's update loses to one written meanwhile
+/// for the same `ModifyIndex`, it is asked again on the state that one
+/// left: every lost race is another writer's progress.
+async fn ask(api: &Api, ask: &Ask<'_>) -> Result<Response, ApiError> {
     let leader = api
         .leader
         .as_ref()
         .ok_or_else(|| ApiError::Refused(ERR_NO_LEADER.to_owned()))?;
-    write_any(api, leader.with(Leader::take_deployment_writes)).await?;
-    let state = api.reader().snapshot();
-    let (meanwhile, decided, own) = leader.with(|l| {
-        let meanwhile = l.take_deployment_writes();
-        let decided = ask(l, &state);
-        (meanwhile, decided, l.take_deployment_writes())
-    });
-    write_any(api, meanwhile).await?;
-    let update = match decided {
-        Ok(update) => update,
-        Err(e) => {
-            write_any(api, own).await?;
-            return Err(refusal(&e));
+    loop {
+        write_any(api, leader, leader.with(Leader::take_deployment_writes)).await?;
+        let state = api.reader().snapshot();
+        let (meanwhile, decided, own) = leader.with(|l| {
+            let meanwhile = l.take_deployment_writes();
+            let decided = ask(l, &state);
+            (meanwhile, decided, l.take_deployment_writes())
+        });
+        write_any(api, leader, meanwhile).await?;
+        let update = match decided {
+            Ok(update) => update,
+            Err(e) => {
+                write_any(api, leader, own).await?;
+                return Err(refusal(&e));
+            }
+        };
+        let (index, eval) = write(api, leader, own).await?;
+        let lost = update.as_ref().is_some_and(|u| {
+            api.reader()
+                .snapshot()
+                .deployment(&u.id)
+                .is_none_or(|d| d.modify_index != index)
+        });
+        if lost {
+            continue;
         }
-    };
-    let reverted = update.as_ref().and_then(|u| u.revert_to);
-    let (index, eval) = write(api, own).await?;
-    let body = DeploymentUpdateResponse {
-        deployment_modify_index: index,
-        eval_create_index: if eval.is_some() { index } else { 0 },
-        eval_id: eval.unwrap_or_default(),
-        index,
-        reverted_job_version: reverted,
-    };
-    Ok(json_write(index, &body))
+        let body = DeploymentUpdateResponse {
+            deployment_modify_index: index,
+            eval_create_index: if eval.is_some() { index } else { 0 },
+            eval_id: eval.unwrap_or_default(),
+            index,
+            reverted_job_version: update.and_then(|u| u.revert_to),
+        };
+        return Ok(json_write(index, &body));
+    }
 }
 
 /// `POST`/`PUT /v1/deployment/pause/:id`: pauses or resumes (Q68).
@@ -359,7 +383,7 @@ pub async fn pause(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let request: DeploymentPauseRequest = checked(&id, &body)?;
-    ask(&api, |l, s| {
+    ask(&api, &|l, s| {
         l.pause_deployment(s, &id, request.pause).map(Some)
     })
     .await
@@ -377,7 +401,7 @@ pub async fn promote(
 ) -> Result<Response, ApiError> {
     let request: DeploymentPromoteRequest = checked(&id, &body)?;
     let groups = (!request.all).then(|| request.groups.unwrap_or_default());
-    ask(&api, |l, s| {
+    ask(&api, &|l, s| {
         l.promote_deployment(s, &id, groups.as_deref()).map(Some)
     })
     .await
@@ -394,7 +418,7 @@ pub async fn fail(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let _: DeploymentSpecificRequest = checked(&id, &body)?;
-    ask(&api, |l, s| l.fail_deployment(s, &id).map(Some)).await
+    ask(&api, &|l, s| l.fail_deployment(s, &id).map(Some)).await
 }
 
 /// `POST`/`PUT /v1/deployment/allocation-health/:id`: sets the health of
@@ -411,7 +435,7 @@ pub async fn allocation_health(
     let request: DeploymentAllocHealthRequest = checked(&id, &body)?;
     let healthy = request.healthy.unwrap_or_default();
     let unhealthy = request.unhealthy.unwrap_or_default();
-    ask(&api, |l, s| {
+    ask(&api, &|l, s| {
         l.set_alloc_health(s, &id, &healthy, &unhealthy)
     })
     .await

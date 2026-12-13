@@ -754,6 +754,13 @@ impl Leader {
         self.deployments.take()
     }
 
+    /// Puts deployment writes taken with
+    /// [`Leader::take_deployment_writes`] back, when they could not be
+    /// written.
+    pub fn requeue_deployment_writes(&mut self, writes: DeploymentWrites) {
+        self.deployments.requeue(writes);
+    }
+
     /// Fails a deployment (`deployment fail`); see
     /// [`DeploymentWatcher::fail`].
     ///

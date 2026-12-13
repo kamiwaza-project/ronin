@@ -188,6 +188,8 @@ fn newly_healthy_allocations_ask_the_schedulers_for_the_next_batch() {
         ),
         ("web", "d1", "deployment-watcher", "service", 60, "pending")
     );
+    assert!(!e.id.is_empty(), "an evaluation has an ID");
+    assert_eq!((e.namespace.as_str(), e.job_modify_index), ("default", 20));
 
     w.update(&s(vec![alloc("a1", "web", None)]));
     assert_eq!(
@@ -544,6 +546,65 @@ fn failing_by_hand_rolls_back_when_the_job_auto_reverts() {
     );
 }
 
+// req: spec 05 §3 (deployment watcher: auto-revert only to another
+// specification: versions differing only in status, description, indexes,
+// submit time and tag are the same specification)
+#[test]
+fn no_revert_to_the_same_specification() {
+    let reverting = DeploymentState {
+        auto_revert: true,
+        ..group(1)
+    };
+    let stable = Job {
+        status: "running".into(),
+        status_description: "old".into(),
+        create_index: 5,
+        submit_time: 1,
+        version_tag: Some(Box::default()),
+        ..job(1, true, 1)
+    };
+    let current = Job {
+        status: "pending".into(),
+        status_description: "new".into(),
+        create_index: 7,
+        submit_time: 2,
+        version_tag: None,
+        ..job(2, false, 1)
+    };
+    let (mut w, _) = watcher();
+    let s = state(
+        deployment(vec![("web", reverting)]),
+        vec![],
+        vec![stable, current],
+    );
+    let u = w.fail(&s, "d1").unwrap();
+    assert_eq!(
+        (u.status_description.as_str(), u.revert_to),
+        ("Deployment marked as failed", None)
+    );
+}
+
+// req: spec 05 §3 (writes a writer could not write go back to the watcher,
+// ahead of what it collected since)
+#[test]
+fn requeued_writes_come_first() {
+    let (mut w, _) = watcher();
+    let s = state(
+        deployment(vec![("web", group(1))]),
+        vec![alloc("a1", "web", None)],
+        vec![],
+    );
+    w.fail(&s, "d1").unwrap();
+    let taken = w.take();
+    w.pause(&s, "d1", true).unwrap();
+    w.requeue(taken.clone());
+    let out = w.take();
+    assert_eq!(out.updates.len(), 2);
+    assert_eq!(out.updates[0], taken.updates[0]);
+    assert_eq!(out.updates[1].status, "paused");
+    assert_eq!(out.evals, taken.evals);
+}
+
 // req: spec 05 §3 (deployment watcher: manual health)
 #[test]
 fn health_set_by_hand_must_name_the_deployments_allocations() {
@@ -732,6 +793,24 @@ fn stopped_allocations_do_not_count_as_healthy() {
         vec![],
     );
     assert_eq!(update(&mut w, &s), None);
+    // Desired to stop while its client still runs it, or desired to run
+    // after its client finished it: neither counts.
+    for (desired, client) in [("stop", "running"), ("run", "complete")] {
+        let (mut w, _) = watcher();
+        let s = state(
+            deployment(vec![("web", group(2))]),
+            vec![
+                healthy_at("a1", "web", 1),
+                Allocation {
+                    desired_status: desired.into(),
+                    client_status: client.into(),
+                    ..healthy_at("a2", "web", 1)
+                },
+            ],
+            vec![],
+        );
+        assert_eq!(update(&mut w, &s), None, "{desired} {client}");
+    }
     // A healthy canary that stopped is no canary to promote.
     let (mut w, _) = watcher();
     let s = state(
