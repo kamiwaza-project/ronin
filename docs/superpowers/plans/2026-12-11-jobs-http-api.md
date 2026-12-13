@@ -45,6 +45,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H7 | Local writes | the write semantics as pure functions over a state transaction, a local log in the dev agent that drives the leader and the scheduler workers, and `PUT /v1/jobs`, `DELETE /v1/job/:id`, `POST …/evaluate`, `POST /v1/node/:id/eligibility`, `POST /v1/allocation/:id/stop` | — (the Raft path waits for the FSM message types; no recorded scenario passes without a client, Phase 2) |
 | H8 | Blocking queries, filters and pagination | `index`/`wait` on every state read, go-bexpr `filter` (`ronin-structs::filter`) and `per_page`/`next_token`/`reverse` on the list routes | — (only `list-filtered` is recorded; the rest is provisional from the public API docs, Q32–Q38) |
 | H9 | The remaining job routes | `revert`, `stable`, `scale` (read and write), `periodic/force`, `dispatch` (+`/payload`) and `/v1/validate/job` | — (none is recorded; all provisional from the public API docs, Q39–Q47) |
+| H10 | Request and response conventions | `pretty`, gzip responses, `X-Nomad-LastContact` on stale reads, token headers accepted (API-004, API-008 gzip part) | — (CORS and `http_api_response_headers` need agent config files, which wait for a config protocol doc; ACL enforcement waits for the ACL milestone) |
 
 ## Open Questions
 
@@ -1328,3 +1329,101 @@ Nothing here is recorded. Field names and parameters come from the public docs; 
 - **A payload at the size limit:** the limit is on decoded bytes: 16384 accepted, 16385 refused (Task 37, `payload_size_limit`).
 - **A forced periodic launch:** written once, by the route, and not again by the outbox loop; a second force in the same second is an error, not a second child (Task 36).
 - **Scaling to 0, or past a scaling policy, or during a deployment:** 0 is a valid count; out-of-bounds and active-deployment scales are 400 and write nothing (Task 34).
+
+## H10: Request and response conventions
+
+The conventions the public HTTP API overview (https://developer.hashicorp.com/nomad/api-docs, read 2026-12-13) states for every route, which no route has yet (spec 04 API-004, API-008, BQ-3):
+
+- **Formatted JSON:** "If the client passes `pretty` on the query string, formatted JSON will be returned." Only the bare `?pretty` is shown.
+- **Compressed responses:** "The HTTP API will gzip the response if the HTTP request denotes that the client accepts gzip compression" (`Accept-Encoding: gzip`). No threshold is named.
+- **Stale reads:** responses "provide the `X-Nomad-LastContact` header containing the time in milliseconds that a server was last contacted by the leader". The 2.0.7 recordings (default consistency) carry no such header, and the fixture wins (Global Constraints). So only `stale` reads carry it, as BQ-3 says.
+- **Tokens:** `X-Nomad-Token` or `Authorization: Bearer <SecretID>`. ACLs are not enforced yet, so both are accepted and ignored.
+
+Not in H10: CORS and `http_api_response_headers` (API-008) are agent configuration, and config files wait for a config protocol doc (H6). The overview page has no CORS section.
+
+### H10 Open Questions
+
+- **Q48 (flags, provisional):** a flag query parameter (`pretty`, `stale`) is on when present, unless its value is one of Go's `strconv.ParseBool` false spellings (`0`, `f`, `F`, `false`, `FALSE`, `False`; Go standard library docs). `?pretty`, `?pretty=` and `?pretty=true` are on; `?pretty=false` is off. One helper decides it for both; Q37's `stale` follows it.
+- **Q49 (`pretty`, provisional):** a 200 JSON body (`Content-Type: application/json`) is re-encoded with `serde_json`'s pretty printer (two-space indent, no trailing newline; the docs fix neither). Error bodies (`text/plain`) and the headers do not change, and the writes are formatted too.
+- **Q50 (gzip, provisional beyond the docs):**
+  - Every response is gzipped, whatever its size or status, when `Accept-Encoding` accepts `gzip` (q-values honoured: `gzip;q=0` refuses). The answer carries `Content-Encoding: gzip` and `Vary: accept-encoding`.
+  - Other encodings (`br`, `deflate`, `zstd`) are not offered; the docs name only gzip.
+  - The middleware is `tower-http` 0.7.1's compression layer with only its gzip feature (spec 09 lists `tower-http` 0.7.1).
+  - Order: `pretty` formats first, then gzip compresses.
+- **Q51 (stale reads, revises Q37):** a state read with `stale` on (Q48) carries `X-Nomad-LastContact: 0`, because the dev agent is its own leader and has no lag. Reads without `stale`, the status routes and writes carry none, as recorded. A 404 from a stale read carries it too, next to its index headers.
+- **Q52 (tokens, provisional):** `X-Nomad-Token` and `Authorization` are accepted and ignored on every route, whatever their value, including an `Authorization` without the `Bearer` scheme. A request is never refused for its token until ACLs exist.
+
+### H10 Interfaces
+
+- `ronin-http::response`:
+  - `pub fn flag(value: Option<&str>) -> bool` (Q48).
+  - `pub const HEADER_LAST_CONTACT: &str = "x-nomad-lastcontact"`.
+- `ronin-http::format` (new): `pub async fn pretty(request: Request, next: Next) -> Response`, an `axum::middleware::from_fn` middleware (Q49).
+- `ronin-http::router` gains, outermost first: the gzip layer (Q50), then the `pretty` middleware.
+- `ronin-http::blocking::block` adds `HEADER_LAST_CONTACT` to the answer (and to a 404) when `flag(q.stale.as_deref())`.
+- `ApiError::NotFound` gains `last_contact: bool`. Every place that builds it sets `false`, except the stale path, which sets `true`.
+
+### Task 39: Flags and `pretty`
+
+**Files:** Create `crates/ronin-http/src/format.rs`; modify `crates/ronin-http/src/response.rs` (`flag`), `src/lib.rs` (module, layer); Test `crates/ronin-http/tests/format.rs`.
+
+**Interfaces:** Produces `flag` and the `pretty` middleware.
+
+- [ ] **Step 1: write the tests:**
+  - `flags_follow_go_bools`: `flag(None) == false`; `Some("")`, `Some("true")`, `Some("1")`, `Some("yes")`, `Some("no")` are on; each Go false spelling is off.
+  - `pretty_formats_json`: `GET /v1/jobs?pretty` on the recorded state answers the same JSON as without it (parsed equal), but the text contains `"\n  "` and differs from the minimized one. `?pretty=false` is minimized. Content type and `X-Nomad-Index` are unchanged.
+  - `pretty_leaves_errors_alone`: `GET /v1/job/gone?pretty` is the plain-text 404 `job not found`.
+  - `pretty_passes_other_bodies`: `/v1/status/leader?pretty` (a JSON string) and an empty list answer the same JSON value; a paged list (`per_page=1`) keeps `X-Nomad-NextToken`; `Content-Length`, when present, is the formatted body's length.
+  - `pretty_formats_writes`: `PUT /v1/jobs?pretty` answers formatted JSON with `X-Nomad-Index`.
+
+  Run `./dev cargo test -p ronin-http --test format` → FAIL (no `flag`, unformatted bodies).
+- [ ] **Step 2: implement.** The middleware reads the request's query for `pretty` (with `flag`), runs `next`, and re-encodes only a JSON body. It buffers the body (`axum::body::to_bytes` with a limit of `usize::MAX`); a body that does not parse is passed through unchanged. Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): pretty JSON`.
+
+### Task 40: gzip
+
+**Files:** Modify `Cargo.toml` (workspace `tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip"] }`), `crates/ronin-http/Cargo.toml`, `src/lib.rs`; add `flate2` (workspace) as a dev-dependency of `ronin-http`; Test `crates/ronin-http/tests/format.rs`.
+
+**Interfaces:** Produces the gzip layer on `router`.
+
+- [ ] **Step 1: write the tests:**
+  - `gzip_when_accepted`: `GET /v1/status/leader` with `Accept-Encoding: gzip` answers `Content-Encoding: gzip` and `Vary` naming `accept-encoding`; the decompressed body (flate2's `GzDecoder`) equals the uncompressed answer, even though it is under 32 bytes.
+  - `no_gzip_unless_accepted`: no `Accept-Encoding`, `identity`, `gzip;q=0` and `br` give no `Content-Encoding`; `deflate, gzip;q=0.5` and `*` give gzip.
+  - `gzip_of_errors_and_pretty`: a 404 with `Accept-Encoding: gzip` is gzipped plain text; `?pretty` with gzip decompresses to the formatted JSON.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q50; the layer compresses whatever the size, so the default size predicate is replaced). Run → PASS; `./dev cargo deny check` must accept the new crates (licenses, bans). Gates.
+- [ ] **Step 3: commit** `feat(http): gzip responses`.
+
+### Task 41: Stale reads and tokens
+
+**Files:** Modify `crates/ronin-http/src/blocking.rs`, `src/response.rs` (`ApiError::NotFound { last_contact }`, its `IntoResponse`) and every `ApiError::NotFound` constructor; Test `crates/ronin-http/tests/blocking.rs` (replace `stale_is_accepted`), `crates/ronin-http/tests/format.rs`.
+
+**Interfaces:** Consumes `flag` (Task 39). Produces `HEADER_LAST_CONTACT` on stale reads (Q51).
+
+- [ ] **Step 1: write the tests:**
+  - `stale_reads_carry_last_contact`: `GET /v1/job/web?stale` and `?stale=true` carry `X-Nomad-LastContact: 0` and the same body as without `stale`; `?stale=false` and no `stale` carry none; a stale blocking read (index and wait) answers with the header after its wake-up.
+  - `a_stale_404_carries_it_too`: `GET /v1/job/gone?stale` is the 404 with `X-Nomad-Index`, `X-Nomad-KnownLeader` and `X-Nomad-LastContact: 0`.
+  - `status_routes_and_writes_carry_none`: `/v1/status/leader?stale` and `PUT /v1/jobs?stale` have no `X-Nomad-LastContact`.
+  - The H8 test `a_closed_connection_unregisters` serves through `router`, so it covers a hung-up long poll with the layers in place; it must still pass unchanged.
+  - `tokens_are_accepted_and_ignored`: `GET /v1/jobs` with `X-Nomad-Token: anything`, with `Authorization: Bearer x`, and with `Authorization: Basic x` answers 200 like without (Q52); a write with a token is written.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat(http): last contact on stale reads`.
+
+### Task 42: The conventions on the dev agent
+
+**Files:** Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write `conventions_over_a_socket`:** on a dev agent, a raw HTTP/1.1 `GET /v1/jobs?pretty&stale` with `Accept-Encoding: gzip` and `X-Nomad-Token: t` answers 200 with `Content-Encoding: gzip`, `X-Nomad-LastContact: 0`, and a body that decompresses to formatted JSON (`[]`, or the registered job). Read it with `Connection: close`.
+- [ ] **Step 2: run → PASS (Tasks 39–41 did the work),** all gates, coverage baseline, `./dev compat-api` (`example-status` still passes: its client sends no `Accept-Encoding: gzip`, or decodes it), and mutants on `format.rs`, `blocking.rs` and `response.rs`.
+- [ ] **Step 3: commit** `test: the conventions on the dev agent`.
+
+### H10 Review Focus
+
+- **A long-polling blocking query with gzip:** the compression must not buffer or delay anything until the read answers, and a client that hangs up still drops its watch (Task 41; re-run H8's `a_closed_connection_unregisters` with the layers in place).
+- **`pretty` on a body that is not JSON or not an object:** an empty array, a JSON string (`/v1/status/leader`), and a text error pass through correctly (Task 39).
+- **`Accept-Encoding` with q-values and several codings** (`deflate, gzip;q=0.5`, `*`, `gzip;q=0`): gzip exactly when the client accepts it (Task 40).
+- **`stale` with odd values** (`?stale=0`, `?stale=FALSE`, `?stale=no`): the Q48 rule decides, and `no` counts as on, because it is not a Go false spelling (Task 39, Task 41).
+- **Headers the layers must not drop or duplicate:** `X-Nomad-Index`, `X-Nomad-KnownLeader` and `X-Nomad-NextToken` survive `pretty` and gzip; `Content-Length` is correct or absent after re-encoding (Tasks 39, 40).
