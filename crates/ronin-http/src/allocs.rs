@@ -15,7 +15,10 @@ use serde::Deserialize;
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{Key, ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, index_key, json_list, list_page, uuid_prefix};
+
+/// The lead of an allocation prefix's error (recorded, plan Q63).
+pub const PREFIX_LEAD: &str = "alloc lookup failed: ";
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -61,10 +64,17 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     blocking(&api, &b, &[Table::Allocs], |state| {
         let index = read_index(state, &[Table::Allocs]);
-        let stubs: Vec<(Key, AllocListStub)> = state
-            .allocs_by_prefix(&q.prefix)
+        let prefix = uuid_prefix(&q.prefix, PREFIX_LEAD)?;
+        let mut allocs: Vec<&Allocation> = state
+            .allocs_by_prefix(&prefix)
             .filter(|a| q.namespace == NAMESPACE_ANY || a.namespace == q.namespace)
-            .map(|a| (vec![a.id.clone()], stub(a, q.resources)))
+            .map(AsRef::as_ref)
+            .collect();
+        // By `(CreateIndex, ID)` (plan Q62).
+        allocs.sort_by(|a, b| (a.create_index, &a.id).cmp(&(b.create_index, &b.id)));
+        let stubs: Vec<(Key, AllocListStub)> = allocs
+            .into_iter()
+            .map(|a| (index_key(a.create_index, &a.id), stub(a, q.resources)))
             .collect();
         let (page, next) = list_page(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())

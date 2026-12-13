@@ -292,30 +292,35 @@ mod paging {
     use super::*;
     use ronin_http::listing::HEADER_NEXT_TOKEN;
 
-    /// Evaluations e1…e5, and allocations ok1, f1, ok2, f2, ok3, f3 (the
-    /// f* failed), at index 5.
+    /// Evaluations e1…e5 created at 10…50, and allocations ok1, f1, ok2,
+    /// f2, ok3, f3 (the f* failed) created at 1…6, at index 60.
     fn many() -> StateStore {
         let mut store = StateStore::new();
-        let mut txn = store.txn(5).unwrap();
+        let mut txn = store.txn(60).unwrap();
         for i in 1..=5 {
             txn.upsert_eval(Evaluation {
                 id: format!("e{i}"),
                 namespace: "default".into(),
+                create_index: i * 10,
                 ..Default::default()
             });
         }
-        for (id, status) in [
+        for (i, (id, status)) in [
             ("ok1", "running"),
             ("f1", "failed"),
             ("ok2", "running"),
             ("f2", "failed"),
             ("ok3", "running"),
             ("f3", "failed"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             txn.upsert_alloc(Allocation {
                 id: id.into(),
                 namespace: "default".into(),
                 client_status: status.into(),
+                create_index: u64::try_from(i).unwrap() + 1,
                 ..Default::default()
             });
         }
@@ -347,11 +352,11 @@ mod paging {
         let store = many();
         let (p1, t1) = page(&store, "/v1/evaluations?per_page=2").await;
         assert_eq!(p1, ["e1", "e2"]);
-        assert_eq!(t1.as_deref(), Some("e3"));
-        let (p2, t2) = page(&store, "/v1/evaluations?per_page=2&next_token=e3").await;
+        assert_eq!(t1.as_deref(), Some("30.e3"));
+        let (p2, t2) = page(&store, "/v1/evaluations?per_page=2&next_token=30.e3").await;
         assert_eq!(p2, ["e3", "e4"]);
-        assert_eq!(t2.as_deref(), Some("e5"));
-        let (p3, t3) = page(&store, "/v1/evaluations?per_page=2&next_token=e5").await;
+        assert_eq!(t2.as_deref(), Some("50.e5"));
+        let (p3, t3) = page(&store, "/v1/evaluations?per_page=2&next_token=50.e5").await;
         assert_eq!(p3, ["e5"]);
         assert_eq!(t3, None);
         let (all, none) = page(&store, "/v1/evaluations").await;
@@ -365,17 +370,17 @@ mod paging {
         let store = many();
         let (p1, t1) = page(&store, "/v1/evaluations?per_page=2&reverse=true").await;
         assert_eq!(p1, ["e5", "e4"]);
-        assert_eq!(t1.as_deref(), Some("e3"));
+        assert_eq!(t1.as_deref(), Some("30.e3"));
         let (p2, t2) = page(
             &store,
-            "/v1/evaluations?per_page=2&reverse=true&next_token=e3",
+            "/v1/evaluations?per_page=2&reverse=true&next_token=30.e3",
         )
         .await;
         assert_eq!(p2, ["e3", "e2"]);
-        assert_eq!(t2.as_deref(), Some("e1"));
+        assert_eq!(t2.as_deref(), Some("10.e1"));
         let (p3, t3) = page(
             &store,
-            "/v1/evaluations?per_page=2&reverse=true&next_token=e1",
+            "/v1/evaluations?per_page=2&reverse=true&next_token=10.e1",
         )
         .await;
         assert_eq!(p3, ["e1"]);
@@ -389,14 +394,14 @@ mod paging {
     async fn a_token_of_a_deleted_item_continues() {
         let mut store = many();
         let (_, token) = page(&store, "/v1/evaluations?per_page=2").await;
-        assert_eq!(token.as_deref(), Some("e3"));
-        let mut txn = store.txn(6).unwrap();
+        assert_eq!(token.as_deref(), Some("30.e3"));
+        let mut txn = store.txn(61).unwrap();
         txn.delete_eval("e3");
         txn.commit();
-        let (p2, t2) = page(&store, "/v1/evaluations?per_page=2&next_token=e3").await;
+        let (p2, t2) = page(&store, "/v1/evaluations?per_page=2&next_token=30.e3").await;
         assert_eq!(p2, ["e4", "e5"]);
         assert_eq!(t2, None);
-        let (back, _) = page(&store, "/v1/evaluations?reverse=true&next_token=e3").await;
+        let (back, _) = page(&store, "/v1/evaluations?reverse=true&next_token=30.e3").await;
         assert_eq!(back, ["e2", "e1"], "and backwards, before it");
     }
 
@@ -411,14 +416,105 @@ mod paging {
         )
         .await;
         assert_eq!(p1, ["f1", "f2"]);
-        assert_eq!(t1.as_deref(), Some("f3"));
+        assert_eq!(t1.as_deref(), Some("6.f3"));
         let (p2, t2) = page(
             &store,
-            &format!("/v1/allocations?filter={filter}&per_page=2&next_token=f3"),
+            &format!("/v1/allocations?filter={filter}&per_page=2&next_token=6.f3"),
         )
         .await;
         assert_eq!(p2, ["f3"]);
         assert_eq!(t2, None);
+    }
+
+    // req: API-006 (evaluations, allocations and deployments list by
+    // CreateIndex, then ID, not by ID: plan Q62, lists.toml)
+    #[tokio::test]
+    async fn lists_order_by_create_index() {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(9).unwrap();
+        for (id, create_index) in [("aa", 7), ("bb", 3), ("cc", 3)] {
+            txn.upsert_eval(Evaluation {
+                id: id.into(),
+                namespace: "default".into(),
+                create_index,
+                ..Default::default()
+            });
+            txn.upsert_alloc(Allocation {
+                id: id.into(),
+                namespace: "default".into(),
+                create_index,
+                ..Default::default()
+            });
+        }
+        txn.commit();
+        for uri in ["/v1/evaluations", "/v1/allocations"] {
+            let (ids, _) = page(&store, uri).await;
+            assert_eq!(ids, ["bb", "cc", "aa"], "{uri}");
+            let (ids, token) = page(&store, &format!("{uri}?per_page=1")).await;
+            assert_eq!(
+                (ids, token.as_deref()),
+                (vec!["bb".to_owned()], Some("3.cc"))
+            );
+        }
+    }
+
+    // req: API-006 (a token's index compares as a number; a token without a
+    // `.` starts at its index; one that is no number is an empty page:
+    // lists.toml steps *-token-far, *-token-index-only, *-token-no-number)
+    #[tokio::test]
+    async fn token_forms() {
+        let store = many();
+        for (token, want) in [
+            ("9.z", vec!["e1", "e2", "e3", "e4", "e5"]),
+            ("100.a", vec![]),
+            ("100000.a", vec![]),
+            ("30", vec!["e3", "e4", "e5"]),
+            ("x", vec![]),
+            ("e3", vec![]),
+            ("-1.e1", vec![]),
+        ] {
+            let (ids, _) = page(&store, &format!("/v1/evaluations?next_token={token}")).await;
+            assert_eq!(ids, want, "{token}");
+        }
+        let (ids, _) = page(&store, "/v1/evaluations?reverse=true&next_token=x").await;
+        assert_eq!(ids, Vec::<String>::new());
+        let (ids, _) = page(&store, "/v1/evaluations?reverse=true&next_token=30").await;
+        assert_eq!(
+            ids,
+            ["e2", "e1"],
+            "reversed, `30` (= 30.\"\") is below 30.e3"
+        );
+    }
+
+    // req: API-006 (jobs and nodes keep their ID order and ID tokens)
+    #[tokio::test]
+    async fn job_and_node_lists_keep_id_order() {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(9).unwrap();
+        for (id, create_index) in [("aa", 7), ("bb", 3)] {
+            txn.upsert_node(Node {
+                id: id.into(),
+                create_index,
+                ..Default::default()
+            });
+            txn.upsert_job(Job {
+                id: id.into(),
+                name: id.into(),
+                namespace: "default".into(),
+                r#type: "service".into(),
+                create_index,
+                ..Default::default()
+            });
+        }
+        txn.commit();
+        for uri in ["/v1/nodes", "/v1/jobs"] {
+            let (ids, token) = page(&store, &format!("{uri}?per_page=1")).await;
+            assert_eq!(
+                (ids, token.as_deref()),
+                (vec!["aa".to_owned()], Some("bb")),
+                "{uri}"
+            );
+        }
     }
 
     // req: API-006 (jobs across namespaces page by `<namespace>.<id>`)

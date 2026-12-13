@@ -76,7 +76,8 @@ pub fn index_of(placeholder: &str) -> u64 {
 
 /// `v` with its placeholders replaced: `<index:N>` by N, `<uuid:N>` by a
 /// fixed UUID, `<time>` by [`SOME_TIME_NANOS`] or [`SOME_TIME`], `<addr>` by
-/// [`SOME_ADDR`], a `<volatile>` `AllocationTime` by 0.
+/// [`SOME_ADDR`], a `<volatile>` `AllocationTime` by 0 and `TaskStates` by
+/// null.
 pub fn concrete(v: &Value) -> Value {
     fn walk(v: &Value, key: &str) -> Value {
         match v {
@@ -96,6 +97,8 @@ pub fn concrete(v: &Value) -> Value {
             // Scheduler timings the recording leaves out.
             // (a duration; the volatile strings stay as they are).
             Value::String(s) if s == "<volatile>" && key == "AllocationTime" => json!(0),
+            // Task states the recording leaves out: none.
+            Value::String(s) if s == "<volatile>" && key == "TaskStates" => Value::Null,
             Value::String(s) if s.starts_with("<index:") => json!(index_of(s)),
             Value::String(s) if s.starts_with("<uuid:") => {
                 let n: u64 = s[6..s.len() - 1].parse().unwrap();

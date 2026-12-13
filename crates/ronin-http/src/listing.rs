@@ -8,6 +8,11 @@
 //! past `next_token` in list order (at or before it, reversed), so a token
 //! whose item has gone continues with the next one. The answer carries the
 //! next page's first key as its token ([`json_list`]).
+//!
+//! Evaluations, allocations and deployments are keyed `(CreateIndex, ID)`
+//! and their token is `<CreateIndex>.<ID>`, its index compared as a number
+//! (recorded, plan Q62); a token of theirs that does not parse is an empty
+//! page. Their `prefix` is a UUID prefix ([`uuid_prefix`], plan Q63).
 
 use axum::http::HeaderValue;
 use axum::response::Response;
@@ -42,19 +47,94 @@ pub struct ListQuery {
     pub reverse: bool,
 }
 
-/// An item's position in its list: the segments it is ordered by, in
-/// order (`[id]`, or `[namespace, id]` for jobs across namespaces). Keys
-/// compare as tuples; a token is the segments joined by `.` (plan Q35).
-pub type Key = Vec<String>;
+/// An item's position in its list. Keys of one list compare as tuples.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key {
+    /// Text segments: `[id]`, or `[namespace, id]` for jobs across
+    /// namespaces; the token is the segments joined by `.` (plan Q35).
+    Text(Vec<String>),
+    /// `(CreateIndex, ID)`; the token is `<CreateIndex>.<ID>` (plan Q62).
+    Indexed(u64, String),
+}
 
-/// The key a token names, for keys of `arity` segments: everything up to
-/// the first `.` is the first segment of a two-segment key (namespace names
-/// hold no `.`).
-fn token_key(token: &str, arity: usize) -> Key {
-    match token.split_once('.') {
-        Some((first, rest)) if arity == 2 => vec![first.to_owned(), rest.to_owned()],
-        _ => vec![token.to_owned()],
+impl From<Vec<String>> for Key {
+    fn from(segments: Vec<String>) -> Self {
+        Self::Text(segments)
     }
+}
+
+impl Key {
+    /// The token naming this position.
+    fn token(&self) -> String {
+        match self {
+            Self::Text(segments) => segments.join("."),
+            Self::Indexed(index, id) => format!("{index}.{id}"),
+        }
+    }
+
+    /// The key `token` names in a list keyed like `self`. A text token up
+    /// to its first `.` is the first segment of a two-segment key
+    /// (namespace names hold no `.`). An indexed token is `<u64>` or
+    /// `<u64>.<rest>`; `None` when it is neither.
+    fn parse(&self, token: &str) -> Option<Self> {
+        match self {
+            Self::Text(segments) => Some(Self::Text(match token.split_once('.') {
+                Some((first, rest)) if segments.len() == 2 => {
+                    vec![first.to_owned(), rest.to_owned()]
+                }
+                _ => vec![token.to_owned()],
+            })),
+            Self::Indexed(..) => {
+                let (index, rest) = token.split_once('.').unwrap_or((token, ""));
+                // Digits only (`u64::from_str` would take a leading `+`).
+                index
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| index.parse().ok())
+                    .flatten()
+                    .map(|index| Self::Indexed(index, rest.to_owned()))
+            }
+        }
+    }
+}
+
+/// The key of an item listed by `(CreateIndex, ID)` (plan Q62).
+#[must_use]
+pub fn index_key(create_index: u64, id: &str) -> Key {
+    Key::Indexed(create_index, id.to_owned())
+}
+
+/// 500 lead-free text: a UUID prefix with an odd number of hex digits
+/// (recorded, plan Q63).
+pub const ERR_PREFIX_ODD: &str = "index error: Input (without hyphens) must be even length";
+
+/// The UUID prefix `prefix` as the IDs spell it: its hex digits, hyphens
+/// dropped and put back where a UUID has them (`c-d` is `cd`,
+/// `0000000000` is `00000000-00`).
+///
+/// # Errors
+/// [`ApiError::Refused`] with `lead` and the recorded text: first for an
+/// odd number of digits ([`ERR_PREFIX_ODD`]), then for the first
+/// character that is no hex digit.
+pub fn uuid_prefix(prefix: &str, lead: &str) -> Result<String, ApiError> {
+    let digits: Vec<char> = prefix.chars().filter(|&c| c != '-').collect();
+    if digits.len() % 2 == 1 {
+        return Err(ApiError::Refused(format!("{lead}{ERR_PREFIX_ODD}")));
+    }
+    if let Some(c) = digits.iter().find(|c| !c.is_ascii_hexdigit()) {
+        return Err(ApiError::Refused(format!(
+            "{lead}index error: Invalid UUID: encoding/hex: invalid byte: U+{:04X} '{c}'",
+            u32::from(*c)
+        )));
+    }
+    let mut spelled = String::with_capacity(digits.len() + 4);
+    for (i, c) in digits.into_iter().enumerate() {
+        if matches!(i, 8 | 12 | 16 | 20) {
+            spelled.push('-');
+        }
+        spelled.push(c);
+    }
+    Ok(spelled)
 }
 
 /// The parsed filter of `q`, if it has a non-empty one.
@@ -114,12 +194,12 @@ fn matching(
 ///
 /// # Errors
 /// As [`count_matching`].
-pub fn list_page<T: Serialize>(
-    items: Vec<(Key, T)>,
+pub fn list_page<K: Into<Key>, T: Serialize>(
+    items: Vec<(K, T)>,
     q: &ListQuery,
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let filter = parsed(q)?;
-    let (keys, items): (Vec<Key>, Vec<T>) = items.into_iter().unzip();
+    let (keys, items): (Vec<Key>, Vec<T>) = items.into_iter().map(|(k, t)| (k.into(), t)).unzip();
     page(keys, filter.as_ref(), q, &mut |i| items.get(i).map(to_json))
 }
 
@@ -130,7 +210,7 @@ fn page(
     q: &ListQuery,
     item: &mut dyn FnMut(usize) -> Option<Value>,
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
-    let arity = keys.first().map_or(1, Vec::len);
+    let shape = keys.first().cloned();
     // The matched positions ascend: pair each with its key.
     let mut matched = matching(keys.len(), filter, item)?.into_iter().peekable();
     let mut kept: Vec<(usize, Key, Option<Value>)> = keys
@@ -146,7 +226,10 @@ fn page(
         .as_deref()
         .filter(|t| !t.is_empty())
         .map_or(0, |t| {
-            let token = token_key(t, arity);
+            // A token that names no position of this list: an empty page.
+            let Some(token) = shape.as_ref().and_then(|s| s.parse(t)) else {
+                return kept.len();
+            };
             kept.iter()
                 .position(|(_, k, _)| if q.reverse { *k <= token } else { *k >= token })
                 .unwrap_or(kept.len())
@@ -159,9 +242,7 @@ fn page(
         .unwrap_or(usize::MAX);
     // With exactly `per_page` left, nothing follows: no token.
     let next = if page.len() > per_page {
-        page.split_off(per_page)
-            .first()
-            .map(|(_, k, _)| k.join("."))
+        page.split_off(per_page).first().map(|(_, k, _)| k.token())
     } else {
         None
     };

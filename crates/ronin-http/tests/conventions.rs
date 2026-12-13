@@ -438,6 +438,55 @@ mod shared_headers {
     }
 }
 
+mod uuid_prefixes {
+    use super::*;
+
+    // req: API-004 (a UUID prefix with an odd number of digits or a non-hex
+    // character is the recorded 500; hyphens are dropped; plan Q63)
+    #[tokio::test]
+    async fn uuid_prefixes_as_recorded() {
+        let (api, _log) = writable_api();
+        for route in ["evaluations", "allocations", "nodes"] {
+            for (tag, prefix) in [
+                ("odd", "4"),
+                ("hex", "4x"),
+                ("both", "xyz"),
+                ("hyphen", "00-00000000"),
+            ] {
+                let step = format!("prefix-{route}-{tag}");
+                let r = call(
+                    &api,
+                    "GET",
+                    &format!("/v1/{route}?prefix={prefix}"),
+                    &[],
+                    "",
+                )
+                .await;
+                let want = recorded("conventions", &step);
+                assert_eq!(
+                    u64::from(r.status().as_u16()),
+                    want["status"].as_u64().unwrap(),
+                    "{step}"
+                );
+                assert_eq!(
+                    header(&r, "content-type"),
+                    want["headers"]["content-type"].as_str(),
+                    "{step}"
+                );
+                assert_eq!(
+                    String::from_utf8(bytes(r).await).unwrap(),
+                    raw(&step),
+                    "{step}"
+                );
+            }
+        }
+        let r = call(&api, "GET", "/v1/jobs?prefix=w", &[], "").await;
+        assert_eq!(r.status(), StatusCode::OK, "a job prefix is plain text");
+        let r = call(&api, "GET", "/v1/allocations?prefix=A-b", &[], "").await;
+        assert_eq!(r.status(), StatusCode::OK, "upper-case hex is hex");
+    }
+}
+
 mod last_contact_and_tokens {
     use super::*;
 

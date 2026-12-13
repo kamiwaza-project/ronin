@@ -18,7 +18,7 @@ use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{ListQuery, count_matching, json_list, list_page};
+use crate::listing::{ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix};
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -152,15 +152,26 @@ pub async fn allocations(
     .await
 }
 
-/// The evaluations a list or count covers.
+/// The lead of an evaluation prefix's error (recorded, plan Q63).
+pub const PREFIX_LEAD: &str = "eval lookup failed: ";
+
+/// The evaluations a list or count covers, by `(CreateIndex, ID)` (plan
+/// Q62).
+///
+/// # Errors
+/// [`ApiError::Refused`] for a malformed UUID prefix (plan Q63).
 fn listed<'a>(
     state: &'a ronin_state::State,
     q: &'a EvalQuery,
-) -> impl Iterator<Item = &'a Evaluation> {
-    state
-        .evals_by_prefix(&q.prefix)
+) -> Result<Vec<&'a Evaluation>, ApiError> {
+    let prefix = uuid_prefix(&q.prefix, PREFIX_LEAD)?;
+    let mut evals: Vec<&Evaluation> = state
+        .evals_by_prefix(&prefix)
         .filter(|e| q.namespace == NAMESPACE_ANY || e.namespace == q.namespace)
         .map(AsRef::as_ref)
+        .collect();
+    evals.sort_by(|a, b| (a.create_index, &a.id).cmp(&(b.create_index, &b.id)));
+    Ok(evals)
 }
 
 /// `GET /v1/evaluations`: the evaluations of the namespace whose ID starts
@@ -176,7 +187,10 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     blocking(&api, &b, &[Table::Evals], |state| {
         let index = read_index(state, &[Table::Evals]);
-        let evals = listed(state, &q).map(|e| (vec![e.id.clone()], e)).collect();
+        let evals = listed(state, &q)?
+            .into_iter()
+            .map(|e| (index_key(e.create_index, &e.id), e))
+            .collect();
         let (page, next) = list_page(evals, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
@@ -197,7 +211,7 @@ pub async fn count(
 ) -> Result<Response, ApiError> {
     blocking(&api, &b, &[Table::Evals], |state| {
         let index = read_index(state, &[Table::Evals]);
-        let evals: Vec<_> = listed(state, &q).collect();
+        let evals = listed(state, &q)?;
         let body = EvalCount {
             count: u64::try_from(count_matching(&evals, &l)?).unwrap_or(u64::MAX),
             index,

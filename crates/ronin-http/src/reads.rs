@@ -210,11 +210,11 @@ pub async fn list(
             .into_iter()
             .map(|j| {
                 let summary = state.job_summary(&j.namespace, &j.id);
-                let key = if any {
+                let key = Key::Text(if any {
                     vec![j.namespace.clone(), j.id.clone()]
                 } else {
                     vec![j.id.clone()]
-                };
+                });
                 (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
             })
             .collect();

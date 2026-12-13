@@ -15,7 +15,10 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::listing::{Key, ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, json_list, list_page, uuid_prefix};
+
+/// The lead of a node prefix's error (recorded, plan Q63).
+pub const PREFIX_LEAD: &str = "node lookup failed: ";
 use crate::reads::read_index;
 use crate::response::{ApiError, json_read};
 
@@ -98,9 +101,15 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     blocking(&api, &b, &[Table::Nodes], |state| {
         let index = read_index(state, &[Table::Nodes]);
+        let prefix = uuid_prefix(&q.prefix, PREFIX_LEAD)?;
         let stubs: Vec<(Key, NodeListStub)> = state
-            .nodes_by_prefix(&q.prefix)
-            .map(|n| (vec![n.id.clone()], node_stub(n, q.resources, q.os)))
+            .nodes_by_prefix(&prefix)
+            .map(|n| {
+                (
+                    Key::Text(vec![n.id.clone()]),
+                    node_stub(n, q.resources, q.os),
+                )
+            })
             .collect();
         let (page, next) = list_page(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())

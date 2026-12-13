@@ -66,10 +66,11 @@ pub struct State {
 /// Values of `map` whose key starts with `prefix`, in key order.
 fn by_prefix<'a, V: Clone>(
     map: &'a OrdMap<String, V>,
-    prefix: &'a str,
+    prefix: &str,
 ) -> impl Iterator<Item = &'a V> + 'a {
-    map.range(prefix.to_owned()..)
-        .take_while(move |(k, _)| k.starts_with(prefix))
+    let prefix = prefix.to_owned();
+    map.range(prefix.clone()..)
+        .take_while(move |(k, _)| k.starts_with(&prefix))
         .map(|(_, v)| v)
 }
 
@@ -145,7 +146,7 @@ impl State {
     }
 
     /// Nodes whose id starts with `prefix`, by id.
-    pub fn nodes_by_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Arc<Node>> {
+    pub fn nodes_by_prefix<'a>(&'a self, prefix: &str) -> impl Iterator<Item = &'a Arc<Node>> {
         by_prefix(&self.nodes, prefix)
     }
 
@@ -182,7 +183,7 @@ impl State {
     pub fn jobs_by_prefix<'a>(
         &'a self,
         namespace: &'a str,
-        prefix: &'a str,
+        prefix: &str,
     ) -> impl Iterator<Item = &'a Arc<Job>> {
         self.jobs
             .range(ns_key(namespace, prefix)..)
@@ -227,7 +228,7 @@ impl State {
     /// Evaluations whose id starts with `prefix`, by id.
     pub fn evals_by_prefix<'a>(
         &'a self,
-        prefix: &'a str,
+        prefix: &str,
     ) -> impl Iterator<Item = &'a Arc<Evaluation>> {
         by_prefix(&self.evals, prefix)
     }
@@ -257,7 +258,7 @@ impl State {
     /// Allocations whose id starts with `prefix`, by id.
     pub fn allocs_by_prefix<'a>(
         &'a self,
-        prefix: &'a str,
+        prefix: &str,
     ) -> impl Iterator<Item = &'a Arc<Allocation>> {
         by_prefix(&self.allocs, prefix)
     }
@@ -309,7 +310,7 @@ impl State {
     /// Deployments whose id starts with `prefix`, by id.
     pub fn deployments_by_prefix<'a>(
         &'a self,
-        prefix: &'a str,
+        prefix: &str,
     ) -> impl Iterator<Item = &'a Arc<Deployment>> {
         by_prefix(&self.deployments, prefix)
     }
