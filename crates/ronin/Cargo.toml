@@ -18,6 +18,7 @@ ronin-state.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "sync"] }
 
 [dev-dependencies]
+flate2.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 ronin-structs.workspace = true

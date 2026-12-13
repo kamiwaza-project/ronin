@@ -59,6 +59,63 @@ async fn a_dev_agent_serves_the_api() {
     agent.stop().await.unwrap();
 }
 
+/// The body of a raw HTTP/1.1 response, de-chunked when it is chunked.
+fn raw_body(head: &str, rest: &[u8]) -> Vec<u8> {
+    if !head.contains("transfer-encoding: chunked") {
+        return rest.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut rest = rest;
+    loop {
+        let line_end = rest.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size =
+            usize::from_str_radix(std::str::from_utf8(&rest[..line_end]).unwrap(), 16).unwrap();
+        rest = &rest[line_end + 2..];
+        if size == 0 {
+            return out;
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+}
+
+// req: API-004 (pretty, gzip, Vary, X-Nomad-Protocol and LastContact over a
+// real socket; a token is ignored; jobs HTTP API plan Task 43)
+#[tokio::test]
+async fn conventions_over_a_socket() {
+    use std::io::Read as _;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let mut s = TcpStream::connect(agent.http_addr).await.unwrap();
+    s.write_all(
+        b"GET /v1/jobs?pretty HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+          Accept-Encoding: gzip\r\nX-Nomad-Token: t\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(raw[..split].to_vec())
+        .unwrap()
+        .to_lowercase();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    for line in [
+        "content-encoding: gzip\r\n",
+        "vary: accept-encoding\r\n",
+        "x-nomad-protocol: http/1.1\r\n",
+        "x-nomad-lastcontact: 0\r\n",
+    ] {
+        assert!(format!("{head}\r\n").contains(line), "{line} in {head}");
+    }
+    let body = raw_body(&head, &raw[split + 4..]);
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(body.as_slice())
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "[]\n");
+    agent.stop().await.unwrap();
+}
+
 // req: ARC-1 (the bind address and the region come from the flags)
 #[tokio::test]
 async fn bind_and_region_are_used() {

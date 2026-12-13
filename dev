@@ -8,7 +8,7 @@
 #   shell                     interactive shell in the container
 #   test [args]               cargo nextest run --workspace [args]
 #   cov [args]                coverage with gates (as in CI)
-#   compat-api [scenario...]  compat-api against a dev agent (default: example-status)
+#   compat-api [scenario...]  compat-api against a dev agent (default: example-status conventions)
 #   e2e [args]                Playwright UI suite
 #   fuzz <target> [args]      cargo fuzz run <target> on the pinned nightly
 #   compose <args>            podman compose with devenv/compose.yaml
