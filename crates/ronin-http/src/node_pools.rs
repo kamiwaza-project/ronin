@@ -6,21 +6,30 @@
 //! `GET /v1/node/pool/:name` answers at the pool's own `ModifyIndex`, or
 //! 404; `/nodes` and `/jobs` list the pool's nodes and jobs at the highest
 //! index among them, 0 for none (recorded). The pool `all` has every node.
+//!
+//! Writes (`PUT`/`POST /v1/node/pools`, `/v1/node/pool/:name`, `DELETE
+//! /v1/node/pool/:name`) answer 200 with an empty body and the write's
+//! index, as recorded.
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderValue;
 use axum::response::Response;
-use ronin_server::node_pools::POOL_ALL;
+use ronin_server::commit::Write;
+use ronin_server::node_pools::{POOL_ALL, validate};
 use ronin_state::Table;
 use ronin_structs::{Job, Node, NodePool};
 use serde::Deserialize;
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
+use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::nodes::node_stub;
 use crate::reads::{job_stub, read_index};
-use crate::response::{ApiError, default_namespace, json_read, namespace};
+use crate::response::{ApiError, HEADER_INDEX, default_namespace, json_read, namespace};
+use crate::writes::refused;
 
 /// The query parameters of the pool list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -149,4 +158,72 @@ pub async fn jobs(
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
+}
+
+/// 400: the path names another pool than the body (recorded).
+pub const ERR_PATH_MISMATCH: &str = "Node pool name does not match request path";
+
+/// The answer of a pool write: 200, no body, the write's index.
+fn written(index: u64) -> Response {
+    let mut r = Response::new(Body::empty());
+    r.headers_mut()
+        .insert(HEADER_INDEX, HeaderValue::from(index));
+    r
+}
+
+/// Writes the pool in `body`, if it is valid.
+async fn upsert(api: &Api, path: Option<&str>, body: &[u8]) -> Result<Response, ApiError> {
+    let pool: NodePool =
+        serde_json::from_slice(body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
+    if path.is_some_and(|name| name != pool.name) {
+        return Err(ApiError::BadRequest(ERR_PATH_MISMATCH.to_owned()));
+    }
+    validate(&pool).map_err(ApiError::BadRequest)?;
+    let (index, _) = api
+        .log
+        .write(Write::UpsertNodePool(Box::new(pool)))
+        .await
+        .map_err(|e| refused(api, &e))?;
+    Ok(written(index))
+}
+
+/// `PUT`/`POST /v1/node/pools`: creates or replaces the pool in the body.
+///
+/// # Errors
+/// 400 for a body that is no pool or an invalid one (Q73).
+pub async fn upsert_any(State(api): State<Api>, body: Bytes) -> Result<Response, ApiError> {
+    upsert(&api, None, &body).await
+}
+
+/// `PUT`/`POST /v1/node/pool/:name`: as [`upsert_any`], for the pool the
+/// path names.
+///
+/// # Errors
+/// As [`upsert_any`]; 400 when the body names another pool.
+pub async fn upsert_named(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    upsert(&api, Some(&name), &body).await
+}
+
+/// `DELETE /v1/node/pool/:name`: deletes the pool unless it is built in or
+/// in use (Q73).
+///
+/// # Errors
+/// 500 with the recorded texts.
+pub async fn delete(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+) -> Result<Response, ApiError> {
+    let (index, _) = api
+        .log
+        .write(Write::DeleteNodePool {
+            name,
+            region: api.region.clone(),
+        })
+        .await
+        .map_err(|e| refused(&api, &e))?;
+    Ok(written(index))
 }

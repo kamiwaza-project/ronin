@@ -162,8 +162,19 @@ fn slash_and_deployment_routes() -> Router<Api> {
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
-        .route("/v1/node/pools", get(node_pools::list))
-        .route("/v1/node/pool/{name}", get(node_pools::read))
+        .route(
+            "/v1/node/pools",
+            get(node_pools::list)
+                .put(node_pools::upsert_any)
+                .post(node_pools::upsert_any),
+        )
+        .route(
+            "/v1/node/pool/{name}",
+            get(node_pools::read)
+                .put(node_pools::upsert_named)
+                .post(node_pools::upsert_named)
+                .delete(node_pools::delete),
+        )
         .route("/v1/node/pool/{name}/nodes", get(node_pools::nodes))
         .route("/v1/node/pool/{name}/jobs", get(node_pools::jobs))
         .route("/v1/deployments", get(deployments::list))

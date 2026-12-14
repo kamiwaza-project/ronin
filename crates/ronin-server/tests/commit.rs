@@ -330,7 +330,9 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::Scale { .. }
             | Write::Dispatch { .. }
             | Write::Forced { .. }
-            | Write::Stability { .. } => "request",
+            | Write::Stability { .. }
+            | Write::UpsertNodePool(_)
+            | Write::DeleteNodePool { .. } => "request",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);

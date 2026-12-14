@@ -365,6 +365,21 @@ pub fn writable_api() -> (Api, Arc<ronin_server::log::LocalLog>) {
 
 /// As [`writable_api`], with its clock.
 pub fn writable_api_with_clock() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
+    writable_over(StateStore::new())
+}
+
+/// As [`writable_api`], over a store holding the built-in node pools, as a
+/// dev agent starts.
+#[allow(dead_code, reason = "not every test file writes node pools")]
+pub fn writable_api_with_pools() -> (Api, Arc<ronin_server::log::LocalLog>) {
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let (api, log, _) = writable_over(store);
+    (api, log)
+}
+
+/// A writable API over `store`, with its clock.
+fn writable_over(store: StateStore) -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
     let clock = Arc::new(FakeClock::new(
         jiff::Timestamp::from_second(1_767_225_600).unwrap(),
     ));
@@ -375,7 +390,7 @@ pub fn writable_api_with_clock() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<
         clock.clone(),
     );
     let log = Arc::new(ronin_server::log::LocalLog::new(
-        StateStore::new(),
+        store,
         handle,
         clock.clone(),
         ids.clone(),

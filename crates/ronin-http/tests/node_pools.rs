@@ -202,3 +202,158 @@ async fn pool_reads_block() {
     assert_eq!(r.headers()["x-nomad-index"], "2");
     assert_eq!(names(&json_of(r).await), ["all", "default", "web"]);
 }
+
+mod writes {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::response::Response;
+    use ronin_http::router;
+    use ronin_server::log::Log;
+    use tower::ServiceExt;
+
+    async fn call(api: &ronin_http::Api, method: &str, uri: &str, body: &str) -> Response {
+        router(api.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Asserts `r` is the recorded write `step`: its status, and for a 200
+    /// an empty body without a content type at the recorded index; else
+    /// the recorded text.
+    async fn same_write(r: Response, step: &str) {
+        let want = recorded("node_pools", step);
+        assert_eq!(
+            u64::from(r.status().as_u16()),
+            want["status"].as_u64().unwrap(),
+            "{step}"
+        );
+        if r.status() == StatusCode::OK {
+            assert_eq!(r.headers().get("content-type"), None, "{step}");
+            assert_eq!(
+                r.headers()["x-nomad-index"].to_str().unwrap(),
+                common::index_of(want["headers"]["x-nomad-index"].as_str().unwrap()).to_string(),
+                "{step}"
+            );
+        }
+        assert_eq!(
+            text(r).await,
+            want["body"]["raw"].as_str().unwrap(),
+            "{step}"
+        );
+    }
+
+    // req: API-002, API-003 (the recorded pool writes and their errors, in
+    // the scenario's order; the recorded index ranks are this API's indexes,
+    // as the scenario reads no index the reference's client wrote; plan Q73)
+    #[tokio::test]
+    async fn pool_writes_match_the_recording() {
+        let (api, _log) = common::writable_api_with_pools();
+        let reads = |step: &'static str, uri: &'static str| (step, uri);
+        for (method, uri, body, step, read) in [
+            (
+                "PUT",
+                "/v1/node/pools",
+                r#"{"Name": "web", "Description": "w", "Meta": {"a": "b"}}"#,
+                "upsert",
+                Some(reads("read-web", "/v1/node/pool/web")),
+            ),
+            (
+                "PUT",
+                "/v1/node/pool/web",
+                r#"{"Name": "web", "Description": "changed"}"#,
+                "upsert-path",
+                Some(reads("read-web-changed", "/v1/node/pool/web")),
+            ),
+            (
+                "POST",
+                "/v1/node/pools",
+                r#"{"Name": "api", "NodeIdentityTTL": 3600000000000}"#,
+                "upsert-post",
+                Some(reads("read-api", "/v1/node/pool/api")),
+            ),
+            (
+                "PUT",
+                "/v1/node/pool/web",
+                r#"{"Name": "other"}"#,
+                "path-mismatch",
+                None,
+            ),
+            (
+                "PUT",
+                "/v1/node/pools",
+                r#"{"Name": "bad name!"}"#,
+                "bad-name",
+                None,
+            ),
+            ("PUT", "/v1/node/pools", "{}", "empty-name", None),
+            (
+                "PUT",
+                "/v1/node/pools",
+                r#"{"Name": "all"}"#,
+                "modify-all",
+                None,
+            ),
+            (
+                "PUT",
+                "/v1/node/pools",
+                r#"{"Name": "default", "Description": "mine"}"#,
+                "modify-default",
+                Some(reads("read-default-after", "/v1/node/pool/default")),
+            ),
+        ] {
+            same_write(call(&api, method, uri, body).await, step).await;
+            if let Some((step, uri)) = read {
+                let r = get(api.clone(), uri).await;
+                matches_recording_except(r, "node_pools", step, without_hash).await;
+            }
+        }
+        let r = call(
+            &api,
+            "PUT",
+            "/v1/jobs",
+            r#"{"Job": {"ID": "inpool", "Name": "inpool", "Type": "batch", "Datacenters": ["*"], "NodePool": "web", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = get(api.clone(), "/v1/node/pool/web/jobs").await;
+        assert_eq!(names(&json_of(r).await), ["inpool"]);
+        same_write(
+            call(&api, "DELETE", "/v1/node/pool/web", "").await,
+            "delete-with-jobs",
+        )
+        .await;
+        let r = call(&api, "DELETE", "/v1/job/inpool?purge=true", "").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        for (uri, step) in [
+            ("/v1/node/pool/web", "delete-web"),
+            ("/v1/node/pool/api", "delete-api"),
+            ("/v1/node/pool/nope", "delete-unknown"),
+            ("/v1/node/pool/all", "delete-all"),
+        ] {
+            same_write(call(&api, "DELETE", uri, "").await, step).await;
+        }
+        let r = get(api.clone(), "/v1/node/pools").await;
+        matches_recording_except(r, "node_pools", "pools-final", without_hash).await;
+    }
+
+    // req: API-003 (a pool body that is not JSON is a 400; `POST` on a
+    // pool's path upserts as `PUT` does)
+    #[tokio::test]
+    async fn other_pool_write_forms() {
+        let (api, log) = common::writable_api_with_pools();
+        let r = call(&api, "PUT", "/v1/node/pools", "not json").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(text(r).await, ronin_http::jobs::ERR_BAD_BODY);
+        let r = call(&api, "POST", "/v1/node/pool/web", r#"{"Name": "web"}"#).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(log.reader().snapshot().node_pool("web").is_some());
+    }
+}

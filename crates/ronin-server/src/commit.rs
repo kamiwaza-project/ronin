@@ -20,9 +20,9 @@ use std::time::Duration;
 use ronin_core::IdGen;
 use ronin_scheduler::diff::{DIFF_NONE, job_diff};
 use ronin_state::{State, Txn};
-use ronin_structs::go::GoTime;
+use ronin_structs::go::{Bytes, GoTime};
 use ronin_structs::{
-    AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, Evaluation, Job, Node,
+    AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, Evaluation, Job, Node, NodePool,
 };
 
 use crate::Leader;
@@ -38,8 +38,9 @@ use crate::eval_writes::{
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
 use crate::leader::{EVAL_PENDING, Outbox};
+use crate::node_pools;
 use crate::periodic::Launch;
-use crate::summary::{JOB_PENDING, refresh};
+use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
 
 /// Client status of a failed allocation.
 const ALLOC_FAILED: &str = "failed";
@@ -110,6 +111,16 @@ pub enum Write {
         purge: bool,
         /// The evaluation's ID.
         eval_id: String,
+    },
+    /// A node pool, created or replaced (plan Q73).
+    UpsertNodePool(Box<NodePool>),
+    /// A node pool's deletion, refused while jobs or nodes use it; the
+    /// region names the agent's in the refusal (plan Q73).
+    DeleteNodePool {
+        /// The pool.
+        name: String,
+        /// The agent's region.
+        region: String,
     },
     /// A node's scheduling eligibility (plan Q27).
     Eligibility {
@@ -266,6 +277,9 @@ pub enum CommitError {
     /// error, plan Q47).
     #[error("{0}")]
     Rejected(String),
+    /// The request failed for this reason (a server error with its text).
+    #[error("{0}")]
+    Failed(String),
     /// A dispatch whose idempotency token an existing child carries: that
     /// child (plan Q45).
     #[error("job {id} was already dispatched")]
@@ -359,6 +373,8 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             let e = job_eval(eval_id, &e, TRIGGER_JOB_REGISTER, now);
             applied.evals.push(eval(txn, e));
         }
+        Write::UpsertNodePool(pool) => upsert_node_pool(txn, *pool)?,
+        Write::DeleteNodePool { name, region } => delete_node_pool(txn, &name, &region)?,
         Write::Eligibility {
             node_id,
             eligibility,
@@ -1312,4 +1328,67 @@ pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     writes.extend(outbox.plans.into_iter().map(|(t, r)| Write::Plan(t, r)));
     writes.extend(outbox.evals.into_iter().map(|(t, w)| Write::Evals(t, w)));
     writes
+}
+
+/// Writes `pool`, keeping the stored one's `CreateIndex`, defaulting its
+/// node identity TTL and hashing it (plan Q73).
+fn upsert_node_pool(txn: &mut Txn<'_>, pool: NodePool) -> Result<(), CommitError> {
+    node_pools::validate(&pool).map_err(CommitError::Rejected)?;
+    let index = txn.index();
+    let create_index = txn
+        .state()
+        .node_pool(&pool.name)
+        .map_or(index, |p| p.create_index);
+    let mut pool = NodePool {
+        create_index,
+        modify_index: index,
+        node_identity_ttl: if pool.node_identity_ttl == 0 {
+            node_pools::DEFAULT_NODE_IDENTITY_TTL
+        } else {
+            pool.node_identity_ttl
+        },
+        ..pool
+    };
+    pool.hash = Some(Bytes(node_pools::pool_hash(&pool)));
+    txn.upsert_node_pool(pool);
+    Ok(())
+}
+
+/// Deletes the pool `name` unless it is built in or non-terminal jobs or
+/// nodes use it (recorded texts, plan Q73).
+fn delete_node_pool(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), CommitError> {
+    if name == node_pools::POOL_ALL {
+        return Err(CommitError::Failed(format!(
+            "deleting node pool {name:?} is not allowed"
+        )));
+    }
+    let state = txn.state();
+    if state.node_pool(name).is_none() {
+        return Err(CommitError::Failed(format!("node pool {name} not found")));
+    }
+    let mut in_use = Vec::new();
+    if state
+        .jobs()
+        .any(|j| j.node_pool == name && j.status != JOB_DEAD)
+    {
+        in_use.push(format!(
+            "node pool {name:?} has non-terminal jobs in regions: [{region}]"
+        ));
+    }
+    if state.nodes_by_pool(name).next().is_some() {
+        in_use.push(format!(
+            "node pool {name:?} has nodes in regions: [{region}]"
+        ));
+    }
+    if !in_use.is_empty() {
+        return Err(CommitError::Failed(node_pools::multierror(&in_use)));
+    }
+    if name == node_pools::POOL_DEFAULT {
+        // Provisional: only a `default` in use was recorded.
+        return Err(CommitError::Failed(format!(
+            "deleting node pool {name:?} is not allowed"
+        )));
+    }
+    txn.delete_node_pool(name);
+    Ok(())
 }
