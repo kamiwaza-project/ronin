@@ -40,6 +40,7 @@ pub mod plan_request;
 pub mod runtime;
 pub mod scheduler;
 pub mod summary;
+pub mod variables;
 pub mod view;
 pub mod worker;
 

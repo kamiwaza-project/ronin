@@ -53,6 +53,8 @@ pub enum WatchKey {
     DeploymentsByJob(String, String),
     Namespace(String),
     NodePool(String),
+    /// `(namespace, path)`
+    Variable(String, String),
 }
 
 impl WatchKey {

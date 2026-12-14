@@ -260,11 +260,18 @@ pub async fn redirect(request: Request) -> Response {
         Some(query) => format!("{}/?{query}", uri.path()),
         None => format!("{}/", uri.path()),
     };
-    let link = matches!(*request.method(), Method::GET | Method::HEAD);
+    redirect_to(request.method(), &location)
+}
+
+/// A 307 to `location` as Go's mux sends it: `GET` and `HEAD` carry the
+/// link text as `text/html`, other methods nothing (recorded steps
+/// `redirect-*`, `path-double-slash`).
+pub fn redirect_to(method: &Method, location: &str) -> Response {
+    let link = matches!(*method, Method::GET | Method::HEAD);
     let mut response = if link {
         Response::new(Body::from(format!(
             "<a href=\"{}\">Temporary Redirect</a>.\n\n",
-            html_escaped(&location)
+            html_escaped(location)
         )))
     } else {
         Response::new(Body::empty())
@@ -278,7 +285,7 @@ pub async fn redirect(request: Request) -> Response {
     }
     // A request path and query are visible ASCII, so a valid header value.
     response.headers_mut().extend(
-        HeaderValue::from_str(&location)
+        HeaderValue::from_str(location)
             .ok()
             .map(|value| (LOCATION, value)),
     );

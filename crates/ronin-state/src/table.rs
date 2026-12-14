@@ -25,6 +25,9 @@ pub enum Table {
     Namespaces,
     /// Node pools.
     NodePools,
+    /// Variables: held in memory only until the keyring milestone, so not
+    /// in [`Table::ALL`] (snapshots), plan Q85.
+    Variables,
 }
 
 impl Table {
@@ -55,6 +58,7 @@ impl Table {
             Self::Deployment => "deployment",
             Self::Namespaces => "namespaces",
             Self::NodePools => "node_pools",
+            Self::Variables => "variables",
         }
     }
 
@@ -76,6 +80,15 @@ mod tests {
             assert_eq!(Table::from_name(t.name()), Some(t));
         }
         assert_eq!(Table::from_name("csi_plugins"), None);
+    }
+
+    /// Variables are not in snapshots yet (plan Q85): a snapshot's
+    /// `variables` index record stays among the unmodelled ones.
+    #[test]
+    fn variables_are_not_restored_from_snapshots() {
+        assert_eq!(Table::Variables.name(), "variables");
+        assert!(!Table::ALL.contains(&Table::Variables));
+        assert_eq!(Table::from_name("variables"), None);
     }
 
     #[test]

@@ -49,56 +49,11 @@ pub struct BlockingQuery {
     pub stale: Option<String>,
 }
 
-/// `s` as a Go duration: an optional `+`, then `0` or one or more
-/// decimal numbers (`5`, `1.5`, `.5`, `5.`), each with a unit (`ns`, `us`,
-/// `µs` or `μs`, `ms`, `s`, `m`, `h`). A negative wait is refused.
+/// `s` as a Go duration ([`ronin_structs::duration::parse_go`]); a
+/// negative wait is refused.
 #[must_use]
 pub fn parse_wait(s: &str) -> Option<Duration> {
-    let mut rest = s.strip_prefix('+').unwrap_or(s);
-    if rest == "0" {
-        return Some(Duration::ZERO);
-    }
-    let mut total = 0.0_f64;
-    if rest.is_empty() {
-        return None;
-    }
-    while !rest.is_empty() {
-        let number_len = rest
-            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(rest.len());
-        let (number, tail) = rest.split_at(number_len);
-        // At most one `.`, and a digit on one side of it.
-        let valid =
-            number.matches('.').count() <= 1 && number.contains(|c: char| c.is_ascii_digit());
-        if !valid {
-            return None;
-        }
-        // Digits with at most one `.` always parse (`5.` and `.5` too).
-        let value: f64 = number.parse().unwrap_or_default();
-        let unit_len = tail
-            .find(|c: char| c.is_ascii_digit() || c == '.')
-            .unwrap_or(tail.len());
-        let (unit, tail) = tail.split_at(unit_len);
-        let nanos = match unit {
-            "ns" => 1.0,
-            "us" | "\u{b5}s" | "\u{3bc}s" => 1e3,
-            "ms" => 1e6,
-            "s" => 1e9,
-            "m" => 60e9,
-            "h" => 3600e9,
-            _ => return None,
-        };
-        total += value * nanos;
-        rest = tail;
-    }
-    // Go durations are whole nanoseconds; a wait above u64 nanoseconds is
-    // capped later anyway.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "non-negative, rounded, and saturating by `as`"
-    )]
-    Some(Duration::from_nanos(total.round() as u64))
+    ronin_structs::duration::parse_go(s)
 }
 
 /// The client's index, 0 when there is none.

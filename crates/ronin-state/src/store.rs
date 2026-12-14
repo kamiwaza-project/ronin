@@ -10,6 +10,8 @@ use ronin_structs::{
     SnapshotIndexEntry,
 };
 
+use ronin_structs::variable::Variable;
+
 use crate::snapshot::{Record, Records, SnapshotError};
 use crate::state::{Index, NsKey, State};
 use crate::table::Table;
@@ -632,5 +634,28 @@ impl Txn<'_> {
         let old = self.state.node_pools.remove(name)?;
         self.touch(Table::NodePools, &[WatchKey::NodePool(name.to_owned())]);
         Some(old)
+    }
+
+    // --- variables ---
+
+    /// Inserts or replaces a variable.
+    pub fn upsert_variable(&mut self, variable: impl Into<Arc<Variable>>) {
+        let v: Arc<Variable> = variable.into();
+        let key = WatchKey::Variable(v.namespace.clone(), v.path.clone());
+        self.state
+            .variables
+            .insert(ns_key(&v.namespace, &v.path), v);
+        self.touch(Table::Variables, &[key]);
+    }
+
+    /// Removes a variable and returns it. Removing a missing one still
+    /// counts as a write of the table (a delete answers a new index).
+    pub fn delete_variable(&mut self, namespace: &str, path: &str) -> Option<Arc<Variable>> {
+        let old = self.state.variables.remove(&ns_key(namespace, path));
+        self.touch(
+            Table::Variables,
+            &[WatchKey::Variable(namespace.to_owned(), path.to_owned())],
+        );
+        old
     }
 }

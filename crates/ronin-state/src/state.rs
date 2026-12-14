@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use imbl::{OrdMap, OrdSet};
+use ronin_structs::variable::Variable;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
 };
@@ -61,6 +62,9 @@ pub struct State {
 
     pub(crate) namespaces: OrdMap<String, Arc<Namespace>>,
     pub(crate) node_pools: OrdMap<String, Arc<NodePool>>,
+
+    /// Variables by `(namespace, path)`, decrypted (plan Q85).
+    pub(crate) variables: OrdMap<NsKey, Arc<Variable>>,
 }
 
 /// Values of `map` whose key starts with `prefix`, in key order.
@@ -350,5 +354,28 @@ impl State {
     /// All node pools, by name.
     pub fn node_pools(&self) -> impl Iterator<Item = &Arc<NodePool>> {
         self.node_pools.values()
+    }
+
+    // --- variables ---
+
+    /// The variable at `path` in `namespace`.
+    #[must_use]
+    pub fn variable(&self, namespace: &str, path: &str) -> Option<&Arc<Variable>> {
+        self.variables.get(&ns_key(namespace, path))
+    }
+
+    /// The variables whose path starts with `prefix`, in `namespace` or in
+    /// every namespace (`None`), by namespace then path.
+    pub fn variables<'a>(
+        &'a self,
+        namespace: Option<&'a str>,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = &'a Arc<Variable>> + 'a {
+        let start = ns_key(namespace.unwrap_or_default(), prefix);
+        self.variables
+            .range(start..)
+            .take_while(move |((ns, _), _)| namespace.is_none_or(|n| n == ns))
+            .filter(move |((_, path), _)| path.starts_with(prefix))
+            .map(|(_, v)| v)
     }
 }

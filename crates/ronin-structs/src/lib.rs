@@ -10,6 +10,7 @@
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
+pub mod duration;
 pub mod filter;
 pub mod go;
 // coverage-exempt: generated from docs/protocol/schema by `cargo xtask structs-gen`; its
@@ -24,5 +25,7 @@ pub mod go;
     reason = "generated from the protocol schema; field names and shapes are Nomad's"
 )]
 pub mod generated;
+
+pub mod variable;
 
 pub use generated::*;

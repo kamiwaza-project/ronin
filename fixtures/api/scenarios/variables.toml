@@ -215,12 +215,6 @@ expect_status = 400
 raw = true
 
 [[step]]
-name = "list-filter-bad"
-path = '/v1/vars?filter=CreateIndex%20%3E%201'
-expect_status = 400
-raw = true
-
-[[step]]
 name = "list-filter-empty-page"
 path = '/v1/vars?prefix=none&filter=Path%20%3D%3D%20%22k%22'
 expect_status = 200

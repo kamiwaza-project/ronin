@@ -439,3 +439,41 @@ fn children_by_parent() {
     assert_eq!(ids(s.children("default", "p")), ["q/c"]);
     assert!(s.children("default", "q").next().is_none());
 }
+
+// req: STS-2, VAR-001 (variables by namespace and path; a delete writes the
+// table even for a missing path; plan Q85)
+#[test]
+fn variables_by_namespace_and_prefix() {
+    use ronin_structs::variable::Variable;
+    let mut store = StateStore::new();
+    let mut txn = store.txn(3).unwrap();
+    for (ns, path) in [
+        ("default", "a/b"),
+        ("default", "a/c"),
+        ("default", "b"),
+        ("dev", "a/x"),
+    ] {
+        txn.upsert_variable(Variable::zero(ns, path));
+    }
+    let s = txn.commit();
+    let paths = |ns: Option<&str>, prefix: &str| -> Vec<String> {
+        s.variables(ns, prefix)
+            .map(|v| format!("{}:{}", v.namespace, v.path))
+            .collect()
+    };
+    assert_eq!(paths(Some("default"), "a/"), ["default:a/b", "default:a/c"]);
+    assert_eq!(paths(None, "a/"), ["default:a/b", "default:a/c", "dev:a/x"]);
+    assert_eq!(paths(Some("dev"), ""), ["dev:a/x"]);
+    assert_eq!(paths(Some("ghost"), ""), Vec::<String>::new());
+    assert_eq!(s.variable("dev", "a/x").unwrap().path, "a/x");
+    assert_eq!(s.table_index(Table::Variables), 3);
+
+    let mut txn = store.txn(4).unwrap();
+    assert_eq!(txn.delete_variable("default", "b").unwrap().path, "b");
+    let s = txn.commit();
+    assert!(s.variable("default", "b").is_none());
+    let mut txn = store.txn(5).unwrap();
+    assert!(txn.delete_variable("default", "b").is_none());
+    let s = txn.commit();
+    assert_eq!(s.table_index(Table::Variables), 5);
+}

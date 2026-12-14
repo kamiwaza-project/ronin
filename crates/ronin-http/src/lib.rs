@@ -30,6 +30,7 @@ pub mod nodes;
 pub mod reads;
 pub mod response;
 pub mod status;
+pub mod variables;
 pub mod writes;
 
 use std::fmt::Debug;
@@ -163,6 +164,9 @@ fn slash_and_deployment_routes() -> Router<Api> {
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
+        .route("/v1/vars", get(variables::list))
+        .route("/v1/var/", get(variables::no_path))
+        .route("/v1/var/{*path}", get(variables::read))
         .route("/v1/namespaces", get(namespaces::list))
         .route(
             "/v1/namespace",

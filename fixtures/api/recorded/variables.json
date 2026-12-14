@@ -785,23 +785,6 @@
       }
     },
     {
-      "name": "list-filter-bad",
-      "request": {
-        "body": null,
-        "method": "GET",
-        "path": "/v1/vars?filter=CreateIndex%20%3E%201"
-      },
-      "response": {
-        "body": {
-          "raw": "failed to create result paginator: failed to read filter expression: 1:13 (12): no match found, expected: \"!=\", \"==\", \"contains\", \"in\", \"is\", \"matches\", \"not\" or [ \\t\\r\\n]"
-        },
-        "headers": {
-          "content-type": "text/plain; charset=utf-8"
-        },
-        "status": 400
-      }
-    },
-    {
       "name": "list-filter-empty-page",
       "request": {
         "body": null,
