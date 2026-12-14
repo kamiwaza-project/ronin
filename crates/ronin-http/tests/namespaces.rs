@@ -105,6 +105,13 @@ async fn namespace_reads_match_the_recording() {
         assert_eq!(r.headers().get("x-nomad-nexttoken"), None, "{uri}");
         assert_eq!(names(&json_of(r).await), want, "{uri}");
     }
+    // `filter` applies (provisional, plan Q80).
+    let r = get(
+        common::api(&store),
+        "/v1/namespaces?filter=Description%20%3D%3D%20%22mine%22",
+    )
+    .await;
+    assert_eq!(names(&json_of(r).await), ["default"]);
     let r = get(common::api(&store), "/v1/namespace/dev").await;
     assert_eq!(r.headers()["x-nomad-index"], "3");
     let body = json_of(r).await;

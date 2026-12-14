@@ -995,3 +995,29 @@ async fn node_routes_over_a_socket() {
     assert_eq!(body(&drain), "node not found");
     agent.stop().await.unwrap();
 }
+
+// req: API-001 (the namespace routes over a real socket: `default` at
+// index 1, a namespace created and deleted, a job into a missing namespace
+// refused; jobs HTTP API Task 62)
+#[tokio::test]
+async fn namespace_routes_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let list = request(addr, "GET", "/v1/namespaces", "").await;
+    assert!(
+        list.to_lowercase().contains("x-nomad-index: 1\r\n"),
+        "{list}"
+    );
+    let created = request(addr, "PUT", "/v1/namespace", r#"{"Name": "dev"}"#).await;
+    assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+    assert_eq!(body(&created), "");
+    let deleted = request(addr, "DELETE", "/v1/namespace/dev", "").await;
+    assert!(deleted.starts_with("HTTP/1.1 200"), "{deleted}");
+    let job = request(addr, "PUT", "/v1/jobs?namespace=ghost", &register_body()).await;
+    assert!(job.starts_with("HTTP/1.1 500"), "{job}");
+    assert!(
+        body(&job).contains(r#"is in nonexistent namespace "ghost""#),
+        "{job}"
+    );
+    agent.stop().await.unwrap();
+}
