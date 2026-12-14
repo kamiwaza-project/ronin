@@ -156,6 +156,7 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 #[test]
 fn a_disabled_drainer_writes_nothing() {
     let (mut d, _) = drainer();
+    assert!(d.enabled());
     d.set_enabled(false);
     assert!(!d.enabled());
     let web = job("web", "service", None);
@@ -194,6 +195,8 @@ fn service_allocations_migrate_one_at_a_time_until_the_replacement_is_healthy() 
         ),
         ("web", "service", 70, TRIGGER_NODE_DRAIN, "pending", 3)
     );
+    assert!(!e.id.is_empty(), "an evaluation has an ID");
+    assert_eq!(e.namespace, a("x").namespace);
 
     // Not asked again while the write is on its way...
     d.update(&state(vec![n1()], vec![a("a1"), a("a2"), a("a3")], vec![]));

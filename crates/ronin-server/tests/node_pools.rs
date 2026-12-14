@@ -254,3 +254,39 @@ fn a_job_needs_its_pool() {
     write(&mut store, Write::UpsertNodePool(Box::new(pool("web")))).unwrap();
     assert!(write(&mut store, register("web")).is_ok());
 }
+
+// req: API-002 (the built-in pools as recorded: names, descriptions, a
+// day's identity TTL, no hash; bootstrap writes them at index 1; plan Q71)
+#[test]
+fn builtin_pools_and_bootstrap() {
+    assert_eq!(
+        ronin_server::node_pools::DEFAULT_NODE_IDENTITY_TTL,
+        86_400_000_000_000
+    );
+    let pools = ronin_server::node_pools::builtin_pools();
+    assert_eq!(
+        pools
+            .iter()
+            .map(|p| (
+                p.name.as_str(),
+                p.description.as_str(),
+                p.node_identity_ttl,
+                p.hash.is_none()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "all",
+                "Node pool with all nodes in the cluster.",
+                86_400_000_000_000,
+                true
+            ),
+            ("default", "Default node pool.", 86_400_000_000_000, true),
+        ]
+    );
+    let s = store().reader().snapshot();
+    for name in ["all", "default"] {
+        let p = s.node_pool(name).unwrap();
+        assert_eq!((p.create_index, p.modify_index), (1, 1), "{name}");
+    }
+}

@@ -247,7 +247,45 @@ mod drain {
             (e.job_id.as_str(), e.triggered_by.as_str(), e.create_index),
             ("web", "node-update", index + 1)
         );
+        let web = s.job("default", "web").unwrap();
+        assert_eq!(
+            (
+                e.namespace.as_str(),
+                e.priority,
+                e.r#type.as_str(),
+                e.job_modify_index,
+                e.node_id.as_str(),
+                e.node_modify_index,
+                e.status.as_str(),
+            ),
+            (
+                "default",
+                50,
+                "service",
+                web.job_modify_index,
+                NODE,
+                index,
+                "pending"
+            )
+        );
+        assert_eq!(e.id, ids[0].as_str().unwrap());
+        assert!(!e.id.is_empty(), "an evaluation has an ID");
         assert_eq!(s.node(NODE).unwrap().scheduling_eligibility, "eligible");
+        // MarkEligible with a drain set is ignored: no evaluation either.
+        let answer = json_of(
+            send(
+                api.clone(),
+                "POST",
+                &uri(NODE),
+                &json!({"DrainSpec": {"Deadline": 0}, "MarkEligible": true}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            (&answer["EvalCreateIndex"], &answer["EvalIDs"]),
+            (&json!(0), &Value::Null)
+        );
         // Nothing left on the node: no evaluation, still the next index.
         let (api, _log) = with_node().await;
         let answer =
