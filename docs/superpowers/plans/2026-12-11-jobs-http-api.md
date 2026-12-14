@@ -47,6 +47,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H9 | The remaining job routes | `revert`, `stable`, `scale` (read and write), `periodic/force`, `dispatch` (+`/payload`) and `/v1/validate/job` | — (none is recorded; all provisional from the public API docs, Q39–Q47) |
 | H10 | Request and response conventions | recorded against the 2.0.7 reference: `pretty`, gzip and deflate responses, `X-Nomad-LastContact` on state reads, `Vary` and `X-Nomad-Protocol` headers, token headers ignored, `HEAD` refused (API-004, API-008 compression); the recorder learns raw and compressed bodies | — (CORS and `http_api_response_headers` need agent config files; ACL enforcement waits for the ACL milestone) |
 | H11 | Follow-ups and deployments | the recorded differences of existing routes (empty-table index 0, list order and `<CreateIndex>.<ID>` tokens, UUID prefix errors, `evaluate` with a body, trailing-slash redirects) and the deployment routes (`/v1/deployments`, `/v1/deployment/:id`, `/allocations`, pause, promote, fail, allocation-health, unblock; `/v1/job/:id/deployments`), all recorded against 2.0.7 | — (no dev-agent replay of deployments: they need a client) |
+| H12 | Node routes | node pools (the built-in `all` and `default`, list, read, upsert, delete, their nodes and jobs), node drain (set, cancel, `MarkEligible`, the dev agent's drainer driven by commits) and node purge, all recorded against 2.0.7 | — (no dev-agent replay of drain: it needs a client) |
 
 ## Open Questions
 
@@ -1769,3 +1770,246 @@ Not in H11:
 - **Pausing, then a passed progress deadline, then resuming:** the deployment does not fail at once on resume. Its deadline restarts from the resume (provisional, Task 49, `resume_restarts_the_deadline`).
 - **Index 0 on a blocking read of an empty table:** `?index=0` never blocks, and `?index=1` on an empty table waits for the first write (Task 45).
 - **A redirect with a body-carrying method:** `PUT /v1/job` with a JSON body is the recorded 307, and the body is not read (Task 47).
+
+## H12: Node routes
+
+The node pool, drain and purge routes. The routes and bodies come from the public API docs (https://developer.hashicorp.com/nomad/api-docs/node-pools and https://developer.hashicorp.com/nomad/api-docs/nodes). Everything else was observed black-box (CR-2) with `curl` against the `nomad-reference` compose service on 2026-12-14. Task 52 turns those observations into recordings. The recording is the reference; where it differs from the list below, the recording wins.
+
+**What ronin has today** (H12 starts from this):
+- The drainer in the leader (`ronin-server::drainer`) is complete, but only `Write::UpsertNode` can set a drain strategy, so nothing outside the tests starts or cancels a drain.
+- Nodes are deleted only by GC, and `Leader::node_removed` has no callers.
+- Node pools can be stored, read and used by the scheduler, but none exist (not even `all` and `default`), nothing creates one, and nothing checks a pool's name.
+
+**Observed: node pools**
+- **Built-in pools:** a fresh agent has `all` ("Node pool with all nodes in the cluster.") and `default` ("Default node pool."), both at index 1, with `Hash: null`, `Meta: null`, `NodeIdentityTTL: 86400000000000` and `SchedulerConfiguration: null`.
+- **`GET /v1/node/pools`:**
+  - lists by name;
+  - `prefix` is a plain string;
+  - with `per_page`, the next token is the next pool's name;
+  - `X-Nomad-Index` is the pools table's index.
+- **`GET /v1/node/pool/:name`:** the pool, or 404 `node pool not found` with the read headers.
+- **`GET /v1/node/pool/:name/nodes`:** node stubs (index of the nodes table).
+- **`GET /v1/node/pool/:name/jobs`:** job stubs of the jobs whose `NodePool` is the name (index of the jobs tables, 0 when empty). An unknown pool gives `[]` on both.
+- **`PUT`/`POST /v1/node/pools`** and **`PUT`/`POST /v1/node/pool/:name`** with the pool as the body (not wrapped):
+  - the answer is 200 with an empty body, no content type, and `X-Nomad-Index`;
+  - an update keeps `CreateIndex`;
+  - a user pool gets a `Hash` (base64 of 32 bytes, computed by the reference in an unobserved way).
+- **Errors on writing a pool:**
+  - a path name that is not the body's is 400 `Node pool name does not match request path`;
+  - a name outside `^[a-zA-Z0-9-_]{1,128}$` (also empty) is 400 `invalid node pool "<name>": 1 error occurred:\n\t* invalid name "<name>", must match regex ^[a-zA-Z0-9-_]{1,128}$\n\n`;
+  - writing `all` is 400 `modifying node pool "all" is not allowed`.
+- **`DELETE /v1/node/pool/:name`:**
+  - 200, empty body;
+  - an unknown pool is 500 `node pool <name> not found`;
+  - a pool with nodes is 500 `1 error occurred:\n\t* node pool "default" has nodes in regions: [global]\n\n`.
+
+**Observed: drain** (`POST`/`PUT /v1/node/:id/drain`, body `{"DrainSpec": {"Deadline", "IgnoreSystemJobs"} | null, "MarkEligible", "Meta"}`)
+- **Answer:** `{"EvalCreateIndex", "EvalIDs", "Index", "NodeModifyIndex"}` with `X-Nomad-Index` = `Index`.
+- **Setting a drain:**
+  - The node gets `Drain: true`, `SchedulingEligibility: "ineligible"` and `DrainStrategy {Deadline, ForceDeadline, IgnoreSystemJobs, StartedAt: now}`.
+  - `ForceDeadline` is `StartedAt + Deadline` for a positive deadline and `null` for `-1`.
+  - `LastDrain` becomes `{AccessorID: "token:acls-disabled", Meta, StartedAt and UpdatedAt (whole seconds), Status: "draining"}`, and the node gets the event `Node drain strategy set` (subsystem `Drain`).
+  - No evaluation is written (`EvalCreateIndex: 0`, `EvalIDs: null`); the drainer moves the allocations afterwards (`DesiredTransition.Migrate`, "alloc is being migrated", a `node-drain` evaluation).
+- **Ending a drain:**
+  - When the drainer completes, `LastDrain.Status` is `complete`, the node stays `ineligible`, and the event is `Node drain complete`, with details `{"deadline_reached": "true"}` when the deadline ended it.
+  - `DrainSpec: null` cancels a drain: `DrainStrategy: null`, `Drain: false`, `LastDrain.Status: "canceled"`, and the event `Node drain disabled`. The node stays `ineligible` unless `MarkEligible: true`.
+  - With `MarkEligible: true` the node becomes `eligible`, and the answer names the evaluations written with it (`EvalIDs: [...]`, `EvalCreateIndex` the next index).
+  - `{}` on a node that is not draining writes, moves the index and changes nothing visible.
+- **Errors:**
+  - a node ID that is not 36 characters is 500 `node lookup failed: index error: UUID must be 36 characters`;
+  - a body that is not JSON is 400 with the Go decoder's text.
+- **`GET` on the route** is the recorded 405 `Invalid method`.
+
+**Observed: purge** (`PUT`/`POST /v1/node/:id/purge`)
+- **Answer:**
+  - It is `{"EvalCreateIndex", "EvalIDs": null, "Features": 0, "HeartbeatTTL": 0, "Index", "KnownLeader": false, "LastContact": 0, "LeaderRPCAddr": "", "NextToken": "", "NodeModifyIndex", "NumNodes": 0, "SchedulingEligibility": "", "Servers": null, "SignedIdentity": null}`.
+  - `EvalCreateIndex` is the index after the purge's, but `EvalIDs` is `null`.
+- **Effect:** the node is gone (404 `node not found`).
+- **Errors:**
+  - a short ID gives the 36-character text above;
+  - an unknown full ID gives 500 `node not found`.
+
+Not in H12:
+- a dev-agent replay of drain and purge: no client, so no allocations to move;
+- node pool `SchedulerConfiguration` (Enterprise);
+- governance (NG-1);
+- `node_identity_ttl` beyond its default.
+
+### H12 Open Questions
+
+- **Q71 (built-in pools, recorded):**
+  - The dev agent seeds `all` and `default` before anything else, as the reference does: index 1 is that seeding write.
+  - Every other index in the dev agent moves up by one, and the recordings expect that.
+  - The pools are kept as recorded (`Hash: null`).
+- **Q72 (pool reads, recorded; provisional where marked):**
+  - The list is by name, with name tokens (Q35).
+  - `prefix` is a plain prefix; `filter` applies.
+  - `/nodes` blocks on `Nodes`; the pool `all` lists every node (provisional, not recorded).
+  - `/jobs` blocks on `Jobs` and `JobSummary` and lists the jobs of the pool across the request's namespace. The pool `all` lists the jobs whose pool is `all`, which is `[]` as recorded.
+- **Q73 (pool writes, recorded; provisional where marked):**
+  - The checks run in order: path against body, then name regex, then `all` refused.
+  - Writing `default` is allowed (provisional: only `all` was tried).
+  - `Hash` (provisional, not wire-observable in its derivation): base64 of SHA-256 over the pool's name, description, sorted meta and node identity TTL. It is `null` for the built-ins. Recordings mark `Hash` volatile.
+  - A zero `NodeIdentityTTL` becomes 24 h.
+  - Deleting:
+    - an unknown pool: 500;
+    - a pool with nodes: the recorded multierror, with the agent's region in the list;
+    - a pool used by jobs: 500 provisional `node pool "<name>" has jobs in regions: [<region>]`, to be recorded in Task 52;
+    - `all` and `default`: what Task 52 records.
+- **Q74 (drain set and cancel, recorded):**
+  - One write, `Write::NodeDrain { node_id, strategy: Option<DrainSpec>, mark_eligible, meta, now }`, applies the observed node changes and appends the node event.
+  - `ForceDeadline` follows the drainer's encoding: negative means force (no `ForceDeadline`), zero means no deadline, positive means `StartedAt + Deadline`.
+  - `MarkEligible` writes a `node-update` evaluation per job with allocations on the node (provisional: which jobs; recorded only the count in `EvalIDs`). The answer names them.
+- **Q75 (drain completion, recorded):** the drainer's `complete` write appends `Node drain complete`, with `deadline_reached` when its deadline forced the drain.
+- **Q76 (the drainer in the dev agent):** the local log calls the leader after every commit, as it does for deployments (H11 Task 49). The drainer then sees a new drain at once, not only at its next deadline.
+- **Q77 (purge, recorded; provisional where marked):**
+  - `Write::NodePurge { node_id }` deletes the node. It marks the node's non-terminal allocations `lost` (provisional) and writes a `node-update` evaluation per job they belong to, at the next index (provisional).
+  - The answer has the recorded shape with `EvalIDs: null`.
+  - The leader is told (`node_removed`), and so is it when GC deletes a node (today it is not).
+- **Q78 (node IDs on node writes, recorded):** drain, purge and eligibility check the ID's length first (Q65's text with `node lookup failed`). Then an unknown node is 500 `node not found` for drain and purge, and eligibility keeps Q27's answer unless Task 52 records otherwise.
+
+### H12 Interfaces
+
+- **`ronin-server::commit`:**
+  - `Write::UpsertNodePool(Box<NodePool>)`
+  - `Write::DeleteNodePool { name, region }`
+  - `Write::NodeDrain { node_id, strategy: Option<DrainSpec>, mark_eligible: bool, meta: Option<BTreeMap<String, String>>, eval_ids: Vec<String> }`
+  - `Write::NodePurge { node_id, eval_ids: Vec<String> }`
+  - `Write::BuiltinPools`, for the dev agent's first write.
+  - The texts become `pub const`s in a new `ronin-server::node_pools` module, next to `fn validate(pool: &NodePool) -> Result<(), String>` and `fn pool_hash(pool: &NodePool) -> String`.
+- **`ronin-server::Leader`:**
+  - `pub fn committed(&mut self, state: &State)` calls `watch_deployments` and `drainer.update`; the local log calls it after every commit.
+  - GC deletions and purges call `node_removed`.
+- **`ronin-http::node_pools`** (new): the pool handlers.
+- **`ronin-http::nodes`:** `drain` and `purge`, with local types `NodeDrainRequest`, `NodeDrainUpdateResponse` and `NodePurgeResponse` (the recorded shape).
+
+### Task 52: Record node pools, drain and purge
+
+**Files:**
+- Create `fixtures/api/scenarios/node_pools.toml`:
+  - client-free;
+  - the built-ins, list, prefix, page;
+  - upsert by both routes, read, update;
+  - the errors: path mismatch, bad name, empty name, `all`;
+  - delete; delete an unknown pool;
+  - delete `all` and `default`;
+  - a pool with a job (`NodePool: "web"`) and its `/jobs`; delete it.
+  
+  `Hash` is volatile. This scenario joins compat-api's defaults in Task 57.
+- Create `fixtures/api/scenarios/node_drain.toml`:
+  - with the reference client: a service job;
+  - drain with a 5 s deadline, waited to `complete` (LastDrain status) with the node and its allocation read back;
+  - cancel with `MarkEligible`;
+  - drain `-1`, cancel without it, `{}`;
+  - deadline `0`;
+  - errors: short ID, unknown full ID, not JSON;
+  - eligibility with a short ID;
+  - `/v1/node/pool/default/nodes`;
+  - purge last, with an unknown full ID and a short ID, and the node read after.
+  
+  Time keys: `StartedAt`, `UpdatedAt`, `ForceDeadline`, `Timestamp`, ….
+- Record each twice and diff.
+- Update `docs/protocol/http-api.md` (sections, covered routes) and Q71–Q78 here where the recordings differ.
+
+- [ ] **Step 1:** write both scenarios, record twice each, `fixtures diff` → ok. Then docs and Q updates.
+- [ ] **Step 2: commit** `feat(fixtures): node pools, drain and purge scenarios`.
+
+### Task 53: Built-in pools and pool reads
+
+**Files:**
+- Modify `crates/ronin-server/src/commit.rs` (`Write::BuiltinPools`).
+- Modify `crates/ronin/src/agent.rs` (the first write).
+- Create `crates/ronin-http/src/node_pools.rs` (`list`, `read`, `nodes`, `jobs`; routes).
+- Test `crates/ronin-http/tests/node_pools.rs` (state seeded through the log), `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `builtin_pools_as_recorded` (list and both reads, index 1);
+  - `pool_reads_match_the_recording` (prefix, page and token, missing pool 404, `/nodes` and `/jobs` of an unknown pool `[]`, `/jobs` of a pool with a job);
+  - `the_all_pool_lists_every_node`;
+  - `pool_reads_block`.
+  
+  Adjust agent tests that assumed the first write is index 1. Run → FAIL.
+- [ ] **Step 2: implement** (Q71, Q72). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: built-in node pools and pool reads`.
+
+### Task 54: Pool writes
+
+**Files:**
+- Create `crates/ronin-server/src/node_pools.rs`.
+- Modify `commit.rs`.
+- Modify `crates/ronin-http/src/node_pools.rs`.
+- Test `crates/ronin-server/tests/commit.rs`, `crates/ronin-http/tests/node_pools.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `pool_writes_match_the_recording` (both routes, update keeps CreateIndex, empty 200 body with the index);
+  - `pool_write_errors` (each recorded text);
+  - `deleting_pools` (unknown, with nodes, with jobs, built-ins as recorded);
+  - `the_hash_is_stable_and_follows_the_pool`;
+  - `a_zero_identity_ttl_is_a_day`.
+  
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q73). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: node pool writes`.
+
+### Task 55: Drain
+
+**Files:**
+- Modify `commit.rs` (`Write::NodeDrain`; the `complete` part of `Write::Drain` appends its event).
+- Modify `leader.rs` (`committed`) and `log.rs` (calls it).
+- Modify `crates/ronin-http/src/nodes.rs` (`drain`).
+- Test `crates/ronin-server/tests/commit.rs`, `tests/drainer.rs`, `crates/ronin-http/tests/node_writes.rs`, `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - commit:
+    - `setting_a_drain_as_recorded` (strategy, ForceDeadline per deadline, eligibility, LastDrain, the event);
+    - `cancelling_a_drain` (with and without `MarkEligible`, its evaluations);
+    - `an_empty_drain_request_writes_nothing_visible`;
+    - `drain_completion_events` (with and without `deadline_reached`).
+  - http:
+    - `drain_answers_as_recorded`;
+    - `drain_errors` (short ID, unknown ID, not JSON).
+  - agent: `the_dev_agent_drains_a_node` (a node with an allocation of a service job; drain; the allocation is marked to migrate and the drain completes).
+  
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q74–Q76, Q78). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: node drain`.
+
+### Task 56: Purge
+
+**Files:**
+- Modify `commit.rs` (`Write::NodePurge`; GC reports deleted nodes).
+- Modify `leader.rs`.
+- Modify `crates/ronin-http/src/nodes.rs` (`purge`).
+- Test `crates/ronin-server/tests/commit.rs`, `tests/gc.rs`, `crates/ronin-http/tests/node_writes.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `purge_answers_as_recorded` (shape, `EvalIDs: null`, node gone);
+  - `purging_marks_allocations_lost_and_evaluates`;
+  - `purge_errors`;
+  - `the_leader_forgets_a_purged_node` (heartbeats);
+  - `gc_tells_the_leader`.
+  
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q77, Q78). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: node purge`.
+
+### Task 57: Replay and close
+
+**Files:** Modify `devenv/scripts/compat-api.sh` (`node_pools` joins the defaults); Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `node_routes_over_a_socket` against a fresh dev agent:
+  - `GET /v1/node/pools` is the two built-ins at index 1;
+  - a pool is created and deleted;
+  - a drain of an unknown node is the recorded 500.
+  
+  Run → PASS.
+- [ ] **Step 2: run `./dev compat-api`** (`example-status`, `conventions`, `node_pools`), all gates, the coverage baseline, and mutants on the new and changed modules. Use `CARGO_TARGET_DIR=/cache/target/mutants`, and run task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: node routes against the dev agent`.
+
+### H12 Review Focus
+
+- **The first write of a dev agent is now the pool seeding.** Every index that tests or recordings assumed for the first job write moves by one. Index 0 for an untouched jobs table (Q61) must stay.
+- **A drain set while the drainer has writes queued for that node** (a completion decided on the old strategy): the queued `complete` must not end the new drain. The commit of `complete` checks the node's strategy is the one the drainer judged.
+- **Purging a node that is draining**, or one whose allocations a drain is migrating: nothing is left pointing at the node, and the drainer and heartbeats forget it.
+- **A pool deleted while a job or node is written into it:** the delete re-checks in its write, so no node or job is left in a deleted pool.
+- **`MarkEligible` without a drain running:** eligibility changes, LastDrain stays, and no event that claims a cancel is appended.
