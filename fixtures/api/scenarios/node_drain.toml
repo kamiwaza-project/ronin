@@ -1,0 +1,162 @@
+# Node drain and purge over the HTTP API with the reference's client
+# (jobs HTTP API plan H12, Q74–Q78). Routes and bodies:
+# https://developer.hashicorp.com/nomad/api-docs/nodes
+# Each drain is read only once it completed, so the reads do not race the
+# drainer, and after the migration only node state is read, which no
+# client write races. Not replayed against the dev agent (no client).
+name = "node_drain"
+description = "drain with a deadline, mark eligible, drain without one, errors, delete default, purge"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex", "NodeModifyIndex", "LastAllocUpdateIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt", "UpdatedAt", "ForceDeadline",
+]
+volatile_keys = ["AllocationTime", "os.signals", "ComputedClass", "TaskStates"]
+addresses = true
+
+[[step]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "svc", "Name": "svc", "Type": "service", "Datacenters": ["*"], "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "running"
+path = "/v1/job/svc/summary"
+expect_status = 200
+wait = { pointer = "/Summary/g/Running", equals = 1, attempts = 120, interval_ms = 500 }
+
+[[step]]
+name = "drain"
+method = "POST"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": {"Deadline": 5000000000, "IgnoreSystemJobs": false}, "Meta": {"why": "test"}}'
+expect_status = 200
+
+[[step]]
+name = "drained"
+path = "/v1/node/${node}"
+expect_status = 200
+wait = { pointer = "/LastDrain/Status", equals = "complete", attempts = 120, interval_ms = 500 }
+
+[[step]]
+name = "migrated"
+path = "/v1/job/svc/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "complete", attempts = 120, interval_ms = 500 }
+
+[[step]]
+name = "empty"
+method = "POST"
+path = "/v1/node/${node}/drain"
+body = '{}'
+expect_status = 200
+
+[[step]]
+name = "after-empty"
+path = "/v1/node/${node}"
+expect_status = 200
+
+[[step]]
+name = "drain-no-deadline"
+method = "POST"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": {"Deadline": 0}}'
+expect_status = 200
+
+[[step]]
+name = "drained-again"
+path = "/v1/node/${node}"
+expect_status = 200
+wait = { pointer = "/LastDrain/Status", equals = "complete", attempts = 120, interval_ms = 500 }
+
+[[step]]
+name = "mark-eligible"
+method = "POST"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": null, "MarkEligible": true}'
+expect_status = 200
+
+[[step]]
+name = "eligible"
+path = "/v1/node/${node}"
+expect_status = 200
+
+[[step]]
+name = "short-id"
+method = "POST"
+path = "/v1/node/nope/drain"
+body = '{"DrainSpec": null}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "unknown-id"
+method = "POST"
+path = "/v1/node/00000000-0000-0000-0000-000000000000/drain"
+body = '{"DrainSpec": null}'
+raw = true
+
+[[step]]
+name = "not-json"
+method = "POST"
+path = "/v1/node/${node}/drain"
+body = 'not json'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "eligibility-short-id"
+method = "POST"
+path = "/v1/node/nope/eligibility"
+body = '{"NodeID": "nope", "Eligibility": "eligible"}'
+raw = true
+
+[[step]]
+name = "default-nodes"
+path = "/v1/node/pool/default/nodes"
+expect_status = 200
+
+[[step]]
+name = "delete-default"
+method = "DELETE"
+path = "/v1/node/pool/default"
+raw = true
+
+[[step]]
+name = "purge-short-id"
+method = "POST"
+path = "/v1/node/nope/purge"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "purge-unknown"
+method = "POST"
+path = "/v1/node/00000000-0000-0000-0000-000000000000/purge"
+raw = true
+
+[[step]]
+name = "purge"
+method = "PUT"
+path = "/v1/node/${node}/purge"
+expect_status = 200
+
+[[step]]
+name = "purged"
+path = "/v1/node/${node}"
+raw = true

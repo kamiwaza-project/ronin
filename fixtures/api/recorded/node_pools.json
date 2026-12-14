@@ -1,0 +1,734 @@
+{
+  "scenario": "node_pools",
+  "steps": [
+    {
+      "name": "builtin",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Node pool with all nodes in the cluster.",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "all",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          },
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Default node pool.",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "default",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-default",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/default"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:1>",
+          "Description": "Default node pool.",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:1>",
+          "Name": "default",
+          "NodeIdentityTTL": 86400000000000,
+          "SchedulerConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-all",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/all"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:1>",
+          "Description": "Node pool with all nodes in the cluster.",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:1>",
+          "Name": "all",
+          "NodeIdentityTTL": 86400000000000,
+          "SchedulerConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/nope"
+      },
+      "response": {
+        "body": {
+          "raw": "node pool not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "list-prefix",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pools?prefix=de"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Default node pool.",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "default",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pools?per_page=1"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Node pool with all nodes in the cluster.",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "all",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-nexttoken": "default"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upsert",
+      "request": {
+        "body": {
+          "Description": "w",
+          "Meta": {
+            "a": "b"
+          },
+          "Name": "web"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:2>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-web",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/web"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "Description": "w",
+          "Hash": "<volatile>",
+          "Meta": {
+            "a": "b"
+          },
+          "ModifyIndex": "<index:2>",
+          "Name": "web",
+          "NodeIdentityTTL": 86400000000000,
+          "SchedulerConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upsert-path",
+      "request": {
+        "body": {
+          "Description": "changed",
+          "Name": "web"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pool/web"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-web-changed",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/web"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "Description": "changed",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:3>",
+          "Name": "web",
+          "NodeIdentityTTL": 86400000000000,
+          "SchedulerConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upsert-post",
+      "request": {
+        "body": {
+          "Name": "api",
+          "NodeIdentityTTL": 3600000000000
+        },
+        "method": "POST",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-api",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/api"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:4>",
+          "Description": "",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:4>",
+          "Name": "api",
+          "NodeIdentityTTL": 3600000000000,
+          "SchedulerConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "path-mismatch",
+      "request": {
+        "body": {
+          "Name": "other"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pool/web"
+      },
+      "response": {
+        "body": {
+          "raw": "Node pool name does not match request path"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "bad-name",
+      "request": {
+        "body": {
+          "Name": "bad name!"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": "invalid node pool \"bad name!\": 1 error occurred:\n\t* invalid name \"bad name!\", must match regex ^[a-zA-Z0-9-_]{1,128}$\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "empty-name",
+      "request": {
+        "body": {},
+        "method": "PUT",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": "invalid node pool \"\": 1 error occurred:\n\t* invalid name \"\", must match regex ^[a-zA-Z0-9-_]{1,128}$\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "modify-all",
+      "request": {
+        "body": {
+          "Name": "all"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": "modifying node pool \"all\" is not allowed"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "modify-default",
+      "request": {
+        "body": {
+          "Description": "mine",
+          "Name": "default"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": "modifying node pool \"default\" is not allowed"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "read-default-after",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/default"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:1>",
+          "Description": "Default node pool.",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:1>",
+          "Name": "default",
+          "NodeIdentityTTL": 86400000000000,
+          "SchedulerConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "inpool",
+            "Name": "inpool",
+            "NodePool": "web",
+            "ParameterizedJob": {},
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": 0,
+          "EvalID": "",
+          "Index": "<index:5>",
+          "JobModifyIndex": "<index:5>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "web-jobs",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/web/jobs"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:5>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "inpool",
+            "JobModifyIndex": "<index:5>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:5>",
+              "JobID": "inpool",
+              "ModifyIndex": "<index:5>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 0,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:5>",
+            "Multiregion": null,
+            "Name": "inpool",
+            "Namespace": "default",
+            "NodePool": "web",
+            "ParameterizedJob": true,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "running",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": "<time>",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "missing-jobs",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/nope/jobs"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "missing-nodes",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pool/nope/nodes"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-with-jobs",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/node/pool/web"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* node pool \"web\" has non-terminal jobs in regions: [global]\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "purge-job",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/job/inpool?purge=true"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:6>",
+          "EvalID": "",
+          "Index": "<index:6>",
+          "JobModifyIndex": "<index:6>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "VolumeEvalID": "",
+          "VolumeEvalIndex": 0
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-web",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/node/pool/web"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:7>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-api",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/node/pool/api"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:8>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-unknown",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/node/pool/nope"
+      },
+      "response": {
+        "body": {
+          "raw": "node pool nope not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "delete-all",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/node/pool/all"
+      },
+      "response": {
+        "body": {
+          "raw": "deleting node pool \"all\" is not allowed"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "pools-final",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Node pool with all nodes in the cluster.",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "all",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          },
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Default node pool.",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "default",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:8>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

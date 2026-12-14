@@ -103,6 +103,26 @@ Recorded 2026-12-13 with a service job of `Count: 2`, `Canary: 1`, `HealthCheck:
 
 - With two allocations of one job (one stopped, one replacement), `GET /v1/job/:id/allocations` listed them in an order matching both ascending ID and ascending create index. *Open:* which key defines the order of a job's allocations and evaluations. The global lists are recorded above.
 
+### Node pools (`node_pools.toml`)
+
+Recorded 2026-12-14. Routes and bodies: https://developer.hashicorp.com/nomad/api-docs/node-pools.
+
+- A fresh agent has `all` and `default` at index 1 (`Hash: null`, `NodeIdentityTTL` 24 h). The list is by name; `prefix` is plain; the next token is a name.
+- `GET /v1/node/pool/:name` is 404 `node pool not found`; `/jobs` and `/nodes` of an unknown pool are `[]`.
+- Upserts (`PUT`/`POST /v1/node/pools` and `/v1/node/pool/:name`, the pool as the body) answer 200 with an empty body and the index; an update keeps `CreateIndex`; a user pool has a `Hash` whose derivation is not observable.
+- Errors: path and body names differ: 400 `Node pool name does not match request path`; a name outside `^[a-zA-Z0-9-_]{1,128}$`: 400 `invalid node pool "<name>": 1 error occurred:` with `invalid name "<name>", must match regex ^[a-zA-Z0-9-_]{1,128}$`; writing `all` or `default`: 400 `modifying node pool "<name>" is not allowed`.
+- Deletes: an unknown pool: 500 `node pool <name> not found`; `all`: 500 `deleting node pool "all" is not allowed`; a pool with non-terminal jobs and/or nodes: 500, a multierror of `node pool "<name>" has non-terminal jobs in regions: [global]` and `... has nodes in regions: [global]`.
+
+### Node drain and purge (`node_drain.toml`)
+
+Recorded 2026-12-14 with the reference's client. Routes and bodies: https://developer.hashicorp.com/nomad/api-docs/nodes.
+
+- Drain answers `{EvalCreateIndex, EvalIDs, Index, NodeModifyIndex}`. Setting a drain makes the node `ineligible`, sets `DrainStrategy` and `LastDrain` (`AccessorID: "token:acls-disabled"`, `Status: "draining"`), appends `Node drain strategy set`, and writes no evaluation. The drainer marks allocations `Migrate` ("alloc is being migrated"); on completion `LastDrain.Status` is `complete`, the node stays `ineligible`, and `Node drain complete` is appended (`deadline_reached: "true"` when the deadline ended it).
+- `MarkEligible: true` makes the node `eligible` (also after a completed drain, `LastDrain` unchanged); `EvalIDs` names `node-update` evaluations of jobs with non-terminal allocations on the node (`null` if none) and `EvalCreateIndex` is the index plus one. `{}` on a node not draining writes and changes nothing.
+- Purge answers a node update response with `EvalIDs` and `EvalCreateIndex` the index plus one; the node is then 404 `node not found`.
+- A node ID that is not 36 characters is 500 `node lookup failed: index error: UUID must be 36 characters` on drain, purge and eligibility; an unknown full ID is 500 `node not found` on drain and purge.
+- Canceling a running drain (`DrainSpec: null`) sets `LastDrain.Status: "canceled"` and appends `Node drain disabled` (seen with `curl`; racing the drainer, not recorded).
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -115,6 +135,8 @@ Recorded 2026-12-13 with a service job of `Count: 2`, `Canary: 1`, `HealthCheck:
 | Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens, `HEAD`, refused methods and unknown paths, trailing-slash redirects, UUID prefixes, `unblock` of an unknown deployment |
 | Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with a body |
 | Lists (`lists.toml`) | `GET /v1/evaluations` and `/v1/allocations`: order, `per_page`, `next_token`, `reverse`, malformed tokens |
+| Node pools (`node_pools.toml`) | `GET /v1/node/pools` (+`prefix`, `per_page`), `GET /v1/node/pool/:name` (+missing), `/jobs`, `/nodes`, upserts by both routes, the write errors, deletes and their errors |
+| Node drain (`node_drain.toml`) | `POST /v1/node/:id/drain` (deadline, none, `{}`, `MarkEligible`, errors), eligibility with a short ID, `PUT /v1/node/:id/purge` (+errors) |
 | Deployments (`deployments.toml`) | `GET /v1/deployments` (+`per_page`, `next_token`, `reverse`), `GET /v1/deployment/:id` (+missing), `/v1/deployment/allocations/:id` (+missing), `POST /v1/deployment/pause`, `promote`, `fail`, `allocation-health`, `unblock` (and their errors) |
 
 ## Open items (Phase 1)

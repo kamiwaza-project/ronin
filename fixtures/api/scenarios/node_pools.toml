@@ -1,0 +1,199 @@
+# Node pools over the HTTP API (jobs HTTP API plan H12, Q71–Q73). Routes
+# and bodies: https://developer.hashicorp.com/nomad/api-docs/node-pools
+# Client-free: compat-api replays it against the dev agent. The job in
+# the pool is parameterized, so nothing schedules it.
+name = "node_pools"
+description = "built-in pools, list, read, upsert, errors, a pool's jobs and nodes, delete"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-nexttoken"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "SnapshotIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex", "NodeModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt", "UpdatedAt", "ForceDeadline",
+]
+# The reference hashes a pool in a way not visible from outside.
+volatile_keys = ["Hash"]
+addresses = true
+
+[[step]]
+name = "builtin"
+path = "/v1/node/pools"
+expect_status = 200
+
+[[step]]
+name = "read-default"
+path = "/v1/node/pool/default"
+expect_status = 200
+
+[[step]]
+name = "read-all"
+path = "/v1/node/pool/all"
+expect_status = 200
+
+[[step]]
+name = "read-missing"
+path = "/v1/node/pool/nope"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "list-prefix"
+path = "/v1/node/pools?prefix=de"
+expect_status = 200
+
+[[step]]
+name = "list-page"
+path = "/v1/node/pools?per_page=1"
+expect_status = 200
+
+[[step]]
+name = "upsert"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name": "web", "Description": "w", "Meta": {"a": "b"}}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-web"
+path = "/v1/node/pool/web"
+expect_status = 200
+
+[[step]]
+name = "upsert-path"
+method = "PUT"
+path = "/v1/node/pool/web"
+body = '{"Name": "web", "Description": "changed"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-web-changed"
+path = "/v1/node/pool/web"
+expect_status = 200
+
+[[step]]
+name = "upsert-post"
+method = "POST"
+path = "/v1/node/pools"
+body = '{"Name": "api", "NodeIdentityTTL": 3600000000000}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-api"
+path = "/v1/node/pool/api"
+expect_status = 200
+
+[[step]]
+name = "path-mismatch"
+method = "PUT"
+path = "/v1/node/pool/web"
+body = '{"Name": "other"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "bad-name"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name": "bad name!"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "empty-name"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "modify-all"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name": "all"}'
+raw = true
+
+[[step]]
+name = "modify-default"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name": "default", "Description": "mine"}'
+raw = true
+
+[[step]]
+name = "read-default-after"
+path = "/v1/node/pool/default"
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "inpool", "Name": "inpool", "Type": "batch", "Datacenters": ["*"], "NodePool": "web", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "web-jobs"
+path = "/v1/node/pool/web/jobs"
+expect_status = 200
+
+[[step]]
+name = "missing-jobs"
+path = "/v1/node/pool/nope/jobs"
+expect_status = 200
+
+[[step]]
+name = "missing-nodes"
+path = "/v1/node/pool/nope/nodes"
+expect_status = 200
+
+[[step]]
+name = "delete-with-jobs"
+method = "DELETE"
+path = "/v1/node/pool/web"
+raw = true
+
+[[step]]
+name = "purge-job"
+method = "DELETE"
+path = "/v1/job/inpool?purge=true"
+expect_status = 200
+
+[[step]]
+name = "delete-web"
+method = "DELETE"
+path = "/v1/node/pool/web"
+expect_status = 200
+raw = true
+
+[[step]]
+name = "delete-api"
+method = "DELETE"
+path = "/v1/node/pool/api"
+expect_status = 200
+raw = true
+
+[[step]]
+name = "delete-unknown"
+method = "DELETE"
+path = "/v1/node/pool/nope"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "delete-all"
+method = "DELETE"
+path = "/v1/node/pool/all"
+raw = true
+
+[[step]]
+name = "pools-final"
+path = "/v1/node/pools"
+expect_status = 200

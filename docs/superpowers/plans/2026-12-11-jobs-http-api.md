@@ -1847,26 +1847,27 @@ Not in H12:
   - `/nodes` blocks on `Nodes`; the pool `all` lists every node (provisional, not recorded).
   - `/jobs` blocks on `Jobs` and `JobSummary` and lists the jobs of the pool across the request's namespace. The pool `all` lists the jobs whose pool is `all`, which is `[]` as recorded.
 - **Q73 (pool writes, recorded; provisional where marked):**
-  - The checks run in order: path against body, then name regex, then `all` refused.
-  - Writing `default` is allowed (provisional: only `all` was tried).
-  - `Hash` (provisional, not wire-observable in its derivation): base64 of SHA-256 over the pool's name, description, sorted meta and node identity TTL. It is `null` for the built-ins. Recordings mark `Hash` volatile.
+  - The checks run in order: path against body, then name regex, then the built-ins.
+  - Writing `all` or `default` is 400 `modifying node pool "<name>" is not allowed`.
+  - `Hash` (provisional, not wire-observable in its derivation): base64 of SHA-256 over the pool's name, description, sorted meta and node identity TTL. It is `null` for the built-ins; recordings mark it volatile.
   - A zero `NodeIdentityTTL` becomes 24 h.
   - Deleting:
-    - an unknown pool: 500;
-    - a pool with nodes: the recorded multierror, with the agent's region in the list;
-    - a pool used by jobs: 500 provisional `node pool "<name>" has jobs in regions: [<region>]`, to be recorded in Task 52;
-    - `all` and `default`: what Task 52 records.
+    - `all` or `default`: 500 `deleting node pool "<name>" is not allowed`, except that `default` with jobs or nodes answers the multierror below (recorded `delete-default`);
+    - an unknown pool: 500 `node pool <name> not found`;
+    - a pool with non-terminal jobs, nodes, or both: 500, the multierror `node pool "<name>" has non-terminal jobs in regions: [<region>]` and/or `node pool "<name>" has nodes in regions: [<region>]`, jobs first.
 - **Q74 (drain set and cancel, recorded):**
-  - One write, `Write::NodeDrain { node_id, strategy: Option<DrainSpec>, mark_eligible, meta, now }`, applies the observed node changes and appends the node event.
-  - `ForceDeadline` follows the drainer's encoding: negative means force (no `ForceDeadline`), zero means no deadline, positive means `StartedAt + Deadline`.
-  - `MarkEligible` writes a `node-update` evaluation per job with allocations on the node (provisional: which jobs; recorded only the count in `EvalIDs`). The answer names them.
+  - One write, `Write::NodeDrain`, applies the observed node changes and appends the node event.
+  - `ForceDeadline` follows the drainer's encoding: negative means force (no `ForceDeadline`), zero means none, positive means `StartedAt + Deadline`.
+  - `MarkEligible` (also without a drain running) makes the node `eligible`. It writes a `node-update` evaluation per job with a non-terminal allocation on the node, and names them in `EvalIDs` (`null` when none).
+  - With `MarkEligible`, `EvalCreateIndex` is the write's index plus one, even with no evaluation. Without it, `EvalCreateIndex` is 0 and `EvalIDs` is null.
+  - A request without a drain to cancel and without `MarkEligible` writes and moves the index, and changes nothing else.
 - **Q75 (drain completion, recorded):** the drainer's `complete` write appends `Node drain complete`, with `deadline_reached` when its deadline forced the drain.
 - **Q76 (the drainer in the dev agent):** the local log calls the leader after every commit, as it does for deployments (H11 Task 49). The drainer then sees a new drain at once, not only at its next deadline.
 - **Q77 (purge, recorded; provisional where marked):**
-  - `Write::NodePurge { node_id }` deletes the node. It marks the node's non-terminal allocations `lost` (provisional) and writes a `node-update` evaluation per job they belong to, at the next index (provisional).
-  - The answer has the recorded shape with `EvalIDs: null`.
+  - `Write::NodePurge` deletes the node. It marks the node's non-terminal allocations `lost` (provisional) and writes a `node-update` evaluation per job they belong to.
+  - The answer has the recorded shape: `EvalIDs` names those evaluations (`null` when none), and `EvalCreateIndex` is the write's index plus one.
   - The leader is told (`node_removed`), and so is it when GC deletes a node (today it is not).
-- **Q78 (node IDs on node writes, recorded):** drain, purge and eligibility check the ID's length first (Q65's text with `node lookup failed`). Then an unknown node is 500 `node not found` for drain and purge, and eligibility keeps Q27's answer unless Task 52 records otherwise.
+- **Q78 (node IDs on node writes, recorded):** drain, purge and eligibility check the ID's length first (Q65's text with `node lookup failed`). Then an unknown node is 500 `node not found` for drain and purge (recorded). Eligibility with a short ID gives the same length text (recorded).
 
 ### H12 Interfaces
 
