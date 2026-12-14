@@ -490,3 +490,36 @@ async fn a_periodic_parent_is_not_evaluated() {
     assert_eq!(text(r).await, ronin_server::commit::ERR_EVALUATE_PERIODIC);
     assert_eq!(log.reader().snapshot().evals().count(), 0);
 }
+
+// req: API-002 (a parameterized or periodic job is removed without an
+// evaluation: EvalID "", EvalCreateIndex the write's index, as recorded
+// in node_pools.toml `purge-job`; stopping it likewise, provisional)
+#[tokio::test]
+async fn removing_a_parent_job_writes_no_evaluation() {
+    for (purge, kind) in [
+        (true, "ParameterizedJob"),
+        (false, "ParameterizedJob"),
+        (true, "Periodic"),
+    ] {
+        let (api, log) = writable_api();
+        let mut body = request_body("register");
+        body["Job"][kind] = if kind == "Periodic" {
+            json!({"Enabled": true, "Spec": "*/5 * * * *", "SpecType": "cron"})
+        } else {
+            json!({})
+        };
+        register(&api, &body).await;
+        let evals_before = log.reader().snapshot().evals().count();
+        let uri = format!("/v1/job/fixture-jobs?purge={purge}");
+        let r = send(api, "DELETE", &uri, &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::OK, "{kind} {purge}");
+        let answer = json_of(r).await;
+        assert_eq!(answer["EvalID"], "", "{kind} {purge}");
+        assert_eq!(answer["EvalCreateIndex"], answer["Index"], "{kind} {purge}");
+        assert_eq!(
+            log.reader().snapshot().evals().count(),
+            evals_before,
+            "{kind} {purge}"
+        );
+    }
+}

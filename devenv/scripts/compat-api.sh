@@ -5,10 +5,11 @@
 # recording, stops the agent, and runs the binary's own system test.
 #
 # Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status
-# and conventions, the scenarios a dev agent without a client passes)
+# conventions and node_pools, the scenarios a dev agent without a client
+# passes)
 set -eu
 
-[ $# -gt 0 ] || set -- example-status conventions
+[ $# -gt 0 ] || set -- example-status conventions node_pools
 target=${CARGO_TARGET_DIR:-target}
 out="$target/compat-api"
 addr=127.0.0.1:4646

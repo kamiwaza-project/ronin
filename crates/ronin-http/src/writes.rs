@@ -111,7 +111,7 @@ pub async fn deregister(
     Query(q): Query<DeregisterQuery>,
 ) -> Result<Response, ApiError> {
     let eval_id = api.ids.generate().to_string();
-    let (index, _) = api
+    let (index, applied) = api
         .log
         .write(Write::Deregister {
             namespace: scope.namespace,
@@ -121,9 +121,11 @@ pub async fn deregister(
         })
         .await
         .map_err(|e| refused(&api, &e))?;
+    // A periodic or parameterized parent gets none (recorded `purge-job`).
+    let written = applied.evals.iter().any(|e| e.id == eval_id);
     let body = JobDeregisterResponse {
         eval_create_index: index,
-        eval_id,
+        eval_id: if written { eval_id } else { String::new() },
         index,
         job_modify_index: index,
         ..JobDeregisterResponse::default()

@@ -1031,6 +1031,10 @@ fn deregister(
     applied: &mut Applied,
 ) -> Result<(), CommitError> {
     let stored = stored_job(txn, key)?;
+    // A periodic or parameterized parent is never scheduled itself: its
+    // removal writes no evaluation (recorded `purge-job`; a stop
+    // likewise, provisional).
+    let parent = stored.periodic.is_some() || stored.parameterized_job.is_some();
     let e = if purge {
         remove_job(txn, key, applied);
         Evaluation {
@@ -1048,7 +1052,9 @@ fn deregister(
         applied.jobs.push(job);
         e
     };
-    applied.evals.push(eval(txn, e));
+    if !parent {
+        applied.evals.push(eval(txn, e));
+    }
     Ok(())
 }
 

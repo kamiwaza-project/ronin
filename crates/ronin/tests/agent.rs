@@ -949,3 +949,40 @@ async fn the_dev_agent_drains_a_node() {
     assert!(marked, "the allocation is marked to migrate");
     agent.stop().await.unwrap();
 }
+
+// req: API-001 (the node routes over a real socket: the built-in pools at
+// index 1, a pool created and deleted, a drain of an unknown node; jobs
+// HTTP API Task 57)
+#[tokio::test]
+async fn node_routes_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let pools = request(addr, "GET", "/v1/node/pools", "").await;
+    assert!(
+        pools.to_lowercase().contains("x-nomad-index: 1\r\n"),
+        "{pools}"
+    );
+    let names: Vec<String> = serde_json::from_str::<serde_json::Value>(body(&pools))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["Name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["all", "default"]);
+    let created = request(addr, "PUT", "/v1/node/pools", r#"{"Name": "web"}"#).await;
+    assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+    assert_eq!(body(&created), "");
+    let deleted = request(addr, "DELETE", "/v1/node/pool/web", "").await;
+    assert!(deleted.starts_with("HTTP/1.1 200"), "{deleted}");
+    let drain = request(
+        addr,
+        "POST",
+        "/v1/node/00000000-0000-0000-0000-000000000000/drain",
+        r#"{"DrainSpec": null}"#,
+    )
+    .await;
+    assert!(drain.starts_with("HTTP/1.1 500"), "{drain}");
+    assert_eq!(body(&drain), "node not found");
+    agent.stop().await.unwrap();
+}
