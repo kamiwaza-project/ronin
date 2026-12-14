@@ -519,6 +519,37 @@ fn ignore_system_jobs_leaves_them_running_and_completes() {
     assert_eq!(ids(&w.complete), ["n1"]);
 }
 
+// req: spec 05 §3 (a drain set again while the completion of the earlier
+// one is queued completes too: the stale completion is dropped by its
+// write, and the next pass judges the new drain)
+#[test]
+fn a_new_drain_completes_after_a_stale_completion() {
+    let (mut d, clock) = drainer();
+    let first = started(&clock, 0);
+    d.update(&state(
+        vec![node("n1", Some(first.clone()))],
+        vec![],
+        vec![],
+    ));
+    let w = d.take();
+    assert_eq!(w.complete.len(), 1);
+    assert_eq!(w.complete[0].started_at, first.started_at);
+    // A new drain lands before that completion is written.
+    clock.advance(std::time::Duration::from_secs(5));
+    let second = started(&clock, 0);
+    d.update(&state(
+        vec![node("n1", Some(second.clone()))],
+        vec![],
+        vec![],
+    ));
+    let w = d.take();
+    assert_eq!(
+        w.complete.iter().map(|c| c.started_at).collect::<Vec<_>>(),
+        [second.started_at],
+        "the new drain is judged complete too"
+    );
+}
+
 // req: spec 05 §3 (drainer: completion)
 #[test]
 fn a_drain_completes_once_when_nothing_is_left() {

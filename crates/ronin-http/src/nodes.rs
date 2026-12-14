@@ -288,6 +288,8 @@ pub async fn drain(
     check_node_id(&node_id)?;
     let request: NodeDrainRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
+    // MarkEligible applies when a drain is disabled (public node API docs).
+    let marks_eligible = request.mark_eligible && request.drain_spec.is_none();
     let index = write_node(
         &api,
         Write::NodeDrain {
@@ -298,7 +300,7 @@ pub async fn drain(
         },
     )
     .await?;
-    let (eval_create_index, eval_i_ds) = if request.mark_eligible {
+    let (eval_create_index, eval_i_ds) = if marks_eligible {
         evaluate_jobs_on(&api, &api.reader().snapshot(), &node_id, index).await?
     } else {
         (0, None)

@@ -368,6 +368,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
         Write::UpsertNode(n) => applied.nodes.push(node(txn, *n)),
         Write::Register { job, eval_id } => {
+            node_pools::check_job_pool(txn.state(), &job).map_err(CommitError::Rejected)?;
             register(txn, *job, eval_id, TRIGGER_JOB_REGISTER, now, &mut applied);
         }
         Write::Deregister {
@@ -1509,6 +1510,9 @@ fn set_drain(
         .node(&id)
         .map(|n| n.as_ref().clone())
         .ok_or(CommitError::NotFound { what: "node", id })?;
+    // MarkEligible applies when a drain is disabled, not set (public node
+    // API docs).
+    let mark_eligible = mark_eligible && strategy.is_none();
     if let Some(spec) = strategy {
         let force_deadline = if spec.deadline > 0 {
             now_time(now.saturating_add(spec.deadline))

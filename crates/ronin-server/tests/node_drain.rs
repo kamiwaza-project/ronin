@@ -132,6 +132,19 @@ fn store_fresh() -> StateStore {
     store()
 }
 
+// req: API-002 (MarkEligible applies only when a drain is disabled, per
+// the public node API docs; with a drain set the node stays ineligible)
+#[test]
+fn mark_eligible_with_a_drain_is_ignored() {
+    let mut store = store();
+    write(&mut store, drain(Some(0), true));
+    let n = n1(&store);
+    assert_eq!(
+        (n.drain, n.scheduling_eligibility.as_str()),
+        (true, "ineligible")
+    );
+}
+
 // req: API-002 (cancelling a drain: canceled, the strategy gone, the
 // event; ineligible unless MarkEligible; plan Q74)
 #[test]

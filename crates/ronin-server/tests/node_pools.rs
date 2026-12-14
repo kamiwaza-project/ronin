@@ -227,3 +227,30 @@ fn deleting_pools() {
         Err(r#"deleting node pool "default" is not allowed"#.to_owned())
     );
 }
+
+// req: API-003 (a job naming a pool that does not exist is refused: the
+// public node pool docs say the registration results in an error; the
+// built-in pools always count as existing; plan Q73, text provisional)
+#[test]
+fn a_job_needs_its_pool() {
+    let mut store = StateStore::new();
+    let job = |pool: &str| Job {
+        id: "web".into(),
+        namespace: "default".into(),
+        node_pool: pool.into(),
+        ..Default::default()
+    };
+    let register = |pool: &str| Write::Register {
+        job: Box::new(job(pool)),
+        eval_id: None,
+    };
+    assert_eq!(
+        write(&mut store, register("gone")).map_err(|e| e.to_string()),
+        Err(r#"job "web" is in nonexistent node pool "gone""#.to_owned())
+    );
+    for ok in ["", "default", "all"] {
+        assert!(write(&mut store, register(ok)).is_ok(), "{ok:?}");
+    }
+    write(&mut store, Write::UpsertNodePool(Box::new(pool("web")))).unwrap();
+    assert!(write(&mut store, register("web")).is_ok());
+}

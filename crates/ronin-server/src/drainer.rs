@@ -43,7 +43,7 @@
 //! clock again, so a clock step or a suspended host delays it by at most
 //! that much.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -102,8 +102,10 @@ pub struct Drainer {
     enabled: bool,
     /// Allocations asked to be marked, not yet marked in the state.
     marking: HashSet<String>,
-    /// Nodes asked to be completed, still draining in the state.
-    completing: HashSet<String>,
+    /// Nodes asked to be completed, with the start of the drain judged:
+    /// kept while that drain is still the node's (a drain set since is
+    /// judged afresh).
+    completing: HashMap<String, GoTime>,
     writes: DrainWrites,
     /// The next drain deadline still ahead.
     deadline: Option<jiff::Timestamp>,
@@ -126,7 +128,7 @@ impl Drainer {
             ids,
             enabled: false,
             marking: HashSet::new(),
-            completing: HashSet::new(),
+            completing: HashMap::new(),
             writes: DrainWrites::default(),
             deadline: None,
         }
@@ -177,9 +179,13 @@ impl Drainer {
                 Some((n, Deadline::of(strategy)))
             })
             .collect();
-        let draining_ids: HashSet<&str> = draining.iter().map(|(n, _)| n.id.as_str()).collect();
-        self.completing
-            .retain(|id| draining_ids.contains(id.as_str()));
+        // Keep a completion asked for only while its drain is the node's.
+        self.completing.retain(|id, started| {
+            state
+                .node(id)
+                .and_then(|n| n.drain_strategy.as_deref())
+                .is_some_and(|s| s.started_at == *started)
+        });
         self.marking.retain(|id| {
             state
                 .alloc(id)
@@ -235,14 +241,19 @@ impl Drainer {
             if forced || !others_left {
                 mark.extend(system.iter().filter(|a| live(a) && !self.is_marked(a)));
             }
-            if !others_left && system.is_empty() && self.completing.insert(node.id.clone()) {
+            let started_at = node
+                .drain_strategy
+                .as_deref()
+                .map(|s| s.started_at)
+                .unwrap_or_default();
+            if !others_left
+                && system.is_empty()
+                && self.completing.get(&node.id) != Some(&started_at)
+            {
+                self.completing.insert(node.id.clone(), started_at);
                 self.writes.complete.push(DrainCompletion {
                     node_id: node.id.clone(),
-                    started_at: node
-                        .drain_strategy
-                        .as_deref()
-                        .map(|s| s.started_at)
-                        .unwrap_or_default(),
+                    started_at,
                     deadline_reached: forced,
                 });
             }
