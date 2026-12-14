@@ -14,6 +14,39 @@ pub const DEFAULT: &str = "default";
 /// `default`'s description (recorded).
 pub const DESC_DEFAULT: &str = "Default shared namespace";
 
+/// The pattern a namespace name must match (recorded text).
+pub const NAME_PATTERN: &str = "^[a-zA-Z0-9-]{1,128}$";
+/// 500: deleting `default` (recorded).
+pub const ERR_DELETE_DEFAULT: &str = "can not delete default namespace";
+/// 500: deleting a namespace that does not exist (recorded).
+pub const ERR_NOT_FOUND: &str = "namespace not found";
+
+/// Why `ns` cannot be written (recorded 500 texts): its name, then a quota
+/// (quotas are Enterprise, so every one is unknown).
+///
+/// # Errors
+/// The text to answer.
+pub fn validate(ns: &Namespace) -> Result<(), String> {
+    let name = &ns.name;
+    let valid = (1..=128).contains(&name.chars().count())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !valid {
+        return Err(format!(
+            "Invalid namespace {name:?}: {}",
+            crate::node_pools::multierror(&[format!(
+                "invalid name {name:?}. Must match regex {NAME_PATTERN}"
+            )])
+        ));
+    }
+    if !ns.quota.is_empty() {
+        return Err(format!(
+            "namespace {name:?} using non-existent quota {:?}",
+            ns.quota
+        ));
+    }
+    Ok(())
+}
+
 /// A namespace's hash (provisional, plan Q79: the reference's derivation
 /// is not observable): SHA-256 over its name, description, meta in key
 /// order and quota, each length-prefixed.

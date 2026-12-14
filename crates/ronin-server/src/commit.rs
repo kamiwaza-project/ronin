@@ -24,7 +24,7 @@ use ronin_state::{State, Txn};
 use ronin_structs::go::{Bytes, GoTime};
 use ronin_structs::{
     AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, DrainSpec, DrainStrategy,
-    Evaluation, Job, Node, NodeEvent, NodePool,
+    Evaluation, Job, Namespace, Node, NodeEvent, NodePool,
 };
 
 use crate::Leader;
@@ -40,6 +40,7 @@ use crate::eval_writes::{
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
 use crate::leader::{EVAL_PENDING, NODE_ELIGIBLE, Outbox};
+use crate::namespaces;
 use crate::node_pools;
 use crate::periodic::Launch;
 use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
@@ -113,6 +114,16 @@ pub enum Write {
         purge: bool,
         /// The evaluation's ID.
         eval_id: String,
+    },
+    /// A namespace, created or replaced (plan Q81).
+    UpsertNamespace(Box<Namespace>),
+    /// A namespace's deletion, refused for `default` or while non-terminal
+    /// jobs use it (plan Q82).
+    DeleteNamespace {
+        /// The namespace.
+        name: String,
+        /// The agent's region.
+        region: String,
     },
     /// A node pool, created or replaced (plan Q73).
     UpsertNodePool(Box<NodePool>),
@@ -403,6 +414,8 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             applied.evals.push(eval(txn, e));
         }
         Write::UpsertNodePool(pool) => upsert_node_pool(txn, *pool)?,
+        Write::UpsertNamespace(ns) => upsert_namespace(txn, *ns)?,
+        Write::DeleteNamespace { name, region } => delete_namespace(txn, &name, &region)?,
         Write::NodeDrain {
             node_id,
             strategy,
@@ -1599,5 +1612,48 @@ fn purge_node(
     }
     txn.delete_node(&id);
     applied.removed_nodes.push(id);
+    Ok(())
+}
+
+/// Writes `ns`, keeping the stored one's `CreateIndex` and hashing it
+/// (plan Q81).
+fn upsert_namespace(txn: &mut Txn<'_>, ns: Namespace) -> Result<(), CommitError> {
+    namespaces::validate(&ns).map_err(CommitError::Failed)?;
+    let index = txn.index();
+    let create_index = txn
+        .state()
+        .namespace(&ns.name)
+        .map_or(index, |n| n.create_index);
+    let mut ns = Namespace {
+        create_index,
+        modify_index: index,
+        ..ns
+    };
+    ns.hash = Some(Bytes(namespaces::namespace_hash(&ns)));
+    txn.upsert_namespace(ns);
+    Ok(())
+}
+
+/// Deletes the namespace `name` unless it is `default`, unknown, or
+/// non-terminal jobs use it (recorded texts, plan Q82).
+fn delete_namespace(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), CommitError> {
+    if name == namespaces::DEFAULT {
+        return Err(CommitError::Failed(
+            namespaces::ERR_DELETE_DEFAULT.to_owned(),
+        ));
+    }
+    let state = txn.state();
+    if state.namespace(name).is_none() {
+        return Err(CommitError::Failed(namespaces::ERR_NOT_FOUND.to_owned()));
+    }
+    if state
+        .jobs()
+        .any(|j| j.namespace == name && j.status != JOB_DEAD)
+    {
+        return Err(CommitError::Failed(node_pools::multierror(&[format!(
+            "namespace {name:?} has non-terminal jobs in regions: [{region}]"
+        )])));
+    }
+    txn.delete_namespace(name);
     Ok(())
 }

@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::Path;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use ronin_core::{Clock, IdGen, Rng};
 use ronin_server::LeaderHandle;
 use ronin_server::log::Log;
@@ -164,7 +164,17 @@ fn slash_and_deployment_routes() -> Router<Api> {
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
         .route("/v1/namespaces", get(namespaces::list))
-        .route("/v1/namespace/{name}", get(namespaces::read))
+        .route(
+            "/v1/namespace",
+            put(namespaces::upsert_any).post(namespaces::upsert_any),
+        )
+        .route(
+            "/v1/namespace/{name}",
+            get(namespaces::read)
+                .put(namespaces::upsert_named)
+                .post(namespaces::upsert_named)
+                .delete(namespaces::delete),
+        )
         .route(
             "/v1/node/pools",
             get(node_pools::list)

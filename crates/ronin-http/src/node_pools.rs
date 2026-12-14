@@ -163,8 +163,9 @@ pub async fn jobs(
 /// 400: the path names another pool than the body (recorded).
 pub const ERR_PATH_MISMATCH: &str = "Node pool name does not match request path";
 
-/// The answer of a pool write: 200, no body, the write's index.
-fn written(index: u64) -> Response {
+/// The answer of a pool or namespace write: 200, no body, the write's
+/// index (recorded).
+pub(crate) fn written(index: u64) -> Response {
     let mut r = Response::new(Body::empty());
     r.headers_mut()
         .insert(HEADER_INDEX, HeaderValue::from(index));

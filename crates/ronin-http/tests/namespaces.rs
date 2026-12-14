@@ -138,3 +138,154 @@ async fn namespace_reads_block() {
     assert_eq!(r.headers()["x-nomad-index"], "2");
     assert_eq!(names(&json_of(r).await), ["default", "dev"]);
 }
+
+mod writes {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::response::Response;
+    use ronin_http::router;
+    use tower::ServiceExt;
+
+    pub(super) async fn call(
+        api: &ronin_http::Api,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> Response {
+        router(api.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Asserts `r` is the recorded write `step`: its status, and for a 200
+    /// an empty body without a content type (at the recorded index when
+    /// `at_index`); else the recorded text.
+    async fn same_write(r: Response, step: &str, at_index: bool) {
+        let want = recorded("namespaces", step);
+        assert_eq!(
+            u64::from(r.status().as_u16()),
+            want["status"].as_u64().unwrap(),
+            "{step}"
+        );
+        if r.status() == StatusCode::OK {
+            assert_eq!(r.headers().get("content-type"), None, "{step}");
+            if at_index {
+                assert_eq!(
+                    r.headers()["x-nomad-index"].to_str().unwrap(),
+                    common::index_of(want["headers"]["x-nomad-index"].as_str().unwrap())
+                        .to_string(),
+                    "{step}"
+                );
+            }
+        }
+        assert_eq!(
+            text(r).await,
+            want["body"]["raw"].as_str().unwrap(),
+            "{step}"
+        );
+    }
+
+    // req: API-002, API-003 (the recorded namespace writes and their
+    // errors; plan Q81, Q82)
+    #[tokio::test]
+    async fn namespace_writes_match_the_recording() {
+        let (api, log) = common::writable_api_with_pools();
+        for (method, uri, body, step, read) in [
+            (
+                "PUT",
+                "/v1/namespace",
+                r#"{"Name": "dev", "Description": "d", "Meta": {"a": "b"}}"#,
+                "upsert",
+                Some(("read-dev", "/v1/namespace/dev")),
+            ),
+            (
+                "POST",
+                "/v1/namespace/dev",
+                r#"{"Name": "dev", "Description": "changed"}"#,
+                "upsert-path",
+                Some(("read-dev-changed", "/v1/namespace/dev")),
+            ),
+            (
+                "PUT",
+                "/v1/namespace",
+                r#"{"Name": "default", "Description": "mine"}"#,
+                "upsert-default",
+                Some(("read-default-changed", "/v1/namespace/default")),
+            ),
+        ] {
+            same_write(call(&api, method, uri, body).await, step, true).await;
+            if let Some((step, uri)) = read {
+                let r = get(api.clone(), uri).await;
+                matches_recording_except(r, "namespaces", step, without_hash).await;
+            }
+        }
+        for (method, uri, body, step) in [
+            (
+                "PUT",
+                "/v1/namespace/dev",
+                r#"{"Name": "x"}"#,
+                "path-mismatch",
+            ),
+            (
+                "PUT",
+                "/v1/namespace",
+                r#"{"Name": "bad name!"}"#,
+                "bad-name",
+            ),
+            (
+                "PUT",
+                "/v1/namespace",
+                r#"{"Name": "under_score"}"#,
+                "underscore",
+            ),
+            ("PUT", "/v1/namespace", "{}", "empty-name"),
+            (
+                "PUT",
+                "/v1/namespace",
+                r#"{"Name": "q", "Quota": "gold"}"#,
+                "quota",
+            ),
+            ("GET", "/v1/namespace", "", "no-name"),
+            ("DELETE", "/v1/namespace/default", "", "delete-default"),
+            ("DELETE", "/v1/namespace/nope", "", "delete-unknown"),
+        ] {
+            same_write(call(&api, method, uri, body).await, step, false).await;
+        }
+        let r = call(
+            &api,
+            "PUT",
+            "/v1/jobs",
+            r#"{"Job": {"ID": "j", "Name": "j", "Namespace": "dev", "Type": "batch", "Datacenters": ["*"], "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}}]}]}}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        same_write(
+            call(&api, "DELETE", "/v1/namespace/dev", "").await,
+            "delete-with-jobs",
+            false,
+        )
+        .await;
+        let r = call(&api, "DELETE", "/v1/job/j?namespace=dev&purge=true", "").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        same_write(
+            call(&api, "DELETE", "/v1/namespace/dev", "").await,
+            "delete-dev",
+            false,
+        )
+        .await;
+        let r = get(api.clone(), "/v1/namespace/dev").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = call(&api, "PUT", "/v1/namespace", "not json").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(text(r).await, ronin_http::jobs::ERR_BAD_BODY);
+        let _ = log;
+    }
+}
