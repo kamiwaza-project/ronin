@@ -1,0 +1,240 @@
+# Namespaces over the HTTP API (jobs HTTP API plan H13, Q79–Q84). Routes
+# and bodies: https://developer.hashicorp.com/nomad/api-docs/namespaces
+# Client-free: compat-api replays it against the dev agent. Every job is
+# parameterized, so nothing schedules it and no evaluation is written.
+name = "namespaces"
+description = "the default namespace, list, read, upsert, errors, jobs and namespaces, delete"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-nexttoken"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
+  "EvalCreateIndex", "JobSpecModifyIndex",
+]
+time_keys = ["SubmitTime", "CreateTime", "ModifyTime"]
+# The reference hashes a namespace in a way not visible from outside.
+volatile_keys = ["Hash"]
+addresses = true
+
+[[step]]
+name = "list"
+path = "/v1/namespaces"
+expect_status = 200
+
+[[step]]
+name = "read-default"
+path = "/v1/namespace/default"
+expect_status = 200
+
+[[step]]
+name = "read-missing"
+path = "/v1/namespace/nope"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "no-name"
+path = "/v1/namespace"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "upsert"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "dev", "Description": "d", "Meta": {"a": "b"}}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-dev"
+path = "/v1/namespace/dev"
+expect_status = 200
+
+[[step]]
+name = "upsert-path"
+method = "POST"
+path = "/v1/namespace/dev"
+body = '{"Name": "dev", "Description": "changed"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-dev-changed"
+path = "/v1/namespace/dev"
+expect_status = 200
+
+[[step]]
+name = "upsert-default"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "default", "Description": "mine"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-default-changed"
+path = "/v1/namespace/default"
+expect_status = 200
+
+[[step]]
+name = "upsert-other"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "other"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "list-prefix"
+path = "/v1/namespaces?prefix=o"
+expect_status = 200
+
+[[step]]
+name = "list-page"
+path = "/v1/namespaces?per_page=1"
+expect_status = 200
+
+[[step]]
+name = "path-mismatch"
+method = "PUT"
+path = "/v1/namespace/dev"
+body = '{"Name": "x"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "bad-name"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "bad name!"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "underscore"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "under_score"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "empty-name"
+method = "PUT"
+path = "/v1/namespace"
+body = '{}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "quota"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "q", "Quota": "gold"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "register-dev"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "j", "Name": "j", "Type": "batch", "Datacenters": ["*"], "Namespace": "dev", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "register-missing-body"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "k", "Name": "k", "Type": "batch", "Datacenters": ["*"], "Namespace": "ghost", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "register-missing-query"
+method = "PUT"
+path = "/v1/jobs?namespace=ghost"
+body = '{"Job": {"ID": "k", "Name": "k", "Type": "batch", "Datacenters": ["*"], "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "register-missing-pool"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "p", "Name": "p", "Type": "batch", "Datacenters": ["*"], "NodePool": "ghostpool", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "register-query-wins"
+method = "PUT"
+path = "/v1/jobs?namespace=other"
+body = '{"Job": {"ID": "q", "Name": "q", "Type": "batch", "Datacenters": ["*"], "Namespace": "dev", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "jobs-all"
+path = "/v1/jobs?namespace=*"
+expect_status = 200
+
+[[step]]
+name = "jobs-missing-namespace"
+path = "/v1/jobs?namespace=ghost"
+expect_status = 200
+
+[[step]]
+name = "job-missing-namespace"
+path = "/v1/job/j?namespace=ghost"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "evaluations-missing-namespace"
+path = "/v1/evaluations?namespace=ghost"
+expect_status = 200
+
+[[step]]
+name = "delete-with-jobs"
+method = "DELETE"
+path = "/v1/namespace/dev"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "purge-job"
+method = "DELETE"
+path = "/v1/job/j?namespace=dev&purge=true"
+expect_status = 200
+
+[[step]]
+name = "delete-dev"
+method = "DELETE"
+path = "/v1/namespace/dev"
+expect_status = 200
+raw = true
+
+[[step]]
+name = "read-deleted"
+path = "/v1/namespace/dev"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "delete-default"
+method = "DELETE"
+path = "/v1/namespace/default"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "delete-unknown"
+method = "DELETE"
+path = "/v1/namespace/nope"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "list-final"
+path = "/v1/namespaces"
+expect_status = 200

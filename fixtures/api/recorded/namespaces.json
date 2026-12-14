@@ -1,0 +1,1042 @@
+{
+  "scenario": "namespaces",
+  "steps": [
+    {
+      "name": "list",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespaces"
+      },
+      "response": {
+        "body": [
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:1>",
+            "Description": "Default shared namespace",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "default",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-default",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace/default"
+      },
+      "response": {
+        "body": {
+          "Capabilities": null,
+          "ConsulConfiguration": null,
+          "CreateIndex": "<index:1>",
+          "Description": "Default shared namespace",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:1>",
+          "Name": "default",
+          "NodePoolConfiguration": null,
+          "OptionalExtraClaims": null,
+          "Quota": "",
+          "RequiredExtraClaims": null,
+          "VaultConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace/nope"
+      },
+      "response": {
+        "body": {
+          "raw": "Namespace not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "no-name",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "upsert",
+      "request": {
+        "body": {
+          "Description": "d",
+          "Meta": {
+            "a": "b"
+          },
+          "Name": "dev"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:2>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-dev",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "Capabilities": null,
+          "ConsulConfiguration": null,
+          "CreateIndex": "<index:2>",
+          "Description": "d",
+          "Hash": "<volatile>",
+          "Meta": {
+            "a": "b"
+          },
+          "ModifyIndex": "<index:2>",
+          "Name": "dev",
+          "NodePoolConfiguration": null,
+          "OptionalExtraClaims": null,
+          "Quota": "",
+          "RequiredExtraClaims": null,
+          "VaultConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upsert-path",
+      "request": {
+        "body": {
+          "Description": "changed",
+          "Name": "dev"
+        },
+        "method": "POST",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-dev-changed",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "Capabilities": null,
+          "ConsulConfiguration": null,
+          "CreateIndex": "<index:2>",
+          "Description": "changed",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:3>",
+          "Name": "dev",
+          "NodePoolConfiguration": null,
+          "OptionalExtraClaims": null,
+          "Quota": "",
+          "RequiredExtraClaims": null,
+          "VaultConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upsert-default",
+      "request": {
+        "body": {
+          "Description": "mine",
+          "Name": "default"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-default-changed",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace/default"
+      },
+      "response": {
+        "body": {
+          "Capabilities": null,
+          "ConsulConfiguration": null,
+          "CreateIndex": "<index:1>",
+          "Description": "mine",
+          "Hash": "<volatile>",
+          "Meta": null,
+          "ModifyIndex": "<index:4>",
+          "Name": "default",
+          "NodePoolConfiguration": null,
+          "OptionalExtraClaims": null,
+          "Quota": "",
+          "RequiredExtraClaims": null,
+          "VaultConfiguration": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "upsert-other",
+      "request": {
+        "body": {
+          "Name": "other"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-prefix",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespaces?prefix=o"
+      },
+      "response": {
+        "body": [
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:5>",
+            "Description": "",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:5>",
+            "Name": "other",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespaces?per_page=1"
+      },
+      "response": {
+        "body": [
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:1>",
+            "Description": "mine",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:4>",
+            "Name": "default",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          },
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:2>",
+            "Description": "changed",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:3>",
+            "Name": "dev",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          },
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:5>",
+            "Description": "",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:5>",
+            "Name": "other",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "path-mismatch",
+      "request": {
+        "body": {
+          "Name": "x"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "raw": "Namespace name does not match request path"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "bad-name",
+      "request": {
+        "body": {
+          "Name": "bad name!"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid namespace \"bad name!\": 1 error occurred:\n\t* invalid name \"bad name!\". Must match regex ^[a-zA-Z0-9-]{1,128}$\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "underscore",
+      "request": {
+        "body": {
+          "Name": "under_score"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid namespace \"under_score\": 1 error occurred:\n\t* invalid name \"under_score\". Must match regex ^[a-zA-Z0-9-]{1,128}$\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "empty-name",
+      "request": {
+        "body": {},
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid namespace \"\": 1 error occurred:\n\t* invalid name \"\". Must match regex ^[a-zA-Z0-9-]{1,128}$\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "quota",
+      "request": {
+        "body": {
+          "Name": "q",
+          "Quota": "gold"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": "namespace \"q\" using non-existent quota \"gold\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "register-dev",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "j",
+            "Name": "j",
+            "Namespace": "dev",
+            "ParameterizedJob": {},
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": 0,
+          "EvalID": "",
+          "Index": "<index:6>",
+          "JobModifyIndex": "<index:6>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "register-missing-body",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "k",
+            "Name": "k",
+            "Namespace": "ghost",
+            "ParameterizedJob": {},
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* job \"k\" is in nonexistent namespace \"ghost\"\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "register-missing-query",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "k",
+            "Name": "k",
+            "ParameterizedJob": {},
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs?namespace=ghost"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* job \"k\" is in nonexistent namespace \"ghost\"\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "register-missing-pool",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "p",
+            "Name": "p",
+            "NodePool": "ghostpool",
+            "ParameterizedJob": {},
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* job \"p\" is in nonexistent node pool \"ghostpool\"\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "register-query-wins",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "q",
+            "Name": "q",
+            "Namespace": "dev",
+            "ParameterizedJob": {},
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs?namespace=other"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": 0,
+          "EvalID": "",
+          "Index": "<index:7>",
+          "JobModifyIndex": "<index:7>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:7>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "jobs-all",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs?namespace=*"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:6>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "j",
+            "JobModifyIndex": "<index:6>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:6>",
+              "JobID": "j",
+              "ModifyIndex": "<index:6>",
+              "Namespace": "dev",
+              "Summary": {
+                "g": {
+                  "Complete": 0,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:6>",
+            "Multiregion": null,
+            "Name": "j",
+            "Namespace": "dev",
+            "NodePool": "default",
+            "ParameterizedJob": true,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "running",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": "<time>",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:7>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "q",
+            "JobModifyIndex": "<index:7>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:7>",
+              "JobID": "q",
+              "ModifyIndex": "<index:7>",
+              "Namespace": "other",
+              "Summary": {
+                "g": {
+                  "Complete": 0,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:7>",
+            "Multiregion": null,
+            "Name": "q",
+            "Namespace": "other",
+            "NodePool": "default",
+            "ParameterizedJob": true,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "running",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": "<time>",
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:7>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "jobs-missing-namespace",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs?namespace=ghost"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:7>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "job-missing-namespace",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/j?namespace=ghost"
+      },
+      "response": {
+        "body": {
+          "raw": "job not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:7>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "evaluations-missing-namespace",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?namespace=ghost"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-with-jobs",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* namespace \"dev\" has non-terminal jobs in regions: [global]\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "purge-job",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/job/j?namespace=dev&purge=true"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:8>",
+          "EvalID": "",
+          "Index": "<index:8>",
+          "JobModifyIndex": "<index:8>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "VolumeEvalID": "",
+          "VolumeEvalIndex": 0
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:8>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-dev",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:9>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-deleted",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "raw": "Namespace not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "delete-default",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/namespace/default"
+      },
+      "response": {
+        "body": {
+          "raw": "can not delete default namespace"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "delete-unknown",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/namespace/nope"
+      },
+      "response": {
+        "body": {
+          "raw": "namespace not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "list-final",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespaces"
+      },
+      "response": {
+        "body": [
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:1>",
+            "Description": "mine",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:4>",
+            "Name": "default",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          },
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:5>",
+            "Description": "",
+            "Hash": "<volatile>",
+            "Meta": null,
+            "ModifyIndex": "<index:5>",
+            "Name": "other",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

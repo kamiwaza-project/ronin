@@ -123,6 +123,15 @@ Recorded 2026-12-14 with the reference's client. Routes and bodies: https://deve
 - A node ID that is not 36 characters is 500 `node lookup failed: index error: UUID must be 36 characters` on drain, purge and eligibility; an unknown full ID is 500 `node not found` on drain and purge.
 - Canceling a running drain (`DrainSpec: null`) sets `LastDrain.Status: "canceled"` and appends `Node drain disabled` (seen with `curl`; racing the drainer, not recorded).
 
+### Namespaces (`namespaces.toml`)
+
+Recorded 2026-12-14. Routes and bodies: https://developer.hashicorp.com/nomad/api-docs/namespaces.
+
+- A fresh agent has `default` ("Default shared namespace") at index 1, with a `Hash` whose derivation is not observable and `null` configuration fields. The list is by name, `prefix` is plain, and `per_page` is ignored (no token). A read answers at the namespace's `ModifyIndex`; a missing one is 404 `Namespace not found`; `GET /v1/namespace` is the 405 `Invalid method`.
+- Upserts (`PUT`/`POST /v1/namespace` and `/v1/namespace/:name`) answer 200 with an empty body; `default` can be updated. Errors: another name in the path: 400 `Namespace name does not match request path`; a name outside `^[a-zA-Z0-9-]{1,128}$` (no `_`, not empty): **500** `Invalid namespace "<name>": 1 error occurred:` with `invalid name "<name>". Must match regex ^[a-zA-Z0-9-]{1,128}$`; a quota: 500 `namespace "<name>" using non-existent quota "<quota>"`.
+- Deletes: `default`: 500 `can not delete default namespace`; unknown: 500 `namespace not found`; with non-terminal jobs: 500, the multierror `namespace "<name>" has non-terminal jobs in regions: [global]`; after the job's purge it deletes.
+- Jobs: a nonexistent namespace (body or query) is 500, the multierror `job "<id>" is in nonexistent namespace "<ns>"`; a nonexistent node pool is 500, the multierror `job "<id>" is in nonexistent node pool "<pool>"`. An explicit `?namespace=` wins over `Job.Namespace`. Reads in a nonexistent namespace answer as for an empty one.
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -135,6 +144,7 @@ Recorded 2026-12-14 with the reference's client. Routes and bodies: https://deve
 | Conventions (`conventions.toml`) | `pretty`, gzip and deflate, LastContact, the shared headers, tokens, `HEAD`, refused methods and unknown paths, trailing-slash redirects, UUID prefixes, `unblock` of an unknown deployment |
 | Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with a body |
 | Lists (`lists.toml`) | `GET /v1/evaluations` and `/v1/allocations`: order, `per_page`, `next_token`, `reverse`, malformed tokens |
+| Namespaces (`namespaces.toml`) | `GET /v1/namespaces` (+`prefix`, `per_page`), `GET /v1/namespace/:name` (+missing), upserts by both routes, the write errors, deletes and their errors, jobs in missing namespaces and pools, the namespace query |
 | Node pools (`node_pools.toml`) | `GET /v1/node/pools` (+`prefix`, `per_page`), `GET /v1/node/pool/:name` (+missing), `/jobs`, `/nodes`, upserts by both routes, the write errors, deletes and their errors |
 | Node drain (`node_drain.toml`) | `POST /v1/node/:id/drain` (deadline, none, `{}`, `MarkEligible`, errors), eligibility with a short ID, `PUT /v1/node/:id/purge` (+errors) |
 | Deployments (`deployments.toml`) | `GET /v1/deployments` (+`per_page`, `next_token`, `reverse`), `GET /v1/deployment/:id` (+missing), `/v1/deployment/allocations/:id` (+missing), `POST /v1/deployment/pause`, `promote`, `fail`, `allocation-health`, `unblock` (and their errors) |

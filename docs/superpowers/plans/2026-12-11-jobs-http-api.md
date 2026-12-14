@@ -2072,9 +2072,9 @@ Not in H13:
 - **Q79 (default namespace, recorded):**
   - `ronin_server::node_pools::bootstrap` (renamed `bootstrap` in a `ronin-server::builtins` module, or extended in place) writes `default` with the pools at index 1.
   - Its `Hash` is ronin's own (as Q73). Recordings mark `Hash` volatile.
-- **Q80 (namespace reads, recorded; provisional where marked):**
-  - The list is by name with name tokens (Q35, provisional for the token).
-  - `prefix` is plain; `filter` applies.
+- **Q80 (namespace reads, recorded):**
+  - The list is by name. `prefix` is plain.
+  - `per_page` and `next_token` are ignored: `per_page=1` answered all three namespaces without a token (recorded `list-page`). `filter` applies (provisional).
   - A single read answers at the namespace's `ModifyIndex`. A missing one is 404 `Namespace not found` at the table's index.
 - **Q81 (namespace writes, recorded):**
   - The checks run in order: path against body (400), then the name regex (500), then a quota (500).
