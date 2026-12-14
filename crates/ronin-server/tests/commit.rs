@@ -339,6 +339,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::DeleteNamespace { .. }
             | Write::SetVariable { .. }
             | Write::DeleteVariable { .. }
+            | Write::LapseLocks(_)
             | Write::Evaluations(_) => "request",
         })
         .collect();

@@ -85,6 +85,7 @@ use std::time::Duration;
 
 use ronin_core::{Clock, Env};
 use ronin_state::State;
+use ronin_structs::variable::Variable;
 use ronin_structs::{Evaluation, Job, Node};
 
 use crate::applier::{PlanQueue, PlanResult, Ticket, apply};
@@ -95,6 +96,7 @@ use crate::gc::{CoreGc, GcConfig, GcPlan};
 use crate::heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 use crate::periodic::{ForceError, Launch, PeriodicDispatcher};
 use crate::plan_request::PlanRequest;
+use crate::variables::{LockLapse, LockTimers};
 use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
 
 /// Evaluation status: waiting for a scheduler.
@@ -175,6 +177,8 @@ pub struct Outbox {
     pub gc: GcPlan,
     /// Deployment changes (see [`crate::deployments`]).
     pub deployments: DeploymentWrites,
+    /// Variable locks that lapsed (see [`crate::variables`]).
+    pub lapses: Vec<LockLapse>,
     /// Applied plans to commit; report each with [`Leader::committed`].
     pub plans: Vec<(Ticket, PlanResult)>,
     /// Evaluation writes; report each with [`Leader::committed`].
@@ -192,6 +196,7 @@ impl Outbox {
             && self.launches.is_empty()
             && self.gc.is_empty()
             && self.deployments.is_empty()
+            && self.lapses.is_empty()
             && self.plans.is_empty()
             && self.evals.is_empty()
     }
@@ -208,6 +213,7 @@ pub struct Leader {
     periodic: PeriodicDispatcher,
     gc: CoreGc,
     deployments: DeploymentWatcher,
+    locks: LockTimers,
     clock: Arc<dyn Clock>,
     expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
@@ -245,6 +251,7 @@ impl Leader {
             periodic: PeriodicDispatcher::new(Arc::clone(env.clock())),
             gc: CoreGc::new(config.gc, Arc::clone(env.clock())),
             deployments: DeploymentWatcher::new(Arc::clone(env.clock()), Arc::clone(env.ids())),
+            locks: LockTimers::default(),
             clock: Arc::clone(env.clock()),
             expired: Vec::new(),
             deferred: BTreeMap::new(),
@@ -306,6 +313,7 @@ impl Leader {
             self.periodic.upsert(Arc::clone(job));
         }
         self.deployments.update(state);
+        self.locks.reset(state, self.clock.monotonic());
     }
 
     /// Stops leading: disables the broker, the tracker and the heartbeats,
@@ -328,6 +336,7 @@ impl Leader {
         self.outbox_evals.clear();
         self.plan_outcomes.clear();
         self.eval_outcomes.clear();
+        self.locks = LockTimers::default();
     }
 
     /// Whether `token` is the current delivery of evaluation `id`.
@@ -589,6 +598,7 @@ impl Leader {
         }
         self.periodic.tick(state);
         self.gc.tick(state);
+        self.locks.tick(now);
     }
 
     /// When [`Leader::tick_with`] next has work, in monotonic clock time.
@@ -601,6 +611,7 @@ impl Leader {
             self.periodic.next_deadline(),
             self.gc.next_deadline(),
             self.deployments.next_deadline(),
+            self.locks.next_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -661,6 +672,7 @@ impl Leader {
             launches: self.periodic.take(),
             gc: self.gc.take(),
             deployments: self.deployments.take(),
+            lapses: self.locks.take(),
             plans: std::mem::take(&mut self.outbox_plans),
             evals: std::mem::take(&mut self.outbox_evals),
         }
@@ -718,6 +730,21 @@ impl Leader {
     /// deployments or allocations.
     pub fn watch_deployments(&mut self, state: &State) {
         self.deployments.update(state);
+    }
+
+    /// Reports a variable committed: its lock's lapse starts now, or is
+    /// forgotten when it has none (plan Q90).
+    pub fn variable_committed(&mut self, v: &Variable) {
+        if self.is_leader() {
+            self.locks.committed(v, self.clock.monotonic());
+        }
+    }
+
+    /// Renews the lock `id` of a variable; false when it is not held or
+    /// lapsed already (plan Q90).
+    pub fn renew_lock(&mut self, namespace: &str, path: &str, id: &str) -> bool {
+        let now = self.clock.monotonic();
+        self.locks.renew(namespace, path, id, now)
     }
 
     /// Looks at what a commit left in `state`: the deployment watcher and

@@ -134,6 +134,8 @@ pub enum Write {
         /// What the write does.
         op: VarOp,
     },
+    /// Lapsed variable locks, each cleared if still held (plan Q90).
+    LapseLocks(Vec<variables::LockLapse>),
     /// A variable's deletion (plan Q89); a missing one deletes nothing.
     DeleteVariable {
         /// Its namespace.
@@ -486,6 +488,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             path,
             cas,
         } => variables::delete(txn, &namespace, &path, cas)?,
+        Write::LapseLocks(lapses) => variables::lapse(txn, lapses),
         Write::Eligibility {
             node_id,
             eligibility,
@@ -1427,6 +1430,9 @@ pub fn report(leader: &mut Leader, applied: &Applied, index: u64) {
     for id in &applied.removed_nodes {
         leader.node_removed(id);
     }
+    if let Some(v) = &applied.variable {
+        leader.variable_committed(v);
+    }
 }
 
 /// The writes of `outbox`, in the order of its fields; each periodic
@@ -1459,6 +1465,9 @@ pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     }
     if !outbox.deployments.is_empty() {
         writes.push(Write::Deployments(outbox.deployments));
+    }
+    if !outbox.lapses.is_empty() {
+        writes.push(Write::LapseLocks(outbox.lapses));
     }
     writes.extend(outbox.plans.into_iter().map(|(t, r)| Write::Plan(t, r)));
     writes.extend(outbox.evals.into_iter().map(|(t, w)| Write::Evals(t, w)));

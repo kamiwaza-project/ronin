@@ -709,3 +709,38 @@ async fn lock_rules_observed() {
     let r = put("/v1/var/o", r#"{"Items": {"x": "1"}, "Lock": {}}"#).await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
 }
+
+// req: VAR-001 (a renew restarts the leader's lapse; once the lock is due,
+// a renew is refused as if it were gone; plan Q90)
+#[tokio::test]
+async fn a_lapsed_lock_is_not_renewed() {
+    let (api, _log, clock) = common::leading_api();
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/var/l?lock-acquire",
+        br#"{"Items": {"x": "1"}, "Lock": {"TTL": "10s", "LockDelay": "1s"}}"#,
+    )
+    .await;
+    let id = common::json_of(r).await["Lock"]["ID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let renew = format!(r#"{{"Lock": {{"ID": "{id}"}}}}"#);
+    let leader = api.leader.clone().unwrap();
+    let tick = || leader.with(|l| l.tick_with(&api.reader().snapshot()));
+    clock.advance(Duration::from_secs(20));
+    let r = common::send_raw(api.clone(), "PUT", "/v1/var/l?lock-renew", renew.as_bytes()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    clock.advance(Duration::from_secs(20));
+    tick();
+    assert!(
+        leader.with(|l| l.take_outbox().is_empty()),
+        "renewed at 20 s: due at 41 s"
+    );
+    clock.advance(Duration::from_secs(1));
+    tick();
+    let r = common::send_raw(api.clone(), "PUT", "/v1/var/l?lock-renew", renew.as_bytes()).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(text(r).await, "variable doesn't hold a lock");
+}

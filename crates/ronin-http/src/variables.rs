@@ -594,6 +594,15 @@ async fn set(api: &Api, path: String, q: VarWriteQuery, raw: &[u8]) -> Result<Re
     Ok(json_write(index, &v))
 }
 
+/// 409 [`ERR_NO_LOCK`] without an index (recorded `renew-unlocked`).
+fn no_lock() -> Refusal {
+    Refusal(Box::new(text(
+        StatusCode::CONFLICT,
+        ERR_NO_LOCK.to_owned(),
+        None,
+    )))
+}
+
 /// A lock renew: no write. The variable without its items, and no index
 /// (recorded `renew`); its refusals without an index too.
 fn renew(api: &Api, namespace: &str, path: &str, id: &str) -> Result<Response, Refusal> {
@@ -605,19 +614,21 @@ fn renew(api: &Api, namespace: &str, path: &str, id: &str) -> Result<Response, R
             None,
         )))
     })?;
-    let held = v.lock.as_ref().ok_or_else(|| {
-        Refusal(Box::new(text(
-            StatusCode::CONFLICT,
-            ERR_NO_LOCK.to_owned(),
-            None,
-        )))
-    })?;
+    let held = v.lock.as_ref().ok_or_else(no_lock)?;
     if held.id != id {
         return Err(Refusal(Box::new(text(
             StatusCode::CONFLICT,
             ERR_LOCKED.to_owned(),
             None,
         ))));
+    }
+    // The leader restarts the lapse; a lock it found due is gone.
+    let renewed = api
+        .leader
+        .as_ref()
+        .is_none_or(|leader| leader.with(|l| l.renew_lock(namespace, path, id)));
+    if !renewed {
+        return Err(no_lock());
     }
     let mut r = json_write(0, &v.without_items());
     r.headers_mut().remove(HEADER_INDEX);

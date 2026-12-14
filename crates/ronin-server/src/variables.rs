@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ronin_state::Txn;
+use ronin_state::{State, Txn};
 use ronin_structs::variable::{Variable, VariableLock};
 
 use crate::commit::CommitError;
@@ -277,4 +277,130 @@ pub fn delete(
     }
     txn.delete_variable(namespace, path);
     Ok(())
+}
+
+/// A lock that lapsed: the leader clears it with `Write::LapseLocks`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockLapse {
+    /// The variable's namespace.
+    pub namespace: String,
+    /// The variable's path.
+    pub path: String,
+    /// The lapsed lock's ID: a lock taken since is not cleared.
+    pub id: String,
+}
+
+/// How long a lock lives after its acquire or last renew: 2 × `TTL` +
+/// `LockDelay` (observed, plan Q90).
+#[must_use]
+pub fn lapse_after(lock: &VariableLock) -> Duration {
+    lock.ttl.saturating_mul(2).saturating_add(lock.lock_delay)
+}
+
+/// A tracked lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tracked {
+    id: String,
+    /// How long it lives after an acquire or renew.
+    lapse: Duration,
+    deadline: Duration,
+}
+
+/// The leader's lock deadlines (plan Q90), in monotonic clock time. They
+/// are not in the state: a new leader restarts every lapse.
+#[derive(Debug, Clone, Default)]
+pub struct LockTimers {
+    /// `(namespace, path)` → the held lock.
+    held: BTreeMap<(String, String), Tracked>,
+    /// Lapsed locks not yet taken.
+    due: Vec<LockLapse>,
+}
+
+impl LockTimers {
+    /// Tracks the lock of a committed variable from `now`, or forgets the
+    /// variable's lock when it has none.
+    pub fn committed(&mut self, v: &Variable, now: Duration) {
+        let key = (v.namespace.clone(), v.path.clone());
+        match &v.lock {
+            Some(lock) => {
+                let lapse = lapse_after(lock);
+                let deadline = now.saturating_add(lapse);
+                self.held.insert(
+                    key,
+                    Tracked {
+                        id: lock.id.clone(),
+                        lapse,
+                        deadline,
+                    },
+                );
+            }
+            None => {
+                self.held.remove(&key);
+            }
+        }
+    }
+
+    /// Tracks every lock in `state` from `now` (a new leader).
+    pub fn reset(&mut self, state: &State, now: Duration) {
+        self.held.clear();
+        self.due.clear();
+        for v in state.variables(None, "") {
+            self.committed(v, now);
+        }
+    }
+
+    /// Restarts the lapse of the lock `id`; false when it is not held (or
+    /// lapsed already).
+    pub fn renew(&mut self, namespace: &str, path: &str, id: &str, now: Duration) -> bool {
+        match self.held.get_mut(&(namespace.to_owned(), path.to_owned())) {
+            Some(t) if t.id == id => {
+                t.deadline = now.saturating_add(t.lapse);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves the locks whose deadline is at or before `now` to the lapsed.
+    pub fn tick(&mut self, now: Duration) {
+        let (lapsed, held): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(_, t)| t.deadline <= now);
+        self.held = held;
+        self.due
+            .extend(lapsed.into_iter().map(|((namespace, path), t)| LockLapse {
+                namespace,
+                path,
+                id: t.id,
+            }));
+    }
+
+    /// The earliest deadline.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.held.values().map(|t| t.deadline).min()
+    }
+
+    /// Takes the lapsed locks.
+    pub fn take(&mut self) -> Vec<LockLapse> {
+        std::mem::take(&mut self.due)
+    }
+}
+
+/// Clears each lapsed lock still held with its ID (a write that never
+/// fails: a lock released or taken since stays as it is).
+pub fn lapse(txn: &mut Txn<'_>, lapses: Vec<LockLapse>) {
+    let index = txn.index();
+    for l in lapses {
+        let Some(current) = txn.state().variable(&l.namespace, &l.path).cloned() else {
+            continue;
+        };
+        if current.lock.as_ref().is_some_and(|held| held.id == l.id) {
+            txn.upsert_variable(Variable {
+                lock: None,
+                modify_index: index,
+                ..current.as_ref().clone()
+            });
+        }
+    }
 }

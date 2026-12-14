@@ -266,3 +266,151 @@ mod writes {
         assert_eq!(v.items["x"], "1");
     }
 }
+
+mod lapse {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ronin_core::Env;
+    use ronin_server::commit::{VarOp, Write, apply, report, writes_of};
+    use ronin_server::node_pools::bootstrap;
+    use ronin_server::variables::{LockLapse, LockTimers};
+    use ronin_server::{Leader, LeaderConfig};
+    use ronin_state::StateStore;
+    use ronin_structs::variable::{Variable, VariableLock};
+    use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
+
+    const S: Duration = Duration::from_secs(1);
+
+    fn locked(path: &str, id: &str) -> Variable {
+        Variable {
+            lock: Some(VariableLock {
+                id: id.into(),
+                ttl: 10 * S,
+                lock_delay: S,
+            }),
+            ..Variable::zero("default", path)
+        }
+    }
+
+    fn lapse(path: &str, id: &str) -> LockLapse {
+        LockLapse {
+            namespace: "default".into(),
+            path: path.into(),
+            id: id.into(),
+        }
+    }
+
+    // req: VAR-001 (a lock not renewed lapses 2 × TTL + LockDelay after
+    // its acquire: 21 s for 10 s and 1 s; plan Q90)
+    #[test]
+    fn the_lock_lapses_after_twice_the_ttl_and_the_delay() {
+        let mut t = LockTimers::default();
+        t.committed(&locked("l", "a"), 5 * S);
+        assert_eq!(t.next_deadline(), Some(26 * S));
+        t.tick((26 * S).checked_sub(Duration::from_nanos(1)).unwrap());
+        assert_eq!(t.take(), Vec::<LockLapse>::new());
+        t.tick(26 * S);
+        assert_eq!(t.take(), [lapse("l", "a")]);
+        assert_eq!(t.next_deadline(), None);
+    }
+
+    // req: VAR-001 (a renew restarts the lapse, plan Q90)
+    #[test]
+    fn a_renew_restarts_the_ttl() {
+        let mut t = LockTimers::default();
+        t.committed(&locked("l", "a"), Duration::ZERO);
+        assert!(t.renew("default", "l", "a", 15 * S));
+        assert!(!t.renew("default", "l", "b", 15 * S), "another lock's ID");
+        assert!(!t.renew("default", "m", "a", 15 * S), "no such lock");
+        t.tick(21 * S);
+        assert_eq!(t.take(), Vec::<LockLapse>::new());
+        assert_eq!(t.next_deadline(), Some(36 * S));
+    }
+
+    // req: VAR-001 (once a lock is due, a renew is too late, plan Q90)
+    #[test]
+    fn a_renew_after_expiry_is_refused() {
+        let mut t = LockTimers::default();
+        t.committed(&locked("l", "a"), Duration::ZERO);
+        t.tick(21 * S);
+        assert!(!t.renew("default", "l", "a", 21 * S));
+        assert_eq!(t.take(), [lapse("l", "a")]);
+    }
+
+    // req: VAR-001 (a released lock, or one replaced, is not lapsed; plan
+    // Q90)
+    #[test]
+    fn a_released_lock_is_not_tracked() {
+        let mut t = LockTimers::default();
+        t.committed(&locked("l", "a"), Duration::ZERO);
+        t.committed(&Variable::zero("default", "l"), S);
+        assert_eq!(t.next_deadline(), None);
+        t.committed(&locked("l", "b"), 2 * S);
+        assert_eq!(t.next_deadline(), Some(23 * S));
+    }
+
+    // req: VAR-001 (the dev agent's leader clears a lapsed lock: the lock
+    // goes, the items and modify time stay; a lapse of a lock replaced
+    // since changes nothing; an acquire right after the lapse holds; plan
+    // Q90)
+    #[test]
+    fn an_expired_lock_is_released() {
+        let clock = FakeClock::default();
+        let env = Env::new(
+            Arc::new(clock.clone()),
+            Arc::new(SeededRng::new(1)),
+            Arc::new(SeqIdGen::default()),
+        );
+        let mut leader = Leader::new(LeaderConfig::default(), &env);
+        let mut store = StateStore::new();
+        bootstrap(&mut store);
+        leader.establish(&store.reader().snapshot());
+        let acquire = |id: &str| Write::SetVariable {
+            namespace: "default".into(),
+            path: "l".into(),
+            items: BTreeMap::from([("x".to_owned(), "1".to_owned())]),
+            cas: None,
+            op: VarOp::Acquire(VariableLock {
+                id: id.into(),
+                ttl: 10 * S,
+                lock_delay: S,
+            }),
+        };
+        let mut txn = store.txn(2).unwrap();
+        let applied = apply(&mut txn, acquire("a"), 7).unwrap();
+        txn.commit();
+        report(&mut leader, &applied, 2);
+        clock.advance(21 * S);
+        leader.tick_with(&store.reader().snapshot());
+        let writes = writes_of(leader.take_outbox(), &SeqIdGen::default());
+        assert_eq!(writes, [Write::LapseLocks(vec![lapse("l", "a")])]);
+        for (index, write) in (3..).zip(writes) {
+            let mut txn = store.txn(index).unwrap();
+            apply(&mut txn, write, 99).unwrap();
+            txn.commit();
+        }
+        let s = store.reader().snapshot();
+        let v = s.variable("default", "l").unwrap();
+        assert_eq!(
+            (v.lock.clone(), v.modify_time, v.modify_index),
+            (None, 7, 3)
+        );
+        assert_eq!(v.items["x"], "1");
+        // A lapse of a lock no longer held changes nothing.
+        let mut txn = store.txn(4).unwrap();
+        apply(&mut txn, acquire("b"), 8).unwrap();
+        apply(&mut txn, Write::LapseLocks(vec![lapse("l", "a")]), 9).unwrap();
+        assert_eq!(
+            txn.state()
+                .variable("default", "l")
+                .unwrap()
+                .lock
+                .as_ref()
+                .map(|l| l.id.as_str()),
+            Some("b")
+        );
+        apply(&mut txn, Write::LapseLocks(vec![lapse("gone", "a")]), 9).unwrap();
+    }
+}
