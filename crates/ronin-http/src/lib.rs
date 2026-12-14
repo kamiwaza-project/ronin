@@ -24,6 +24,7 @@ pub mod evals;
 pub mod job_routes;
 pub mod jobs;
 pub mod listing;
+pub mod namespaces;
 pub mod node_pools;
 pub mod nodes;
 pub mod reads;
@@ -162,6 +163,8 @@ fn slash_and_deployment_routes() -> Router<Api> {
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
+        .route("/v1/namespaces", get(namespaces::list))
+        .route("/v1/namespace/{name}", get(namespaces::read))
         .route(
             "/v1/node/pools",
             get(node_pools::list)

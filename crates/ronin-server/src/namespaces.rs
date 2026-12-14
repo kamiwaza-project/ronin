@@ -1,0 +1,50 @@
+//! Namespaces (spec 01: namespaces, OSS level; public API docs
+//! <https://developer.hashicorp.com/nomad/api-docs/namespaces>; recorded
+//! scenario `namespaces.toml`; jobs HTTP API plan H13, Q79–Q84).
+//!
+//! Every cluster has the namespace `default`. A dev agent writes it with
+//! the built-in node pools, at index 1, as the reference does (Q79).
+
+use ronin_structs::Namespace;
+use ronin_structs::go::Bytes;
+use sha2::{Digest, Sha256};
+
+/// The namespace of jobs that name none.
+pub const DEFAULT: &str = "default";
+/// `default`'s description (recorded).
+pub const DESC_DEFAULT: &str = "Default shared namespace";
+
+/// A namespace's hash (provisional, plan Q79: the reference's derivation
+/// is not observable): SHA-256 over its name, description, meta in key
+/// order and quota, each length-prefixed.
+#[must_use]
+pub fn namespace_hash(ns: &Namespace) -> Vec<u8> {
+    let mut h = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        h.update((bytes.len() as u64).to_be_bytes());
+        h.update(bytes);
+    };
+    field(ns.name.as_bytes());
+    field(ns.description.as_bytes());
+    let mut meta: Vec<(&String, &String)> = ns.meta.iter().flatten().collect();
+    meta.sort();
+    for (k, v) in meta {
+        field(k.as_bytes());
+        field(v.as_bytes());
+    }
+    field(ns.quota.as_bytes());
+    h.finalize().to_vec()
+}
+
+/// The `default` namespace, as a fresh agent has it (recorded, without
+/// indexes), hashed.
+#[must_use]
+pub fn default_namespace() -> Namespace {
+    let mut ns = Namespace {
+        name: DEFAULT.to_owned(),
+        description: DESC_DEFAULT.to_owned(),
+        ..Namespace::default()
+    };
+    ns.hash = Some(Bytes(namespace_hash(&ns)));
+    ns
+}

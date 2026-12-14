@@ -62,6 +62,15 @@ async fn a_dev_agent_serves_the_api() {
     assert!(pools.contains("x-nomad-index: 1\r\n"), "{pools}");
     assert!(body(&pools).contains("\"name\":\"all\""), "{pools}");
     assert!(body(&pools).contains("\"name\":\"default\""), "{pools}");
+    // And the `default` namespace, in the same write (plan Q79).
+    let namespaces = request(addr, "GET", "/v1/namespaces", "")
+        .await
+        .to_lowercase();
+    assert!(namespaces.contains("x-nomad-index: 1\r\n"), "{namespaces}");
+    assert!(
+        body(&namespaces).contains("\"name\":\"default\""),
+        "{namespaces}"
+    );
     assert!(jobs.contains("x-nomad-knownleader: true\r\n"), "{jobs}");
     assert_eq!(body(&jobs), "[]");
     agent.stop().await.unwrap();

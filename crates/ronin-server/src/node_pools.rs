@@ -122,11 +122,17 @@ pub fn builtin_pools() -> [NodePool; 2] {
     })
 }
 
-/// Writes the built-in pools as the store's next write (index 1 in a
-/// fresh store).
+/// Writes the built-in pools and the `default` namespace as the store's
+/// next write (index 1 in a fresh store), as the reference has them
+/// (plan Q71, Q79).
 pub fn bootstrap(store: &mut StateStore) {
     let mut txn = store.next_txn();
     let index = txn.index();
+    txn.upsert_namespace(ronin_structs::Namespace {
+        create_index: index,
+        modify_index: index,
+        ..crate::namespaces::default_namespace()
+    });
     for pool in builtin_pools() {
         txn.upsert_node_pool(NodePool {
             create_index: index,
