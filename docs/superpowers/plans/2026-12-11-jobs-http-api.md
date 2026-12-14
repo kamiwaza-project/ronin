@@ -49,6 +49,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H11 | Follow-ups and deployments | the recorded differences of existing routes (empty-table index 0, list order and `<CreateIndex>.<ID>` tokens, UUID prefix errors, `evaluate` with a body, trailing-slash redirects) and the deployment routes (`/v1/deployments`, `/v1/deployment/:id`, `/allocations`, pause, promote, fail, allocation-health, unblock; `/v1/job/:id/deployments`), all recorded against 2.0.7 | — (no dev-agent replay of deployments: they need a client) |
 | H12 | Node routes | node pools (the built-in `all` and `default`, list, read, upsert, delete, their nodes and jobs), node drain (set, cancel, `MarkEligible`, the dev agent's drainer driven by commits) and node purge, all recorded against 2.0.7 | — (no dev-agent replay of drain: it needs a client) |
 | H13 | Namespaces | the `default` namespace at index 1, namespace list/read/upsert/delete, jobs refused in unknown namespaces (and the recorded text for unknown pools), the `?namespace=` query overriding the body, all recorded against 2.0.7 | — |
+| H14 | Variables | `/v1/vars` and `/v1/var/:path` (read, create, update, delete), check-and-set, path rules, locks (acquire, renew, release, TTL expiry, lock delay), all recorded against 2.0.7; held decrypted in the dev agent's state | — (encryption, the keyring and `VariablesQuota` wait for the keyring milestone) |
 
 ## Open Questions
 
@@ -2198,3 +2199,216 @@ Not in H13:
 - **The query/body precedence (Q84) for every route that takes a job body:** plan, register, validate and `/v1/job/:id` PUT. An explicit `?namespace=default` must override a body's `b`.
 - **A namespace deleted while a job is registered into it:** the register's check is in its write, so no job is left in a deleted namespace.
 - **Pool and namespace checks on a job update** that only changes other fields: an existing job in a namespace deleted since (impossible by Q82) or a pool deleted since (possible only for terminal jobs) re-registers per the same rules.
+
+## H14: Variables
+
+Routes and bodies come from the public API docs (https://developer.hashicorp.com/nomad/api-docs/variables). Everything else was observed black-box (CR-2) with `curl` against the `nomad-reference` compose service on 2026-12-14. Task 63 turns those observations into recordings. The recording is the reference; where it differs from the list below, the recording wins.
+
+**What ronin has today:**
+- Generated structs `VariableDecrypted`, `VariableEncrypted`, `VariableMetadata`, `VariableItems` (`map[string]string`) and `VariablesQuota`. `Lock` is `Opaque` (Go `interface{}`).
+- Snapshot kinds 22 (`VariableEncrypted`) and 23 (`VariablesQuota`) in `docs/protocol/snapshot.md`.
+- No variables table in `ronin-state`, no routes, no keyring.
+- `ronin_http::blocking::parse_wait` parses Go durations; nothing formats them.
+
+**Observed:**
+- **Reads:**
+  - `GET /v1/vars` on a fresh agent is `[]` at index 1.
+  - `GET /v1/var/:path` answers the variable with `Items` and `Lock`. A missing one is 404 `variable not found` with the read headers.
+  - `GET /v1/var/` is 400 `missing variable path`.
+- **List:**
+  - The entries are metadata without `Items`, sorted by namespace, then path.
+  - `prefix` is a plain string. `namespace=*` lists all namespaces.
+  - `per_page=2` answers `X-Nomad-Nexttoken: <namespace>.<path>` (e.g. `default.d`).
+  - `filter=Path contains "a"` is 400 `failed to read result page: error finding value in datum: /Path at part 0: couldn't find key: struct field with name "Path"`.
+- **Writes (`PUT /v1/var/:path`, body `{"Items":{…}}`):**
+  - 200 with the JSON variable `{CreateIndex, CreateTime, Items, ModifyIndex, ModifyTime, Namespace, Path}` (times in unix nanoseconds) and `X-Nomad-Index`.
+  - The path comes from the URL; a body `Path` is ignored. An update keeps `CreateIndex`.
+  - A write into a namespace that does not exist (`ghost`) is **accepted**: 200, `Namespace: "ghost"`.
+- **Body errors:**
+  - `Items` missing or `{}` is 400 `variable missing required Items object`.
+  - A non-string item is 400 `json: cannot unmarshal number into Go struct field .Items.x of type string`.
+  - A body that is not JSON is 400 with the decoder text.
+- **Paths:**
+  - Allowed: alphanumerics, `~`, `_`, `-` and `/`. Anything else, `.` included (also as `%2E`), is 400 `RPC Error:: 400,invalid path "<path>"` with `X-Nomad-Index: 0`.
+  - A trailing `/` is allowed and names its own path (`a/b/` is not `a/b`).
+  - `a//b` is a 307 to `/v1/var/a/b`.
+  - Under `nomad/`, only `nomad/jobs` and `nomad/job-templates` and below are valid; `nomad/other` is 400 `RPC Error:: 400,only paths at "nomad/jobs" or "nomad/job-templates" and below are valid paths under the top-level "nomad" directory`.
+- **Check-and-set (`?cas=N`):**
+  - `N` equal to the variable's `ModifyIndex` writes (200). `cas=0` on a new path creates.
+  - A mismatch is **409** with `Content-Type: text/plain`, the current variable as JSON (with `Items`) as the body, and `X-Nomad-Index` at the current index.
+  - `cas=N` (N≠0) on a missing variable is 409 with a zero body `{CreateIndex:0, CreateTime:0, ModifyIndex:0, ModifyTime:0, Namespace, Path}` and `X-Nomad-Index: 0`.
+- **Delete (`DELETE /v1/var/:path`):**
+  - 204 No Content with `X-Nomad-Index`, also for a path that does not exist.
+  - A `cas` mismatch is 409 with the current variable.
+- **Locks:**
+  - `PUT ?lock-acquire` with `"Lock":{"TTL":"15s"}` is 200 with `"Lock":{"TTL":"15s","LockDelay":"15s","ID":"<uuid>"}`. Reads show the lock, ID included.
+  - A second acquire is 409 with the zero body.
+  - `?lock-renew` with the right ID is 200 without `Items` and without `X-Nomad-Index`. A wrong ID is 409 `attempting to modify locked variable`.
+  - A plain `PUT` or `DELETE` on a locked variable is 409 with the zero body (index 0).
+  - `?lock-release` with `Items` is 400 `RPC Error:: 400,lock release operation doesn't take variable items`.
+
+Not observed yet (Task 63 records them): `?lock-release` without `Items`, TTL expiry and the lock delay after it, `@` in a path, the size limit, deleting a namespace that holds variables, other `filter` selectors.
+
+Not in H14:
+- encryption at rest, the keyring, root key rotation and `operator root keyring` (VAR-002; the keyring milestone);
+- `VariablesQuota` (snapshot kind 23) and the snapshot record of variables;
+- ACL path rules and the implicit `nomad/jobs/<job>/…` workload access (ACL-001, VAR-001 second half; the ACL milestone);
+- `nomad var` CLI and templates reading variables.
+
+### H14 Open Questions
+
+- **Q85 (variables state, provisional):**
+  - `ronin-state` gets a `variables` table keyed by `(namespace, path)`, holding `Arc<VariableDecrypted>`, with its own index.
+  - The dev agent holds variables **decrypted in memory**. Nothing is written to disk or to a snapshot in H14. The keyring milestone moves the table to `VariableEncrypted` (spec 05 VAR-002).
+  - SEC-004: item values never reach `tracing` or a `Debug` print. The route logs path and namespace only, and the variable type in the state has a `Debug` that prints item keys, not values (a wrapper, since the generated struct derives `Debug`).
+- **Q86 (variable reads, recorded):**
+  - A single read answers at the variable's `ModifyIndex`; a missing one is 404 `variable not found` at the table's index.
+  - The list answers metadata only, ordered by `(namespace, path)`, at the table's index (1 on a fresh agent: the bootstrap write; 0 never, unlike Q61, because the recording says 1).
+  - Paging tokens are `<namespace>.<path>`; `next_token` starts at the first entry whose token is `>=` it (as Q66).
+  - `filter` runs over the metadata. A selector the metadata does not have is 400 with the recorded text, the field name in it. `Path` itself fails as recorded: the reference's datum has no `Path` key at the top level (provisional: ronin reproduces the recorded text for every selector until Task 63 records one that works).
+- **Q87 (paths, recorded):**
+  - Valid: `^[a-zA-Z0-9~_\-/]+$` (plus whatever Task 63 records for `@`), checked on the decoded path.
+  - Under `nomad/`, only `nomad/jobs`, `nomad/job-templates` and paths below them.
+  - Both checks are 400 `RPC Error:: 400,<text>` at index 0, before the body is read.
+  - `//` in a `/v1/var/` path is a 307 to the path with runs of `/` collapsed (H11's redirect helper). Other routes keep their behaviour.
+- **Q88 (variable writes, recorded):**
+  - The body is `VariableDecrypted`; only `Items` (and `Lock` for the lock operations) is taken from it. Path and namespace come from the URL and query (`default` without one; `*` is `default`, provisional).
+  - The namespace is not checked (recorded `ghost`).
+  - An update keeps `CreateIndex` and `CreateTime`; `ModifyIndex` is the write's index and `ModifyTime` the write's time.
+  - The answer is the written variable with `Items` and the write's index.
+  - The size limit and its text are whatever Task 63 records; until then none is enforced.
+- **Q89 (check-and-set, recorded):**
+  - `cas` is checked in the write (not in the route), so two concurrent writes with the same `cas` cannot both win.
+  - A conflict is a new `CommitError::Conflict(Option<Arc<VariableDecrypted>>)`: the route answers 409 `text/plain` with the current variable (with `Items`) at its index, or the zero body at index 0 when it does not exist.
+  - Delete answers 204 whether or not the path existed; its `cas` follows the same rules.
+- **Q90 (locks, partly recorded):**
+  - `lock-acquire`: refused (409, zero body) while a lock is held. A new lock gets a fresh UUID ID, the given `TTL` and `LockDelay` (default `15s` each, as recorded), formatted as Go durations.
+  - `lock-renew`: the ID must match, else 409 `attempting to modify locked variable`; it restarts the TTL and answers the variable without `Items` and without `X-Nomad-Index`.
+  - `lock-release`: refuses `Items` (400, recorded text); otherwise as Task 63 records (provisional: the ID must match, the lock is cleared, 200 with the variable without `Items`).
+  - A plain write or delete on a locked variable is 409 with the zero body at index 0.
+  - **TTL expiry (provisional until Task 63):** the dev agent's leader tracks each lock's deadline from the last acquire or renew (wall clock of the leader, not the state). When it passes, the leader writes a release; a new acquire is refused until `LockDelay` after the expiry. A renew after expiry is 409.
+  - Lock deadlines are not in the state: a restart of the dev agent restarts every TTL (provisional; the Raft milestone revisits it).
+- **Q91 (namespaces and variables, recorded in Task 63):** whether deleting a namespace that holds variables is refused, and with which text. Until recorded, H13's delete is unchanged.
+- **Q92 (Go duration format, provisional):** `ronin_structs::duration::format_go(Duration) -> String` writes Go's `Duration.String` form (`15s`, `1m30s`, `1.5s`, `0s`, `500ms`), used for `TTL` and `LockDelay`. Parsing reuses `parse_wait` (moved next to it, `parse_go`).
+
+### H14 Interfaces
+
+- **`ronin-state`:** a `variables` table; `State::variable(ns, path) -> Option<Arc<VariableDecrypted>>`, `State::variables(prefix) -> impl Iterator` in `(namespace, path)` order, `State::variables_index() -> u64`.
+- **`ronin-structs::duration`** (new): `parse_go(&str) -> Option<Duration>`, `format_go(Duration) -> String`. `ronin_http::blocking::parse_wait` calls `parse_go`.
+- **`ronin-server::variables`** (new): `check_path(&str) -> Result<(), String>` (the recorded texts), `VariableLock { id, ttl, lock_delay }`, `LockTimers` (the leader's deadlines: `track`, `due(now) -> Vec<(ns, path, id)>`, `delayed(ns, path, now) -> bool`).
+- **`ronin-server::commit`:**
+  - `Write::UpsertVariable { var: Box<VariableDecrypted>, cas: Option<u64>, op: VarOp }`, `Write::DeleteVariable { namespace, path, cas: Option<u64> }`;
+  - `VarOp::{Set, LockAcquire, LockRenew, LockRelease}`;
+  - `CommitError::Conflict(Option<Arc<VariableDecrypted>>)` and `CommitError::Locked` (409 `attempting to modify locked variable`).
+- **`ronin-http::variables`** (new): `list`, `read`, `put`, `delete`; routes `/v1/vars`, `/v1/var/{*path}`.
+
+### Task 63: Record variables
+
+**Files:**
+- Create `fixtures/api/scenarios/variables.toml`. It is client-free; compat-api replays it in Task 68. Steps:
+  - the empty list; read missing; `GET /v1/var/`;
+  - create, read, update (`CreateIndex` kept), a body `Path` ignored;
+  - body errors: no `Items`, `{}`, a number, not JSON;
+  - paths: `.`, `%2E`, `@`, a trailing `/`, `a//b` (307), `nomad/other`, `nomad/jobs/x`;
+  - a write into a missing namespace;
+  - list, prefix, page, `namespace=*`, `filter` on `Path` and on `Namespace`;
+  - cas: match, `cas=0` create, mismatch, on a missing path;
+  - delete, delete missing, delete with a cas mismatch;
+  - locks: acquire, acquire again, renew right and wrong, plain write and delete while locked, release with `Items`, release, then acquire with `TTL: "10s"` and wait until `/Lock` is null (the TTL expiry), then acquire inside the lock delay and after it;
+  - the size limit (a variable over 64 KiB, then the smallest refused size if the text names a limit);
+  - deleting a namespace that holds a variable.
+
+  `ID` of a lock is a UUID (`<uuid:N>`); `CreateTime`/`ModifyTime` are time keys.
+- Record twice and diff. If the TTL wait makes the recording slower than the recorder's timeout, raise the step's timeout, not the global one.
+- Update `docs/protocol/http-api.md` (a Variables section; covered routes) and Q86–Q91 where the recording differs.
+
+- [ ] **Step 1:** write the scenario, record twice, `fixtures diff` → ok. Then the docs and Q updates.
+- [ ] **Step 2: commit** `feat(fixtures): variables scenario`.
+
+### Task 64: The variables table, paths and reads
+
+**Files:**
+- Modify `crates/ronin-state/src/state.rs` (the table, Q85).
+- Create `crates/ronin-structs/src/duration.rs` (Q92); modify `ronin-http/src/blocking.rs` to use it.
+- Create `crates/ronin-server/src/variables.rs` (`check_path`).
+- Create `crates/ronin-http/src/variables.rs` (`list`, `read`; routes).
+- Test `crates/ronin-http/tests/variables.rs`, `crates/ronin-server/tests/variables.rs`, `crates/ronin-structs/tests/duration.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `go_durations_format_as_go` (`15s`, `1m30s`, `1.5s`, `0s`, `500ms`, `2h0m0s`) and `go_durations_round_trip`;
+  - `variable_paths_as_recorded` (each recorded valid and invalid path, the `nomad/` rule, the texts);
+  - `variable_reads_match_the_recording` (empty list at 1, missing 404, `/v1/var/` 400, list order, prefix, page token, `namespace=*`, the filter texts);
+  - `variable_reads_block`;
+  - `a_double_slash_redirects`;
+  - `variable_debug_hides_values` (SEC-004).
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: variable reads`.
+
+### Task 65: Variable writes, check-and-set and delete
+
+**Files:** Modify `commit.rs`, `ronin-server/src/variables.rs`, `ronin-http/src/variables.rs`, `response.rs` (409 with a body); Test the server and http variable tests.
+
+- [ ] **Step 1: write the tests:**
+  - `variable_writes_match_the_recording` (create, update, body `Path` ignored, missing namespace accepted, the body errors);
+  - `check_and_set_as_recorded` (match, `cas=0`, mismatch with the current variable, missing with the zero body at index 0);
+  - `deletes_answer_204` (existing, missing, cas mismatch);
+  - `cas_is_checked_in_the_write` (two writes with the same `cas` queued in one commit: one wins, one is 409);
+  - the size limit as recorded.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q88, Q89). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: variable writes and check-and-set`.
+
+### Task 66: Locks
+
+**Files:** Modify `commit.rs`, `ronin-server/src/variables.rs`, `ronin-http/src/variables.rs`; Test the server and http variable tests.
+
+- [ ] **Step 1: write the tests:**
+  - `locks_match_the_recording` (acquire, second acquire, renew right and wrong without `Items` and index, plain write and delete refused, release with `Items` refused, release);
+  - `a_lock_takes_the_default_ttl_and_delay`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** the lock operations in the write (Q90, without expiry). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: variable locks`.
+
+### Task 67: Lock expiry in the dev agent
+
+**Files:** Modify `ronin-server/src/variables.rs` (`LockTimers`), `leader.rs` (`state_committed` tracks locks; a tick releases due ones), `crates/ronin/src/agent.rs` if the tick needs wiring; Test `crates/ronin-server/tests/variables.rs`.
+
+- [ ] **Step 1: write the tests** (with an injected clock, as the drainer tests):
+  - `an_expired_lock_is_released`;
+  - `a_renew_restarts_the_ttl`;
+  - `an_acquire_waits_out_the_lock_delay`;
+  - `a_renew_after_expiry_is_refused`;
+  - `a_released_lock_is_not_tracked`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q90 expiry, as Task 63 recorded it). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: variable locks expire`.
+
+### Task 68: Replay and close
+
+**Files:** Modify `devenv/scripts/compat-api.sh` (`variables` joins the defaults); Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `variable_routes_over_a_socket`:
+  - create, read, cas conflict (409 with the body);
+  - delete (204);
+  - acquire and renew a lock.
+
+  Run → PASS.
+- [ ] **Step 2:** run:
+  - `./dev compat-api` (`example-status`, `conventions`, `node_pools`, `namespaces`, `variables`). If the TTL wait makes the replay flaky, the scenario's expiry steps get a replay tolerance; ledger it as a ruling;
+  - all gates and the coverage baseline;
+  - mutants on the new and changed modules, with their own `CARGO_TARGET_DIR` (never the shared one);
+  - task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: variable routes against the dev agent`.
+
+### H14 Review Focus
+
+- **Item values leaking (SEC-004):** no `tracing` field, error text or `Debug` print carries an item value, including the 409 path (which does return them to the caller, as recorded) and commit errors.
+- **Check-and-set and locks under concurrent writes:** both are decided in the write, against the state the write sees, never in the route against a read taken before it.
+- **Percent-encoded and odd paths:** `%2F`, `%2E`, `%00`, a path of only `/`, very long paths and non-ASCII letters (Go's `[a-zA-Z0-9]` is ASCII only) follow Q87, and none reaches the state unchecked.
+- **Lock expiry racing a renew or release:** a renew that lands just before the leader's release wins or loses cleanly; the leader's release names the lock ID, so it never clears a newer lock.
+- **The empty-table index:** the variables list answers 1 on a fresh agent as recorded, while the jobs table keeps Q61's 0.
