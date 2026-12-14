@@ -97,6 +97,8 @@ pub fn concrete(v: &Value) -> Value {
             // Scheduler timings the recording leaves out.
             // (a duration; the volatile strings stay as they are).
             Value::String(s) if s == "<volatile>" && key == "AllocationTime" => json!(0),
+            // A node pool's hash the recording leaves out: none.
+            Value::String(s) if s == "<volatile>" && key == "Hash" => Value::Null,
             // Task states the recording leaves out: none.
             Value::String(s) if s == "<volatile>" && key == "TaskStates" => Value::Null,
             Value::String(s) if s.starts_with("<index:") => json!(index_of(s)),
@@ -212,6 +214,15 @@ impl Recorded {
     pub fn eval(self, step: &str, pointer: &str) -> Self {
         let eval: Evaluation = decode(&self.object(step, pointer));
         self.at(eval.modify_index, Box::new(move |t| t.upsert_eval(eval)))
+    }
+
+    /// The node pool at `pointer` in `step` (its hash left out).
+    pub fn node_pool(self, step: &str, pointer: &str) -> Self {
+        let pool: ronin_structs::NodePool = decode(&self.object(step, pointer));
+        self.at(
+            pool.modify_index,
+            Box::new(move |t| t.upsert_node_pool(pool)),
+        )
     }
 
     /// The deployment at `pointer` in `step`.

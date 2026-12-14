@@ -33,6 +33,7 @@ pub mod heartbeat;
 pub mod job_plan;
 pub mod leader;
 pub mod log;
+pub mod node_pools;
 pub mod periodic;
 pub mod plan_request;
 pub mod runtime;

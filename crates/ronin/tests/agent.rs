@@ -55,6 +55,13 @@ async fn a_dev_agent_serves_the_api() {
     let jobs = request(addr, "GET", "/v1/jobs", "").await.to_lowercase();
     // A fresh agent: nothing wrote the jobs table (plan Q61).
     assert!(jobs.contains("x-nomad-index: 0\r\n"), "{jobs}");
+    // Its first write is the built-in node pools, at index 1 (plan Q71).
+    let pools = request(addr, "GET", "/v1/node/pools", "")
+        .await
+        .to_lowercase();
+    assert!(pools.contains("x-nomad-index: 1\r\n"), "{pools}");
+    assert!(body(&pools).contains("\"name\":\"all\""), "{pools}");
+    assert!(body(&pools).contains("\"name\":\"default\""), "{pools}");
     assert!(jobs.contains("x-nomad-knownleader: true\r\n"), "{jobs}");
     assert_eq!(body(&jobs), "[]");
     agent.stop().await.unwrap();

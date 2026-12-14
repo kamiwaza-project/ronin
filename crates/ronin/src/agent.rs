@@ -99,8 +99,11 @@ impl DevAgent {
             Leader::new(LeaderConfig::default(), &env),
             Arc::clone(&clock),
         );
+        // The built-in node pools are the first write (plan Q71).
+        let mut store = StateStore::new();
+        ronin_server::node_pools::bootstrap(&mut store);
         let log = Arc::new(LocalLog::new(
-            StateStore::new(),
+            store,
             handle.clone(),
             Arc::clone(&clock),
             Arc::clone(&ids),
