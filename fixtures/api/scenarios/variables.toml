@@ -1,0 +1,461 @@
+# Variables over the HTTP API (jobs HTTP API plan H14, Q85–Q92). Routes
+# and bodies: https://developer.hashicorp.com/nomad/api-docs/variables
+# Client-free: compat-api replays it against the dev agent. The lock expiry
+# steps wait about 21 s (TTL 10 s, LockDelay 1 s).
+name = "variables"
+description = "variable reads, writes, paths, check-and-set, deletes, locks and lock expiry"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-nexttoken", "location"]
+index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex"]
+time_keys = ["CreateTime", "ModifyTime"]
+addresses = true
+
+# --- reads on a fresh agent ---
+[[step]]
+name = "list-empty"
+path = "/v1/vars"
+expect_status = 200
+
+[[step]]
+name = "read-missing"
+path = "/v1/var/nope"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "read-no-path"
+path = "/v1/var/"
+expect_status = 400
+raw = true
+
+# --- writes ---
+[[step]]
+name = "create"
+method = "PUT"
+path = "/v1/var/a/b"
+body = '{"Items": {"user": "u", "pass": "p"}}'
+expect_status = 200
+
+[[step]]
+name = "read"
+path = "/v1/var/a/b"
+expect_status = 200
+
+[[step]]
+name = "update-body-path-ignored"
+method = "PUT"
+path = "/v1/var/a/b"
+body = '{"Path": "elsewhere", "Items": {"user": "v"}}'
+expect_status = 200
+
+[[step]]
+name = "read-elsewhere"
+path = "/v1/var/elsewhere"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "no-items"
+method = "PUT"
+path = "/v1/var/x"
+body = '{}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "empty-items"
+method = "PUT"
+path = "/v1/var/x"
+body = '{"Items": {}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "number-item"
+method = "PUT"
+path = "/v1/var/x"
+body = '{"Items": {"x": 1}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "not-json"
+method = "PUT"
+path = "/v1/var/x"
+body = 'nope'
+expect_status = 400
+raw = true
+
+# --- paths ---
+[[step]]
+name = "path-dot"
+method = "PUT"
+path = "/v1/var/a.b"
+body = '{"Items": {"x": "1"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "path-encoded-dot"
+method = "PUT"
+path = "/v1/var/a%2Eb"
+body = '{"Items": {"x": "1"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "path-at"
+method = "PUT"
+path = "/v1/var/a@b"
+body = '{"Items": {"x": "1"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "path-trailing-slash"
+method = "PUT"
+path = "/v1/var/a/b/"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "path-double-slash"
+path = "/v1/var/a//b"
+expect_status = 307
+raw = true
+
+[[step]]
+name = "path-nomad-other"
+method = "PUT"
+path = "/v1/var/nomad/other"
+body = '{"Items": {"x": "1"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "path-nomad-jobs"
+method = "PUT"
+path = "/v1/var/nomad/jobs/j"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "path-odd-characters"
+method = "PUT"
+path = "/v1/var/~_-Z9"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+# --- namespaces ---
+[[step]]
+name = "missing-namespace"
+method = "PUT"
+path = "/v1/var/g?namespace=ghost"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "namespace-dev"
+method = "PUT"
+path = "/v1/namespace/dev"
+body = '{"Name": "dev"}'
+expect_status = 200
+
+[[step]]
+name = "dev-variable"
+method = "PUT"
+path = "/v1/var/k?namespace=dev"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "delete-namespace-with-variables"
+method = "DELETE"
+path = "/v1/namespace/dev"
+expect_status = 500
+raw = true
+
+# --- lists ---
+[[step]]
+name = "list"
+path = "/v1/vars"
+expect_status = 200
+
+[[step]]
+name = "list-prefix"
+path = "/v1/vars?prefix=a/"
+expect_status = 200
+
+[[step]]
+name = "list-page"
+path = "/v1/vars?per_page=2"
+expect_status = 200
+
+[[step]]
+name = "list-next"
+path = "/v1/vars?per_page=2&next_token=default.a/b/"
+expect_status = 200
+
+[[step]]
+name = "list-all"
+path = "/v1/vars?namespace=*"
+expect_status = 200
+
+[[step]]
+name = "list-filter-path"
+path = '/v1/vars?filter=Path%20%3D%3D%20%22k%22'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "list-filter-nested"
+path = '/v1/vars?filter=Items.x%20%3D%3D%20%221%22'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "list-filter-bad"
+path = '/v1/vars?filter=CreateIndex%20%3E%201'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "list-filter-empty-page"
+path = '/v1/vars?prefix=none&filter=Path%20%3D%3D%20%22k%22'
+expect_status = 200
+
+# --- check-and-set ---
+[[step]]
+name = "cas-read"
+path = "/v1/var/a/b"
+expect_status = 200
+capture = { modify = "/ModifyIndex" }
+
+[[step]]
+name = "cas-mismatch"
+method = "PUT"
+path = "/v1/var/a/b?cas=1"
+body = '{"Items": {"user": "w"}}'
+expect_status = 409
+
+[[step]]
+name = "cas-match"
+method = "PUT"
+path = "/v1/var/a/b?cas=${modify}"
+path_template = true
+body = '{"Items": {"user": "w"}}'
+expect_status = 200
+
+[[step]]
+name = "cas-create"
+method = "PUT"
+path = "/v1/var/c?cas=0"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "cas-missing"
+method = "PUT"
+path = "/v1/var/d?cas=5"
+body = '{"Items": {"x": "1"}}'
+expect_status = 409
+
+# --- deletes ---
+[[step]]
+name = "delete-cas-mismatch"
+method = "DELETE"
+path = "/v1/var/c?cas=1"
+expect_status = 409
+
+[[step]]
+name = "delete"
+method = "DELETE"
+path = "/v1/var/c"
+expect_status = 204
+raw = true
+
+[[step]]
+name = "delete-missing"
+method = "DELETE"
+path = "/v1/var/c"
+expect_status = 204
+raw = true
+
+# --- locks ---
+[[step]]
+name = "renew-missing"
+method = "PUT"
+path = "/v1/var/l?lock-renew"
+body = '{"Lock": {"ID": "x"}}'
+expect_status = 404
+raw = true
+
+[[step]]
+name = "release-missing"
+method = "PUT"
+path = "/v1/var/l?lock-release"
+body = '{"Lock": {"ID": "x"}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "lock-ttl-short"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Items": {"x": "1"}, "Lock": {"TTL": "9s"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "lock-ttl-long"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Items": {"x": "1"}, "Lock": {"TTL": "25h"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "lock-ttl-invalid"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Items": {"x": "1"}, "Lock": {"TTL": "abc"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "lock-defaults"
+method = "PUT"
+path = "/v1/var/defaults?lock-acquire"
+body = '{"Items": {"x": "1"}, "Lock": {"TTL": "0s", "LockDelay": "0s"}}'
+expect_status = 200
+
+[[step]]
+name = "lock-no-lock-object"
+method = "PUT"
+path = "/v1/var/nolock?lock-acquire"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "lock-long-ttl"
+method = "PUT"
+path = "/v1/var/hour?lock-acquire"
+body = '{"Items": {"x": "1"}, "Lock": {"TTL": "1h"}}'
+expect_status = 200
+
+[[step]]
+name = "create-l"
+method = "PUT"
+path = "/v1/var/l"
+body = '{"Items": {"x": "1"}}'
+expect_status = 200
+
+[[step]]
+name = "renew-unlocked"
+method = "PUT"
+path = "/v1/var/l?lock-renew"
+body = '{"Lock": {"ID": "x"}}'
+expect_status = 409
+raw = true
+
+[[step]]
+name = "release-unlocked"
+method = "PUT"
+path = "/v1/var/l?lock-release"
+body = '{"Lock": {"ID": "x"}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "acquire"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Items": {"y": "2"}, "Lock": {"TTL": "10s", "LockDelay": "1s"}}'
+expect_status = 200
+capture = { lock = "/Lock/ID" }
+
+[[step]]
+name = "read-locked"
+path = "/v1/var/l"
+expect_status = 200
+
+[[step]]
+name = "acquire-again"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Items": {"y": "2"}, "Lock": {"TTL": "10s"}}'
+expect_status = 409
+
+[[step]]
+name = "renew"
+method = "PUT"
+path = "/v1/var/l?lock-renew"
+body = '{"Items": {"z": "3"}, "Lock": {"ID": "${lock}"}}'
+expect_status = 200
+
+[[step]]
+name = "renew-wrong"
+method = "PUT"
+path = "/v1/var/l?lock-renew"
+body = '{"Lock": {"ID": "00000000-0000-0000-0000-000000000000"}}'
+expect_status = 409
+raw = true
+
+[[step]]
+name = "write-locked"
+method = "PUT"
+path = "/v1/var/l"
+body = '{"Items": {"y": "3"}}'
+expect_status = 409
+
+[[step]]
+name = "delete-locked"
+method = "DELETE"
+path = "/v1/var/l"
+expect_status = 409
+
+[[step]]
+name = "release-with-items"
+method = "PUT"
+path = "/v1/var/l?lock-release"
+body = '{"Items": {"y": "2"}, "Lock": {"ID": "${lock}"}}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "release-wrong"
+method = "PUT"
+path = "/v1/var/l?lock-release"
+body = '{"Lock": {"ID": "00000000-0000-0000-0000-000000000000"}}'
+expect_status = 409
+
+[[step]]
+name = "release"
+method = "PUT"
+path = "/v1/var/l?lock-release"
+body = '{"Lock": {"ID": "${lock}"}}'
+expect_status = 200
+
+[[step]]
+name = "read-released"
+path = "/v1/var/l"
+expect_status = 200
+
+[[step]]
+name = "acquire-after-release"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Lock": {"TTL": "10s", "LockDelay": "1s"}}'
+expect_status = 200
+
+# The lock lapses about 2 × TTL + LockDelay after the acquire (observed
+# 21 s here): the acquire is refused (409, zero body) until then and is
+# repeated until it holds the lock again.
+[[step]]
+name = "acquire-after-expiry"
+method = "PUT"
+path = "/v1/var/l?lock-acquire"
+body = '{"Items": {"y": "4"}, "Lock": {"TTL": "10s"}}'
+expect_status = 200
+wait = { pointer = "/Lock/TTL", equals = "10s", attempts = 80, interval_ms = 500 }

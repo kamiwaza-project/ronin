@@ -1,0 +1,1709 @@
+{
+  "scenario": "variables",
+  "steps": [
+    {
+      "name": "list-empty",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-missing",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/nope"
+      },
+      "response": {
+        "body": {
+          "raw": "variable not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "read-no-path",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/"
+      },
+      "response": {
+        "body": {
+          "raw": "missing variable path"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "create",
+      "request": {
+        "body": {
+          "Items": {
+            "pass": "p",
+            "user": "u"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a/b"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "Items": {
+            "pass": "p",
+            "user": "u"
+          },
+          "ModifyIndex": "<index:2>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/a/b"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "Items": {
+            "pass": "p",
+            "user": "u"
+          },
+          "ModifyIndex": "<index:2>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "update-body-path-ignored",
+      "request": {
+        "body": {
+          "Items": {
+            "user": "v"
+          },
+          "Path": "elsewhere"
+        },
+        "method": "PUT",
+        "path": "/v1/var/a/b"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "Items": {
+            "user": "v"
+          },
+          "ModifyIndex": "<index:3>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-elsewhere",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/elsewhere"
+      },
+      "response": {
+        "body": {
+          "raw": "variable not found"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "no-items",
+      "request": {
+        "body": {},
+        "method": "PUT",
+        "path": "/v1/var/x"
+      },
+      "response": {
+        "body": {
+          "raw": "variable missing required Items object"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "empty-items",
+      "request": {
+        "body": {
+          "Items": {}
+        },
+        "method": "PUT",
+        "path": "/v1/var/x"
+      },
+      "response": {
+        "body": {
+          "raw": "variable missing required Items object"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "number-item",
+      "request": {
+        "body": {
+          "Items": {
+            "x": 1
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/x"
+      },
+      "response": {
+        "body": {
+          "raw": "json: cannot unmarshal number into Go struct field .Items.x of type string"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "not-json",
+      "request": {
+        "body": {
+          "text": "nope"
+        },
+        "method": "PUT",
+        "path": "/v1/var/x"
+      },
+      "response": {
+        "body": {
+          "raw": "invalid character 'o' in literal null (expecting 'u')"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "path-dot",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a.b"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,invalid path \"a.b\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "path-encoded-dot",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a%2Eb"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,invalid path \"a.b\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "path-at",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a@b"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,invalid path \"a@b\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "path-trailing-slash",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a/b/"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:4>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:4>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b/"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "path-double-slash",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/a//b"
+      },
+      "response": {
+        "body": {
+          "raw": "<a href=\"/v1/var/a/b\">Temporary Redirect</a>.\n\n"
+        },
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "location": "/v1/var/a/b"
+        },
+        "status": 307
+      }
+    },
+    {
+      "name": "path-nomad-other",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/nomad/other"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,only paths at \"nomad/jobs\" or \"nomad/job-templates\" and below are valid paths under the top-level \"nomad\" directory"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "path-nomad-jobs",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/nomad/jobs/j"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:5>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "nomad/jobs/j"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "path-odd-characters",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/~_-Z9"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:6>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:6>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "~_-Z9"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:6>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "missing-namespace",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/g?namespace=ghost"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:7>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:7>",
+          "ModifyTime": "<time>",
+          "Namespace": "ghost",
+          "Path": "g"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:7>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "namespace-dev",
+      "request": {
+        "body": {
+          "Name": "dev"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": null,
+        "headers": {
+          "x-nomad-index": "<index:8>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "dev-variable",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/k?namespace=dev"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:9>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:9>",
+          "ModifyTime": "<time>",
+          "Namespace": "dev",
+          "Path": "k"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "delete-namespace-with-variables",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/namespace/dev"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* namespace \"dev\" has variables associated with it in regions: [global]\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "list",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b"
+          },
+          {
+            "CreateIndex": "<index:4>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b/"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:5>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "nomad/jobs/j"
+          },
+          {
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "~_-Z9"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-prefix",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?prefix=a/"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b"
+          },
+          {
+            "CreateIndex": "<index:4>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b/"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?per_page=2"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b"
+          },
+          {
+            "CreateIndex": "<index:4>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b/"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-nexttoken": "default.nomad/jobs/j"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-next",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?per_page=2&next_token=default.a/b/"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:4>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b/"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:5>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "nomad/jobs/j"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-nexttoken": "default.~_-Z9"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-all",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?namespace=*"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:2>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:3>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b"
+          },
+          {
+            "CreateIndex": "<index:4>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:4>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "a/b/"
+          },
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:5>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "nomad/jobs/j"
+          },
+          {
+            "CreateIndex": "<index:6>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": "<time>",
+            "Namespace": "default",
+            "Path": "~_-Z9"
+          },
+          {
+            "CreateIndex": "<index:9>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:9>",
+            "ModifyTime": "<time>",
+            "Namespace": "dev",
+            "Path": "k"
+          },
+          {
+            "CreateIndex": "<index:7>",
+            "CreateTime": "<time>",
+            "ModifyIndex": "<index:7>",
+            "ModifyTime": "<time>",
+            "Namespace": "ghost",
+            "Path": "g"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "list-filter-path",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?filter=Path%20%3D%3D%20%22k%22"
+      },
+      "response": {
+        "body": {
+          "raw": "failed to read result page: error finding value in datum: /Path at part 0: couldn't find key: struct field with name \"Path\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "list-filter-nested",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?filter=Items.x%20%3D%3D%20%221%22"
+      },
+      "response": {
+        "body": {
+          "raw": "failed to read result page: error finding value in datum: /Items/x at part 0: couldn't find key: struct field with name \"Items\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "list-filter-bad",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?filter=CreateIndex%20%3E%201"
+      },
+      "response": {
+        "body": {
+          "raw": "failed to create result paginator: failed to read filter expression: 1:13 (12): no match found, expected: \"!=\", \"==\", \"contains\", \"in\", \"is\", \"matches\", \"not\" or [ \\t\\r\\n]"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "list-filter-empty-page",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/vars?prefix=none&filter=Path%20%3D%3D%20%22k%22"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:9>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/a/b"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "Items": {
+            "user": "v"
+          },
+          "ModifyIndex": "<index:3>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-mismatch",
+      "request": {
+        "body": {
+          "Items": {
+            "user": "w"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a/b?cas=1"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "Items": {
+            "user": "v"
+          },
+          "ModifyIndex": "<index:3>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "cas-match",
+      "request": {
+        "body": {
+          "Items": {
+            "user": "w"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/a/b?cas=${modify}"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:2>",
+          "CreateTime": "<time>",
+          "Items": {
+            "user": "w"
+          },
+          "ModifyIndex": "<index:10>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "a/b"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:10>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-create",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/c?cas=0"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:11>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:11>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "c"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-missing",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/d?cas=5"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": 0,
+          "CreateTime": 0,
+          "ModifyIndex": 0,
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Path": "d"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "delete-cas-mismatch",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/var/c?cas=1"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:11>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:11>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "c"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "delete",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/var/c"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:12>"
+        },
+        "status": 204
+      }
+    },
+    {
+      "name": "delete-missing",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/var/c"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "x-nomad-index": "<index:13>"
+        },
+        "status": 204
+      }
+    },
+    {
+      "name": "renew-missing",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "x"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-renew"
+      },
+      "response": {
+        "body": {
+          "raw": "variable doesn't exist"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "release-missing",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "x"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-release"
+      },
+      "response": {
+        "body": {
+          "raw": "variable doesn't exist"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "lock-ttl-short",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "TTL": "9s"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,1 error occurred:\n\t* TTL must be between 10 seconds and 24 hours\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "lock-ttl-long",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "TTL": "25h"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,1 error occurred:\n\t* TTL must be between 10 seconds and 24 hours\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "lock-ttl-invalid",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "TTL": "abc"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "raw": "time: invalid duration \"abc\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "lock-defaults",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "LockDelay": "0s",
+            "TTL": "0s"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/defaults?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:14>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "ID": "<uuid:1>",
+            "LockDelay": "15s",
+            "TTL": "15s"
+          },
+          "ModifyIndex": "<index:14>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "defaults"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:14>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "lock-no-lock-object",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/nolock?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:15>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "ID": "<uuid:2>",
+            "LockDelay": "15s",
+            "TTL": "15s"
+          },
+          "ModifyIndex": "<index:15>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "nolock"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:15>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "lock-long-ttl",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "TTL": "1h"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/hour?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:16>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "Lock": {
+            "ID": "<uuid:3>",
+            "LockDelay": "15s",
+            "TTL": "1h0m0s"
+          },
+          "ModifyIndex": "<index:16>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "hour"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:16>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "create-l",
+      "request": {
+        "body": {
+          "Items": {
+            "x": "1"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Items": {
+            "x": "1"
+          },
+          "ModifyIndex": "<index:17>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:17>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "renew-unlocked",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "x"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-renew"
+      },
+      "response": {
+        "body": {
+          "raw": "variable doesn't hold a lock"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "release-unlocked",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "x"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-release"
+      },
+      "response": {
+        "body": {
+          "raw": "variable doesn't hold a lock"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "acquire",
+      "request": {
+        "body": {
+          "Items": {
+            "y": "2"
+          },
+          "Lock": {
+            "LockDelay": "1s",
+            "TTL": "10s"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Items": {
+            "y": "2"
+          },
+          "Lock": {
+            "ID": "<uuid:4>",
+            "LockDelay": "1s",
+            "TTL": "10s"
+          },
+          "ModifyIndex": "<index:18>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:18>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-locked",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/l"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Items": {
+            "y": "2"
+          },
+          "Lock": {
+            "ID": "<uuid:4>",
+            "LockDelay": "1s",
+            "TTL": "10s"
+          },
+          "ModifyIndex": "<index:18>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "acquire-again",
+      "request": {
+        "body": {
+          "Items": {
+            "y": "2"
+          },
+          "Lock": {
+            "TTL": "10s"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": 0,
+          "CreateTime": 0,
+          "ModifyIndex": 0,
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "renew",
+      "request": {
+        "body": {
+          "Items": {
+            "z": "3"
+          },
+          "Lock": {
+            "ID": "<uuid:4>"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-renew"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Lock": {
+            "ID": "<uuid:4>",
+            "LockDelay": "1s",
+            "TTL": "10s"
+          },
+          "ModifyIndex": "<index:18>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "renew-wrong",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "<uuid:5>"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-renew"
+      },
+      "response": {
+        "body": {
+          "raw": "attempting to modify locked variable"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "write-locked",
+      "request": {
+        "body": {
+          "Items": {
+            "y": "3"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": 0,
+          "CreateTime": 0,
+          "ModifyIndex": 0,
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "delete-locked",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/var/l"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": 0,
+          "CreateTime": 0,
+          "ModifyIndex": 0,
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "release-with-items",
+      "request": {
+        "body": {
+          "Items": {
+            "y": "2"
+          },
+          "Lock": {
+            "ID": "<uuid:4>"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-release"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,lock release operation doesn't take variable items"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "release-wrong",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "<uuid:5>"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-release"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": 0,
+          "CreateTime": 0,
+          "ModifyIndex": 0,
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 409
+      }
+    },
+    {
+      "name": "release",
+      "request": {
+        "body": {
+          "Lock": {
+            "ID": "<uuid:4>"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-release"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "ModifyIndex": "<index:19>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:19>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-released",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/var/l"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Items": {
+            "y": "2"
+          },
+          "ModifyIndex": "<index:19>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:19>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "acquire-after-release",
+      "request": {
+        "body": {
+          "Lock": {
+            "LockDelay": "1s",
+            "TTL": "10s"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Lock": {
+            "ID": "<uuid:6>",
+            "LockDelay": "1s",
+            "TTL": "10s"
+          },
+          "ModifyIndex": "<index:20>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:20>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "acquire-after-expiry",
+      "request": {
+        "body": {
+          "Items": {
+            "y": "4"
+          },
+          "Lock": {
+            "TTL": "10s"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/l?lock-acquire"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:17>",
+          "CreateTime": "<time>",
+          "Items": {
+            "y": "4"
+          },
+          "Lock": {
+            "ID": "<uuid:7>",
+            "LockDelay": "15s",
+            "TTL": "10s"
+          },
+          "ModifyIndex": "<index:21>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "l"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:21>"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

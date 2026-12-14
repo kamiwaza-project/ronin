@@ -2265,7 +2265,7 @@ Not in H14:
   - A single read answers at the variable's `ModifyIndex`; a missing one is 404 `variable not found` at the table's index.
   - The list answers metadata only, ordered by `(namespace, path)`, at the table's index (1 on a fresh agent: the bootstrap write; 0 never, unlike Q61, because the recording says 1).
   - Paging tokens are `<namespace>.<path>`; `next_token` starts at the first entry whose token is `>=` it (as Q66).
-  - `filter` runs over the metadata. A selector the metadata does not have is 400 with the recorded text, the field name in it. `Path` itself fails as recorded: the reference's datum has no `Path` key at the top level (provisional: ronin reproduces the recorded text for every selector until Task 63 records one that works).
+  - `filter` (recorded): a filter that does not parse is 400 `failed to create result paginator: failed to read filter expression: <parser text>`. On a page with entries every selector fails: 400 `failed to read result page: error finding value in datum: /<a>/<b> at part 0: couldn't find key: struct field with name "<a>"` (the selector's parts joined by `/`, the first part named). An empty page answers `[]`.
 - **Q87 (paths, recorded):**
   - Valid: `^[a-zA-Z0-9~_\-/]+$` (plus whatever Task 63 records for `@`), checked on the decoded path.
   - Under `nomad/`, only `nomad/jobs`, `nomad/job-templates` and paths below them.
@@ -2276,19 +2276,21 @@ Not in H14:
   - The namespace is not checked (recorded `ghost`).
   - An update keeps `CreateIndex` and `CreateTime`; `ModifyIndex` is the write's index and `ModifyTime` the write's time.
   - The answer is the written variable with `Items` and the write's index.
-  - The size limit and its text are whatever Task 63 records; until then none is enforced.
+  - The size limit (observed by `curl`): the lengths of all keys and values together over 65536 bytes is 400 `RPC Error:: 400,variables are limited to 64KiB in total size`, index 0.
+  - Body errors (`Items` missing or empty, not JSON, a non-string item) carry no index header; path, size and TTL errors carry index 0 (recorded).
+  - An answer omits `Items` when the variable has none (recorded after an acquire without `Items`).
 - **Q89 (check-and-set, recorded):**
   - `cas` is checked in the write (not in the route), so two concurrent writes with the same `cas` cannot both win.
   - A conflict is a new `CommitError::Conflict(Option<Arc<VariableDecrypted>>)`: the route answers 409 `text/plain` with the current variable (with `Items`) at its index, or the zero body at index 0 when it does not exist.
   - Delete answers 204 whether or not the path existed; its `cas` follows the same rules.
-- **Q90 (locks, partly recorded):**
-  - `lock-acquire`: refused (409, zero body) while a lock is held. A new lock gets a fresh UUID ID, the given `TTL` and `LockDelay` (default `15s` each, as recorded), formatted as Go durations.
-  - `lock-renew`: the ID must match, else 409 `attempting to modify locked variable`; it restarts the TTL and answers the variable without `Items` and without `X-Nomad-Index`.
-  - `lock-release`: refuses `Items` (400, recorded text); otherwise as Task 63 records (provisional: the ID must match, the lock is cleared, 200 with the variable without `Items`).
-  - A plain write or delete on a locked variable is 409 with the zero body at index 0.
-  - **TTL expiry (provisional until Task 63):** the dev agent's leader tracks each lock's deadline from the last acquire or renew (wall clock of the leader, not the state). When it passes, the leader writes a release; a new acquire is refused until `LockDelay` after the expiry. A renew after expiry is 409.
-  - Lock deadlines are not in the state: a restart of the dev agent restarts every TTL (provisional; the Raft milestone revisits it).
-- **Q91 (namespaces and variables, recorded in Task 63):** whether deleting a namespace that holds variables is refused, and with which text. Until recorded, H13's delete is unchanged.
+- **Q90 (locks, recorded):**
+  - `lock-acquire` writes the body's `Items` (none allowed: the variable then has none) with a new lock: a fresh UUID `ID`, `TTL` and `LockDelay` from the body, each `15s` when missing or zero, written in Go's duration form. A `TTL` outside 10 s–24 h is 400 `RPC Error:: 400,` + the multierror `TTL must be between 10 seconds and 24 hours`, index 0; a duration that does not parse is 400 `time: invalid duration "<text>"`, no index. On a locked variable: 409 zero body, no index header. The answer is the variable (with `Items` if any) at the write's index.
+  - `lock-renew` writes nothing. Missing variable: 404 `variable doesn't exist`; no lock: 409 `variable doesn't hold a lock`; another ID: 409 `attempting to modify locked variable`; all without an index header. The right ID restarts the lock's lapse and answers the variable without `Items` and without an index header.
+  - `lock-release`: `Items` given: 400 `RPC Error:: 400,lock release operation doesn't take variable items`, index 0; missing variable: 500 `variable doesn't exist`, index 0; no lock: 500 `variable doesn't hold a lock`, index 0; another ID: 409 zero body, no index header. The right ID clears the lock (a write, `ModifyTime` kept) and answers the variable without `Items` at the write's index.
+  - A plain write or delete on a locked variable is 409 with the zero body at index 0. A plain write that names the lock's ID is allowed (observed by `curl`, not recorded; provisional).
+  - **Lapse (observed by `curl`):** the leader clears a lock 2 × `TTL` + `LockDelay` after its acquire or last renew (21 s, 25 s, 31 s for 10 s/1 s, 10 s/5 s, 15 s/1 s). The lock delay is part of that wait: an acquire right after the lapse succeeds (recorded). The deadline is the leader's clock, not the state. A clear names the lock ID, so it never clears a newer lock.
+  - Lock deadlines are not in the state: a restart of the dev agent restarts every lapse (provisional; the Raft milestone revisits it).
+- **Q91 (namespaces and variables, recorded):** deleting a namespace that holds variables is 500, the multierror `namespace "<name>" has variables associated with it in regions: [global]`, checked after the non-terminal jobs (order provisional) and again in the write. Task 65 adds it to `DeleteNamespace`.
 - **Q92 (Go duration format, provisional):** `ronin_structs::duration::format_go(Duration) -> String` writes Go's `Duration.String` form (`15s`, `1m30s`, `1.5s`, `0s`, `500ms`), used for `TTL` and `LockDelay`. Parsing reuses `parse_wait` (moved next to it, `parse_go`).
 
 ### H14 Interfaces
@@ -2355,7 +2357,8 @@ Not in H14:
   - `check_and_set_as_recorded` (match, `cas=0`, mismatch with the current variable, missing with the zero body at index 0);
   - `deletes_answer_204` (existing, missing, cas mismatch);
   - `cas_is_checked_in_the_write` (two writes with the same `cas` queued in one commit: one wins, one is 409);
-  - the size limit as recorded.
+  - `the_size_limit_is_64_kib` (65536 bytes of keys and values written, 65537 refused);
+  - `a_namespace_with_variables_is_not_deleted`.
 
   Run → FAIL.
 - [ ] **Step 2: implement** (Q88, Q89). Run → PASS, gates.
@@ -2380,7 +2383,8 @@ Not in H14:
 - [ ] **Step 1: write the tests** (with an injected clock, as the drainer tests):
   - `an_expired_lock_is_released`;
   - `a_renew_restarts_the_ttl`;
-  - `an_acquire_waits_out_the_lock_delay`;
+  - `the_lock_lapses_after_twice_the_ttl_and_the_delay`;
+  - `an_acquire_right_after_the_lapse_holds`;
   - `a_renew_after_expiry_is_refused`;
   - `a_released_lock_is_not_tracked`.
 
