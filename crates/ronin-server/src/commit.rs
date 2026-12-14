@@ -13,6 +13,7 @@
 //! creation and whenever its desired status, description or transition
 //! changes; client updates leave it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -44,6 +45,8 @@ use crate::namespaces;
 use crate::node_pools;
 use crate::periodic::Launch;
 use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
+use crate::variables;
+pub use crate::variables::{VarConflict, VarOp};
 
 /// Client status of a failed allocation.
 const ALLOC_FAILED: &str = "failed";
@@ -117,6 +120,29 @@ pub enum Write {
     },
     /// A namespace, created or replaced (plan Q81).
     UpsertNamespace(Box<Namespace>),
+    /// A variable's items written, or its lock set (plan Q88–Q90); `cas`
+    /// is checked in the write.
+    SetVariable {
+        /// Its namespace.
+        namespace: String,
+        /// Its path.
+        path: String,
+        /// The items to write.
+        items: BTreeMap<String, String>,
+        /// The `ModifyIndex` the writer saw (0: none), if it checks.
+        cas: Option<u64>,
+        /// What the write does.
+        op: VarOp,
+    },
+    /// A variable's deletion (plan Q89); a missing one deletes nothing.
+    DeleteVariable {
+        /// Its namespace.
+        namespace: String,
+        /// Its path.
+        path: String,
+        /// The `ModifyIndex` the writer saw, if it checks.
+        cas: Option<u64>,
+    },
     /// A namespace's deletion, refused for `default` or while non-terminal
     /// jobs use it (plan Q82).
     DeleteNamespace {
@@ -268,6 +294,8 @@ pub struct Applied {
     /// Nodes the write deleted (purged, or collected): the leader forgets
     /// them (plan Q77).
     pub removed_nodes: Vec<String>,
+    /// The variable written.
+    pub variable: Option<Arc<ronin_structs::variable::Variable>>,
 }
 
 /// A periodic parent is not evaluated: its children are (provisional
@@ -325,6 +353,10 @@ pub enum CommitError {
         /// Its `CreateIndex`.
         create_index: u64,
     },
+    /// A variable write refused by its check-and-set or its lock (plan
+    /// Q89, Q90); the route answers 409 with the variable it names.
+    #[error("variable conflict")]
+    Variable(Box<VarConflict>),
     /// The write names an object the state does not have.
     #[error("{what} {id} not found")]
     NotFound {
@@ -433,6 +465,27 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             }
         }
         Write::DeleteNodePool { name, region } => delete_node_pool(txn, &name, &region)?,
+        Write::SetVariable {
+            namespace,
+            path,
+            items,
+            cas,
+            op,
+        } => {
+            let set = variables::Set {
+                namespace,
+                path,
+                items,
+                cas,
+                op,
+            };
+            applied.variable = Some(variables::set(txn, set, now)?);
+        }
+        Write::DeleteVariable {
+            namespace,
+            path,
+            cas,
+        } => variables::delete(txn, &namespace, &path, cas)?,
         Write::Eligibility {
             node_id,
             eligibility,
@@ -1654,6 +1707,11 @@ fn delete_namespace(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), C
     {
         return Err(CommitError::Failed(node_pools::multierror(&[format!(
             "namespace {name:?} has non-terminal jobs in regions: [{region}]"
+        )])));
+    }
+    if state.variables(Some(name), "").next().is_some() {
+        return Err(CommitError::Failed(node_pools::multierror(&[format!(
+            "namespace {name:?} has variables associated with it in regions: [{region}]"
         )])));
     }
     txn.delete_namespace(name);

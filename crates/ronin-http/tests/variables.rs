@@ -58,8 +58,11 @@ async fn as_recorded(r: Response, step: &str) {
     let body = text(r).await;
     if let Some(raw) = want["body"].get("raw") {
         assert_eq!(body, raw.as_str().unwrap(), "{step}: raw body");
+    } else if want["body"].is_null() {
+        assert_eq!(body, "", "{step}: empty body");
     } else {
-        let got: Value = serde_json::from_str(&body).unwrap();
+        let got: Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{step}: {e}: {body:?}"));
         assert_eq!(got, concrete(&want["body"]), "{step}: body");
     }
 }
@@ -226,4 +229,350 @@ async fn a_double_slash_redirects() {
     let r = get(common::api(&store), "/v1/var/a///b//?namespace=x").await;
     assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(r.headers()["location"], "/v1/var/a/b/?namespace=x");
+}
+
+/// The recorded request of `step`: method, path (with `${var}` filled from
+/// `vars`) and body.
+fn request_of(step: &str, vars: &[(&str, String)]) -> (String, String, Option<String>) {
+    let all: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/../../fixtures/api/recorded/{SCENARIO}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let s = all["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == step)
+        .unwrap();
+    let mut path = s["request"]["path"].as_str().unwrap().to_owned();
+    for (name, value) in vars {
+        path = path.replace(&format!("${{{name}}}"), value);
+    }
+    // A JSON body is recorded parsed, any other as `{"text": …}`.
+    let body = match &s["request"]["body"] {
+        Value::Null => None,
+        Value::Object(m) if m.len() == 1 && m.contains_key("text") => {
+            Some(m["text"].as_str().unwrap().to_owned())
+        }
+        json => Some(json.to_string()),
+    };
+    (
+        s["request"]["method"].as_str().unwrap().to_owned(),
+        path,
+        body,
+    )
+}
+
+/// Sends the recorded request of each of `steps` in order through `api`
+/// and asserts each answer as recorded.
+async fn replay(api: &ronin_http::Api, steps: &[&str], vars: &[(&str, String)]) {
+    for step in steps {
+        let (method, path, body) = request_of(step, vars);
+        let r = common::send_raw(
+            api.clone(),
+            &method,
+            &path,
+            body.as_deref().unwrap_or_default().as_bytes(),
+        )
+        .await;
+        as_recorded(r, step).await;
+    }
+}
+
+/// The scenario's steps from its first write to its last delete.
+const WRITE_STEPS: &[&str] = &[
+    "create",
+    "read",
+    "update-body-path-ignored",
+    "read-elsewhere",
+    "no-items",
+    "empty-items",
+    "number-item",
+    "not-json",
+    "path-dot",
+    "path-encoded-dot",
+    "path-at",
+    "path-trailing-slash",
+    "path-double-slash",
+    "path-nomad-other",
+    "path-nomad-jobs",
+    "path-odd-characters",
+    "missing-namespace",
+    "namespace-dev",
+    "dev-variable",
+    "delete-namespace-with-variables",
+    "list",
+    "list-prefix",
+    "list-page",
+    "list-next",
+    "list-all",
+    "list-filter-path",
+    "list-filter-nested",
+    "list-filter-empty-page",
+    "cas-read",
+    "cas-mismatch",
+    "cas-match",
+    "cas-create",
+    "cas-missing",
+    "delete-cas-mismatch",
+    "delete",
+    "delete-missing",
+];
+
+// req: VAR-001 (writes, paths, check-and-set and deletes as recorded, in
+// the scenario's order against a dev agent's log; plan Q87–Q89, Q91)
+#[tokio::test]
+async fn variable_writes_match_the_recording() {
+    let (api, _log) = common::writable_api_with_pools();
+    replay(&api, &["list-empty"], &[]).await;
+    replay(&api, WRITE_STEPS, &[("modify", "3".to_owned())]).await;
+}
+
+/// Bodies and queries of `PUT /v1/var/x`, and Go's texts for them.
+const BODY_ERRORS: &[(&str, &str)] = &[
+    (
+        r#"{"Items": {"x": true}}"#,
+        "json: cannot unmarshal bool into Go struct field .Items.x of type string",
+    ),
+    (
+        r#"{"Items": {"x": [1]}}"#,
+        "json: cannot unmarshal array into Go struct field .Items.x of type string",
+    ),
+    (
+        r#"{"Items": {"x": {}}}"#,
+        "json: cannot unmarshal object into Go struct field .Items.x of type string",
+    ),
+    (
+        r#"{"Items": "x"}"#,
+        "json: cannot unmarshal string into Go struct field .Items of type structs.VariableItems",
+    ),
+    (
+        r#"{"Items": [1]}"#,
+        "json: cannot unmarshal array into Go struct field .Items of type structs.VariableItems",
+    ),
+    (
+        r#"{"Path": 1, "Items": {"x": "1"}}"#,
+        "json: cannot unmarshal number into Go struct field .Path of type string",
+    ),
+    (
+        r#"{"CreateIndex": "x", "Items": {"x": "1"}}"#,
+        "json: cannot unmarshal string into Go struct field .CreateIndex of type uint64",
+    ),
+    (
+        r#"{"CreateIndex": -1, "Items": {"x": "1"}}"#,
+        "json: cannot unmarshal number -1 into Go struct field .CreateIndex of type uint64",
+    ),
+    (
+        r#"{"ModifyTime": 1.5, "Items": {"x": "1"}}"#,
+        "json: cannot unmarshal number 1.5 into Go struct field .ModifyTime of type int64",
+    ),
+    (
+        r#"{"Lock": "x", "Items": {"x": "1"}}"#,
+        "json: cannot unmarshal string into Go value of type struct { TTL interface {}; LockDelay interface {}; *structs.Alias }",
+    ),
+    (
+        "true",
+        "json: cannot unmarshal bool into Go value of type structs.VariableDecrypted",
+    ),
+    (
+        "01",
+        "json: cannot unmarshal number into Go value of type structs.VariableDecrypted",
+    ),
+    ("null", "variable missing required Items object"),
+    ("{} x", "variable missing required Items object"),
+    ("", "Request body is empty"),
+    ("  ", "Request body is empty"),
+    ("{", "unexpected EOF"),
+    ("nul", "unexpected EOF"),
+    (
+        "?cas=abc",
+        "can not parse cas: strconv.ParseUint: parsing \"abc\": invalid syntax",
+    ),
+    (
+        "?cas=-1",
+        "can not parse cas: strconv.ParseUint: parsing \"-1\": invalid syntax",
+    ),
+    (
+        "?cas=",
+        "can not parse cas: strconv.ParseUint: parsing \"\": invalid syntax",
+    ),
+    (
+        "?cas=%2B5",
+        "can not parse cas: strconv.ParseUint: parsing \"+5\": invalid syntax",
+    ),
+    (
+        "?cas=99999999999999999999",
+        "can not parse cas: strconv.ParseUint: parsing \"99999999999999999999\": value out of range",
+    ),
+    ("x", "invalid character 'x' looking for beginning of value"),
+    (r#"{"a" 1}"#, "invalid character '1' after object key"),
+    (
+        r#"{"a": 1 "b"}"#,
+        "invalid character '\"' after object key:value pair",
+    ),
+    ("[1 2]", "invalid character '2' after array element"),
+    (
+        "{1:2}",
+        "invalid character '1' looking for beginning of object key string",
+    ),
+    ("[1,", "unexpected EOF"),
+    (
+        "1.x",
+        "invalid character 'x' after decimal point in numeric literal",
+    ),
+    (
+        "1ex",
+        "invalid character 'x' in exponent of numeric literal",
+    ),
+    ("-x", "invalid character 'x' in numeric literal"),
+    ("\"\\x\"", "invalid character 'x' in string escape code"),
+    (
+        "\"\\u12x4\"",
+        "invalid character 'x' in \\u hexadecimal character escape",
+    ),
+    ("\"a\u{1}\"", "invalid character '\\x01' in string literal"),
+    (
+        "falsy",
+        "invalid character 'y' in literal false (expecting 'e')",
+    ),
+];
+
+// req: VAR-001 (a body field of the wrong type, a body that is not JSON:
+// Go's decoder texts, plan Q88)
+#[tokio::test]
+async fn variable_body_errors_in_go_words() {
+    let (api, _log) = common::writable_api_with_pools();
+    for &(body, want) in BODY_ERRORS {
+        // A `?…` case is a query on a good body.
+        let (uri, body) = match body.strip_prefix('?') {
+            Some(query) => (format!("/v1/var/x?{query}"), r#"{"Items": {"x": "1"}}"#),
+            None => ("/v1/var/x".to_owned(), body),
+        };
+        let r = common::send_raw(api.clone(), "PUT", &uri, body.as_bytes()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(r.headers().get("x-nomad-index"), None, "{body}");
+        assert_eq!(text(r).await, want, "{body}");
+    }
+}
+
+// req: VAR-001 (keys and values together up to 64 KiB are written, one
+// byte more is refused at index 0; observed, plan Q88)
+#[tokio::test]
+async fn the_size_limit_is_64_kib() {
+    let (api, _log) = common::writable_api_with_pools();
+    let at = |n: usize| serde_json::json!({"Items": {"x": "a".repeat(n)}});
+    let r = common::send(api.clone(), "PUT", "/v1/var/big", &at(65_535)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = common::send(api.clone(), "PUT", "/v1/var/big", &at(65_536)).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.headers()["x-nomad-index"], "0");
+    assert_eq!(
+        text(r).await,
+        "RPC Error:: 400,variables are limited to 64KiB in total size"
+    );
+}
+
+// req: VAR-001 (the body's namespace wins over the query's, `*` is
+// refused, a `null` item is `""`, other fields are ignored; observed,
+// plan Q88)
+#[tokio::test]
+async fn the_namespace_a_variable_is_written_to() {
+    let (api, _log) = common::writable_api_with_pools();
+    for (uri, body, want) in [
+        (
+            "/v1/var/q?namespace=a",
+            r#"{"Namespace": "b", "Items": {"x": "1"}}"#,
+            "b",
+        ),
+        (
+            "/v1/var/q?namespace=a",
+            r#"{"Namespace": "", "Items": {"x": "1"}}"#,
+            "a",
+        ),
+        (
+            "/v1/var/q?namespace=",
+            r#"{"Items": {"x": "1"}}"#,
+            "default",
+        ),
+        (
+            "/v1/var/q",
+            r#"{"Items": {"x": "1"}, "Namespace": null}"#,
+            "default",
+        ),
+    ] {
+        let r = common::send_raw(api.clone(), "PUT", uri, body.as_bytes()).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri} {body}");
+        assert_eq!(common::json_of(r).await["Namespace"], want, "{uri} {body}");
+    }
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/var/q",
+        br#"{"items": {"x": null, "y": "2"}, "Items": null, "Items": {"z": "3"}, "Lock": null, "Other": 1}"#,
+    )
+    .await;
+    assert_eq!(
+        common::json_of(r).await["Items"],
+        serde_json::json!({"z": "3"})
+    );
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/var/q",
+        br#"{"items": {"x": null}, "Items": {"z": "3"}, "Lock": {}}"#,
+    )
+    .await;
+    assert_eq!(
+        common::json_of(r).await["Items"],
+        serde_json::json!({"x": "", "z": "3"})
+    );
+    for method in ["PUT", "DELETE"] {
+        let r = common::send_raw(
+            api.clone(),
+            method,
+            "/v1/var/q?namespace=*",
+            br#"{"Items": {"x": "1"}}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{method}");
+        assert_eq!(r.headers()["x-nomad-index"], "0", "{method}");
+        assert_eq!(
+            text(r).await,
+            "RPC Error:: 400,can not target wildcard (\"*\")namespace"
+        );
+        let r = common::send_raw(api.clone(), method, "/v1/var/a//b", b"").await;
+        assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT, "{method}");
+        assert_eq!(r.headers()["location"], "/v1/var/a/b", "{method}");
+    }
+    for (uri, want) in [
+        ("/v1/var/a.b", "RPC Error:: 400,invalid path \"a.b\""),
+        (
+            "/v1/var/x?cas=y",
+            "can not parse cas: strconv.ParseUint: parsing \"y\": invalid syntax",
+        ),
+    ] {
+        let r = common::send_raw(api.clone(), "DELETE", uri, b"").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(text(r).await, want, "{uri}");
+    }
+}
+
+// req: VAR-001 (a filter with several selectors fails on its first,
+// plan Q86)
+#[tokio::test]
+async fn a_filter_fails_on_its_first_selector() {
+    let store = as_before_list();
+    for filter in [
+        "Path%20%3D%3D%20%22a%22%20and%20Namespace%20%3D%3D%20%22b%22",
+        "Path%20%3D%3D%20%22a%22%20or%20Namespace%20%3D%3D%20%22b%22",
+        "not%20Path%20%3D%3D%20%22a%22",
+    ] {
+        let r = get(common::api(&store), &format!("/v1/vars?filter={filter}")).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{filter}");
+        assert!(text(r).await.contains("/Path at part 0"), "{filter}");
+    }
 }

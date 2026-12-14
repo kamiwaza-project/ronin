@@ -83,8 +83,10 @@ pub(crate) fn refused(api: &Api, e: &LogError) -> ApiError {
         LogError::Commit(CommitError::Refused(reason)) => ApiError::Refused((*reason).to_owned()),
         LogError::Commit(CommitError::Rejected(reason)) => ApiError::BadRequest(reason.clone()),
         LogError::Commit(CommitError::Failed(reason)) => ApiError::Refused(reason.clone()),
-        // A duplicate dispatch is answered by its route, never here.
-        LogError::Halted(_) | LogError::Commit(CommitError::Duplicate { .. }) => {
+        // A duplicate dispatch and a variable conflict are answered by
+        // their routes, never here.
+        LogError::Halted(_)
+        | LogError::Commit(CommitError::Duplicate { .. } | CommitError::Variable(_)) => {
             ApiError::Refused(e.to_string())
         }
     }

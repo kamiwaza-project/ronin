@@ -337,6 +337,8 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::NodePurge { .. }
             | Write::UpsertNamespace(_)
             | Write::DeleteNamespace { .. }
+            | Write::SetVariable { .. }
+            | Write::DeleteVariable { .. }
             | Write::Evaluations(_) => "request",
         })
         .collect();

@@ -1,0 +1,110 @@
+//! Bodies read as Go's `json.Decoder` reads them (jobs HTTP API plan Q88;
+//! the texts observed against the 2.0.7 reference).
+
+#![allow(clippy::unwrap_used)] // test-only
+
+use ronin_http::gojson::{Node, decode};
+
+fn s(text: &str) -> Node {
+    Node::String(text.to_owned())
+}
+
+// req: VAR-001 (values, escapes and the first value only)
+#[test]
+fn bodies_decode_as_go_reads_them() {
+    assert_eq!(decode(b" null x").unwrap(), Node::Null);
+    assert_eq!(decode(b"[]").unwrap(), Node::Array(vec![]));
+    assert_eq!(
+        decode(br#"[true, false, -0.5e+2, 1E-3, {"a": [1]}]"#).unwrap(),
+        Node::Array(vec![
+            Node::Bool(true),
+            Node::Bool(false),
+            Node::Number("-0.5e+2".into()),
+            Node::Number("1E-3".into()),
+            Node::Object(vec![(
+                "a".into(),
+                Node::Array(vec![Node::Number("1".into())])
+            )]),
+        ])
+    );
+    assert_eq!(
+        decode(r#""\" \\ \/ \b \f \n \r \t A 😀 \ud800 ä""#.as_bytes()).unwrap(),
+        s("\" \\ / \u{8} \u{c} \n \r \t A 😀 \u{fffd} ä")
+    );
+    assert_eq!(decode(b"\"a\xffb\"").unwrap(), s("a\u{fffd}b"));
+    assert_eq!(
+        decode(br#"{"a": 1, "a": 2}"#).unwrap(),
+        Node::Object(vec![
+            ("a".into(), Node::Number("1".into())),
+            ("a".into(), Node::Number("2".into())),
+        ])
+    );
+}
+
+// req: VAR-001 (each JSON kind as Go names it in a type error)
+#[test]
+fn kinds_as_go_names_them() {
+    for (body, kind) in [
+        ("null", "null"),
+        ("true", "bool"),
+        ("1", "number"),
+        ("\"x\"", "string"),
+        ("[]", "array"),
+        ("{}", "object"),
+    ] {
+        assert_eq!(decode(body.as_bytes()).unwrap().kind(), kind, "{body}");
+    }
+}
+
+// req: VAR-001 (characters quoted as Go's scanner quotes them)
+#[test]
+fn characters_are_quoted_as_go_quotes_them() {
+    for (body, want) in [
+        (
+            "'",
+            r"invalid character '\'' looking for beginning of value",
+        ),
+        ("\"", "unexpected EOF"),
+        (
+            "\\",
+            r"invalid character '\\' looking for beginning of value",
+        ),
+        (
+            "\u{7}",
+            r"invalid character '\a' looking for beginning of value",
+        ),
+        (
+            "\u{8}",
+            r"invalid character '\b' looking for beginning of value",
+        ),
+        (
+            "\u{c}",
+            r"invalid character '\f' looking for beginning of value",
+        ),
+        (
+            "\u{b}",
+            r"invalid character '\v' looking for beginning of value",
+        ),
+        (
+            "\u{7f}",
+            r"invalid character '\x7f' looking for beginning of value",
+        ),
+        ("[1\n2]", "invalid character '2' after array element"),
+        ("\"\n\"", r"invalid character '\n' in string literal"),
+        ("\"\r\"", r"invalid character '\r' in string literal"),
+        ("\"\t\"", r"invalid character '\t' in string literal"),
+        (
+            "{\"a\":1,}",
+            "invalid character '}' looking for beginning of object key string",
+        ),
+        ("{\"a\"\"", "invalid character '\"' after object key"),
+        ("-", "unexpected EOF"),
+        ("1.", "unexpected EOF"),
+        ("1e", "unexpected EOF"),
+        ("1e+", "unexpected EOF"),
+        ("\"\\u12", "unexpected EOF"),
+        ("\"\\", "unexpected EOF"),
+    ] {
+        assert_eq!(decode(body.as_bytes()).unwrap_err(), want, "{body:?}");
+    }
+}

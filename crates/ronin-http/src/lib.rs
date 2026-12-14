@@ -21,6 +21,7 @@ pub mod blocking;
 pub mod conventions;
 pub mod deployments;
 pub mod evals;
+pub mod gojson;
 pub mod job_routes;
 pub mod jobs;
 pub mod listing;
@@ -166,7 +167,12 @@ fn slash_and_deployment_routes() -> Router<Api> {
         )
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))
-        .route("/v1/var/{*path}", get(variables::read))
+        .route(
+            "/v1/var/{*path}",
+            get(variables::read)
+                .put(variables::put)
+                .delete(variables::delete),
+        )
         .route("/v1/namespaces", get(namespaces::list))
         .route(
             "/v1/namespace",

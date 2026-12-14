@@ -1,0 +1,290 @@
+//! A request body read as Go's `json.Decoder.Decode` reads it, for routes
+//! whose recorded errors are Go's decoder texts (`variables.toml`; jobs
+//! HTTP API plan Q88). The wording follows the texts the reference
+//! answers (`invalid character 'o' in literal null (expecting 'u')`,
+//! `unexpected EOF`, `json: cannot unmarshal number into Go struct field
+//! .Items.x of type string`), observed black-box.
+//!
+//! [`decode`] reads the first JSON value of the body and ignores what
+//! follows it, as the decoder does. Objects keep their keys in order,
+//! duplicates included (Go merges a repeated map key into the map). A
+//! string's invalid escapes or lone surrogates become U+FFFD.
+
+/// The text of an empty body (recorded by `curl`: `Request body is
+/// empty`).
+pub const ERR_EMPTY: &str = "Request body is empty";
+
+/// The text of a body that ends inside its value.
+pub const ERR_EOF: &str = "unexpected EOF";
+
+/// A JSON value as the decoder saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Node {
+    /// `null`.
+    Null,
+    /// `true` or `false`.
+    Bool(bool),
+    /// A number, as written.
+    Number(String),
+    /// A string, unescaped.
+    String(String),
+    /// An array.
+    Array(Vec<Node>),
+    /// An object: its members in order, duplicates kept.
+    Object(Vec<(String, Node)>),
+}
+
+impl Node {
+    /// The JSON kind Go names in a type error (`number`, `string`, …).
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Bool(_) => "bool",
+            Self::Number(_) => "number",
+            Self::String(_) => "string",
+            Self::Array(_) => "array",
+            Self::Object(_) => "object",
+        }
+    }
+}
+
+/// `c` as Go quotes a character in its scanner errors: `'x'`, `'\''`,
+/// `'"'`, control characters escaped (`'\x01'`, `'\n'`).
+fn quote(c: u8) -> String {
+    let inner = match c {
+        b'\'' => "\\'".to_owned(),
+        b'"' => "\"".to_owned(),
+        b'\\' => "\\\\".to_owned(),
+        0x07 => "\\a".to_owned(),
+        0x08 => "\\b".to_owned(),
+        0x0c => "\\f".to_owned(),
+        b'\n' => "\\n".to_owned(),
+        b'\r' => "\\r".to_owned(),
+        b'\t' => "\\t".to_owned(),
+        0x0b => "\\v".to_owned(),
+        c if c < 0x20 || c == 0x7f => format!("\\x{c:02x}"),
+        c => char::from(c).to_string(),
+    };
+    format!("'{inner}'")
+}
+
+fn invalid(c: u8, context: &str) -> String {
+    format!("invalid character {} {context}", quote(c))
+}
+
+/// Reads the first JSON value of `body` as Go's decoder does.
+///
+/// # Errors
+/// [`ERR_EMPTY`] for a body of whitespace only, [`ERR_EOF`] for one that
+/// ends inside its value, and Go's scanner text for a syntax error.
+pub fn decode(body: &[u8]) -> Result<Node, String> {
+    let mut s = Scanner { body, at: 0 };
+    s.skip_space();
+    if s.peek().is_none() {
+        return Err(ERR_EMPTY.to_owned());
+    }
+    s.value()
+}
+
+struct Scanner<'a> {
+    body: &'a [u8],
+    at: usize,
+}
+
+impl Scanner<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.body.get(self.at).copied()
+    }
+
+    fn next(&mut self) -> Result<u8, String> {
+        let c = self.peek().ok_or_else(|| ERR_EOF.to_owned())?;
+        self.at += 1;
+        Ok(c)
+    }
+
+    fn skip_space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    /// The next byte after whitespace, not consumed.
+    fn peek_token(&mut self) -> Result<u8, String> {
+        self.skip_space();
+        self.peek().ok_or_else(|| ERR_EOF.to_owned())
+    }
+
+    fn value(&mut self) -> Result<Node, String> {
+        match self.peek_token()? {
+            b'{' => self.object(),
+            b'[' => self.array(),
+            b'"' => {
+                self.at += 1;
+                self.string().map(Node::String)
+            }
+            b'-' | b'0'..=b'9' => self.number(),
+            b't' => self.literal("true", Node::Bool(true)),
+            b'f' => self.literal("false", Node::Bool(false)),
+            b'n' => self.literal("null", Node::Null),
+            c => Err(invalid(c, "looking for beginning of value")),
+        }
+    }
+
+    fn literal(&mut self, word: &str, node: Node) -> Result<Node, String> {
+        for want in word.bytes() {
+            let c = self.next()?;
+            if c != want {
+                return Err(invalid(
+                    c,
+                    &format!("in literal {word} (expecting {})", quote(want)),
+                ));
+            }
+        }
+        Ok(node)
+    }
+
+    fn object(&mut self) -> Result<Node, String> {
+        self.at += 1;
+        let mut members = Vec::new();
+        if self.peek_token()? == b'}' {
+            self.at += 1;
+            return Ok(Node::Object(members));
+        }
+        loop {
+            let c = self.peek_token()?;
+            if c != b'"' {
+                return Err(invalid(c, "looking for beginning of object key string"));
+            }
+            self.at += 1;
+            let key = self.string()?;
+            let c = self.peek_token()?;
+            if c != b':' {
+                return Err(invalid(c, "after object key"));
+            }
+            self.at += 1;
+            let value = self.value()?;
+            members.push((key, value));
+            match self.peek_token()? {
+                b',' => self.at += 1,
+                b'}' => {
+                    self.at += 1;
+                    return Ok(Node::Object(members));
+                }
+                c => return Err(invalid(c, "after object key:value pair")),
+            }
+        }
+    }
+
+    fn array(&mut self) -> Result<Node, String> {
+        self.at += 1;
+        let mut items = Vec::new();
+        if self.peek_token()? == b']' {
+            self.at += 1;
+            return Ok(Node::Array(items));
+        }
+        loop {
+            items.push(self.value()?);
+            match self.peek_token()? {
+                b',' => self.at += 1,
+                b']' => {
+                    self.at += 1;
+                    return Ok(Node::Array(items));
+                }
+                c => return Err(invalid(c, "after array element")),
+            }
+        }
+    }
+
+    fn digits(&mut self) {
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+    }
+
+    /// A number; it ends at the first byte that cannot continue it (that
+    /// byte is the caller's: the decoder stops a top-level value there).
+    fn number(&mut self) -> Result<Node, String> {
+        let start = self.at;
+        if self.peek() == Some(b'-') {
+            self.at += 1;
+            match self.next()? {
+                b'0'..=b'9' => self.at -= 1,
+                c => return Err(invalid(c, "in numeric literal")),
+            }
+        }
+        // A leading 0 takes no more digits.
+        if self.next()? != b'0' {
+            self.digits();
+        }
+        if self.peek() == Some(b'.') {
+            self.at += 1;
+            match self.next()? {
+                b'0'..=b'9' => self.digits(),
+                c => return Err(invalid(c, "after decimal point in numeric literal")),
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            match self.next()? {
+                b'0'..=b'9' => self.digits(),
+                c => return Err(invalid(c, "in exponent of numeric literal")),
+            }
+        }
+        let digits = self.body.get(start..self.at).unwrap_or_default();
+        let text = String::from_utf8_lossy(digits).into_owned();
+        Ok(Node::Number(text))
+    }
+
+    /// A string after its opening quote.
+    fn string(&mut self) -> Result<String, String> {
+        let mut out: Vec<u16> = Vec::new();
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let c = self.next()?;
+            match c {
+                b'"' => break,
+                b'\\' => {
+                    flush(&mut bytes, &mut out);
+                    match self.next()? {
+                        b'"' => out.push(u16::from(b'"')),
+                        b'\\' => out.push(u16::from(b'\\')),
+                        b'/' => out.push(u16::from(b'/')),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b'n' => out.push(u16::from(b'\n')),
+                        b'r' => out.push(u16::from(b'\r')),
+                        b't' => out.push(u16::from(b'\t')),
+                        b'u' => {
+                            let mut unit = 0u16;
+                            for _ in 0..4 {
+                                let h = self.next()?;
+                                let digit = char::from(h).to_digit(16).ok_or_else(|| {
+                                    invalid(h, "in \\u hexadecimal character escape")
+                                })?;
+                                unit = unit * 16 + u16::try_from(digit).unwrap_or_default();
+                            }
+                            out.push(unit);
+                        }
+                        e => return Err(invalid(e, "in string escape code")),
+                    }
+                }
+                c if c < 0x20 => return Err(invalid(c, "in string literal")),
+                c => bytes.push(c),
+            }
+        }
+        flush(&mut bytes, &mut out);
+        Ok(String::from_utf16_lossy(&out))
+    }
+}
+
+/// Moves raw string bytes into UTF-16 units, invalid UTF-8 as U+FFFD.
+fn flush(bytes: &mut Vec<u8>, out: &mut Vec<u16>) {
+    if !bytes.is_empty() {
+        out.extend(String::from_utf8_lossy(bytes).encode_utf16());
+        bytes.clear();
+    }
+}
