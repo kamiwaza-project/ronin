@@ -24,6 +24,9 @@ status=0
 agent=""
 # No agent outlives the script, whatever fails.
 trap '[ -n "$agent" ] && kill -TERM "$agent" 2>/dev/null || true' EXIT
+# An interrupt runs the EXIT trap too (dash runs it only on exit).
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Starts a fresh dev agent for one scenario, logging to its own file (a
 # shared one could show the previous agent's ready line), and waits until it
@@ -82,7 +85,7 @@ for name in "$@"; do
     stop_agent
     cargo xtask fixtures diff "fixtures/api/recorded/$name.json" "$out/$name.json" || status=1
 done
-trap - EXIT
+trap - EXIT INT TERM
 
 # The binary's own system test needs 4646 free, so it runs after the agent.
 cargo test --quiet --locked --package ronin --test agent -- --ignored || status=1

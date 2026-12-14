@@ -52,9 +52,9 @@ pub struct GivenNamespace {
 
 /// The job of a request body, as registration would store it: missing is
 /// a 400; an explicit `?namespace=` names its namespace whatever the body
-/// says, else the body's counts, empty meaning the default (`*` names
-/// none; plan Q84, recorded); it is canonicalized for `region`; a job that
-/// does not decode is a 400.
+/// says, else the body's counts, empty meaning the default (`*` and an
+/// empty query name none, the latter provisional; plan Q84, recorded); it
+/// is canonicalized for `region`; a job that does not decode is a 400.
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] as said.
@@ -88,9 +88,11 @@ pub(crate) fn submitted_job(
 /// `POST`/`PUT /v1/job/:job_id/plan`: what the scheduler would do with the
 /// submitted job, without writing (SCH-006).
 ///
-/// The job is canonicalized (an empty namespace is the query's, unless
-/// that is `*`) and validated first; scheduling runs on a blocking thread; see the module docs of [`crate::response`] for the
-/// error answers.
+/// The job is canonicalized (its namespace per [`submitted_job`]: an
+/// explicit query wins, else the body's, else the default; plan Q84) and
+/// validated first; scheduling runs on a blocking thread; see the module
+/// docs of [`crate::response`] for the error answers. The namespace need
+/// not exist: a plan writes nothing (provisional).
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] for a malformed body, a missing job or another

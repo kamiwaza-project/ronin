@@ -52,7 +52,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 
 ## Open Questions
 
-- **Q1 (provisional):** the request body of `job plan` is `{Job, Diff, PolicyOverride}` (public API docs). `PolicyOverride` is accepted and ignored, as Sentinel is Enterprise only. The `namespace` query parameter (default `default`) fills an empty `Job.Namespace`; `*` names no namespace, so `default` applies (decided 2026-12-11 with the review minors). A `Namespace` that is not a string is a malformed body (400). The `region` query parameter is not compared with `Job.Region`.
+- **Q1 (provisional):** the request body of `job plan` is `{Job, Diff, PolicyOverride}` (public API docs). `PolicyOverride` is accepted and ignored, as Sentinel is Enterprise only. The namespace follows Q84 (revised by H13): an explicit `namespace` query parameter names the job's namespace whatever `Job.Namespace` says; without it (or with `*` or an empty value) the body's counts, empty meaning `default`. A `Namespace` that is not a string is a malformed body (400). The `region` query parameter is not compared with `Job.Region`.
 - **Q2 (provisional, status codes unknown):**
   - A body without `Job` is answered `400` with `PLAN_NO_JOB = "Job must be specified"`.
   - A path ID that differs from `Job.ID` is answered `400` with `PLAN_ID_MISMATCH = "Job ID does not match"`.
@@ -2084,13 +2084,14 @@ Not in H13:
   - The checks run in order: `default` first, then unknown, then non-terminal jobs (status other than `dead`, as Q73).
   - The delete re-checks in its write.
 - **Q83 (jobs and namespaces, recorded):**
-  - `register` (and `job plan`, `dispatch` children inherit the parent's) checks the namespace exists in the write.
+  - `register` and `revert` check that the namespace exists in the write (the review fix of H13). `job plan` does not check (it writes nothing; provisional, not recorded). `dispatch` children and periodic launches inherit a running parent's namespace, which cannot have been deleted.
   - The check runs before the pool check. Both are 500 multierrors with the recorded texts.
   - A failing check returns `CommitError::Failed`, so the text passes unchanged.
 - **Q84 (the namespace query, recorded):**
   - An explicit `?namespace=` names the job's namespace, whatever `Job.Namespace` says.
   - Without it, `Job.Namespace` counts, and empty means `default`.
   - `*` names none, so the body or `default` counts (Q1 kept for `*`).
+  - An empty `?namespace=` counts as not given: the body or `default` counts (provisional, not recorded).
   - Q1 is revised accordingly for `job plan`, register and validate.
 
 ### H13 Interfaces

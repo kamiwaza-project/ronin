@@ -192,7 +192,7 @@ async fn malformed_registrations_are_400() {
         let r = send(api.clone(), "PUT", "/v1/jobs", &body).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{body}");
     }
-    // POST is the same as PUT.
+    // The namespace the job goes into must exist (plan Q83).
     log.write(ronin_server::commit::Write::UpsertNamespace(Box::new(
         ronin_structs::Namespace {
             name: "apps".into(),
@@ -201,6 +201,7 @@ async fn malformed_registrations_are_400() {
     )))
     .await
     .unwrap();
+    // POST is the same as PUT.
     let r = send(
         api,
         "POST",
@@ -577,6 +578,8 @@ mod namespaces {
             ("", Some("b"), "b"),
             ("?namespace=*", Some("b"), "b"),
             ("?namespace=default", Some("b"), "default"),
+            // An empty query names none (provisional).
+            ("?namespace=", Some("b"), "b"),
             ("", None, "default"),
         ] {
             let (api, log) = writable_api();
