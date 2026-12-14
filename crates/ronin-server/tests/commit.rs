@@ -334,6 +334,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::UpsertNodePool(_)
             | Write::DeleteNodePool { .. }
             | Write::NodeDrain { .. }
+            | Write::NodePurge { .. }
             | Write::Evaluations(_) => "request",
         })
         .collect();

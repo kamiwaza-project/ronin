@@ -14,7 +14,7 @@ use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
 use ronin_state::Table;
 use ronin_structs::{Allocation, Node, NodeListStub};
-use ronin_structs::{DrainSpec, Evaluation, NodeEligibilityUpdateResponse};
+use ronin_structs::{DrainSpec, Evaluation, NodeEligibilityUpdateResponse, NodeUpdateResponse};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -217,10 +217,10 @@ async fn write_node(api: &Api, write: Write) -> Result<u64, ApiError> {
 /// Returns the index to answer and the evaluations' IDs.
 async fn evaluate_jobs_on(
     api: &Api,
+    state: &ronin_state::State,
     node_id: &str,
     index: u64,
 ) -> Result<(u64, Option<Vec<String>>), ApiError> {
-    let state = api.reader().snapshot();
     let mut jobs: IndexMap<(String, String), Arc<Evaluation>> = IndexMap::new();
     for a in state
         .allocs_by_node(node_id)
@@ -299,7 +299,7 @@ pub async fn drain(
     )
     .await?;
     let (eval_create_index, eval_i_ds) = if request.mark_eligible {
-        evaluate_jobs_on(&api, &node_id, index).await?
+        evaluate_jobs_on(&api, &api.reader().snapshot(), &node_id, index).await?
     } else {
         (0, None)
     };
@@ -308,6 +308,36 @@ pub async fn drain(
         eval_i_ds,
         index,
         node_modify_index: index,
+    };
+    Ok(json_write(index, &body))
+}
+
+/// `PUT`/`POST /v1/node/:node_id/purge`: deletes the node and evaluates the
+/// jobs that had live allocations on it (plan Q77).
+///
+/// # Errors
+/// 500 for a short or unknown node ID.
+pub async fn purge(
+    State(api): State<Api>,
+    Path(node_id): Path<String>,
+) -> Result<Response, ApiError> {
+    check_node_id(&node_id)?;
+    // The jobs on the node before the purge marks their allocations lost.
+    let before = api.reader().snapshot();
+    let index = write_node(
+        &api,
+        Write::NodePurge {
+            node_id: node_id.clone(),
+        },
+    )
+    .await?;
+    let (eval_create_index, eval_i_ds) = evaluate_jobs_on(&api, &before, &node_id, index).await?;
+    let body = NodeUpdateResponse {
+        eval_create_index,
+        eval_i_ds,
+        index,
+        node_modify_index: index,
+        ..NodeUpdateResponse::default()
     };
     Ok(json_write(index, &body))
 }

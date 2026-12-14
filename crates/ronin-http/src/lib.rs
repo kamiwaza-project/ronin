@@ -229,6 +229,10 @@ fn routes(api: Api) -> Router {
             post(nodes::drain).put(nodes::drain),
         )
         .route(
+            "/v1/node/{node_id}/purge",
+            post(nodes::purge).put(nodes::purge),
+        )
+        .route(
             "/v1/node/{node_id}/eligibility",
             post(writes::eligibility).put(writes::eligibility),
         )

@@ -139,8 +139,8 @@ mod drain {
         format!("/v1/node/{id}/drain")
     }
 
-    /// The node, with a running allocation of the service job `web` on it.
-    async fn with_alloc() -> (Api, Arc<LocalLog>) {
+    /// The node, with running allocations of the service job `web` on it.
+    pub(super) async fn with_alloc() -> (Api, Arc<LocalLog>) {
         let (api, log) = with_node().await;
         let job = Job {
             id: "web".into(),
@@ -297,5 +297,73 @@ mod drain {
         assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let r = send(api, "GET", &uri(NODE), &Value::Null).await;
         assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+}
+
+mod purge {
+    use super::*;
+
+    fn uri(id: &str) -> String {
+        format!("/v1/node/{id}/purge")
+    }
+
+    // req: API-002 (the recorded purge answer: the node update shape, the
+    // evaluations of the jobs that were on the node at the next index; the
+    // node is then 404; plan Q77)
+    #[tokio::test]
+    async fn purge_answers_as_recorded() {
+        let (api, log) = super::drain::with_alloc().await;
+        let want = recorded("node_drain", "purge");
+        let r = send(api.clone(), "PUT", &uri(NODE), &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer = json_of(r).await;
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&answer), keys(&want["body"]));
+        let index = answer["Index"].as_u64().unwrap();
+        assert_eq!(answer["NodeModifyIndex"], index);
+        assert_eq!(answer["EvalCreateIndex"], index + 1);
+        let ids = answer["EvalIDs"].as_array().unwrap();
+        assert_eq!(ids.len(), 1);
+        let s = log.reader().snapshot();
+        assert_eq!(s.eval(ids[0].as_str().unwrap()).unwrap().job_id, "web");
+        for (k, v) in [
+            ("Features", json!(0)),
+            ("HeartbeatTTL", json!(0)),
+            ("KnownLeader", json!(false)),
+            ("NumNodes", json!(0)),
+            ("SchedulingEligibility", json!("")),
+            ("Servers", Value::Null),
+            ("SignedIdentity", Value::Null),
+        ] {
+            assert_eq!(answer[k], v, "{k}");
+        }
+        assert!(s.node(NODE).is_none());
+        let r = send(api, "GET", &format!("/v1/node/{NODE}"), &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    // req: API-003 (the recorded purge errors; POST purges too; GET is
+    // refused; plan Q78)
+    #[tokio::test]
+    async fn purge_errors() {
+        let (api, log) = with_node().await;
+        for (path, step) in [
+            (uri("nope"), "purge-short-id"),
+            (uri("00000000-0000-0000-0000-000000000000"), "purge-unknown"),
+        ] {
+            let r = send(api.clone(), "POST", &path, &Value::Null).await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{step}");
+            assert_eq!(
+                text(r).await,
+                recorded("node_drain", step)["body"]["raw"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+        let r = send(api.clone(), "GET", &uri(NODE), &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let r = send(api, "POST", &uri(NODE), &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(log.reader().snapshot().node(NODE).is_none());
     }
 }

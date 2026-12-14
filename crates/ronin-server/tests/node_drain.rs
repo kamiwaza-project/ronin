@@ -297,3 +297,97 @@ fn evaluations_are_written_as_given() {
     let e = s.eval("e1").unwrap();
     assert_eq!((e.create_index, e.modify_index), (index, index));
 }
+
+mod purge {
+    use super::*;
+    use ronin_core::Env;
+    use ronin_server::commit::report;
+    use ronin_server::gc::{GcPlan, Target};
+    use ronin_server::{Leader, LeaderConfig};
+    use ronin_structs::Allocation;
+    use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
+
+    fn with_allocs() -> StateStore {
+        let mut store = store();
+        let mut txn = store.next_txn();
+        for (id, client) in [("run", "running"), ("done", "complete")] {
+            txn.upsert_alloc(Allocation {
+                id: id.into(),
+                namespace: "default".into(),
+                job_id: "web".into(),
+                node_id: "n1".into(),
+                desired_status: "run".into(),
+                client_status: client.into(),
+                ..Default::default()
+            });
+        }
+        txn.commit();
+        store
+    }
+
+    fn purge(
+        store: &mut StateStore,
+        id: &str,
+    ) -> Result<ronin_server::commit::Applied, ronin_server::commit::CommitError> {
+        let mut txn = store.next_txn();
+        let applied = apply(&mut txn, Write::NodePurge { node_id: id.into() }, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    // req: API-002 (a purge deletes the node, marks its live allocations
+    // lost (provisional) and reports the node removed; plan Q77)
+    #[test]
+    fn purging_marks_allocations_lost() {
+        let mut store = with_allocs();
+        let applied = purge(&mut store, "n1").unwrap();
+        let s = store.reader().snapshot();
+        assert!(s.node("n1").is_none());
+        assert_eq!(s.alloc("run").unwrap().client_status, "lost");
+        assert_eq!(s.alloc("done").unwrap().client_status, "complete");
+        assert_eq!(applied.removed_nodes, ["n1"]);
+        assert_eq!(
+            purge(&mut store, "n1").unwrap_err().to_string(),
+            "node n1 not found"
+        );
+    }
+
+    // req: spec 05 §3 (the leader forgets a purged node, and one GC
+    // deleted: its heartbeat is no longer tracked; plan Q77)
+    #[test]
+    fn the_leader_forgets_removed_nodes() {
+        for via_gc in [false, true] {
+            let clock = FakeClock::default();
+            let env = Env::new(
+                Arc::new(clock.clone()),
+                Arc::new(SeededRng::new(1)),
+                Arc::new(SeqIdGen::default()),
+            );
+            let mut leader = Leader::new(LeaderConfig::default(), &env);
+            let mut store = with_allocs();
+            leader.establish(&store.reader().snapshot());
+            assert_eq!(leader.heartbeats().tracked(), 1);
+            let mut txn = store.next_txn();
+            let index = txn.index();
+            let write = if via_gc {
+                let modify_index = txn.state().node("n1").unwrap().modify_index;
+                Write::Gc(GcPlan {
+                    nodes: vec![Target {
+                        id: "n1".into(),
+                        modify_index,
+                    }],
+                    ..Default::default()
+                })
+            } else {
+                Write::NodePurge {
+                    node_id: "n1".into(),
+                }
+            };
+            let applied = apply(&mut txn, write, NOW).unwrap();
+            txn.commit();
+            assert_eq!(applied.removed_nodes, ["n1"], "gc: {via_gc}");
+            report(&mut leader, &applied, index);
+            assert_eq!(leader.heartbeats().tracked(), 0, "gc: {via_gc}");
+        }
+    }
+}

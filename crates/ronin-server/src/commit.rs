@@ -136,6 +136,11 @@ pub enum Write {
         /// The drain's metadata.
         meta: Option<IndexMap<String, String>>,
     },
+    /// A node's purge: it is deleted, its live allocations lost (plan Q77).
+    NodePurge {
+        /// The node.
+        node_id: String,
+    },
     /// Evaluations, written as they are (the follow-ups of a node write,
     /// plan Q74, Q77).
     Evaluations(Vec<Arc<Evaluation>>),
@@ -249,6 +254,9 @@ pub struct Applied {
     pub nodes: Vec<Arc<Node>>,
     /// Nodes written as disconnected, with how long until they are lost.
     pub disconnected: Vec<(String, Duration)>,
+    /// Nodes the write deleted (purged, or collected): the leader forgets
+    /// them (plan Q77).
+    pub removed_nodes: Vec<String>,
 }
 
 /// A periodic parent is not evaluated: its children are (provisional
@@ -399,6 +407,9 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         } => applied
             .nodes
             .push(set_drain(txn, node_id, strategy, mark_eligible, meta, now)?),
+        Write::NodePurge { node_id } => {
+            purge_node(txn, node_id, &mut applied, &mut allocs_written)?;
+        }
         Write::Evaluations(evals) => {
             for e in evals {
                 applied.evals.push(eval(txn, e.as_ref().clone()));
@@ -1198,6 +1209,7 @@ fn collect(
     for t in &plan.nodes {
         if txn.state().node(&t.id).map(|n| n.modify_index) == Some(t.modify_index) {
             txn.delete_node(&t.id);
+            applied.removed_nodes.push(t.id.clone());
         }
     }
 }
@@ -1333,6 +1345,9 @@ pub fn report(leader: &mut Leader, applied: &Applied, index: u64) {
     }
     for (id, lost_after) in &applied.disconnected {
         leader.node_disconnected(id, *lost_after);
+    }
+    for id in &applied.removed_nodes {
+        leader.node_removed(id);
     }
 }
 
@@ -1523,4 +1538,34 @@ fn set_drain(
         NODE_ELIGIBLE.clone_into(&mut n.scheduling_eligibility);
     }
     Ok(node(txn, n))
+}
+
+/// The client status of an allocation whose node is gone (provisional,
+/// plan Q77).
+pub const ALLOC_LOST: &str = "lost";
+
+/// Deletes the node `id`, marking its live allocations lost (plan Q77).
+fn purge_node(
+    txn: &mut Txn<'_>,
+    id: String,
+    applied: &mut Applied,
+    allocs_written: &mut Vec<(String, String)>,
+) -> Result<(), CommitError> {
+    if txn.state().node(&id).is_none() {
+        return Err(CommitError::NotFound { what: "node", id });
+    }
+    let live: Vec<Allocation> = txn
+        .state()
+        .allocs_by_node(&id)
+        .filter(|a| !["complete", "failed", ALLOC_LOST].contains(&a.client_status.as_str()))
+        .map(|a| a.as_ref().clone())
+        .collect();
+    for mut a in live {
+        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
+        ALLOC_LOST.clone_into(&mut a.client_status);
+        alloc(txn, a);
+    }
+    txn.delete_node(&id);
+    applied.removed_nodes.push(id);
+    Ok(())
 }
