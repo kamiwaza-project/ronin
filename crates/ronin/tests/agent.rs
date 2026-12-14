@@ -877,3 +877,75 @@ async fn followups_over_a_socket() {
     assert_eq!(body(&unblock), "deployment not found");
     agent.stop().await.unwrap();
 }
+
+// req: spec 05 §3 (the dev agent's drainer acts on a drain at once: the
+// node's service allocation is marked to migrate and a node-drain
+// evaluation written; jobs HTTP API plan Q76)
+#[tokio::test]
+async fn the_dev_agent_drains_a_node() {
+    use indexmap::IndexMap;
+    use ronin_server::applier::{PlanQueue, PlanResult};
+    use ronin_server::commit::Write;
+    use ronin_server::plan_request::PlanRequest;
+    use ronin_structs::Allocation;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (addr, log) = (agent.http_addr, agent.log());
+    let node_id = "00000000-0000-0000-0000-0000000000aa";
+    let mut node = test_node();
+    node.id = node_id.into();
+    log.write(Write::UpsertNode(Box::new(node))).await.unwrap();
+    // Let the leader establish itself first: the commits must move it.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let job = test_job();
+    log.write(Write::Register {
+        job: Box::new(job.clone()),
+        eval_id: None,
+    })
+    .await
+    .unwrap();
+    let result = PlanResult {
+        committed: PlanRequest {
+            upsert: IndexMap::from([(
+                node_id.to_owned(),
+                vec![Allocation {
+                    id: "a1".into(),
+                    namespace: "default".into(),
+                    job_id: job.id.clone(),
+                    task_group: job.task_groups.as_ref().unwrap()[0].name.clone(),
+                    node_id: node_id.into(),
+                    desired_status: "run".into(),
+                    client_status: "running".into(),
+                    job: Some(Box::new(job)),
+                    ..Default::default()
+                }],
+            )]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    log.write(Write::Plan(PlanQueue::default().ticket(), result))
+        .await
+        .unwrap();
+    let r = request(
+        addr,
+        "POST",
+        &format!("/v1/node/{node_id}/drain"),
+        r#"{"DrainSpec": {"Deadline": 0}}"#,
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    let mut marked = false;
+    for _ in 0..100 {
+        let s = log.reader().snapshot();
+        marked = s
+            .alloc("a1")
+            .is_some_and(|a| a.desired_transition.migrate == Some(true))
+            && s.evals().any(|e| e.triggered_by == "node-drain");
+        if marked {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(marked, "the allocation is marked to migrate");
+    agent.stop().await.unwrap();
+}

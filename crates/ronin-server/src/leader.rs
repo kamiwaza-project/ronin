@@ -720,6 +720,14 @@ impl Leader {
         self.deployments.update(state);
     }
 
+    /// Looks at what a commit left in `state`: the deployment watcher and
+    /// the drainer move on it at once, not only at their next deadline
+    /// (plan Q76). The local log calls it after every commit.
+    pub fn state_committed(&mut self, state: &State) {
+        self.deployments.update(state);
+        self.drainer.update(state);
+    }
+
     /// Promotes a deployment's canaries (`deployment promote`); see
     /// [`DeploymentWatcher::promote`].
     ///

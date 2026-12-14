@@ -180,7 +180,7 @@ fn service_allocations_migrate_one_at_a_time_until_the_replacement_is_healthy() 
     d.update(&state(vec![n1()], vec![a("a1"), a("a2"), a("a3")], vec![]));
     let w = d.take();
     assert_eq!(w.migrate, ["a1"]);
-    assert_eq!(w.complete, Vec::<String>::new());
+    assert_eq!(ids(&w.complete), Vec::<String>::new());
     assert_eq!(w.evals.len(), 1);
     let e = &w.evals[0];
     assert_eq!(
@@ -495,7 +495,7 @@ fn system_allocations_drain_last() {
     ));
     let w = d.take();
     assert_eq!(sorted(w.migrate), ["s1", "s2"]);
-    assert_eq!(w.complete, [] as [std::string::String; 0]);
+    assert_eq!(ids(&w.complete), Vec::<String>::new());
 }
 
 // req: spec 05 §3 (drainer: ignore_system_jobs)
@@ -516,7 +516,7 @@ fn ignore_system_jobs_leaves_them_running_and_completes() {
     ));
     let w = d.take();
     assert_eq!(w.migrate, [] as [std::string::String; 0]);
-    assert_eq!(w.complete, ["n1"]);
+    assert_eq!(ids(&w.complete), ["n1"]);
 }
 
 // req: spec 05 §3 (drainer: completion)
@@ -542,7 +542,7 @@ fn a_drain_completes_once_when_nothing_is_left() {
     assert_eq!(
         w,
         DrainWrites {
-            complete: vec!["n1".into()],
+            complete: vec![done("n1")],
             ..DrainWrites::default()
         }
     );
@@ -553,7 +553,7 @@ fn a_drain_completes_once_when_nothing_is_left() {
     d.update(&state(vec![node("n1", None)], vec![], vec![]));
     assert!(d.take().is_empty());
     d.update(&draining);
-    assert_eq!(d.take().complete, ["n1"]);
+    assert_eq!(ids(&d.take().complete), ["n1"]);
 }
 
 // req: spec 05 §3 (drainer: migrate stanza pacing)
@@ -782,7 +782,7 @@ fn allocations_still_shutting_down_hold_up_system_jobs_and_completion() {
         vec![stopped(marked(alloc("s1", "n1", &sys)))],
         vec![],
     ));
-    assert_eq!(d.take().complete, ["n1"]);
+    assert_eq!(ids(&d.take().complete), ["n1"]);
 }
 
 // req: spec 05 §3 (drainer: migrate stanza pacing)
@@ -915,10 +915,24 @@ fn any_write_makes_the_writes_not_empty() {
             ..DrainWrites::default()
         },
         DrainWrites {
-            complete: vec!["n".into()],
+            complete: vec![done("n")],
             ..DrainWrites::default()
         },
     ] {
         assert!(!w.is_empty(), "{w:?}");
     }
+}
+
+/// A completion of the drain of `id` that started at the zero time.
+fn done(id: &str) -> ronin_server::DrainCompletion {
+    ronin_server::DrainCompletion {
+        node_id: id.into(),
+        started_at: ronin_structs::go::GoTime::default(),
+        deadline_reached: false,
+    }
+}
+
+/// The nodes of `completions`.
+fn ids(completions: &[ronin_server::DrainCompletion]) -> Vec<String> {
+    completions.iter().map(|c| c.node_id.clone()).collect()
 }

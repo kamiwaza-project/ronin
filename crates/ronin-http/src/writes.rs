@@ -229,6 +229,7 @@ pub async fn eligibility(
     Path(node_id): Path<String>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    crate::nodes::check_node_id(&node_id)?;
     let request: EligibilityBody =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
     if !ELIGIBILITIES.contains(&request.eligibility.as_str()) {

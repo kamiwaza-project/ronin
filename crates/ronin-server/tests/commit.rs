@@ -332,7 +332,9 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::Forced { .. }
             | Write::Stability { .. }
             | Write::UpsertNodePool(_)
-            | Write::DeleteNodePool { .. } => "request",
+            | Write::DeleteNodePool { .. }
+            | Write::NodeDrain { .. }
+            | Write::Evaluations(_) => "request",
         })
         .collect();
     assert_eq!(kinds, ["cancel", "failed", "plan", "evals"]);
@@ -505,7 +507,7 @@ mod outbox_parts {
             Write::Drain(DrainWrites {
                 migrate: vec!["a0".into(), "gone".into()],
                 evals: vec![Arc::new(eval("d1", "pending", 0))],
-                complete: vec!["n1".into(), "gone".into()],
+                complete: vec![done("n1"), done("gone")],
             }),
         );
         let s = store.reader().snapshot();
@@ -850,7 +852,7 @@ mod outbox_parts {
         apply(
             &mut txn,
             Write::Drain(DrainWrites {
-                complete: vec!["n1".into()],
+                complete: vec![done("n1")],
                 ..Default::default()
             }),
             NOW,
@@ -1072,7 +1074,7 @@ mod outbox_parts {
         let outbox = Outbox {
             expired: vec![Expired::Missed("n1".into())],
             drain: DrainWrites {
-                complete: vec!["n1".into()],
+                complete: vec![done("n1")],
                 ..Default::default()
             },
             launches: vec![Launch {
@@ -2505,5 +2507,14 @@ mod forced_launches {
                 .job("default", "cron/periodic-1")
                 .is_some()
         );
+    }
+}
+
+/// A completion of the drain of `id` that started at the zero time.
+fn done(id: &str) -> ronin_server::DrainCompletion {
+    ronin_server::DrainCompletion {
+        node_id: id.into(),
+        started_at: ronin_structs::go::GoTime::default(),
+        deadline_reached: false,
     }
 }

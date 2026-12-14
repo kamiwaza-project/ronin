@@ -47,7 +47,7 @@ pub use broker::{AckError, Broker, BrokerConfig, BrokerStats, Delivery};
 pub use deployments::{
     AllocHealth, DeploymentError, DeploymentUpdate, DeploymentWatcher, DeploymentWrites, Promotion,
 };
-pub use drainer::{DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
+pub use drainer::{DrainCompletion, DrainWrites, Drainer, TRIGGER_NODE_DRAIN};
 pub use gc::{CoreGc, GcConfig, GcPlan, JobTarget, Target};
 pub use heartbeat::{Expired, HeartbeatConfig, Heartbeats, MissedHeartbeat, missed_heartbeat};
 pub use leader::{Leader, LeaderConfig, Outbox, Refused};

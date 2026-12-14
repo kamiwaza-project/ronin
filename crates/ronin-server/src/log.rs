@@ -133,9 +133,9 @@ impl LocalLog {
                 let state = txn.commit();
                 self.handle.with(|leader| {
                     commit::report(leader, &applied, index);
-                    // Deployments move on what the commit changed (H11
-                    // Task 49); without one running this is a no-op.
-                    leader.watch_deployments(&state);
+                    // Deployments and drains move on what the commit
+                    // changed (H11 Task 49, H12 Q76).
+                    leader.state_committed(&state);
                 });
                 (index, applied)
             })

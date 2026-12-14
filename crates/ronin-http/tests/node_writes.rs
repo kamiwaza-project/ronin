@@ -20,10 +20,13 @@ use ronin_server::log::{LocalLog, Log};
 use ronin_structs::Node;
 use serde_json::{Value, json};
 
+/// A node ID of a UUID's length, as node writes require (plan Q78).
+const NODE: &str = "00000000-0000-0000-0000-000000000001";
+
 async fn with_node() -> (Api, Arc<LocalLog>) {
     let (api, log) = writable_api();
     log.write(Write::UpsertNode(Box::new(Node {
-        id: "n1".into(),
+        id: NODE.into(),
         scheduling_eligibility: "eligible".into(),
         ..Default::default()
     })))
@@ -33,7 +36,7 @@ async fn with_node() -> (Api, Arc<LocalLog>) {
 }
 
 fn body(value: &str) -> Value {
-    json!({"Eligibility": value, "NodeID": "n1"})
+    json!({"Eligibility": value, "NodeID": NODE})
 }
 
 // req: API-002 (the recorded eligibility answers: zeros, no evaluations,
@@ -43,7 +46,13 @@ async fn the_recorded_eligibility_answers() {
     let (api, _log) = with_node().await;
     for (step, method, index) in [("ineligible", "POST", 2), ("eligible", "PUT", 3)] {
         let want = recorded("nodes", step);
-        let r = send(api.clone(), method, "/v1/node/n1/eligibility", &body(step)).await;
+        let r = send(
+            api.clone(),
+            method,
+            &format!("/v1/node/{NODE}/eligibility"),
+            &body(step),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(
             r.headers()["content-type"],
@@ -62,7 +71,13 @@ async fn the_recorded_eligibility_answers() {
 async fn the_recorded_invalid_eligibility() {
     let (api, log) = with_node().await;
     let want = recorded("nodes", "eligibility-invalid");
-    let r = send(api, "POST", "/v1/node/n1/eligibility", &body("maybe")).await;
+    let r = send(
+        api,
+        "POST",
+        &format!("/v1/node/{NODE}/eligibility"),
+        &body("maybe"),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         r.headers()["content-type"],
@@ -79,14 +94,14 @@ async fn eligibility_is_written() {
     send(
         api.clone(),
         "POST",
-        "/v1/node/n1/eligibility",
+        &format!("/v1/node/{NODE}/eligibility"),
         &body("ineligible"),
     )
     .await;
-    let node = json_of(send(api, "GET", "/v1/node/n1", &Value::Null).await).await;
+    let node = json_of(send(api, "GET", &format!("/v1/node/{NODE}"), &Value::Null).await).await;
     let want = &recorded("nodes", "read-ineligible")["body"];
     assert_eq!(node["SchedulingEligibility"], want["SchedulingEligibility"]);
-    assert_eq!(log.reader().snapshot().node("n1").unwrap().modify_index, 2);
+    assert_eq!(log.reader().snapshot().node(NODE).unwrap().modify_index, 2);
 }
 
 // req: API-003 (a missing node is the recorded 404; a malformed body is a
@@ -98,14 +113,189 @@ async fn missing_nodes_are_404() {
     let r = send(
         api.clone(),
         "POST",
-        "/v1/node/nope/eligibility",
+        "/v1/node/00000000-0000-0000-0000-00000000ffff/eligibility",
         &body("eligible"),
     )
     .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(r.headers()["x-nomad-index"], "1");
     assert_eq!(text(r).await, want["body"]["text"].as_str().unwrap());
-    let r = send(api, "POST", "/v1/node/n1/eligibility", &json!([1])).await;
+    let r = send(
+        api,
+        "POST",
+        &format!("/v1/node/{NODE}/eligibility"),
+        &json!([1]),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(log.reader().snapshot().index(), 1);
+}
+
+mod drain {
+    use super::*;
+    use ronin_structs::{Allocation, Job};
+
+    fn uri(id: &str) -> String {
+        format!("/v1/node/{id}/drain")
+    }
+
+    /// The node, with a running allocation of the service job `web` on it.
+    async fn with_alloc() -> (Api, Arc<LocalLog>) {
+        let (api, log) = with_node().await;
+        let job = Job {
+            id: "web".into(),
+            name: "web".into(),
+            namespace: "default".into(),
+            r#type: "service".into(),
+            priority: 50,
+            ..Default::default()
+        };
+        log.write(Write::Register {
+            job: Box::new(job.clone()),
+            eval_id: None,
+        })
+        .await
+        .unwrap();
+        let result = ronin_server::applier::PlanResult {
+            committed: ronin_server::plan_request::PlanRequest {
+                upsert: indexmap::IndexMap::from([(
+                    NODE.to_owned(),
+                    vec![
+                        Allocation {
+                            id: "a0".into(),
+                            namespace: "default".into(),
+                            job_id: "web".into(),
+                            node_id: NODE.into(),
+                            task_group: "g".into(),
+                            desired_status: "run".into(),
+                            client_status: "running".into(),
+                            job: Some(Box::new(job.clone())),
+                            ..Default::default()
+                        },
+                        Allocation {
+                            id: "a1".into(),
+                            namespace: "default".into(),
+                            job_id: "web".into(),
+                            node_id: NODE.into(),
+                            task_group: "g".into(),
+                            desired_status: "run".into(),
+                            client_status: "running".into(),
+                            job: Some(Box::new(job)),
+                            ..Default::default()
+                        },
+                    ],
+                )]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        log.write(Write::Plan(
+            ronin_server::applier::PlanQueue::default().ticket(),
+            result,
+        ))
+        .await
+        .unwrap();
+        (api, log)
+    }
+
+    // req: API-002 (the recorded drain answers: setting writes no
+    // evaluation; MarkEligible answers the next index and names the
+    // evaluations of the jobs still on the node; plan Q74)
+    #[tokio::test]
+    async fn drain_answers_as_recorded() {
+        let (api, log) = with_alloc().await;
+        let want = recorded("node_drain", "drain");
+        let r = send(
+            api.clone(),
+            "POST",
+            &uri(NODE),
+            &json!({"DrainSpec": {"Deadline": 5_000_000_000_i64, "IgnoreSystemJobs": false}, "Meta": {"why": "test"}}),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let index = r.headers()["x-nomad-index"].to_str().unwrap().to_owned();
+        let answer = json_of(r).await;
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&answer), keys(&want["body"]));
+        assert_eq!(
+            (&answer["EvalCreateIndex"], &answer["EvalIDs"]),
+            (&json!(0), &Value::Null)
+        );
+        assert_eq!(answer["Index"].to_string(), index);
+        assert_eq!(answer["NodeModifyIndex"], answer["Index"]);
+        let node = log.reader().snapshot().node(NODE).unwrap().as_ref().clone();
+        assert_eq!(
+            (node.drain, node.scheduling_eligibility.as_str()),
+            (true, "ineligible")
+        );
+        // Mark eligible with the allocation still on the node.
+        let r = send(
+            api.clone(),
+            "PUT",
+            &uri(NODE),
+            &json!({"DrainSpec": null, "MarkEligible": true}),
+        )
+        .await;
+        let answer = json_of(r).await;
+        let index = answer["Index"].as_u64().unwrap();
+        assert_eq!(answer["EvalCreateIndex"], index + 1);
+        let ids = answer["EvalIDs"].as_array().unwrap().clone();
+        assert_eq!(ids.len(), 1);
+        let s = log.reader().snapshot();
+        let e = s.eval(ids[0].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (e.job_id.as_str(), e.triggered_by.as_str(), e.create_index),
+            ("web", "node-update", index + 1)
+        );
+        assert_eq!(s.node(NODE).unwrap().scheduling_eligibility, "eligible");
+        // Nothing left on the node: no evaluation, still the next index.
+        let (api, _log) = with_node().await;
+        let answer =
+            json_of(send(api, "POST", &uri(NODE), &json!({"MarkEligible": true})).await).await;
+        assert_eq!(answer["EvalIDs"], Value::Null);
+        assert_eq!(
+            answer["EvalCreateIndex"],
+            answer["Index"].as_u64().unwrap() + 1
+        );
+    }
+
+    // req: API-003 (the recorded drain errors: a short ID, an unknown one,
+    // a body that is not JSON (ronin's text); eligibility with a short ID;
+    // GET is refused; plan Q78)
+    #[tokio::test]
+    async fn drain_errors() {
+        let (api, _log) = with_node().await;
+        for (path, step) in [
+            (uri("nope"), "short-id"),
+            (uri("00000000-0000-0000-0000-000000000000"), "unknown-id"),
+            (
+                "/v1/node/nope/eligibility".to_owned(),
+                "eligibility-short-id",
+            ),
+        ] {
+            let r = send(
+                api.clone(),
+                "POST",
+                &path,
+                &json!({"DrainSpec": null, "Eligibility": "eligible"}),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{step}");
+            assert_eq!(
+                text(r).await,
+                recorded("node_drain", step)["body"]["raw"]
+                    .as_str()
+                    .unwrap(),
+                "{step}"
+            );
+        }
+        let r = common::post_raw(&api, &uri(NODE), "not json").await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let (halted, log) = with_node().await;
+        log.halt("stopped");
+        let r = send(halted, "POST", &uri(NODE), &json!({})).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let r = send(api, "GET", &uri(NODE), &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
 }

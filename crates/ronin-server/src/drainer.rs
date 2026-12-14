@@ -71,7 +71,19 @@ pub struct DrainWrites {
     pub evals: Vec<Arc<Evaluation>>,
     /// Nodes whose drain is complete: their `DrainStrategy` is cleared and
     /// `LastDrain` set to complete. They stay ineligible.
-    pub complete: Vec<String>,
+    pub complete: Vec<DrainCompletion>,
+}
+
+/// A drain found complete (plan Q75).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrainCompletion {
+    /// The node.
+    pub node_id: String,
+    /// When the drain judged complete started: a write applies only to
+    /// that drain, not to one set since.
+    pub started_at: GoTime,
+    /// Whether its deadline ended it (`-force`, or a deadline that passed).
+    pub deadline_reached: bool,
 }
 
 impl DrainWrites {
@@ -224,7 +236,15 @@ impl Drainer {
                 mark.extend(system.iter().filter(|a| live(a) && !self.is_marked(a)));
             }
             if !others_left && system.is_empty() && self.completing.insert(node.id.clone()) {
-                self.writes.complete.push(node.id.clone());
+                self.writes.complete.push(DrainCompletion {
+                    node_id: node.id.clone(),
+                    started_at: node
+                        .drain_strategy
+                        .as_deref()
+                        .map(|s| s.started_at)
+                        .unwrap_or_default(),
+                    deadline_reached: forced,
+                });
             }
         }
 

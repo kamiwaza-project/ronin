@@ -225,6 +225,10 @@ fn routes(api: Api) -> Router {
         .route("/v1/nodes", get(nodes::list))
         .route("/v1/node/{node_id}", get(nodes::read))
         .route(
+            "/v1/node/{node_id}/drain",
+            post(nodes::drain).put(nodes::drain),
+        )
+        .route(
             "/v1/node/{node_id}/eligibility",
             post(writes::eligibility).put(writes::eligibility),
         )

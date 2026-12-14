@@ -567,3 +567,16 @@ pub async fn seed_deployment(
     .unwrap()
     .0
 }
+
+/// `POST uri` with the raw text `body` against `api`.
+#[allow(dead_code, reason = "not every test file posts raw text")]
+pub async fn post_raw(api: &Api, uri: &str, body: &str) -> Response {
+    router(api.clone())
+        .oneshot(
+            Request::post(uri)
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}

@@ -219,4 +219,11 @@ fn deleting_pools() {
     );
     delete(&mut store, "api").unwrap();
     assert!(store.reader().snapshot().node_pool("api").is_none());
+    // An unused `default` is refused too (provisional).
+    let mut fresh = StateStore::new();
+    bootstrap(&mut fresh);
+    assert_eq!(
+        delete(&mut fresh, "default").map_err(failed),
+        Err(r#"deleting node pool "default" is not allowed"#.to_owned())
+    );
 }

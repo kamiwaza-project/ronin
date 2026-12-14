@@ -17,12 +17,14 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
+use indexmap::IndexMap;
 use ronin_core::IdGen;
 use ronin_scheduler::diff::{DIFF_NONE, job_diff};
 use ronin_state::{State, Txn};
 use ronin_structs::go::{Bytes, GoTime};
 use ronin_structs::{
-    AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, Evaluation, Job, Node, NodePool,
+    AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, DrainSpec, DrainStrategy,
+    Evaluation, Job, Node, NodeEvent, NodePool,
 };
 
 use crate::Leader;
@@ -37,7 +39,7 @@ use crate::eval_writes::{
 };
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
-use crate::leader::{EVAL_PENDING, Outbox};
+use crate::leader::{EVAL_PENDING, NODE_ELIGIBLE, Outbox};
 use crate::node_pools;
 use crate::periodic::Launch;
 use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
@@ -122,6 +124,21 @@ pub enum Write {
         /// The agent's region.
         region: String,
     },
+    /// A node's drain set or cancelled, and its eligibility restored with
+    /// `mark_eligible` (plan Q74).
+    NodeDrain {
+        /// The node.
+        node_id: String,
+        /// The drain to set; `None` cancels one.
+        strategy: Option<DrainSpec>,
+        /// Make the node eligible.
+        mark_eligible: bool,
+        /// The drain's metadata.
+        meta: Option<IndexMap<String, String>>,
+    },
+    /// Evaluations, written as they are (the follow-ups of a node write,
+    /// plan Q74, Q77).
+    Evaluations(Vec<Arc<Evaluation>>),
     /// A node's scheduling eligibility (plan Q27).
     Eligibility {
         /// The node's ID.
@@ -374,6 +391,19 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             applied.evals.push(eval(txn, e));
         }
         Write::UpsertNodePool(pool) => upsert_node_pool(txn, *pool)?,
+        Write::NodeDrain {
+            node_id,
+            strategy,
+            mark_eligible,
+            meta,
+        } => applied
+            .nodes
+            .push(set_drain(txn, node_id, strategy, mark_eligible, meta, now)?),
+        Write::Evaluations(evals) => {
+            for e in evals {
+                applied.evals.push(eval(txn, e.as_ref().clone()));
+            }
+        }
         Write::DeleteNodePool { name, region } => delete_node_pool(txn, &name, &region)?,
         Write::Eligibility {
             node_id,
@@ -718,24 +748,36 @@ fn drains(
     for e in drain.evals {
         applied.evals.push(eval(txn, e.as_ref().clone()));
     }
-    for id in &drain.complete {
-        let Some(n) = txn.state().node(id).map(|n| n.as_ref().clone()) else {
+    for c in &drain.complete {
+        // Only the drain judged complete: not one cancelled or set since.
+        let Some(n) = txn
+            .state()
+            .node(&c.node_id)
+            .filter(|n| {
+                n.drain_strategy
+                    .as_deref()
+                    .is_some_and(|s| s.started_at == c.started_at)
+            })
+            .map(|n| n.as_ref().clone())
+        else {
             continue;
         };
         let last = n.last_drain.clone().map(|b| *b).unwrap_or_default();
-        applied.nodes.push(node(
-            txn,
-            Node {
-                drain: false,
-                drain_strategy: None,
-                last_drain: Some(Box::new(DrainMetadata {
-                    status: DRAIN_COMPLETE.to_owned(),
-                    updated_at: now_time(now),
-                    ..last
-                })),
-                ..n
-            },
-        ));
+        let details = c
+            .deadline_reached
+            .then(|| IndexMap::from([("deadline_reached".to_owned(), "true".to_owned())]));
+        let mut n = Node {
+            drain: false,
+            drain_strategy: None,
+            last_drain: Some(Box::new(DrainMetadata {
+                status: DRAIN_COMPLETE.to_owned(),
+                updated_at: whole_second(now),
+                ..last
+            })),
+            ..n
+        };
+        push_event(txn.index(), &mut n, EVENT_DRAIN_COMPLETE, details, now);
+        applied.nodes.push(node(txn, n));
     }
 }
 
@@ -1391,4 +1433,94 @@ fn delete_node_pool(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), C
     }
     txn.delete_node_pool(name);
     Ok(())
+}
+
+/// `LastDrain.AccessorID` without ACLs (recorded).
+pub const ACCESSOR_ACLS_DISABLED: &str = "token:acls-disabled";
+/// `LastDrain.Status` of a running drain (recorded).
+pub const DRAIN_DRAINING: &str = "draining";
+/// `LastDrain.Status` of a cancelled drain (recorded with `curl`).
+pub const DRAIN_CANCELED: &str = "canceled";
+/// The node event of a drain set (recorded).
+pub const EVENT_DRAIN_SET: &str = "Node drain strategy set";
+/// The node event of a drain cancelled (recorded with `curl`).
+pub const EVENT_DRAIN_DISABLED: &str = "Node drain disabled";
+/// The node event of a drain completed (recorded).
+pub const EVENT_DRAIN_COMPLETE: &str = "Node drain complete";
+/// The subsystem of drain events (recorded).
+pub const SUBSYSTEM_DRAIN: &str = "Drain";
+
+/// `now` cut to whole seconds, as `LastDrain` keeps its times (recorded).
+fn whole_second(now: i64) -> GoTime {
+    now_time(now - now.rem_euclid(NANOS))
+}
+
+/// Appends a drain event to `n` at `index`.
+fn push_event(
+    index: u64,
+    n: &mut Node,
+    message: &str,
+    details: Option<IndexMap<String, String>>,
+    now: i64,
+) {
+    n.events.get_or_insert_with(Vec::new).push(NodeEvent {
+        create_index: index,
+        details,
+        message: message.to_owned(),
+        subsystem: SUBSYSTEM_DRAIN.to_owned(),
+        timestamp: now_time(now),
+    });
+}
+
+/// Sets or cancels the node's drain and restores its eligibility with
+/// `mark_eligible` (plan Q74).
+fn set_drain(
+    txn: &mut Txn<'_>,
+    id: String,
+    strategy: Option<DrainSpec>,
+    mark_eligible: bool,
+    meta: Option<IndexMap<String, String>>,
+    now: i64,
+) -> Result<Arc<Node>, CommitError> {
+    let index = txn.index();
+    let mut n = txn
+        .state()
+        .node(&id)
+        .map(|n| n.as_ref().clone())
+        .ok_or(CommitError::NotFound { what: "node", id })?;
+    if let Some(spec) = strategy {
+        let force_deadline = if spec.deadline > 0 {
+            now_time(now.saturating_add(spec.deadline))
+        } else {
+            GoTime::default()
+        };
+        n.drain = true;
+        "ineligible".clone_into(&mut n.scheduling_eligibility);
+        n.drain_strategy = Some(Box::new(DrainStrategy {
+            deadline: spec.deadline,
+            force_deadline,
+            ignore_system_jobs: spec.ignore_system_jobs,
+            started_at: now_time(now),
+        }));
+        n.last_drain = Some(Box::new(DrainMetadata {
+            accessor_id: ACCESSOR_ACLS_DISABLED.to_owned(),
+            meta,
+            started_at: whole_second(now),
+            status: DRAIN_DRAINING.to_owned(),
+            updated_at: whole_second(now),
+        }));
+        push_event(index, &mut n, EVENT_DRAIN_SET, None, now);
+    } else if n.drain_strategy.is_some() {
+        n.drain = false;
+        n.drain_strategy = None;
+        if let Some(last) = n.last_drain.as_deref_mut() {
+            DRAIN_CANCELED.clone_into(&mut last.status);
+            last.updated_at = whole_second(now);
+        }
+        push_event(index, &mut n, EVENT_DRAIN_DISABLED, None, now);
+    }
+    if mark_eligible {
+        NODE_ELIGIBLE.clone_into(&mut n.scheduling_eligibility);
+    }
+    Ok(node(txn, n))
 }
