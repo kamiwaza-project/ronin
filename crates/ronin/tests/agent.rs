@@ -1021,3 +1021,40 @@ async fn namespace_routes_over_a_socket() {
     );
     agent.stop().await.unwrap();
 }
+
+// req: VAR-001 (the dev agent serves variables: create, read, a refused
+// check-and-set with the current variable, delete, and a lock acquired and
+// renewed; jobs HTTP API Task 68)
+#[tokio::test]
+async fn variable_routes_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let created = request(addr, "PUT", "/v1/var/a/b", r#"{"Items": {"x": "1"}}"#).await;
+    assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+    let read = request(addr, "GET", "/v1/var/a/b", "").await;
+    assert!(body(&read).contains(r#""Items":{"x":"1"}"#), "{read}");
+    let refused = request(addr, "PUT", "/v1/var/a/b?cas=1", r#"{"Items": {"x": "2"}}"#).await;
+    assert!(refused.starts_with("HTTP/1.1 409"), "{refused}");
+    assert!(body(&refused).contains(r#""Items":{"x":"1"}"#), "{refused}");
+    let deleted = request(addr, "DELETE", "/v1/var/a/b", "").await;
+    assert!(deleted.starts_with("HTTP/1.1 204"), "{deleted}");
+    let acquired = request(
+        addr,
+        "PUT",
+        "/v1/var/l?lock-acquire",
+        r#"{"Lock": {"TTL": "10s"}}"#,
+    )
+    .await;
+    assert!(acquired.starts_with("HTTP/1.1 200"), "{acquired}");
+    let lock: serde_json::Value = serde_json::from_str(body(&acquired)).unwrap();
+    let id = lock["Lock"]["ID"].as_str().unwrap();
+    let renewed = request(
+        addr,
+        "PUT",
+        "/v1/var/l?lock-renew",
+        &format!(r#"{{"Lock": {{"ID": "{id}"}}}}"#),
+    )
+    .await;
+    assert!(renewed.starts_with("HTTP/1.1 200"), "{renewed}");
+    agent.stop().await.unwrap();
+}
