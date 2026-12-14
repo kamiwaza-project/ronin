@@ -48,6 +48,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H10 | Request and response conventions | recorded against the 2.0.7 reference: `pretty`, gzip and deflate responses, `X-Nomad-LastContact` on state reads, `Vary` and `X-Nomad-Protocol` headers, token headers ignored, `HEAD` refused (API-004, API-008 compression); the recorder learns raw and compressed bodies | — (CORS and `http_api_response_headers` need agent config files; ACL enforcement waits for the ACL milestone) |
 | H11 | Follow-ups and deployments | the recorded differences of existing routes (empty-table index 0, list order and `<CreateIndex>.<ID>` tokens, UUID prefix errors, `evaluate` with a body, trailing-slash redirects) and the deployment routes (`/v1/deployments`, `/v1/deployment/:id`, `/allocations`, pause, promote, fail, allocation-health, unblock; `/v1/job/:id/deployments`), all recorded against 2.0.7 | — (no dev-agent replay of deployments: they need a client) |
 | H12 | Node routes | node pools (the built-in `all` and `default`, list, read, upsert, delete, their nodes and jobs), node drain (set, cancel, `MarkEligible`, the dev agent's drainer driven by commits) and node purge, all recorded against 2.0.7 | — (no dev-agent replay of drain: it needs a client) |
+| H13 | Namespaces | the `default` namespace at index 1, namespace list/read/upsert/delete, jobs refused in unknown namespaces (and the recorded text for unknown pools), the `?namespace=` query overriding the body, all recorded against 2.0.7 | — |
 
 ## Open Questions
 
@@ -2024,3 +2025,175 @@ As built (the ledger rulings of Tasks 53–56 explain where this differs from th
 - **Purging a node that is draining**, or one whose allocations a drain is migrating: nothing is left pointing at the node, and the drainer and heartbeats forget it.
 - **A pool deleted while a job or node is written into it:** the delete re-checks in its write, so no node or job is left in a deleted pool.
 - **`MarkEligible` without a drain running:** eligibility changes, LastDrain stays, and no event that claims a cancel is appended.
+
+## H13: Namespaces
+
+Routes and bodies come from the public API docs (https://developer.hashicorp.com/nomad/api-docs/namespaces). Everything else was observed black-box (CR-2) with `curl` against the `nomad-reference` compose service on 2026-12-14. Task 58 turns those observations into recordings. The recording is the reference; where it differs from the list below, the recording wins.
+
+**What ronin has today:**
+- `ronin-structs::Namespace` and a namespaces table exist in the state (reads `namespace`, `namespaces`; snapshot record), but no namespace is ever written.
+- The routes take `?namespace=` (Q1) without checking that the namespace exists.
+- `job plan` and register fill an empty `Job.Namespace` from the query; a set one wins.
+
+**Observed:**
+- **The `default` namespace:**
+  - A fresh agent has `default` ("Default shared namespace") at index 1, the same write as the built-in node pools.
+  - It has a `Hash` (base64 of 32 bytes; derivation not observable) and `Quota: ""`.
+  - The configuration fields (`Capabilities`, `ConsulConfiguration`, `NodePoolConfiguration`, `VaultConfiguration`, `OptionalExtraClaims`, `RequiredExtraClaims`) are `null`.
+- **Reads:**
+  - `GET /v1/namespaces` lists by name at the namespaces table's index; `prefix` is a plain string.
+  - `GET /v1/namespace/:name` answers at the namespace's own `ModifyIndex`, or 404 `Namespace not found` with the read headers.
+  - `GET /v1/namespace` (no name) is the 405 `Invalid method`.
+- **Writes:**
+  - `PUT`/`POST /v1/namespace` and `/v1/namespace/:name` take the namespace as the body and answer 200 with an empty body and the index.
+  - An update keeps `CreateIndex`. `default` can be updated.
+- **Errors on writing a namespace:**
+  - a path name that is not the body's is 400 `Namespace name does not match request path`;
+  - a name outside `^[a-zA-Z0-9-]{1,128}$` (no `_`; also empty) is **500** `Invalid namespace "<name>": 1 error occurred:\n\t* invalid name "<name>". Must match regex ^[a-zA-Z0-9-]{1,128}$\n\n`;
+  - a `Quota` is 500 `namespace "<name>" using non-existent quota "<quota>"` (quotas are Enterprise).
+- **`DELETE /v1/namespace/:name`:**
+  - 200, empty body;
+  - `default` is 500 `can not delete default namespace`;
+  - an unknown namespace is 500 `namespace not found`;
+  - with non-terminal jobs it is 500 `1 error occurred:\n\t* namespace "<name>" has non-terminal jobs in regions: [global]\n\n`;
+  - after the job's purge it deletes.
+- **Jobs:**
+  - Registering into a namespace that does not exist is 500 `1 error occurred:\n\t* job "<id>" is in nonexistent namespace "<ns>"\n\n`.
+  - A job in a nonexistent node pool is 500 `1 error occurred:\n\t* job "<id>" is in nonexistent node pool "<pool>"\n\n`. This corrects H12's provisional 400 and bare text.
+  - `PUT /v1/jobs?namespace=a` with `Job.Namespace: "b"` registers the job in `a`: the query wins over the body, and the body counts only without the query. This revises Q1.
+  - Reads in a nonexistent namespace (`/v1/jobs`, `/v1/job/:id`, `/v1/evaluations`, `/v1/allocations`) answer as for an empty one (`[]`, 404), not with an error.
+
+Not in H13:
+- namespace capabilities, Consul/Vault configuration and node pool configuration (Enterprise or agent configuration);
+- ACL-scoped namespace lists.
+
+### H13 Open Questions
+
+- **Q79 (default namespace, recorded):**
+  - `ronin_server::node_pools::bootstrap` (renamed `bootstrap` in a `ronin-server::builtins` module, or extended in place) writes `default` with the pools at index 1.
+  - Its `Hash` is ronin's own (as Q73). Recordings mark `Hash` volatile.
+- **Q80 (namespace reads, recorded; provisional where marked):**
+  - The list is by name with name tokens (Q35, provisional for the token).
+  - `prefix` is plain; `filter` applies.
+  - A single read answers at the namespace's `ModifyIndex`. A missing one is 404 `Namespace not found` at the table's index.
+- **Q81 (namespace writes, recorded):**
+  - The checks run in order: path against body (400), then the name regex (500), then a quota (500).
+  - An update keeps `CreateIndex`, and the hash follows the content.
+  - The configuration fields are kept as sent: ronin stores them and does not act on them.
+- **Q82 (namespace deletes, recorded):**
+  - The checks run in order: `default` first, then unknown, then non-terminal jobs (status other than `dead`, as Q73).
+  - The delete re-checks in its write.
+- **Q83 (jobs and namespaces, recorded):**
+  - `register` (and `job plan`, `dispatch` children inherit the parent's) checks the namespace exists in the write.
+  - The check runs before the pool check. Both are 500 multierrors with the recorded texts.
+  - A failing check returns `CommitError::Failed`, so the text passes unchanged.
+- **Q84 (the namespace query, recorded):**
+  - An explicit `?namespace=` names the job's namespace, whatever `Job.Namespace` says.
+  - Without it, `Job.Namespace` counts, and empty means `default`.
+  - `*` names none, so the body or `default` counts (Q1 kept for `*`).
+  - Q1 is revised accordingly for `job plan`, register and validate.
+
+### H13 Interfaces
+
+- **`ronin-server::commit`:**
+  - `Write::UpsertNamespace(Box<Namespace>)`
+  - `Write::DeleteNamespace { name, region }`
+- **`ronin-server::namespaces`** (new): `DEFAULT`, `DESC_DEFAULT`, `validate(&Namespace) -> Result<(), String>` (the recorded texts), `namespace_hash`, `check_job_namespace(&State, &Job) -> Result<(), String>`.
+- **`ronin-server::node_pools`:** `bootstrap` also writes `default`, or a new `ronin_server::builtins::bootstrap` does both and the dev agent calls it.
+- **`ronin-http::namespaces`** (new): `list`, `read`, `upsert_any`, `upsert_named`, `delete`.
+- **`ronin-http::response::Scope`:** it records whether `namespace` was given, so register and plan can tell an explicit query from the default.
+
+### Task 58: Record namespaces
+
+**Files:**
+- Create `fixtures/api/scenarios/namespaces.toml`. It is client-free; compat-api replays it in Task 62. Steps:
+  - the default namespace;
+  - list, prefix, page;
+  - upsert by both routes, read, update;
+  - update `default` and read it;
+  - errors: path mismatch, bad name, `_`, empty, quota;
+  - `GET /v1/namespace`;
+  - register a parameterized job into `dev`, then into a missing namespace (body only, query only);
+  - a job into a missing node pool;
+  - the query against the body;
+  - reads in a missing namespace;
+  - delete with jobs, purge, delete, delete `default`, delete unknown.
+
+  `Hash` is volatile.
+- Record twice and diff.
+- Update `docs/protocol/http-api.md` (a Namespaces section; the corrected pool text; covered routes) and Q79–Q84 where the recording differs.
+
+- [ ] **Step 1:** write the scenario, record twice, `fixtures diff` → ok. Then the docs and Q updates.
+- [ ] **Step 2: commit** `feat(fixtures): namespaces scenario`.
+
+### Task 59: The default namespace and namespace reads
+
+**Files:**
+- Create `crates/ronin-server/src/namespaces.rs`.
+- Modify the bootstrap (Q79).
+- Create `crates/ronin-http/src/namespaces.rs` (`list`, `read`; routes).
+- Test `crates/ronin-http/tests/namespaces.rs`, `crates/ronin-server/tests/namespaces.rs`, `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `the_default_namespace_as_recorded`;
+  - `namespace_reads_match_the_recording` (list, prefix, page, read at its own index, 404);
+  - `namespace_reads_block`;
+  - in the agent tests, a fresh agent lists `default` at index 1.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: the default namespace and namespace reads`.
+
+### Task 60: Namespace writes
+
+**Files:** Modify `commit.rs`, `ronin-server/src/namespaces.rs`, `ronin-http/src/namespaces.rs`; Test the server and http namespace tests.
+
+- [ ] **Step 1: write the tests:**
+  - `namespace_writes_match_the_recording`: both routes, the `default` update, the error texts and statuses, the empty 200;
+  - `deleting_namespaces`: default, unknown, with jobs, after the purge;
+  - `the_hash_follows_the_namespace`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q81, Q82). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: namespace writes`.
+
+### Task 61: Jobs need their namespace; the query wins
+
+**Files:**
+- Modify `commit.rs` (register check, Q83), `node_pools::check_job_pool` (the recorded 500 multierror text), `crates/ronin-http/src/jobs.rs` and `response.rs` (Q84).
+- Test the server tests (namespaces, node_pools), `crates/ronin-http/tests/job_writes.rs`, `tests/job_plan.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `a_job_needs_its_namespace` (body only, query only: the recorded texts);
+  - `a_job_in_a_missing_pool_as_recorded` (500 multierror);
+  - `the_query_namespace_wins` (`?namespace=a` with `Namespace: "b"` registers into `a`; without the query, `b`; `*`, the body or `default`);
+  - `reads_in_a_missing_namespace_are_empty`.
+
+  Adjust the H12 test `a_job_needs_its_pool` to the recorded text and status. Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `fix: jobs need their namespace; the namespace query wins`.
+
+### Task 62: Replay and close
+
+**Files:** Modify `devenv/scripts/compat-api.sh` (`namespaces` joins the defaults); Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `namespace_routes_over_a_socket`:
+  - `default` at index 1;
+  - create and delete `dev`;
+  - a job into a missing namespace is the recorded 500.
+
+  Run → PASS.
+- [ ] **Step 2:** run:
+  - `./dev compat-api` (`example-status`, `conventions`, `node_pools`, `namespaces`);
+  - all gates and the coverage baseline;
+  - mutants on the new and changed modules, with their own `CARGO_TARGET_DIR` (never the shared one);
+  - task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: namespace routes against the dev agent`.
+
+### H13 Review Focus
+
+- **Every existing test that registers a job in a namespace other than `default`** (the H8 cross-namespace job lists, `namespace=*` reads, the deployment namespace test) now needs that namespace to exist. Those tests must create it, not lose their cross-namespace coverage.
+- **The bootstrap writes `default` and the pools in one write at index 1.** Index 0 for an untouched jobs table (Q61) and the pools' recorded index 1 must both stay.
+- **The query/body precedence (Q84) for every route that takes a job body:** plan, register, validate and `/v1/job/:id` PUT. An explicit `?namespace=default` must override a body's `b`.
+- **A namespace deleted while a job is registered into it:** the register's check is in its write, so no job is left in a deleted namespace.
+- **Pool and namespace checks on a job update** that only changes other fields: an existing job in a namespace deleted since (impossible by Q82) or a pool deleted since (possible only for terminal jobs) re-registers per the same rules.
