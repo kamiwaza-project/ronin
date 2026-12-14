@@ -382,11 +382,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             applied.nodes.push(node(txn, *n));
         }
         Write::Register { job, eval_id } => {
-            // The namespace first, then the pool: each a 500 multierror
-            // (recorded, plan Q83).
-            namespaces::check_job_namespace(txn.state(), &job)
-                .and_then(|()| node_pools::check_job_pool(txn.state(), &job))
-                .map_err(|e| CommitError::Failed(node_pools::multierror(&[e])))?;
+            check_job_home(txn.state(), &job)?;
             register(txn, *job, eval_id, TRIGGER_JOB_REGISTER, now, &mut applied);
         }
         Write::Deregister {
@@ -1003,6 +999,8 @@ fn revert_job(
         version_tag: None,
         ..old
     };
+    // A revert registers too: not into a namespace or pool gone since.
+    check_job_home(txn.state(), &job)?;
     let job = register_job(txn, job, now);
     if !is_parent(&job) {
         let e = job_eval(eval_id, &job, TRIGGER_JOB_REGISTER, now);
@@ -1660,4 +1658,13 @@ fn delete_namespace(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), C
     }
     txn.delete_namespace(name);
     Ok(())
+}
+
+/// Refuses a job whose namespace, then node pool, does not exist: each a
+/// 500 multierror with the recorded text (plan Q83). Every write that
+/// registers a job checks it in the write.
+fn check_job_home(state: &State, job: &Job) -> Result<(), CommitError> {
+    namespaces::check_job_namespace(state, job)
+        .and_then(|()| node_pools::check_job_pool(state, job))
+        .map_err(|e| CommitError::Failed(node_pools::multierror(&[e])))
 }

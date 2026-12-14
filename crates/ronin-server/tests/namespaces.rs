@@ -254,3 +254,56 @@ fn a_job_needs_its_namespace() {
         Err(r#"job "k" is in nonexistent namespace "ghost""#.to_owned())
     );
 }
+
+// req: API-003 (a revert applies the register checks: a stopped job whose
+// namespace was deleted since is not brought back into it; plan Q83)
+#[test]
+fn a_revert_needs_the_namespace() {
+    let mut store = store();
+    write(&mut store, Write::UpsertNamespace(Box::new(ns("dev")))).unwrap();
+    let job = Job {
+        id: "j".into(),
+        name: "j".into(),
+        namespace: "dev".into(),
+        r#type: "batch".into(),
+        ..Default::default()
+    };
+    write(
+        &mut store,
+        Write::Register {
+            job: Box::new(job),
+            eval_id: None,
+        },
+    )
+    .unwrap();
+    write(
+        &mut store,
+        Write::Deregister {
+            namespace: "dev".into(),
+            job_id: "j".into(),
+            purge: false,
+            eval_id: "e".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        store.reader().snapshot().job("dev", "j").unwrap().status,
+        "dead",
+        "a stopped job does not hold its namespace"
+    );
+    delete(&mut store, "dev").unwrap();
+    let reverted = write(
+        &mut store,
+        Write::Revert {
+            namespace: "dev".into(),
+            job_id: "j".into(),
+            target: ronin_server::commit::VersionRef::Number(0),
+            enforce_prior: None,
+            eval_id: "r".into(),
+        },
+    );
+    assert_eq!(
+        reverted.map_err(|e| e.to_string()),
+        Err("1 error occurred:\n\t* job \"j\" is in nonexistent namespace \"dev\"\n\n".to_owned())
+    );
+}

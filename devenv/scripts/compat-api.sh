@@ -25,23 +25,25 @@ agent=""
 # No agent outlives the script, whatever fails.
 trap '[ -n "$agent" ] && kill -TERM "$agent" 2>/dev/null || true' EXIT
 
-# Starts a fresh dev agent for one scenario and waits until it serves (not
-# for whatever else might hold the port to answer). Returns non-zero when
-# it does not start.
+# Starts a fresh dev agent for one scenario, logging to its own file (a
+# shared one could show the previous agent's ready line), and waits until it
+# serves (not for whatever else might hold the port to answer). Returns
+# non-zero when it does not start.
 start_agent() {
-    "$target/debug/ronin" agent -dev 2>"$out/agent.log" &
+    log="$out/$1.agent.log"
+    "$target/debug/ronin" agent -dev 2>"$log" &
     agent=$!
     tries=0
-    until grep -q "HTTP API on http://$addr" "$out/agent.log" 2>/dev/null; do
+    until grep -q "HTTP API on http://$addr" "$log" 2>/dev/null; do
         if ! kill -0 "$agent" 2>/dev/null; then
             echo "compat-api: the agent exited at start" >&2
-            cat "$out/agent.log" >&2
+            cat "$log" >&2
             return 1
         fi
         tries=$((tries + 1))
         if [ "$tries" -ge 15 ]; then
             echo "compat-api: the agent did not start in 15 s" >&2
-            cat "$out/agent.log" >&2
+            cat "$log" >&2
             return 1
         fi
         sleep 1
@@ -65,7 +67,7 @@ stop_agent() {
     wait "$agent" || agent_status=$?
     if [ "$agent_status" -ne 0 ]; then
         echo "compat-api: the agent exited with $agent_status" >&2
-        cat "$out/agent.log" >&2
+        cat "$log" >&2
         status=1
     fi
     agent=""
@@ -74,7 +76,7 @@ stop_agent() {
 # A fresh agent per scenario, as fixtures/api/record.sh records each
 # against a fresh reference: no scenario sees another's state.
 for name in "$@"; do
-    start_agent || exit 1
+    start_agent "$name" || exit 1
     cargo xtask fixtures record --target "http://$addr" --out "$out" \
         "fixtures/api/scenarios/$name.toml" || status=1
     stop_agent
