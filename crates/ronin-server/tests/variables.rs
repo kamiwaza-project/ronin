@@ -59,10 +59,13 @@ fn variable_paths_as_recorded() {
 mod writes {
     use std::collections::BTreeMap;
 
+    use std::time::Duration;
+
     use ronin_server::commit::{CommitError, VarConflict, VarOp, Write, apply};
     use ronin_server::node_pools::bootstrap;
     use ronin_state::StateStore;
     use ronin_structs::Namespace;
+    use ronin_structs::variable::VariableLock;
 
     fn set(path: &str, cas: Option<u64>) -> Write {
         Write::SetVariable {
@@ -70,7 +73,7 @@ mod writes {
             path: path.into(),
             items: BTreeMap::from([("x".to_owned(), "1".to_owned())]),
             cas,
-            op: VarOp::Set,
+            op: VarOp::Set { lock: None },
         }
     }
 
@@ -152,5 +155,114 @@ mod writes {
             refused.map(|_| ()).unwrap_err().to_string(),
             super::recorded("delete-namespace-with-variables")
         );
+    }
+
+    fn lock_op(path: &str, op: VarOp) -> Write {
+        Write::SetVariable {
+            namespace: "default".into(),
+            path: path.into(),
+            items: BTreeMap::new(),
+            cas: None,
+            op,
+        }
+    }
+
+    fn lock(id: &str) -> VariableLock {
+        VariableLock {
+            id: id.into(),
+            ttl: Duration::from_secs(10),
+            lock_delay: Duration::from_secs(1),
+        }
+    }
+
+    fn refusal(w: Result<ronin_server::commit::Applied, CommitError>) -> VarConflict {
+        match w {
+            Err(CommitError::Variable(c)) => *c,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // req: VAR-001 (locks are decided in the write: an acquire on a held
+    // lock, a release with another ID, a write or delete while locked are
+    // refused; a release keeps the items and the modify time; plan Q90)
+    #[test]
+    fn locks_are_decided_in_the_write() {
+        let mut store = StateStore::new();
+        bootstrap(&mut store);
+        let mut txn = store.txn(2).unwrap();
+        assert_eq!(
+            refusal(apply(
+                &mut txn,
+                lock_op("l", VarOp::Release { id: "a".into() }),
+                1
+            )),
+            VarConflict::Gone
+        );
+        apply(&mut txn, set("l", None), 5).unwrap();
+        assert_eq!(
+            refusal(apply(
+                &mut txn,
+                lock_op("l", VarOp::Release { id: "a".into() }),
+                6
+            )),
+            VarConflict::Unlocked
+        );
+        let v = apply(&mut txn, lock_op("l", VarOp::Acquire(lock("a"))), 6)
+            .unwrap()
+            .variable
+            .unwrap();
+        assert_eq!(v.lock, Some(lock("a")));
+        assert!(v.items.is_empty(), "the acquire's items replace the old");
+        assert_eq!(v.modify_time, 6);
+        let held = VarConflict::Held {
+            namespace: "default".into(),
+            path: "l".into(),
+        };
+        let locked = VarConflict::Locked {
+            namespace: "default".into(),
+            path: "l".into(),
+        };
+        assert_eq!(
+            refusal(apply(&mut txn, lock_op("l", VarOp::Acquire(lock("b"))), 7)),
+            held
+        );
+        assert_eq!(
+            refusal(apply(
+                &mut txn,
+                lock_op("l", VarOp::Release { id: "b".into() }),
+                7
+            )),
+            held
+        );
+        assert_eq!(refusal(apply(&mut txn, set("l", None), 7)), locked);
+        assert_eq!(
+            refusal(apply(
+                &mut txn,
+                Write::DeleteVariable {
+                    namespace: "default".into(),
+                    path: "l".into(),
+                    cas: None
+                },
+                7
+            )),
+            locked
+        );
+        let mut by_holder = set("l", None);
+        if let Write::SetVariable { op, .. } = &mut by_holder {
+            *op = VarOp::Set {
+                lock: Some("a".into()),
+            };
+        }
+        let v = apply(&mut txn, by_holder, 8).unwrap().variable.unwrap();
+        assert_eq!(
+            v.lock.as_ref().map(|l| (l.ttl, l.lock_delay)),
+            Some((Duration::from_secs(15), Duration::from_secs(15)))
+        );
+        let v = apply(&mut txn, lock_op("l", VarOp::Release { id: "a".into() }), 9)
+            .unwrap()
+            .variable
+            .unwrap();
+        assert_eq!((v.lock.clone(), v.modify_time), (None, 8));
+        assert_eq!(v.items["x"], "1");
     }
 }

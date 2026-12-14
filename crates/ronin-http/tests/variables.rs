@@ -23,6 +23,23 @@ use serde_json::Value;
 
 const SCENARIO: &str = "variables";
 
+/// `v` with its placeholders filled, `<uuid:N>` as the N-th ID the test
+/// API's sequential generator hands out.
+fn filled(v: &Value) -> Value {
+    fn ids(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), ids(x))).collect()),
+            Value::Array(a) => Value::Array(a.iter().map(ids).collect()),
+            Value::String(s) if s.starts_with("<uuid:") => {
+                let n: u64 = s[6..s.len() - 1].parse().unwrap();
+                Value::String(format!("00000000-0000-0000-0000-{n:012x}"))
+            }
+            other => other.clone(),
+        }
+    }
+    concrete(&ids(v))
+}
+
 /// Asserts that `r` answers as `step`: status, content type, index and
 /// known-leader headers (absent where the recording has none), next token,
 /// location, and the body (raw text, or JSON with the placeholders filled).
@@ -63,7 +80,7 @@ async fn as_recorded(r: Response, step: &str) {
     } else {
         let got: Value =
             serde_json::from_str(&body).unwrap_or_else(|e| panic!("{step}: {e}: {body:?}"));
-        assert_eq!(got, concrete(&want["body"]), "{step}: body");
+        assert_eq!(got, filled(&want["body"]), "{step}: body");
     }
 }
 
@@ -258,7 +275,8 @@ fn request_of(step: &str, vars: &[(&str, String)]) -> (String, String, Option<St
         Value::Object(m) if m.len() == 1 && m.contains_key("text") => {
             Some(m["text"].as_str().unwrap().to_owned())
         }
-        json => Some(json.to_string()),
+        // Captured lock IDs are recorded as `<uuid:N>`.
+        json => Some(filled(json).to_string()),
     };
     (
         s["request"]["method"].as_str().unwrap().to_owned(),
@@ -575,4 +593,119 @@ async fn a_filter_fails_on_its_first_selector() {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{filter}");
         assert!(text(r).await.contains("/Path at part 0"), "{filter}");
     }
+}
+
+/// The scenario's lock steps, up to its lapse.
+const LOCK_STEPS: &[&str] = &[
+    "renew-missing",
+    "release-missing",
+    "lock-ttl-short",
+    "lock-ttl-long",
+    "lock-ttl-invalid",
+    "lock-defaults",
+    "lock-no-lock-object",
+    "lock-long-ttl",
+    "create-l",
+    "renew-unlocked",
+    "release-unlocked",
+    "acquire",
+    "read-locked",
+    "acquire-again",
+    "renew",
+    "renew-wrong",
+    "write-locked",
+    "delete-locked",
+    "release-with-items",
+    "release-wrong",
+    "release",
+    "read-released",
+    "acquire-after-release",
+];
+
+// req: VAR-001 (locks as recorded: acquire, the TTL bounds and defaults,
+// renew and release with the right and a wrong ID, writes and deletes
+// refused while locked; plan Q90)
+#[tokio::test]
+async fn locks_match_the_recording() {
+    let (api, _log) = common::writable_api_with_pools();
+    replay(&api, &["list-empty"], &[]).await;
+    replay(&api, WRITE_STEPS, &[("modify", "3".to_owned())]).await;
+    replay(&api, LOCK_STEPS, &[]).await;
+}
+
+// req: VAR-001 (lock durations: a number is nanoseconds, a negative TTL is
+// out of range, a lock delay of zero takes the default; a plain write may
+// not define a lock but its holder may write; observed, plan Q90)
+#[tokio::test]
+async fn lock_rules_observed() {
+    let (api, _log) = common::writable_api_with_pools();
+    let put = |uri: &'static str, body: &'static str| {
+        let api = api.clone();
+        async move { common::send_raw(api, "PUT", uri, body.as_bytes()).await }
+    };
+    let r = put(
+        "/v1/var/n?lock-acquire",
+        r#"{"Lock": {"TTL": 10000000000}}"#,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let v = common::json_of(r).await;
+    assert_eq!(v["Lock"]["TTL"], "10s");
+    assert_eq!(v["Lock"]["LockDelay"], "15s");
+    assert_eq!(v.get("Items"), None, "an acquire without items has none");
+    let id = v["Lock"]["ID"].as_str().unwrap().to_owned();
+    let r = put("/v1/var/m?lock-acquire", r#"{"Lock": {"TTL": "-10s"}}"#).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        text(r).await,
+        "RPC Error:: 400,1 error occurred:\n\t* TTL must be between 10 seconds and 24 hours\n\n"
+    );
+    let r = put("/v1/var/m?lock-acquire&cas=0", r#"{"Items": {"x": "1"}}"#).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.headers().get("x-nomad-index"), None);
+    assert_eq!(text(r).await, "CAS can't be used with lock operations");
+    let r = put(
+        "/v1/var/m",
+        r#"{"Items": {"x": "1"}, "Lock": {"TTL": "10s"}}"#,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.headers()["x-nomad-index"], "0");
+    assert_eq!(
+        text(r).await,
+        "RPC Error:: 400,RPC Error:: 400,variable should not contain lock definition"
+    );
+    // The holder writes, and its lock takes the defaults again.
+    let body = format!(r#"{{"Items": {{"x": "2"}}, "Lock": {{"ID": "{id}"}}}}"#);
+    let r = common::send_raw(api.clone(), "PUT", "/v1/var/n", body.as_bytes()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let v = common::json_of(r).await;
+    assert_eq!(
+        (v["Lock"]["ID"].as_str(), v["Lock"]["TTL"].as_str()),
+        (Some(id.as_str()), Some("15s"))
+    );
+    assert_eq!(v["Items"]["x"], "2");
+    // `Lock: {}` on an unlocked variable takes a lock with the defaults.
+    let r = put("/v1/var/o", r#"{"Items": {"x": "1"}, "Lock": {}}"#).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let v = common::json_of(r).await;
+    assert_eq!(
+        (v["Lock"]["TTL"].as_str(), v["Lock"]["LockDelay"].as_str()),
+        (Some("15s"), Some("15s"))
+    );
+    // Other lock fields, and an ID that is no string, are not read.
+    let r = put(
+        "/v1/var/p?lock-acquire",
+        r#"{"Lock": {"ttl": "10s", "Other": 1, "ID": 5, "LockDelay": null}}"#,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let v = common::json_of(r).await;
+    assert_eq!(
+        (v["Lock"]["TTL"].as_str(), v["Lock"]["LockDelay"].as_str()),
+        (Some("10s"), Some("15s"))
+    );
+    // ... and on a locked one it is no holder's.
+    let r = put("/v1/var/o", r#"{"Items": {"x": "1"}, "Lock": {}}"#).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
 }

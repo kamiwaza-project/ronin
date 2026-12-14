@@ -26,10 +26,14 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ronin_server::commit::{CommitError, VarConflict, VarOp, Write};
 use ronin_server::log::LogError;
-use ronin_server::variables::{check_path, check_size};
+use ronin_server::variables::{
+    ERR_LOCK_DEFINITION, ERR_LOCK_TTL, ERR_LOCKED, ERR_NO_LOCK, ERR_NO_VARIABLE, ERR_RELEASE_ITEMS,
+    MAX_LOCK_TTL, MIN_LOCK_TTL, check_path, check_size, new_lock,
+};
 use ronin_state::Table;
+use ronin_structs::duration::parse_go;
 use ronin_structs::filter::{self, Expr};
-use ronin_structs::variable::Variable;
+use ronin_structs::variable::{Variable, VariableLock};
 use serde::Deserialize;
 
 use crate::Api;
@@ -37,7 +41,9 @@ use crate::blocking::{BlockingQuery, blocking};
 use crate::conventions::redirect_to;
 use crate::gojson::{self, Node};
 use crate::listing::{Key, ListQuery, json_list, list_page};
-use crate::response::{ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write};
+use crate::response::{
+    ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write, multierror,
+};
 use crate::writes::refused;
 
 /// 400: `GET /v1/var/` (recorded `read-no-path`).
@@ -205,6 +211,35 @@ struct VarBody {
     namespace: Option<String>,
     /// The items; `None` when the body has none.
     items: Option<BTreeMap<String, String>>,
+    /// The lock object, when the body has one.
+    lock: Option<LockBody>,
+}
+
+/// A body's `Lock` object (Go: `TTL` and `LockDelay` are `interface{}`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LockBody {
+    /// `TTL`, as written.
+    ttl: Option<Node>,
+    /// `LockDelay`, as written.
+    lock_delay: Option<Node>,
+    /// `ID`.
+    id: String,
+}
+
+/// Reads a body's `Lock` object, its fields matched without case.
+fn lock_body(members: Vec<(String, Node)>) -> LockBody {
+    let mut lock = LockBody::default();
+    for (key, node) in members {
+        let set = |slot: &mut Option<Node>| *slot = Some(node.clone()).filter(|n| *n != Node::Null);
+        if key.eq_ignore_ascii_case("TTL") {
+            set(&mut lock.ttl);
+        } else if key.eq_ignore_ascii_case("LockDelay") {
+            set(&mut lock.lock_delay);
+        } else if let (true, Node::String(id)) = (key.eq_ignore_ascii_case("ID"), node) {
+            lock.id = id;
+        }
+    }
+    lock
 }
 
 fn unmarshal(kind: &str, field: &str, go_type: &str) -> String {
@@ -286,8 +321,8 @@ fn var_body(raw: &[u8]) -> Result<VarBody, String> {
                     other.kind()
                 ));
             }
-            // A lock is read by the lock operations; other fields are
-            // ignored.
+            (Some("Lock"), Node::Object(members)) => body.lock = Some(lock_body(members)),
+            // A `null` lock is none; other fields are ignored.
             _ => {}
         }
     }
@@ -327,11 +362,25 @@ fn rpc_refused(reason: &str) -> Refusal {
 fn conflict(c: &VarConflict) -> Response {
     let (body, index) = match c {
         VarConflict::Changed(v) => (v.as_ref().clone(), Some(v.modify_index)),
-        VarConflict::Missing { namespace, path } => (Variable::zero(namespace, path), Some(0)),
+        VarConflict::Missing { namespace, path } | VarConflict::Locked { namespace, path } => {
+            (Variable::zero(namespace, path), Some(0))
+        }
+        VarConflict::Held { namespace, path } => (Variable::zero(namespace, path), None),
+        VarConflict::Gone => return refused_at_zero(ERR_NO_VARIABLE),
+        VarConflict::Unlocked => return refused_at_zero(ERR_NO_LOCK),
     };
     // A stored variable always serializes.
     let json = serde_json::to_string(&body).unwrap_or_default();
     text(StatusCode::CONFLICT, json, index)
+}
+
+/// 500 at index 0 (recorded `release-missing`, `release-unlocked`).
+fn refused_at_zero(reason: &str) -> Response {
+    text(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        reason.to_owned(),
+        Some(0),
+    )
 }
 
 /// A write's failure: a conflict as 409, the rest as every route answers.
@@ -350,6 +399,15 @@ pub struct VarWriteQuery {
     pub namespace: Option<String>,
     /// The `ModifyIndex` the writer saw.
     pub cas: Option<String>,
+    /// Present: take the variable's lock.
+    #[serde(rename = "lock-acquire")]
+    pub lock_acquire: Option<String>,
+    /// Present: renew the variable's lock.
+    #[serde(rename = "lock-renew")]
+    pub lock_renew: Option<String>,
+    /// Present: release the variable's lock.
+    #[serde(rename = "lock-release")]
+    pub lock_release: Option<String>,
 }
 
 /// The `cas` parameter (Go's `strconv.ParseUint` texts, observed).
@@ -404,13 +462,88 @@ pub async fn put(
     Ok(set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0))
 }
 
+/// The lock operation a write's query names, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockOp {
+    Acquire,
+    Renew,
+    Release,
+}
+
+impl VarWriteQuery {
+    fn lock_op(&self) -> Option<LockOp> {
+        if self.lock_acquire.is_some() {
+            Some(LockOp::Acquire)
+        } else if self.lock_renew.is_some() {
+            Some(LockOp::Renew)
+        } else {
+            self.lock_release.as_ref().map(|_| LockOp::Release)
+        }
+    }
+}
+
+/// A lock duration as written: a Go duration text or a number of
+/// nanoseconds; `None` for none (or another JSON kind, provisional).
+///
+/// # Errors
+/// 400 `time: invalid duration "<text>"` for text that is no duration.
+fn lock_duration(node: Option<&Node>) -> Result<Option<i128>, Refusal> {
+    let nanos = |d: std::time::Duration| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX);
+    match node {
+        Some(Node::String(text)) => {
+            let (sign, digits) = match text.strip_prefix('-') {
+                Some(rest) => (-1, rest),
+                None => (1, text.as_str()),
+            };
+            parse_go(digits)
+                .map(|d| Some(sign * nanos(d)))
+                .ok_or_else(|| bad_request(format!("time: invalid duration {text:?}")))
+        }
+        // Go reads a JSON number into `interface{}` as a float.
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a float of nanoseconds, truncated as Go converts it"
+        )]
+        Some(Node::Number(n)) => Ok(n.parse::<f64>().ok().map(|f| f as i128)),
+        _ => Ok(None),
+    }
+}
+
+/// The lock an acquire asks for, its TTL checked (plan Q90).
+fn acquired_lock(api: &Api, body: Option<&LockBody>) -> Result<VariableLock, Refusal> {
+    let ttl = lock_duration(body.and_then(|l| l.ttl.as_ref()))?.unwrap_or(0);
+    let delay = lock_duration(body.and_then(|l| l.lock_delay.as_ref()))?.unwrap_or(0);
+    let as_duration = |n: i128| std::time::Duration::from_nanos(u64::try_from(n).unwrap_or(0));
+    let lock = new_lock(String::new(), as_duration(ttl), as_duration(delay));
+    let in_bounds = ttl >= 0 && (MIN_LOCK_TTL..=MAX_LOCK_TTL).contains(&lock.ttl);
+    if !in_bounds {
+        return Err(rpc_refused(&multierror(&[ERR_LOCK_TTL.to_owned()])));
+    }
+    Ok(VariableLock {
+        id: api.ids.generate().to_string(),
+        ..lock
+    })
+}
+
 async fn set(api: &Api, path: String, q: VarWriteQuery, raw: &[u8]) -> Result<Response, Refusal> {
     let body = var_body(raw).map_err(bad_request)?;
     let cas = parse_cas(q.cas.as_deref())?;
-    let items = body
-        .items
-        .filter(|items| !items.is_empty())
-        .ok_or_else(|| bad_request(ERR_NO_ITEMS))?;
+    let op = q.lock_op();
+    if op.is_some() && cas.is_some() {
+        return Err(bad_request(ERR_CAS_LOCK));
+    }
+    let items = body.items.unwrap_or_default();
+    if op == Some(LockOp::Renew) {
+        let namespace = write_namespace(body.namespace, q.namespace)?;
+        let id = body.lock.map(|l| l.id).unwrap_or_default();
+        return renew(api, &namespace, &path, &id);
+    }
+    if op == Some(LockOp::Release) && !items.is_empty() {
+        return Err(rpc_refused(ERR_RELEASE_ITEMS));
+    }
+    if op.is_none() && items.is_empty() {
+        return Err(bad_request(ERR_NO_ITEMS));
+    }
     let namespace = write_namespace(body.namespace, q.namespace)?;
     check_path(&path).map_err(|e| rpc_refused(&e))?;
     let sized = Variable {
@@ -418,6 +551,27 @@ async fn set(api: &Api, path: String, q: VarWriteQuery, raw: &[u8]) -> Result<Re
         ..Variable::default()
     };
     check_size(&sized).map_err(rpc_refused)?;
+    let lock = body.lock;
+    let op = match op {
+        Some(LockOp::Acquire) => VarOp::Acquire(acquired_lock(api, lock.as_ref())?),
+        Some(_) => VarOp::Release {
+            id: lock.map(|l| l.id).unwrap_or_default(),
+        },
+        None => {
+            if lock
+                .as_ref()
+                .is_some_and(|l| l.ttl.is_some() || l.lock_delay.is_some())
+            {
+                return Err(rpc_refused(&format!("{RPC_400}{ERR_LOCK_DEFINITION}")));
+            }
+            // A lock object names its holder, or takes a new lock (observed).
+            let lock = lock.map(|l| Some(l.id).filter(|id| !id.is_empty()));
+            VarOp::Set {
+                lock: lock.map(|id| id.unwrap_or_else(|| api.ids.generate().to_string())),
+            }
+        }
+    };
+    let released = matches!(op, VarOp::Release { .. });
     let (index, applied) = api
         .log
         .write(Write::SetVariable {
@@ -425,13 +579,49 @@ async fn set(api: &Api, path: String, q: VarWriteQuery, raw: &[u8]) -> Result<Re
             path,
             items: sized.items,
             cas,
-            op: VarOp::Set,
+            op,
         })
         .await
         .map_err(|e| write_failed(api, &e))?;
     // A set always writes its variable.
     let v = applied.variable.unwrap_or_default();
-    Ok(json_write(index, v.as_ref()))
+    // A release answers without the items (recorded `release`).
+    let v = if released {
+        v.without_items()
+    } else {
+        v.as_ref().clone()
+    };
+    Ok(json_write(index, &v))
+}
+
+/// A lock renew: no write. The variable without its items, and no index
+/// (recorded `renew`); its refusals without an index too.
+fn renew(api: &Api, namespace: &str, path: &str, id: &str) -> Result<Response, Refusal> {
+    let state = api.reader().snapshot();
+    let v = state.variable(namespace, path).ok_or_else(|| {
+        Refusal(Box::new(text(
+            StatusCode::NOT_FOUND,
+            ERR_NO_VARIABLE.to_owned(),
+            None,
+        )))
+    })?;
+    let held = v.lock.as_ref().ok_or_else(|| {
+        Refusal(Box::new(text(
+            StatusCode::CONFLICT,
+            ERR_NO_LOCK.to_owned(),
+            None,
+        )))
+    })?;
+    if held.id != id {
+        return Err(Refusal(Box::new(text(
+            StatusCode::CONFLICT,
+            ERR_LOCKED.to_owned(),
+            None,
+        ))));
+    }
+    let mut r = json_write(0, &v.without_items());
+    r.headers_mut().remove(HEADER_INDEX);
+    Ok(r)
 }
 
 /// `DELETE /v1/var/:path`: deletes the variable; 204 with the index.

@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ronin_state::Txn;
-use ronin_structs::variable::Variable;
+use ronin_structs::variable::{Variable, VariableLock};
 
 use crate::commit::CommitError;
 
@@ -64,8 +65,65 @@ pub fn check_size(v: &Variable) -> Result<(), &'static str> {
 /// What a variable write does (plan Q88, Q90).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarOp {
-    /// Writes the items.
-    Set,
+    /// Writes the items. With `lock`, the body named a lock: the holder's
+    /// ID, or a new one for an unlocked variable; the lock then takes the
+    /// default durations (observed).
+    Set {
+        /// The lock the body names, if any.
+        lock: Option<String>,
+    },
+    /// Writes the items with a new lock, unless one is held.
+    Acquire(VariableLock),
+    /// Clears the lock with this ID; the items and modify time stay.
+    Release {
+        /// The holder's lock ID.
+        id: String,
+    },
+}
+
+/// A lock's `TTL` and `LockDelay` when none is given (recorded
+/// `lock-defaults`).
+pub const DEFAULT_LOCK_DURATION: Duration = Duration::from_secs(15);
+
+/// The shortest lock TTL (recorded `lock-ttl-short`).
+pub const MIN_LOCK_TTL: Duration = Duration::from_secs(10);
+
+/// The longest lock TTL (recorded `lock-ttl-long`).
+pub const MAX_LOCK_TTL: Duration = Duration::from_hours(24);
+
+/// A TTL outside the bounds (recorded).
+pub const ERR_LOCK_TTL: &str = "TTL must be between 10 seconds and 24 hours";
+
+/// 409/500: no such variable to renew or release (recorded).
+pub const ERR_NO_VARIABLE: &str = "variable doesn't exist";
+
+/// 409/500: the variable holds no lock (recorded).
+pub const ERR_NO_LOCK: &str = "variable doesn't hold a lock";
+
+/// 409: a renew with another lock's ID (recorded `renew-wrong`).
+pub const ERR_LOCKED: &str = "attempting to modify locked variable";
+
+/// 400: a release with items (recorded `release-with-items`).
+pub const ERR_RELEASE_ITEMS: &str = "lock release operation doesn't take variable items";
+
+/// 400: a plain write that sets lock durations (observed).
+pub const ERR_LOCK_DEFINITION: &str = "variable should not contain lock definition";
+
+/// A new lock: `ttl` and `lock_delay` defaulted when zero (plan Q90).
+#[must_use]
+pub fn new_lock(id: String, ttl: Duration, lock_delay: Duration) -> VariableLock {
+    let or_default = |d: Duration| {
+        if d.is_zero() {
+            DEFAULT_LOCK_DURATION
+        } else {
+            d
+        }
+    };
+    VariableLock {
+        id,
+        ttl: or_default(ttl),
+        lock_delay: or_default(lock_delay),
+    }
 }
 
 /// Why a variable write was refused (plan Q89, Q90): the route answers 409
@@ -83,6 +141,27 @@ pub enum VarConflict {
         /// Its path.
         path: String,
     },
+    /// A plain write or delete on a locked variable: the zero body at
+    /// index 0.
+    Locked {
+        /// Its namespace.
+        namespace: String,
+        /// Its path.
+        path: String,
+    },
+    /// An acquire while a lock is held, or a release with another ID: the
+    /// zero body without an index.
+    Held {
+        /// Its namespace.
+        namespace: String,
+        /// Its path.
+        path: String,
+    },
+    /// A release of a variable that does not exist: 500
+    /// [`ERR_NO_VARIABLE`].
+    Gone,
+    /// A release of a variable without a lock: 500 [`ERR_NO_LOCK`].
+    Unlocked,
 }
 
 /// A variable write (the fields of `Write::SetVariable`).
@@ -131,16 +210,48 @@ pub fn set(txn: &mut Txn<'_>, write: Set, now: i64) -> Result<Arc<Variable>, Com
     let index = txn.index();
     let current = txn.state().variable(&write.namespace, &write.path).cloned();
     check_cas(current.as_ref(), &write.namespace, &write.path, write.cas)?;
-    let VarOp::Set = write.op;
+    let held = current.as_ref().and_then(|c| c.lock.as_ref());
+    let named = || (write.namespace.clone(), write.path.clone());
+    let (lock, items, modify_time) = match write.op {
+        VarOp::Set { lock } => {
+            if held.is_some_and(|h| lock.as_deref() != Some(h.id.as_str())) {
+                let (namespace, path) = named();
+                return Err(conflict(VarConflict::Locked { namespace, path }));
+            }
+            let lock = lock.map(|id| new_lock(id, Duration::ZERO, Duration::ZERO));
+            (lock, write.items, now)
+        }
+        VarOp::Acquire(lock) => {
+            if held.is_some() {
+                let (namespace, path) = named();
+                return Err(conflict(VarConflict::Held { namespace, path }));
+            }
+            (Some(lock), write.items, now)
+        }
+        VarOp::Release { id } => {
+            let current = current
+                .as_ref()
+                .ok_or_else(|| conflict(VarConflict::Gone))?;
+            let held = current
+                .lock
+                .as_ref()
+                .ok_or_else(|| conflict(VarConflict::Unlocked))?;
+            if held.id != id {
+                let (namespace, path) = named();
+                return Err(conflict(VarConflict::Held { namespace, path }));
+            }
+            (None, current.items.clone(), current.modify_time)
+        }
+    };
     let v = Arc::new(Variable {
-        lock: current.as_ref().and_then(|c| c.lock.clone()),
+        lock,
         create_index: current.as_ref().map_or(index, |c| c.create_index),
         create_time: current.as_ref().map_or(now, |c| c.create_time),
         modify_index: index,
-        modify_time: now,
+        modify_time,
         namespace: write.namespace,
         path: write.path,
-        items: write.items,
+        items,
     });
     txn.upsert_variable(Arc::clone(&v));
     Ok(v)
@@ -158,6 +269,12 @@ pub fn delete(
 ) -> Result<(), CommitError> {
     let current = txn.state().variable(namespace, path).cloned();
     check_cas(current.as_ref(), namespace, path, cas)?;
+    if current.is_some_and(|c| c.lock.is_some()) {
+        return Err(conflict(VarConflict::Locked {
+            namespace: namespace.to_owned(),
+            path: path.to_owned(),
+        }));
+    }
     txn.delete_variable(namespace, path);
     Ok(())
 }
