@@ -300,20 +300,18 @@ async fn the_namespace_comes_from_the_query() {
     let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
     assert_eq!(got["Diff"]["Type"], "Added");
     assert_eq!(got["JobModifyIndex"], 0);
+    // An explicit query wins over the job's own namespace (plan Q84,
+    // recorded `register-query-wins`); without the query the body counts.
     let mut body: Value = serde_json::from_str(&request_body("plan-scale-up")).unwrap();
     body["Job"]["Namespace"] = json!("default");
-    let r = send(
-        api().0,
-        "POST",
-        &format!("{PLAN}?namespace=other"),
-        &body.to_string(),
-    )
-    .await;
-    let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
-    assert_eq!(
-        got["Diff"]["Type"], "Edited",
-        "the job's own namespace wins"
-    );
+    for (uri, want) in [
+        (format!("{PLAN}?namespace=other"), "Added"),
+        (PLAN.to_owned(), "Edited"),
+    ] {
+        let r = send(api().0, "POST", &uri, &body.to_string()).await;
+        let got: Value = serde_json::from_str(&body_text(r).await).unwrap();
+        assert_eq!(got["Diff"]["Type"], want, "{uri}");
+    }
 }
 
 // req: API-003 (a job type no scheduler runs is invalid)

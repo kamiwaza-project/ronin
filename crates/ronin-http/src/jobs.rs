@@ -42,15 +42,26 @@ pub const PLAN_NO_JOB: &str = "Job must be specified";
 /// 400: the job's ID is not the one in the path (provisional, plan Q2).
 pub const PLAN_ID_MISMATCH: &str = "Job ID does not match";
 
+/// The `namespace` query as given, if it was (plan Q84).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct GivenNamespace {
+    /// The query's namespace.
+    pub namespace: Option<String>,
+}
+
 /// The job of a request body, as registration would store it: missing is
-/// a 400, an empty namespace is the query's (unless that is `*`), and it is
-/// canonicalized for `region`; a job that does not decode is a 400.
+/// a 400; an explicit `?namespace=` names its namespace whatever the body
+/// says, else the body's counts, empty meaning the default (`*` names
+/// none; plan Q84, recorded); it is canonicalized for `region`; a job that
+/// does not decode is a 400.
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] as said.
 pub(crate) fn submitted_job(
     raw: Option<Value>,
     scope: Scope,
+    given: &GivenNamespace,
     region: &str,
 ) -> Result<Job, ApiError> {
     let Some(mut raw_job) = raw else {
@@ -63,7 +74,11 @@ pub(crate) fn submitted_job(
             Some(Value::String(ns)) => ns.is_empty(),
             Some(_) => false,
         };
-        if unset && scope.namespace != NAMESPACE_ANY {
+        let explicit = given
+            .namespace
+            .as_deref()
+            .is_some_and(|ns| !ns.is_empty() && ns != NAMESPACE_ANY);
+        if explicit || (unset && scope.namespace != NAMESPACE_ANY) {
             j.insert("Namespace".to_owned(), Value::String(scope.namespace));
         }
     }
@@ -85,11 +100,12 @@ pub async fn plan(
     State(api): State<Api>,
     Path(job_id): Path<String>,
     Query(scope): Query<Scope>,
+    Query(given): Query<GivenNamespace>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let bad_body = || ApiError::BadRequest(ERR_BAD_BODY.to_owned());
     let request: PlanBody = serde_json::from_slice(&body).map_err(|_| bad_body())?;
-    let job = submitted_job(request.job, scope, &api.region)?;
+    let job = submitted_job(request.job, scope, &given, &api.region)?;
     if job.id != job_id {
         return Err(ApiError::BadRequest(PLAN_ID_MISMATCH.to_owned()));
     }

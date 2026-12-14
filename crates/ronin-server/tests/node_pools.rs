@@ -246,7 +246,10 @@ fn a_job_needs_its_pool() {
     };
     assert_eq!(
         write(&mut store, register("gone")).map_err(|e| e.to_string()),
-        Err(r#"job "web" is in nonexistent node pool "gone""#.to_owned())
+        Err(
+            "1 error occurred:\n\t* job \"web\" is in nonexistent node pool \"gone\"\n\n"
+                .to_owned()
+        )
     );
     for ok in ["", "default", "all"] {
         assert!(write(&mut store, register(ok)).is_ok(), "{ok:?}");

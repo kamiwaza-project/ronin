@@ -382,7 +382,11 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             applied.nodes.push(node(txn, *n));
         }
         Write::Register { job, eval_id } => {
-            node_pools::check_job_pool(txn.state(), &job).map_err(CommitError::Rejected)?;
+            // The namespace first, then the pool: each a 500 multierror
+            // (recorded, plan Q83).
+            namespaces::check_job_namespace(txn.state(), &job)
+                .and_then(|()| node_pools::check_job_pool(txn.state(), &job))
+                .map_err(|e| CommitError::Failed(node_pools::multierror(&[e])))?;
             register(txn, *job, eval_id, TRIGGER_JOB_REGISTER, now, &mut applied);
         }
         Write::Deregister {

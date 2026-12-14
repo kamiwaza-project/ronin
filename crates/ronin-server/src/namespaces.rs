@@ -47,6 +47,26 @@ pub fn validate(ns: &Namespace) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a job whose namespace does not exist (recorded text, plan
+/// Q83). An empty namespace and `default` always count as existing.
+///
+/// # Errors
+/// The text to answer (without its multierror frame).
+pub fn check_job_namespace(
+    state: &ronin_state::State,
+    job: &ronin_structs::Job,
+) -> Result<(), String> {
+    let ns = job.namespace.as_str();
+    if ns.is_empty() || ns == DEFAULT || state.namespace(ns).is_some() {
+        Ok(())
+    } else {
+        Err(format!(
+            "job {:?} is in nonexistent namespace {ns:?}",
+            job.id
+        ))
+    }
+}
+
 /// A namespace's hash (provisional, plan Q79: the reference's derivation
 /// is not observable): SHA-256 over its name, description, meta in key
 /// order and quota, each length-prefixed.

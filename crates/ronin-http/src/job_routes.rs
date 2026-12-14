@@ -391,6 +391,7 @@ pub struct JobValidateResponse {
 pub async fn validate(
     State(api): State<Api>,
     Query(scope): Query<Scope>,
+    Query(given): Query<crate::jobs::GivenNamespace>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let mut raw: Value = body_of(&body)?;
@@ -398,7 +399,7 @@ pub async fn validate(
         Some(job) => job.take(),
         None => raw,
     };
-    let job = submitted_job(Some(job), scope, &api.region)?;
+    let job = submitted_job(Some(job), scope, &given, &api.region)?;
     let problems = problems_of(&job);
     let body = JobValidateResponse {
         error: if problems.is_empty() {

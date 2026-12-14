@@ -187,12 +187,20 @@ async fn parents_get_no_evaluation() {
 // req: API-003 (malformed registrations)
 #[tokio::test]
 async fn malformed_registrations_are_400() {
-    let (api, _log) = writable_api();
+    let (api, log) = writable_api();
     for body in [json!({}), json!({"Job": 5}), json!("x")] {
         let r = send(api.clone(), "PUT", "/v1/jobs", &body).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{body}");
     }
     // POST is the same as PUT.
+    log.write(ronin_server::commit::Write::UpsertNamespace(Box::new(
+        ronin_structs::Namespace {
+            name: "apps".into(),
+            ..Default::default()
+        },
+    )))
+    .await
+    .unwrap();
     let r = send(
         api,
         "POST",
@@ -521,5 +529,124 @@ async fn removing_a_parent_job_writes_no_evaluation() {
             evals_before,
             "{kind} {purge}"
         );
+    }
+}
+
+mod namespaces {
+    use super::*;
+
+    async fn with_namespaces(log: &LocalLog, names: &[&str]) {
+        for name in names {
+            log.write(ronin_server::commit::Write::UpsertNamespace(Box::new(
+                ronin_structs::Namespace {
+                    name: (*name).into(),
+                    ..Default::default()
+                },
+            )))
+            .await
+            .unwrap();
+        }
+    }
+
+    fn body_in(ns: Option<&str>) -> Value {
+        let mut body = request_body("register");
+        if let Some(ns) = ns {
+            body["Job"]["Namespace"] = json!(ns);
+        }
+        body
+    }
+
+    /// The namespace the job `fixture-jobs` was registered in.
+    fn namespace_of(log: &LocalLog) -> String {
+        log.reader()
+            .snapshot()
+            .jobs()
+            .find(|j| j.id == "fixture-jobs")
+            .unwrap()
+            .namespace
+            .clone()
+    }
+
+    // req: API-004 (an explicit ?namespace= wins over Job.Namespace; without
+    // it the body counts; `*` names none; plan Q84, recorded
+    // `register-query-wins`)
+    #[tokio::test]
+    async fn the_query_namespace_wins() {
+        for (query, body_ns, want) in [
+            ("?namespace=a", Some("b"), "a"),
+            ("", Some("b"), "b"),
+            ("?namespace=*", Some("b"), "b"),
+            ("?namespace=default", Some("b"), "default"),
+            ("", None, "default"),
+        ] {
+            let (api, log) = writable_api();
+            with_namespaces(&log, &["a", "b"]).await;
+            let r = send(api, "PUT", &format!("/v1/jobs{query}"), &body_in(body_ns)).await;
+            assert_eq!(r.status(), StatusCode::OK, "{query} {body_ns:?}");
+            assert_eq!(namespace_of(&log), want, "{query} {body_ns:?}");
+        }
+    }
+
+    // req: API-003 (a job in a namespace or node pool that does not exist is
+    // the recorded 500 multierror, by body or by query; plan Q83)
+    #[tokio::test]
+    async fn a_job_needs_its_namespace() {
+        for (uri, body, id, step) in [
+            (
+                "/v1/jobs",
+                body_in(Some("ghost")),
+                "k",
+                "register-missing-body",
+            ),
+            (
+                "/v1/jobs?namespace=ghost",
+                body_in(None),
+                "k",
+                "register-missing-query",
+            ),
+        ] {
+            let (api, log) = writable_api();
+            let mut body = body;
+            body["Job"]["ID"] = json!(id);
+            body["Job"]["Name"] = json!(id);
+            let r = send(api, "PUT", uri, &body).await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{step}");
+            assert_eq!(
+                text(r).await,
+                recorded("namespaces", step)["body"]["raw"]
+                    .as_str()
+                    .unwrap(),
+                "{step}"
+            );
+            assert_eq!(log.reader().snapshot().jobs().count(), 0);
+        }
+        let (api, _log) = writable_api();
+        let mut body = body_in(None);
+        body["Job"]["ID"] = json!("p");
+        body["Job"]["Name"] = json!("p");
+        body["Job"]["NodePool"] = json!("ghostpool");
+        let r = send(api, "PUT", "/v1/jobs", &body).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            text(r).await,
+            recorded("namespaces", "register-missing-pool")["body"]["raw"]
+                .as_str()
+                .unwrap()
+        );
+    }
+
+    // req: API-004 (reads in a namespace that does not exist answer as for
+    // an empty one; recorded)
+    #[tokio::test]
+    async fn reads_in_a_missing_namespace_are_empty() {
+        let (api, _log) = writable_api();
+        for (uri, status) in [
+            ("/v1/jobs?namespace=ghost", StatusCode::OK),
+            ("/v1/job/j?namespace=ghost", StatusCode::NOT_FOUND),
+            ("/v1/evaluations?namespace=ghost", StatusCode::OK),
+        ] {
+            let r = send(api.clone(), "GET", uri, &Value::Null).await;
+            assert_eq!(r.status(), status, "{uri}");
+        }
     }
 }

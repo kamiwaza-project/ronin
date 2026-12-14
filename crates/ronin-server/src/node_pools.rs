@@ -90,10 +90,10 @@ pub fn pool_hash(pool: &NodePool) -> Vec<u8> {
 /// Refuses a job whose pool does not exist (the public node pool docs:
 /// "the node pool must exist beforehand, otherwise the job registration
 /// results in an error"). An empty pool is `default`; the built-in pools
-/// always exist. The text is provisional (not recorded).
+/// always exist. The text is recorded (`register-missing-pool`).
 ///
 /// # Errors
-/// The text to answer.
+/// The text to answer (without its multierror frame).
 pub fn check_job_pool(state: &ronin_state::State, job: &ronin_structs::Job) -> Result<(), String> {
     let pool = job.node_pool.as_str();
     if pool.is_empty()

@@ -228,3 +228,29 @@ fn deleting_namespaces() {
     delete(&mut store, "old").unwrap();
     assert!(store.reader().snapshot().namespace("old").is_none());
 }
+
+// req: API-003 (a job's namespace must exist; empty and `default` always
+// do; the recorded text; plan Q83)
+#[test]
+fn a_job_needs_its_namespace() {
+    let mut store = StateStore::new();
+    let mut txn = store.next_txn();
+    txn.upsert_namespace(ns("dev"));
+    let s = txn.commit();
+    let job = |namespace: &str| Job {
+        id: "k".into(),
+        namespace: namespace.into(),
+        ..Default::default()
+    };
+    for ok in ["", "default", "dev"] {
+        assert_eq!(
+            ronin_server::namespaces::check_job_namespace(&s, &job(ok)),
+            Ok(()),
+            "{ok:?}"
+        );
+    }
+    assert_eq!(
+        ronin_server::namespaces::check_job_namespace(&s, &job("ghost")),
+        Err(r#"job "k" is in nonexistent namespace "ghost""#.to_owned())
+    );
+}

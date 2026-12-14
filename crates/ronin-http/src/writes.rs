@@ -40,11 +40,12 @@ struct RegisterBody {
 pub async fn register(
     State(api): State<Api>,
     Query(scope): Query<Scope>,
+    Query(given): Query<crate::jobs::GivenNamespace>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let request: RegisterBody =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
-    let job = submitted_job(request.job, scope, &api.region)?;
+    let job = submitted_job(request.job, scope, &given, &api.region)?;
     let problems = validate(&job);
     if !problems.is_empty() {
         return Err(ApiError::Invalid(problems));

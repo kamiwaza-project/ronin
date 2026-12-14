@@ -1118,6 +1118,13 @@ mod register {
     fn register(store: &mut StateStore, job: Job, eval_id: Option<&str>) -> Applied {
         let index = store.reader().snapshot().index() + 1;
         let mut txn = store.txn(index).unwrap();
+        // A job needs its namespace (plan Q83): the tests' own exist.
+        if txn.state().namespace(&job.namespace).is_none() {
+            txn.upsert_namespace(ronin_structs::Namespace {
+                name: job.namespace.clone(),
+                ..Default::default()
+            });
+        }
         let applied = apply(
             &mut txn,
             Write::Register {
