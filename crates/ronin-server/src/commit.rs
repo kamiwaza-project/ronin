@@ -366,7 +366,10 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         Write::Deployments(writes) => {
             deployments(txn, writes, &mut applied, &mut allocs_written);
         }
-        Write::UpsertNode(n) => applied.nodes.push(node(txn, *n)),
+        Write::UpsertNode(n) => {
+            ensure_pool(txn, &n.node_pool);
+            applied.nodes.push(node(txn, *n));
+        }
         Write::Register { job, eval_id } => {
             node_pools::check_job_pool(txn.state(), &job).map_err(CommitError::Rejected)?;
             register(txn, *job, eval_id, TRIGGER_JOB_REGISTER, now, &mut applied);
@@ -1416,6 +1419,25 @@ fn upsert_node_pool(txn: &mut Txn<'_>, pool: NodePool) -> Result<(), CommitError
     pool.hash = Some(Bytes(node_pools::pool_hash(&pool)));
     txn.upsert_node_pool(pool);
     Ok(())
+}
+
+/// Creates the pool a node names when it does not exist, as the public
+/// client docs say for `node_pool` (the built-ins are never created here).
+fn ensure_pool(txn: &mut Txn<'_>, name: &str) {
+    let builtin = name == node_pools::POOL_ALL || name == node_pools::POOL_DEFAULT;
+    if name.is_empty() || builtin || txn.state().node_pool(name).is_some() {
+        return;
+    }
+    let index = txn.index();
+    let mut pool = NodePool {
+        name: name.to_owned(),
+        create_index: index,
+        modify_index: index,
+        node_identity_ttl: node_pools::DEFAULT_NODE_IDENTITY_TTL,
+        ..NodePool::default()
+    };
+    pool.hash = Some(Bytes(node_pools::pool_hash(&pool)));
+    txn.upsert_node_pool(pool);
 }
 
 /// Deletes the pool `name` unless it is built in or non-terminal jobs or

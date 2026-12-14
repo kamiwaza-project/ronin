@@ -297,6 +297,24 @@ mod drain {
         );
     }
 
+    // req: API-002 (a live allocation whose job is gone gets no evaluation,
+    // as the drainer skips such jobs)
+    #[tokio::test]
+    async fn no_evaluation_for_a_gone_job() {
+        let (api, log) = with_alloc().await;
+        log.write(Write::Deregister {
+            namespace: "default".into(),
+            job_id: "web".into(),
+            purge: true,
+            eval_id: "gone".into(),
+        })
+        .await
+        .unwrap();
+        let answer =
+            json_of(send(api, "POST", &uri(NODE), &json!({"MarkEligible": true})).await).await;
+        assert_eq!(answer["EvalIDs"], Value::Null);
+    }
+
     // req: API-003 (the recorded drain errors: a short ID, an unknown one,
     // a body that is not JSON (ronin's text); eligibility with a short ID;
     // GET is refused; plan Q78)

@@ -323,7 +323,7 @@ impl Drainer {
                 priority: job.priority,
                 r#type: job.r#type.clone(),
                 triggered_by: TRIGGER_NODE_DRAIN.to_owned(),
-                job_modify_index: job.modify_index,
+                job_modify_index: job.job_modify_index,
                 status: crate::leader::EVAL_PENDING.to_owned(),
                 ..Default::default()
             }));

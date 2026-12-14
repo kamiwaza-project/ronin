@@ -1871,18 +1871,28 @@ Not in H12:
 
 ### H12 Interfaces
 
+As built (the ledger rulings of Tasks 53–56 explain where this differs from the first plan):
+
 - **`ronin-server::commit`:**
   - `Write::UpsertNodePool(Box<NodePool>)`
   - `Write::DeleteNodePool { name, region }`
-  - `Write::NodeDrain { node_id, strategy: Option<DrainSpec>, mark_eligible: bool, meta: Option<BTreeMap<String, String>>, eval_ids: Vec<String> }`
-  - `Write::NodePurge { node_id, eval_ids: Vec<String> }`
-  - `Write::BuiltinPools`, for the dev agent's first write.
-  - The texts become `pub const`s in a new `ronin-server::node_pools` module, next to `fn validate(pool: &NodePool) -> Result<(), String>` and `fn pool_hash(pool: &NodePool) -> String`.
-- **`ronin-server::Leader`:**
-  - `pub fn committed(&mut self, state: &State)` calls `watch_deployments` and `drainer.update`; the local log calls it after every commit.
-  - GC deletions and purges call `node_removed`.
-- **`ronin-http::node_pools`** (new): the pool handlers.
-- **`ronin-http::nodes`:** `drain` and `purge`, with local types `NodeDrainRequest`, `NodeDrainUpdateResponse` and `NodePurgeResponse` (the recorded shape).
+  - `Write::NodeDrain { node_id, strategy: Option<DrainSpec>, mark_eligible: bool, meta: Option<IndexMap<String, String>> }`
+  - `Write::NodePurge { node_id }`
+  - `Write::Evaluations(Vec<Arc<Evaluation>>)`: the follow-up evaluations, written at the next index.
+  - `CommitError::Failed(String)`: a 500 with its text.
+  - `Applied.removed_nodes`: nodes a purge or GC deleted; `report` calls `Leader::node_removed` for them.
+  - `DrainWrites.complete: Vec<DrainCompletion { node_id, started_at, deadline_reached }>`.
+  - `Write::UpsertNode` creates a pool the node names that does not exist (not the built-ins).
+- **`ronin-server::node_pools`:**
+  - `POOL_ALL`, `POOL_DEFAULT`, `DEFAULT_NODE_IDENTITY_TTL`;
+  - `builtin_pools()` and `bootstrap(&mut StateStore)`, which the dev agent calls before its log exists (index 1);
+  - `validate(&NodePool) -> Result<(), String>`;
+  - `pool_hash(&NodePool) -> Vec<u8>`;
+  - `check_job_pool(&State, &Job) -> Result<(), String>`;
+  - `multierror`.
+- **`ronin-server::Leader`:** `state_committed(&mut self, state: &State)` runs the deployment watcher and the drainer; the local log calls it after every commit. `pause_deployment`, `take_deployment_writes`, `requeue_deployment_writes` (H11).
+- **`ronin-http::node_pools`:** `list`, `read`, `nodes`, `jobs`, `upsert_any`, `upsert_named`, `delete`.
+- **`ronin-http::nodes`:** `drain` and `purge` (answers `NodeEligibilityUpdateResponse` and `NodeUpdateResponse` from `ronin-structs`), `check_node_id`, `NodeDrainRequest`.
 
 ### Task 52: Record node pools, drain and purge
 

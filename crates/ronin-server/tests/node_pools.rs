@@ -290,3 +290,66 @@ fn builtin_pools_and_bootstrap() {
         assert_eq!((p.create_index, p.modify_index), (1, 1), "{name}");
     }
 }
+
+// req: API-002 (a node naming a pool that does not exist creates it, as
+// the public client docs say for `node_pool`; an existing pool is kept)
+#[test]
+fn a_node_creates_its_pool() {
+    let mut store = store();
+    let index = write(
+        &mut store,
+        Write::UpsertNode(Box::new(Node {
+            id: "n1".into(),
+            node_pool: "gpu".into(),
+            ..Default::default()
+        })),
+    )
+    .unwrap();
+    let s = store.reader().snapshot();
+    let gpu = s.node_pool("gpu").unwrap();
+    assert_eq!((gpu.create_index, gpu.modify_index), (index, index));
+    assert_eq!(
+        gpu.node_identity_ttl,
+        ronin_server::node_pools::DEFAULT_NODE_IDENTITY_TTL
+    );
+    assert!(gpu.hash.is_some());
+    write(
+        &mut store,
+        Write::UpsertNode(Box::new(Node {
+            id: "n2".into(),
+            node_pool: "gpu".into(),
+            ..Default::default()
+        })),
+    )
+    .unwrap();
+    let s = store.reader().snapshot();
+    assert_eq!(s.node_pool("gpu").unwrap().create_index, index, "kept");
+    write(
+        &mut store,
+        Write::UpsertNode(Box::new(Node {
+            id: "n3".into(),
+            ..Default::default()
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        store.reader().snapshot().node_pools().count(),
+        3,
+        "no pool for none"
+    );
+    // A built-in pool is never created by a node, not even in a store
+    // without the built-ins.
+    let mut bare = StateStore::new();
+    for (id, pool) in [("n1", "default"), ("n2", "all")] {
+        write(
+            &mut bare,
+            Write::UpsertNode(Box::new(Node {
+                id: id.into(),
+                node_pool: pool.into(),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+    }
+    assert_eq!(bare.reader().snapshot().node_pools().count(), 0);
+}

@@ -214,6 +214,12 @@ async fn write_node(api: &Api, write: Write) -> Result<u64, ApiError> {
 /// Writes a `node-update` evaluation for every job with a non-terminal
 /// allocation on `node_id`, at the write after `index` (recorded: the
 /// answer names that index even when there are none, plan Q74, Q77).
+///
+/// The node write and this one are two writes, as the reference answers
+/// them (`EvalCreateIndex` = index + 1). Should this one fail, the node
+/// change stands and the request answers the failure; for purge, `state`
+/// is read before the purge, so a write landing in between is not seen.
+/// Both are acceptable for the dev agent's single writer.
 /// Returns the index to answer and the evaluations' IDs.
 async fn evaluate_jobs_on(
     api: &Api,
@@ -227,20 +233,24 @@ async fn evaluate_jobs_on(
         .filter(|a| !CLIENT_TERMINAL.contains(&a.client_status.as_str()))
     {
         let key = (a.namespace.clone(), a.job_id.clone());
+        // A job that is gone gets none: its allocations stop anyway (as the
+        // drainer does).
+        let Some(job) = state.job(&a.namespace, &a.job_id) else {
+            continue;
+        };
         if jobs.contains_key(&key) {
             continue;
         }
-        let job = state.job(&a.namespace, &a.job_id);
         jobs.insert(
             key,
             Arc::new(Evaluation {
                 id: api.ids.generate().to_string(),
                 namespace: a.namespace.clone(),
                 job_id: a.job_id.clone(),
-                priority: job.map_or(0, |j| j.priority),
-                r#type: job.map_or_else(String::new, |j| j.r#type.clone()),
+                priority: job.priority,
+                r#type: job.r#type.clone(),
                 triggered_by: TRIGGER_NODE_UPDATE.to_owned(),
-                job_modify_index: job.map_or(0, |j| j.job_modify_index),
+                job_modify_index: job.job_modify_index,
                 node_id: node_id.to_owned(),
                 node_modify_index: index,
                 status: ronin_server::leader::EVAL_PENDING.to_owned(),

@@ -72,6 +72,7 @@ fn job(id: &str, kind: &str, max_parallel: Option<i64>) -> Job {
         r#type: kind.into(),
         priority: 70,
         modify_index: 3,
+        job_modify_index: 3,
         task_groups: Some(vec![TaskGroup {
             name: "g".into(),
             count: 4,
@@ -853,9 +854,12 @@ fn a_marked_allocation_shutting_down_is_still_in_flight() {
 fn the_current_job_sets_the_evaluation_and_max_parallel() {
     let (mut d, _) = drainer();
     let old = job("web", "service", Some(1));
+    // The evaluation names the job's JobModifyIndex, as every other
+    // evaluation does (recorded: evaluate's), not its ModifyIndex.
     let current = Job {
         priority: 80,
-        modify_index: 9,
+        modify_index: 12,
+        job_modify_index: 9,
         ..job("web", "service", Some(2))
     };
     d.update(&state(
