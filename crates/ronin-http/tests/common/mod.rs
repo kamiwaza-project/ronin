@@ -429,6 +429,7 @@ pub fn leading_api() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) 
         clock: clock.clone(),
         ids,
         leader: Some(handle),
+        agent: std::sync::Arc::default(),
         ..api(&StateStore::new())
     };
     (api, log, clock)
@@ -447,6 +448,7 @@ pub fn api(store: &StateStore) -> Api {
             peers: vec![SOME_ADDR.into()],
         }),
         leader: None,
+        agent: std::sync::Arc::default(),
     }
 }
 

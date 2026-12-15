@@ -22,7 +22,7 @@ use ronin_cli::AgentArgs;
 use std::time::Duration;
 
 use ronin_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
-use ronin_http::{Api, StaticCluster, serve};
+use ronin_http::{AgentInfo, Api, StaticCluster, serve};
 use ronin_server::log::{LocalLog, Log};
 use ronin_server::scheduler::SchedulerProcessor;
 use ronin_server::{
@@ -42,6 +42,45 @@ pub const RPC_PORT: u16 = 4647;
 pub const DEV_BIND: &str = "127.0.0.1";
 /// The region when none is given (configuration docs).
 pub const DEFAULT_REGION: &str = "global";
+/// The datacenter when none is given (configuration docs).
+pub const DEFAULT_DATACENTER: &str = "dc1";
+
+/// What the agent routes report about this agent (plan Q98).
+fn agent_info(args: &AgentArgs, http_addr: SocketAddr, agent_id: String) -> AgentInfo {
+    AgentInfo {
+        node_name: node_name(args),
+        datacenter: args
+            .dc
+            .clone()
+            .unwrap_or_else(|| DEFAULT_DATACENTER.to_owned()),
+        advertise_addr: http_addr.ip().to_string(),
+        agent_id,
+        revision: option_env!("RONIN_REVISION").unwrap_or_default().to_owned(),
+        dev: true,
+    }
+}
+
+/// The node name: `-node`, else the host name (`HOSTNAME`, then the
+/// kernel's), else `ronin` (plan Q98).
+fn node_name(args: &AgentArgs) -> String {
+    first_name([
+        args.node.clone(),
+        std::env::var("HOSTNAME").ok(),
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok(),
+    ])
+}
+
+/// The first of `candidates` that is not blank, trimmed; `ronin` when all
+/// are.
+#[must_use]
+pub fn first_name(candidates: impl IntoIterator<Item = Option<String>>) -> String {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|n| n.trim().to_owned())
+        .find(|n| !n.is_empty())
+        .unwrap_or_else(|| "ronin".to_owned())
+}
 /// What the agent prints once it serves (provisional, plan Q22).
 pub const MSG_LISTENING: &str = "ronin agent: HTTP API on http://";
 /// A second stop signal while requests in flight were finishing
@@ -147,6 +186,7 @@ impl DevAgent {
             },
             supervisor.child("workers"),
         );
+        let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
         let api = Api {
             log: Arc::clone(&log) as Arc<dyn Log>,
             region,
@@ -158,6 +198,7 @@ impl DevAgent {
                 peers: vec![leader],
             }),
             leader: Some(leader_handle),
+            agent,
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve(listener, api, async {

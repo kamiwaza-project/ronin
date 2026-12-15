@@ -128,6 +128,7 @@ fn api() -> (Api, StateStore) {
         ids: Arc::new(ronin_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster::default()),
         leader: None,
+        agent: std::sync::Arc::default(),
     };
     (api, store)
 }

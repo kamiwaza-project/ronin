@@ -1079,3 +1079,37 @@ async fn a_fresh_agent_has_its_scheduler_config() {
     );
     agent.stop().await.unwrap();
 }
+
+// req: API-009 (the agent reports its node name, datacenter and region in
+// `members`; the node name is `-node` when given; plan Q98)
+#[tokio::test]
+async fn members_report_the_agent() {
+    let args = AgentArgs {
+        node: Some("n1".into()),
+        dc: Some("dc9".into()),
+        ..dev()
+    };
+    let agent = DevAgent::start(&args, 0, rng()).await.unwrap();
+    let r = request(agent.http_addr, "GET", "/v1/agent/members", "").await;
+    let v: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    assert_eq!(v["ServerName"], "n1");
+    assert_eq!(v["ServerDC"], "dc9");
+    assert_eq!(v["Members"][0]["Name"], "n1.global");
+    assert_eq!(v["Members"][0]["Tags"]["dc"], "dc9");
+    assert_eq!(v["Members"][0]["Addr"], "127.0.0.1");
+    assert_eq!(v["Members"][0]["Tags"]["id"].as_str().unwrap().len(), 36);
+    agent.stop().await.unwrap();
+    // Without `-node`, a host name or `ronin`: never empty.
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let r = request(agent.http_addr, "GET", "/v1/agent/self", "").await;
+    let v: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    assert_ne!(v["config"]["NodeName"], "");
+    // The first name that is not blank, trimmed; `ronin` when none is.
+    assert_eq!(
+        ronin::agent::first_name([None, Some(" ".into()), Some("host\n".into())]),
+        "host"
+    );
+    assert_eq!(ronin::agent::first_name([None, None, None]), "ronin");
+    assert_eq!(v["config"]["Datacenter"], "dc1");
+    agent.stop().await.unwrap();
+}

@@ -16,6 +16,7 @@
 //!
 //! Blocking queries, ACL tokens and request forwarding come later.
 
+pub mod agent;
 pub mod allocs;
 pub mod blocking;
 pub mod conventions;
@@ -64,6 +65,39 @@ pub struct Api {
     /// This server's leader, when it leads (forced periodic launches go
     /// through it, plan Q44); `None` answers `No cluster leader`.
     pub leader: Option<LeaderHandle>,
+    /// What the agent routes report about this agent (plan Q98).
+    pub agent: Arc<AgentInfo>,
+}
+
+/// This agent, as `/v1/agent/members` and `/v1/agent/self` report it
+/// (plan Q98).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentInfo {
+    /// The node name (the host name unless one is given).
+    pub node_name: String,
+    /// The datacenter.
+    pub datacenter: String,
+    /// The address the agent advertises, without a port.
+    pub advertise_addr: String,
+    /// The agent's ID (`Tags.id`).
+    pub agent_id: String,
+    /// ronin's source revision, `""` when unknown.
+    pub revision: String,
+    /// Whether it runs in dev mode.
+    pub dev: bool,
+}
+
+impl Default for AgentInfo {
+    fn default() -> Self {
+        Self {
+            node_name: "ronin".into(),
+            datacenter: "dc1".into(),
+            advertise_addr: "127.0.0.1".into(),
+            agent_id: String::new(),
+            revision: String::new(),
+            dev: true,
+        }
+    }
 }
 
 impl Api {
@@ -172,6 +206,11 @@ fn slash_and_deployment_routes() -> Router<Api> {
                 .put(operator::set_scheduler_config)
                 .post(operator::set_scheduler_config),
         )
+        .route("/v1/regions", get(agent::regions))
+        .route("/v1/agent/health", get(agent::health))
+        .route("/v1/agent/servers", get(agent::servers))
+        .route("/v1/agent/members", get(agent::members))
+        .route("/v1/agent/self", get(agent::agent_self))
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))
         .route(

@@ -1,0 +1,161 @@
+//! Regions and agent routes (API-009; recorded scenarios `operator.toml`
+//! and `agent.toml`; jobs HTTP API plan H15, Q97, Q98). `agent.toml` is
+//! compared by shape: keys, and the values Q98 names.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use axum::http::StatusCode;
+use common::{SOME_ADDR, get, json_of, recorded};
+use ronin_state::StateStore;
+use serde_json::{Value, json};
+
+fn keys(v: &Value) -> BTreeSet<String> {
+    v.as_object().unwrap().keys().cloned().collect()
+}
+
+async fn body_of(uri: &str) -> Value {
+    let r = get(common::api(&StateStore::new()), uri).await;
+    assert_eq!(r.status(), StatusCode::OK, "{uri}");
+    assert_eq!(r.headers().get("x-nomad-index"), None, "{uri}");
+    assert_eq!(r.headers()["content-type"], "application/json", "{uri}");
+    json_of(r).await
+}
+
+// req: API-009 (`/v1/regions` as recorded; plan Q97)
+#[tokio::test]
+async fn regions_as_recorded() {
+    assert_eq!(
+        body_of("/v1/regions").await,
+        recorded("operator", "regions")["body"]
+    );
+}
+
+// req: API-009 (health without a client: the server part only; plan Q97)
+#[tokio::test]
+async fn health_without_a_client() {
+    let ok = json!({"server": {"message": "ok", "ok": true}});
+    assert_eq!(body_of("/v1/agent/health").await, ok);
+    assert_eq!(body_of("/v1/agent/health?type=server").await, ok);
+    assert_eq!(
+        body_of("/v1/agent/health?type=server").await,
+        recorded("agent", "health-server")["body"]
+    );
+    assert_eq!(body_of("/v1/agent/health?type=client").await, json!({}));
+    assert_eq!(
+        body_of("/v1/agent/health?type=x").await,
+        recorded("agent", "health-other")["body"]
+    );
+}
+
+// req: API-009 (`agent/servers` answers the peers; plan Q97)
+#[tokio::test]
+async fn servers_as_peers() {
+    assert_eq!(body_of("/v1/agent/servers").await, json!([SOME_ADDR]));
+}
+
+// req: API-009 (members in the recorded shape, with the Q98 values)
+#[tokio::test]
+async fn members_have_the_recorded_shape() {
+    let got = body_of("/v1/agent/members").await;
+    let want = &recorded("agent", "members")["body"];
+    assert_eq!(keys(&got), keys(want));
+    let (m, w) = (&got["Members"][0], &want["Members"][0]);
+    assert_eq!(keys(m), keys(w));
+    assert_eq!(keys(&m["Tags"]), keys(&w["Tags"]));
+    for k in [
+        "DelegateCur",
+        "DelegateMax",
+        "DelegateMin",
+        "Port",
+        "ProtocolCur",
+        "ProtocolMax",
+        "ProtocolMin",
+        "Status",
+    ] {
+        assert_eq!(m[k], w[k], "{k}");
+    }
+    for k in [
+        "build",
+        "bootstrap",
+        "expect",
+        "port",
+        "raft_vsn",
+        "role",
+        "vsn",
+        "region",
+        "dc",
+    ] {
+        assert_eq!(m["Tags"][k], w["Tags"][k], "Tags.{k}");
+    }
+    let api = common::api(&StateStore::new());
+    assert_eq!(m["Name"], format!("{}.global", api.agent.node_name));
+    assert_eq!(got["ServerName"], api.agent.node_name);
+    assert_eq!(m["Tags"]["id"], api.agent.agent_id);
+    assert_eq!(got["Members"].as_array().unwrap().len(), 1);
+}
+
+// req: API-009 (self in the recorded shape: member, stats without client
+// and serf, the config keys and versions Q98 names; OQ-03)
+#[tokio::test]
+async fn agent_self_has_the_recorded_shape() {
+    let got = body_of("/v1/agent/self").await;
+    let want = &recorded("agent", "self")["body"];
+    assert_eq!(keys(&got), keys(want));
+    assert_eq!(keys(&got["member"]), keys(&want["member"]));
+    let stats = keys(&got["stats"]);
+    assert_eq!(
+        stats,
+        BTreeSet::from(["nomad".to_owned(), "raft".to_owned(), "runtime".to_owned()])
+    );
+    for part in ["nomad", "raft", "runtime"] {
+        assert_eq!(
+            keys(&got["stats"][part]),
+            keys(&want["stats"][part]),
+            "stats.{part}"
+        );
+        assert!(
+            got["stats"][part]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(Value::is_string),
+            "stats.{part}"
+        );
+    }
+    assert_eq!(got["stats"]["nomad"]["leader"], "true");
+    assert_eq!(got["stats"]["raft"]["state"], "Leader");
+    assert_eq!(got["stats"]["raft"]["logstore_backend"], "ronin-memory");
+    let config = &got["config"];
+    assert_eq!(
+        keys(config),
+        BTreeSet::from(
+            [
+                "ACL",
+                "Client",
+                "Datacenter",
+                "DevMode",
+                "NodeName",
+                "Region",
+                "RoninVersion",
+                "Server",
+                "Version"
+            ]
+            .map(str::to_owned)
+        )
+    );
+    assert_eq!(keys(&config["Version"]), keys(&want["config"]["Version"]));
+    assert_eq!(config["Version"]["Version"], "2.0.7");
+    assert_eq!(config["RoninVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(config["ACL"], json!({"Enabled": false}));
+    assert_eq!(config["Server"], json!({"Enabled": true}));
+    assert_eq!(config["Client"], json!({"Enabled": false}));
+}
