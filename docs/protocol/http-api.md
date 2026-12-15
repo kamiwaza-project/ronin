@@ -145,6 +145,15 @@ Recorded 2026-12-14. Routes and bodies: https://developer.hashicorp.com/nomad/ap
 - Expiry: a lock not renewed is cleared about 2 × `TTL` + `LockDelay` after its acquire or renew (observed 21 s, 25 s and 31 s for 10 s/1 s, 10 s/5 s and 15 s/1 s). An acquire right after it succeeds.
 - Deleting a namespace that holds variables is 500, the multierror `namespace "<name>" has variables associated with it in regions: [global]`.
 
+### Operator and agent (`operator.toml`, `agent.toml`)
+
+Recorded 2026-12-15. Routes and bodies: https://developer.hashicorp.com/nomad/api-docs/operator/scheduler, https://developer.hashicorp.com/nomad/api-docs/agent, https://developer.hashicorp.com/nomad/api-docs/regions.
+
+- `GET /v1/operator/scheduler/configuration`: `{Index, KnownLeader, LastContact, NextToken: "", SchedulerConfig}` with the read headers, at the configuration's `ModifyIndex`. A fresh agent has `binpack`, `NodeLimitForFeasibilityChecks: 0`, preemption for system jobs only, everything else false. It is a blocking query.
+- `PUT` or `POST` replace the whole configuration (a field left out is its zero value) and answer `{"Index", "Updated": true}` with `X-Nomad-Index` only; `CreateIndex` stays. `cas` with another `ModifyIndex` changes nothing and answers `Updated: false`, yet at a new index. `SchedulerAlgorithm: ""` stores `binpack`; another unknown value is 400 `invalid scheduler algorithm: <value>`. Body errors are 400 `Error parsing scheduler config: <Go decoder text>` (`Request body is empty`; `json: cannot unmarshal number -1 into Go struct field .NodeLimitForFeasibilityChecks of type uint`; `… .PauseEvalBroker of type bool`); a bad `cas` is 400 `Error parsing cas value: strconv.ParseUint: parsing "abc": invalid syntax`. `DELETE` is the 405. `RejectJobRegistration: true` does not refuse registrations while ACLs are disabled (observed with `curl`).
+- `GET /v1/regions` answers `["global"]` without index headers.
+- `GET /v1/agent/health`: `{"client": {"message": "ok", "ok": true}, "server": {…}}`; `?type=server` or `client` only that part, another type `{}`. `GET /v1/agent/servers`: the servers' RPC addresses. `GET /v1/agent/members`: `{Members, ServerDC, ServerName, ServerRegion}`, each member with Serf's numbers and the tags `build` (`2.0.7`), `bootstrap`, `dc`, `expect`, `id`, `port`, `raft_vsn`, `region`, `revision`, `role`, `rpc_addr`, `vsn`. `GET /v1/agent/self`: `{config, member, stats}`; `stats` has `nomad`, `raft`, `client` and `runtime`, all values strings; `config` is the agent configuration. None of these carries an index header. `agent.toml` is recorded for its shape: compat-api does not replay it.
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -158,6 +167,8 @@ Recorded 2026-12-14. Routes and bodies: https://developer.hashicorp.com/nomad/ap
 | Follow-ups (`followups.toml`) | the empty-table index, the evaluations next token, `evaluate` with a body |
 | Lists (`lists.toml`) | `GET /v1/evaluations` and `/v1/allocations`: order, `per_page`, `next_token`, `reverse`, malformed tokens |
 | Namespaces (`namespaces.toml`) | `GET /v1/namespaces` (+`prefix`, `per_page`), `GET /v1/namespace/:name` (+missing), upserts by both routes, the write errors, deletes and their errors, jobs in missing namespaces and pools, the namespace query |
+| Operator (`operator.toml`) | `GET`/`PUT`/`POST /v1/operator/scheduler/configuration` (+`cas`, blocking, the errors, `DELETE`), `GET /v1/regions` |
+| Agent (`agent.toml`, shape only) | `GET /v1/agent/health` (+`type`), `/v1/agent/servers`, `/v1/agent/members`, `/v1/agent/self` |
 | Variables (`variables.toml`) | `GET /v1/vars` (+`prefix`, `per_page`, `next_token`, `namespace=*`, `filter`), `GET /v1/var/:path` (+missing, no path), `PUT /v1/var/:path` (+`cas`, the body and path errors, `lock-acquire`, `lock-renew`, `lock-release` and their errors, the expiry), `DELETE /v1/var/:path` (+`cas`), namespace deletes with variables |
 | Node pools (`node_pools.toml`) | `GET /v1/node/pools` (+`prefix`, `per_page`), `GET /v1/node/pool/:name` (+missing), `/jobs`, `/nodes`, upserts by both routes, the write errors, deletes and their errors |
 | Node drain (`node_drain.toml`) | `POST /v1/node/:id/drain` (deadline, none, `{}`, `MarkEligible`, errors), eligibility with a short ID, `PUT /v1/node/:id/purge` (+errors) |

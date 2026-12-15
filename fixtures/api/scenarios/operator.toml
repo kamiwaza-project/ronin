@@ -1,0 +1,129 @@
+# The scheduler configuration and regions over the HTTP API (jobs HTTP API
+# plan H15, Q93–Q97). Routes and bodies:
+# https://developer.hashicorp.com/nomad/api-docs/operator/scheduler and
+# https://developer.hashicorp.com/nomad/api-docs/regions
+# Client-free: compat-api replays it against the dev agent.
+name = "operator"
+description = "the scheduler configuration (read, write, cas, errors) and regions"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex"]
+addresses = true
+
+[[step]]
+name = "fresh"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
+capture = { fresh = "/SchedulerConfig/ModifyIndex" }
+
+[[step]]
+name = "blocking-read"
+path = "/v1/operator/scheduler/configuration?index=${fresh}&wait=10ms"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "put"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm": "spread", "PreemptionConfig": {"ServiceSchedulerEnabled": true}, "NodeLimitForFeasibilityChecks": 5}'
+expect_status = 200
+
+[[step]]
+name = "read-after-put"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
+capture = { modify = "/SchedulerConfig/ModifyIndex" }
+
+[[step]]
+name = "cas-mismatch"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration?cas=1"
+body = '{"SchedulerAlgorithm": "binpack"}'
+expect_status = 200
+
+[[step]]
+name = "read-after-cas-mismatch"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
+
+[[step]]
+name = "cas-match"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration?cas=${modify}"
+path_template = true
+body = '{"SchedulerAlgorithm": "binpack", "MemoryOversubscriptionEnabled": true}'
+expect_status = 200
+
+[[step]]
+name = "post"
+method = "POST"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm": "", "PauseEvalBroker": false, "RejectJobRegistration": true}'
+expect_status = 200
+
+[[step]]
+name = "read-after-post"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
+
+[[step]]
+name = "cas-invalid"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration?cas=abc"
+body = '{"SchedulerAlgorithm": "binpack"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "bad-algorithm"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm": "bogus"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "empty-body"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = ''
+expect_status = 400
+raw = true
+
+[[step]]
+name = "not-json"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = 'nope'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "negative-limit"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm": "binpack", "NodeLimitForFeasibilityChecks": -1}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "string-bool"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"PauseEvalBroker": "yes"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "delete"
+method = "DELETE"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "regions"
+path = "/v1/regions"
+expect_status = 200

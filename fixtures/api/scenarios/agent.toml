@@ -1,0 +1,51 @@
+# Agent routes over the HTTP API (jobs HTTP API plan H15, Q97, Q98).
+# Routes: https://developer.hashicorp.com/nomad/api-docs/agent
+# Recorded for their shape only: hosts, addresses, IDs and the agent
+# configuration differ by design, so compat-api does not replay it; the
+# route tests compare keys and the values Q98 names.
+name = "agent"
+description = "agent health, servers, members and self"
+
+[normalize]
+headers = ["content-type", "x-nomad-index"]
+addresses = true
+# Timings, counters and indexes of a running agent.
+volatile_keys = [
+  "heartbeat_ttl", "last_heartbeat", "applied_index", "commit_index", "last_log_index",
+  "goroutines", "last_contact", "fsm_pending", "last_snapshot_index", "num_allocations",
+]
+
+[[step]]
+name = "health"
+path = "/v1/agent/health"
+expect_status = 200
+
+[[step]]
+name = "health-server"
+path = "/v1/agent/health?type=server"
+expect_status = 200
+
+[[step]]
+name = "health-client"
+path = "/v1/agent/health?type=client"
+expect_status = 200
+
+[[step]]
+name = "health-other"
+path = "/v1/agent/health?type=x"
+expect_status = 200
+
+[[step]]
+name = "servers"
+path = "/v1/agent/servers"
+expect_status = 200
+
+[[step]]
+name = "members"
+path = "/v1/agent/members"
+expect_status = 200
+
+[[step]]
+name = "self"
+path = "/v1/agent/self"
+expect_status = 200

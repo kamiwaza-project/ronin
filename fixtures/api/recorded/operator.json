@@ -1,0 +1,428 @@
+{
+  "scenario": "operator",
+  "steps": [
+    {
+      "name": "fresh",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:1>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "SchedulerConfig": {
+            "CreateIndex": "<index:1>",
+            "MemoryOversubscriptionEnabled": false,
+            "ModifyIndex": "<index:1>",
+            "NodeLimitForFeasibilityChecks": 0,
+            "PauseEvalBroker": false,
+            "PreemptionConfig": {
+              "BatchSchedulerEnabled": false,
+              "ServiceSchedulerEnabled": false,
+              "SysBatchSchedulerEnabled": false,
+              "SystemSchedulerEnabled": true
+            },
+            "RejectJobRegistration": false,
+            "SchedulerAlgorithm": "binpack"
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "blocking-read",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/scheduler/configuration?index=${fresh}&wait=10ms"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:1>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "SchedulerConfig": {
+            "CreateIndex": "<index:1>",
+            "MemoryOversubscriptionEnabled": false,
+            "ModifyIndex": "<index:1>",
+            "NodeLimitForFeasibilityChecks": 0,
+            "PauseEvalBroker": false,
+            "PreemptionConfig": {
+              "BatchSchedulerEnabled": false,
+              "ServiceSchedulerEnabled": false,
+              "SysBatchSchedulerEnabled": false,
+              "SystemSchedulerEnabled": true
+            },
+            "RejectJobRegistration": false,
+            "SchedulerAlgorithm": "binpack"
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "put",
+      "request": {
+        "body": {
+          "NodeLimitForFeasibilityChecks": 5,
+          "PreemptionConfig": {
+            "ServiceSchedulerEnabled": true
+          },
+          "SchedulerAlgorithm": "spread"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:2>",
+          "Updated": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-after-put",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:2>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "SchedulerConfig": {
+            "CreateIndex": "<index:1>",
+            "MemoryOversubscriptionEnabled": false,
+            "ModifyIndex": "<index:2>",
+            "NodeLimitForFeasibilityChecks": 5,
+            "PauseEvalBroker": false,
+            "PreemptionConfig": {
+              "BatchSchedulerEnabled": false,
+              "ServiceSchedulerEnabled": true,
+              "SysBatchSchedulerEnabled": false,
+              "SystemSchedulerEnabled": false
+            },
+            "RejectJobRegistration": false,
+            "SchedulerAlgorithm": "spread"
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-mismatch",
+      "request": {
+        "body": {
+          "SchedulerAlgorithm": "binpack"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration?cas=1"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:3>",
+          "Updated": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-after-cas-mismatch",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:2>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "SchedulerConfig": {
+            "CreateIndex": "<index:1>",
+            "MemoryOversubscriptionEnabled": false,
+            "ModifyIndex": "<index:2>",
+            "NodeLimitForFeasibilityChecks": 5,
+            "PauseEvalBroker": false,
+            "PreemptionConfig": {
+              "BatchSchedulerEnabled": false,
+              "ServiceSchedulerEnabled": true,
+              "SysBatchSchedulerEnabled": false,
+              "SystemSchedulerEnabled": false
+            },
+            "RejectJobRegistration": false,
+            "SchedulerAlgorithm": "spread"
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-match",
+      "request": {
+        "body": {
+          "MemoryOversubscriptionEnabled": true,
+          "SchedulerAlgorithm": "binpack"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration?cas=${modify}"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:4>",
+          "Updated": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:4>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "post",
+      "request": {
+        "body": {
+          "PauseEvalBroker": false,
+          "RejectJobRegistration": true,
+          "SchedulerAlgorithm": ""
+        },
+        "method": "POST",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:5>",
+          "Updated": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "read-after-post",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:5>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "SchedulerConfig": {
+            "CreateIndex": "<index:1>",
+            "MemoryOversubscriptionEnabled": false,
+            "ModifyIndex": "<index:5>",
+            "NodeLimitForFeasibilityChecks": 0,
+            "PauseEvalBroker": false,
+            "PreemptionConfig": {
+              "BatchSchedulerEnabled": false,
+              "ServiceSchedulerEnabled": false,
+              "SysBatchSchedulerEnabled": false,
+              "SystemSchedulerEnabled": false
+            },
+            "RejectJobRegistration": true,
+            "SchedulerAlgorithm": "binpack"
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:5>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "cas-invalid",
+      "request": {
+        "body": {
+          "SchedulerAlgorithm": "binpack"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration?cas=abc"
+      },
+      "response": {
+        "body": {
+          "raw": "Error parsing cas value: strconv.ParseUint: parsing \"abc\": invalid syntax"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "bad-algorithm",
+      "request": {
+        "body": {
+          "SchedulerAlgorithm": "bogus"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "raw": "invalid scheduler algorithm: bogus"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "empty-body",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "raw": "Error parsing scheduler config: Request body is empty"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "not-json",
+      "request": {
+        "body": {
+          "text": "nope"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "raw": "Error parsing scheduler config: invalid character 'o' in literal null (expecting 'u')"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "negative-limit",
+      "request": {
+        "body": {
+          "NodeLimitForFeasibilityChecks": -1,
+          "SchedulerAlgorithm": "binpack"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "raw": "Error parsing scheduler config: json: cannot unmarshal number -1 into Go struct field .NodeLimitForFeasibilityChecks of type uint"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "string-bool",
+      "request": {
+        "body": {
+          "PauseEvalBroker": "yes"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "raw": "Error parsing scheduler config: json: cannot unmarshal string into Go struct field .PauseEvalBroker of type bool"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "delete",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "regions",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/regions"
+      },
+      "response": {
+        "body": [
+          "global"
+        ],
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    }
+  ]
+}
