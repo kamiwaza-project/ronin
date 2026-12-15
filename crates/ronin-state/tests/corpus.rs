@@ -51,7 +51,14 @@ fn recorded_snapshot_restores_with_consistent_indexes() {
     assert!(s.namespace("default").is_some());
     assert_eq!(s.node_pools().count(), 2);
     let opaque: Vec<u8> = s.opaque_records().map(|(k, _)| k).collect();
-    assert_eq!(opaque, [13, 14, 22, 22, 23, 30, 29, 29, 29, 29, 29]);
+    assert_eq!(opaque, [14, 22, 22, 23, 30, 29, 29, 29, 29, 29]);
+    // The scheduler configuration (record 13) is modelled (plan Q93).
+    let cfg = s.scheduler_config().unwrap();
+    assert_eq!(cfg.scheduler_algorithm, "binpack");
+    assert!(cfg.preemption_config.system_scheduler_enabled);
+    assert_eq!(cfg.modify_index, 5);
+    // No index record names it: its table is at the restore's index.
+    assert_eq!(s.table_index(Table::SchedulerConfig), 21);
 
     for n in s.nodes() {
         assert!(s.nodes_by_pool(&n.node_pool).any(|m| m.id == n.id));

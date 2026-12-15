@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
-    SnapshotIndexEntry,
+    SchedulerConfiguration, SnapshotIndexEntry,
 };
 
 use ronin_structs::variable::Variable;
@@ -282,6 +282,7 @@ impl Txn<'_> {
             Record::Deployment(v) => self.upsert_deployment(v),
             Record::NodePool(v) => self.upsert_node_pool(v),
             Record::Namespace(v) => self.upsert_namespace(v),
+            Record::SchedulerConfig(v) => self.set_scheduler_config(v),
             Record::Opaque(kind, raw) => self.state.opaque.push_back((kind, raw)),
             Record::Index(e) => table_index.push(e),
         }
@@ -634,6 +635,14 @@ impl Txn<'_> {
         let old = self.state.node_pools.remove(name)?;
         self.touch(Table::NodePools, &[WatchKey::NodePool(name.to_owned())]);
         Some(old)
+    }
+
+    // --- the scheduler configuration ---
+
+    /// Writes the scheduler configuration, replacing the stored one.
+    pub fn set_scheduler_config(&mut self, config: impl Into<Arc<SchedulerConfiguration>>) {
+        self.state.scheduler_config = Some(config.into());
+        self.touch(Table::SchedulerConfig, &[]);
     }
 
     // --- variables ---

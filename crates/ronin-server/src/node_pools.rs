@@ -140,5 +140,11 @@ pub fn bootstrap(store: &mut StateStore) {
             ..pool
         });
     }
+    // The scheduler configuration a fresh agent has (plan Q93).
+    txn.set_scheduler_config(ronin_structs::SchedulerConfiguration {
+        create_index: index,
+        modify_index: index,
+        ..ronin_scheduler::select::nomad_defaults()
+    });
     txn.commit();
 }

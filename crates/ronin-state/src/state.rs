@@ -6,6 +6,7 @@ use imbl::{OrdMap, OrdSet};
 use ronin_structs::variable::Variable;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
+    SchedulerConfiguration,
 };
 
 use crate::table::Table;
@@ -65,6 +66,9 @@ pub struct State {
 
     /// Variables by `(namespace, path)`, decrypted (plan Q85).
     pub(crate) variables: OrdMap<NsKey, Arc<Variable>>,
+
+    /// The scheduler configuration, once written (plan Q93).
+    pub(crate) scheduler_config: Option<Arc<SchedulerConfiguration>>,
 }
 
 /// Values of `map` whose key starts with `prefix`, in key order.
@@ -354,6 +358,14 @@ impl State {
     /// All node pools, by name.
     pub fn node_pools(&self) -> impl Iterator<Item = &Arc<NodePool>> {
         self.node_pools.values()
+    }
+
+    // --- the scheduler configuration ---
+
+    /// The scheduler configuration, once one is written (plan Q93).
+    #[must_use]
+    pub fn scheduler_config(&self) -> Option<&Arc<SchedulerConfiguration>> {
+        self.scheduler_config.as_ref()
     }
 
     // --- variables ---

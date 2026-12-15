@@ -1058,3 +1058,24 @@ async fn variable_routes_over_a_socket() {
     assert!(renewed.starts_with("HTTP/1.1 200"), "{renewed}");
     agent.stop().await.unwrap();
 }
+
+// req: API-009 (a fresh dev agent has its scheduler configuration at index
+// 1, with the pools and `default`; plan Q93)
+#[tokio::test]
+async fn a_fresh_agent_has_its_scheduler_config() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let r = request(
+        agent.http_addr,
+        "GET",
+        "/v1/operator/scheduler/configuration",
+        "",
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    assert!(r.to_lowercase().contains("x-nomad-index: 1\r\n"), "{r}");
+    assert!(
+        body(&r).contains(r#""SchedulerAlgorithm":"binpack""#),
+        "{r}"
+    );
+    agent.stop().await.unwrap();
+}

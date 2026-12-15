@@ -113,13 +113,13 @@ impl Preemption {
 }
 
 /// The scheduler configuration a cluster has before an operator sets one
-/// (operator scheduler API docs): `binpack`, a node limit of 100, no memory
-/// oversubscription, preemption for system jobs only.
+/// (operator scheduler API docs; recorded `operator.toml` step `fresh`):
+/// `binpack`, a node limit of 0 (which [`SchedulerParams::of`] reads as
+/// 100), no memory oversubscription, preemption for system jobs only.
 #[must_use]
 pub fn nomad_defaults() -> SchedulerConfiguration {
     SchedulerConfiguration {
         scheduler_algorithm: "binpack".into(),
-        node_limit_for_feasibility_checks: i64::try_from(DEFAULT_NODE_LIMIT).unwrap_or(100),
         preemption_config: PreemptionConfig {
             system_scheduler_enabled: true,
             sys_batch_scheduler_enabled: false,

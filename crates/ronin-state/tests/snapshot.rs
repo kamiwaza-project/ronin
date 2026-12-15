@@ -95,14 +95,14 @@ fn unknown_record_types_are_kept_in_order() {
     let mut bin = vec![0x80];
     rec(&mut bin, 99, &vec![1u8, 2]);
     rec(&mut bin, 0, &node("n1"));
-    rec(&mut bin, 13, &"config");
+    rec(&mut bin, 14, &"config");
     let s = StateStore::new().restore(2, &bin).unwrap();
     let opaque: Vec<(u8, Vec<u8>)> = s.opaque_records().map(|(k, b)| (k, b.to_vec())).collect();
     assert_eq!(
         opaque,
         [
             (99, ronin_codec::to_vec(&vec![1u8, 2]).unwrap()),
-            (13, ronin_codec::to_vec(&"config").unwrap())
+            (14, ronin_codec::to_vec(&"config").unwrap())
         ]
     );
 }

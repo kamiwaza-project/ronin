@@ -17,7 +17,7 @@ use std::sync::Arc;
 use ronin_codec::Value;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
-    SnapshotIndexEntry,
+    SchedulerConfiguration, SnapshotIndexEntry,
 };
 use serde::Serialize;
 
@@ -35,6 +35,7 @@ mod kind {
     pub const JOB_VERSION: u8 = 9;
     pub const DEPLOYMENT: u8 = 10;
     pub const NODE_POOL: u8 = 28;
+    pub const SCHEDULER_CONFIG: u8 = 13;
     pub const NAMESPACE: u8 = 64;
 }
 
@@ -88,6 +89,7 @@ pub(crate) enum Record {
     Deployment(Deployment),
     NodePool(NodePool),
     Namespace(Namespace),
+    SchedulerConfig(SchedulerConfiguration),
     /// A record type the store does not model, kept as encoded.
     Opaque(u8, Arc<[u8]>),
 }
@@ -129,6 +131,7 @@ impl<'a> Records<'a> {
             kind::DEPLOYMENT => typed(body, Record::Deployment),
             kind::NODE_POOL => typed(body, Record::NodePool),
             kind::NAMESPACE => typed(body, Record::Namespace),
+            kind::SCHEDULER_CONFIG => typed(body, Record::SchedulerConfig),
             _ => {
                 let (_, used) = ronin_codec::from_slice_partial::<Value>(body)?;
                 let raw = body.get(..used).unwrap_or_default();
@@ -219,6 +222,7 @@ impl State {
         records(out, kind::JOB_VERSION, self.job_versions.values())?;
         records(out, kind::DEPLOYMENT, self.deployments.values())?;
         records(out, kind::NAMESPACE, self.namespaces.values())?;
+        records(out, kind::SCHEDULER_CONFIG, self.scheduler_config.iter())?;
         for (kind, raw) in &self.opaque {
             out.write_all(&[*kind])?;
             out.write_all(raw)?;

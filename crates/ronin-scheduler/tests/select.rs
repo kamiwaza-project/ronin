@@ -1174,7 +1174,9 @@ fn preemption_follows_the_configuration() {
 fn the_documented_defaults() {
     let cfg = nomad_defaults();
     assert_eq!(cfg.scheduler_algorithm, "binpack");
-    assert_eq!(cfg.node_limit_for_feasibility_checks, 100);
+    // Stored as 0, read as 100 (recorded `fresh`, plan Q93).
+    assert_eq!(cfg.node_limit_for_feasibility_checks, 0);
+    assert_eq!(SchedulerParams::of(&cfg, None).node_limit, 100);
     assert!(!cfg.memory_oversubscription_enabled);
     assert_eq!(
         cfg.preemption_config,

@@ -477,3 +477,36 @@ fn variables_by_namespace_and_prefix() {
     let s = txn.commit();
     assert_eq!(s.table_index(Table::Variables), 5);
 }
+
+// req: STS-2, API-009 (one scheduler configuration, replaced whole; plan
+// Q93)
+#[test]
+fn the_scheduler_config_is_a_singleton() {
+    use ronin_structs::SchedulerConfiguration;
+    let mut store = StateStore::new();
+    assert!(store.reader().snapshot().scheduler_config().is_none());
+    let mut txn = store.txn(2).unwrap();
+    txn.set_scheduler_config(SchedulerConfiguration {
+        scheduler_algorithm: "binpack".into(),
+        create_index: 2,
+        modify_index: 2,
+        ..Default::default()
+    });
+    txn.commit();
+    let mut txn = store.txn(3).unwrap();
+    txn.set_scheduler_config(SchedulerConfiguration {
+        scheduler_algorithm: "spread".into(),
+        create_index: 2,
+        modify_index: 3,
+        ..Default::default()
+    });
+    let s = txn.commit();
+    assert_eq!(s.scheduler_config().unwrap().scheduler_algorithm, "spread");
+    assert_eq!(s.table_index(Table::SchedulerConfig), 3);
+    let mut out = Vec::new();
+    s.write_snapshot(&mut out).unwrap();
+    let mut other = StateStore::new();
+    let r = other.restore(3, &out).unwrap();
+    assert_eq!(r.scheduler_config(), s.scheduler_config());
+    assert_eq!(r.table_index(Table::SchedulerConfig), 3);
+}

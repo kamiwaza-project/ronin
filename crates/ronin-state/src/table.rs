@@ -25,6 +25,9 @@ pub enum Table {
     Namespaces,
     /// Node pools.
     NodePools,
+    /// The scheduler configuration. Nomad's snapshots carry no index
+    /// record for it, so it is not in [`Table::ALL`] (plan Q93).
+    SchedulerConfig,
     /// Variables: held in memory only until the keyring milestone, so not
     /// in [`Table::ALL`] (snapshots), plan Q85.
     Variables,
@@ -58,6 +61,7 @@ impl Table {
             Self::Deployment => "deployment",
             Self::Namespaces => "namespaces",
             Self::NodePools => "node_pools",
+            Self::SchedulerConfig => "scheduler_config",
             Self::Variables => "variables",
         }
     }
@@ -87,6 +91,8 @@ mod tests {
     #[test]
     fn variables_are_not_restored_from_snapshots() {
         assert_eq!(Table::Variables.name(), "variables");
+        assert_eq!(Table::SchedulerConfig.name(), "scheduler_config");
+        assert!(!Table::ALL.contains(&Table::SchedulerConfig));
         assert!(!Table::ALL.contains(&Table::Variables));
         assert_eq!(Table::from_name("variables"), None);
     }

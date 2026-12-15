@@ -28,6 +28,7 @@ pub mod listing;
 pub mod namespaces;
 pub mod node_pools;
 pub mod nodes;
+pub mod operator;
 pub mod reads;
 pub mod response;
 pub mod status;
@@ -164,6 +165,10 @@ fn slash_and_deployment_routes() -> Router<Api> {
         .route(
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
+        )
+        .route(
+            "/v1/operator/scheduler/configuration",
+            get(operator::scheduler_config),
         )
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))
