@@ -16,7 +16,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use common::{concrete, get, index_of, recorded, text};
 use ronin_state::StateStore;
-use ronin_structs::SchedulerConfiguration;
 use serde_json::Value;
 
 const SCENARIO: &str = "operator";
@@ -73,29 +72,24 @@ async fn the_fresh_scheduler_config_as_recorded() {
     as_recorded(r, "fresh").await;
 }
 
-// req: API-009, BQ-1 (the read blocks on the configuration; plan Q94)
+// req: API-009 (the read does not block: `index` and `wait` are ignored,
+// as the reference answers at once (observed with `curl` after H15's
+// review) and the public docs say "Blocking Queries: NO"; plan Q94)
 #[tokio::test]
-async fn scheduler_config_reads_block() {
-    let mut store = builtins();
-    let api = common::api(&store);
-    let waiting = tokio::spawn(get(
-        api,
-        "/v1/operator/scheduler/configuration?index=1&wait=5s",
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!waiting.is_finished());
-    let mut txn = store.txn(2).unwrap();
-    txn.set_scheduler_config(SchedulerConfiguration {
-        scheduler_algorithm: "spread".into(),
-        create_index: 1,
-        modify_index: 2,
-        ..Default::default()
-    });
-    txn.commit();
-    let r = waiting.await.unwrap();
-    assert_eq!(r.headers()["x-nomad-index"], "2");
-    let body: Value = serde_json::from_str(&text(r).await).unwrap();
-    assert_eq!(body["SchedulerConfig"]["SchedulerAlgorithm"], "spread");
+async fn scheduler_config_reads_do_not_block() {
+    let store = builtins();
+    let r = tokio::time::timeout(
+        Duration::from_secs(2),
+        get(
+            common::api(&store),
+            "/v1/operator/scheduler/configuration?index=1&wait=5m",
+        ),
+    )
+    .await
+    .expect("answers at once");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["x-nomad-index"], "1");
+    assert_eq!(r.headers()["x-nomad-lastcontact"], "0");
 }
 
 // req: API-009 (a store without a configuration answers 404, plan Q94)

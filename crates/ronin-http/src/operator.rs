@@ -4,7 +4,8 @@
 //!
 //! `GET /v1/operator/scheduler/configuration` answers `{Index, KnownLeader,
 //! LastContact, NextToken, SchedulerConfig}` at the configuration's
-//! `ModifyIndex`, with the read headers; it blocks on the configuration.
+//! `ModifyIndex`, with the read headers. It does not block: `index` and
+//! `wait` are ignored (observed; public docs: "Blocking Queries: NO").
 //!
 //! `PUT` and `POST` replace the whole configuration (a field left out is
 //! its zero value) and answer `{"Index", "Updated"}`. The body is read as
@@ -41,13 +42,11 @@ struct ConfigRead<'a> {
 ///
 /// # Errors
 /// [`ApiError::NotFound`] (`scheduler config not found`, provisional) for
-/// a store that never stored one; [`ApiError::BadRequest`] for a malformed
-/// `index` or `wait`.
-pub async fn scheduler_config(
-    State(api): State<Api>,
-    Query(b): Query<BlockingQuery>,
-) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::SchedulerConfig], |state| {
+/// a store that never stored one.
+pub async fn scheduler_config(State(api): State<Api>) -> Result<Response, ApiError> {
+    // No index: the read answers at once.
+    let now = BlockingQuery::default();
+    blocking(&api, &now, &[Table::SchedulerConfig], |state| {
         let cfg = state.scheduler_config().ok_or(ApiError::NotFound {
             what: "scheduler config",
             index: state.table_index(Table::SchedulerConfig),
