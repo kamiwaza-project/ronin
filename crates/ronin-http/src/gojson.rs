@@ -381,3 +381,19 @@ pub fn parse_uint(s: &str) -> Result<u64, String> {
         )),
     }
 }
+
+/// Whether `a` and `b` name the same field for Go's decoder: equal after
+/// folding each character to the upper case of its lower case, so ASCII
+/// case, the long s (`ſ` as `S`) and the Kelvin sign (`K` as `K`) match
+/// (Go's documented case-insensitive field matching; the exact folding is
+/// provisional, not recorded).
+#[must_use]
+pub fn fold_eq(a: &str, b: &str) -> bool {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .flat_map(char::to_lowercase)
+            .flat_map(char::to_uppercase)
+            .collect()
+    };
+    fold(a) == fold(b)
+}

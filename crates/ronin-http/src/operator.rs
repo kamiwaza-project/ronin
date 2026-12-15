@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{self, Node, check_scalar, parse_uint, unmarshal};
+use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal};
 use crate::response::{ApiError, json_read, json_write};
 use crate::writes::refused;
 
@@ -98,7 +98,7 @@ fn preemption_field<'a>(
         "SystemSchedulerEnabled",
     ]
     .into_iter()
-    .find(|f| f.eq_ignore_ascii_case(key))
+    .find(|f| fold_eq(f, key))
     .map(|f| {
         let slot = match f {
             "BatchSchedulerEnabled" => &mut p.batch_scheduler_enabled,
@@ -144,7 +144,7 @@ fn config_body(raw: &[u8]) -> Result<SchedulerConfiguration, String> {
             "ModifyIndex",
         ]
         .into_iter()
-        .find(|f| f.eq_ignore_ascii_case(&key));
+        .find(|f| fold_eq(f, &key));
         match (field, &node) {
             (Some(f @ "SchedulerAlgorithm"), node) => {
                 check_scalar(node, f, "string")?;

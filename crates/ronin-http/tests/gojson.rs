@@ -143,3 +143,16 @@ fn a_node_debug_hides_strings() {
     assert!(!printed.contains("hunter2"), "{printed}");
     assert!(printed.contains("pass"), "{printed}");
 }
+
+// req: VAR-001, API-009 (field names fold as Go's decoder folds them:
+// ASCII case, the long s and the Kelvin sign; H15 minor)
+#[test]
+fn field_names_fold_as_go_folds_them() {
+    use ronin_http::gojson::fold_eq;
+    assert!(fold_eq("schedulerALGORITHM", "SchedulerAlgorithm"));
+    let long_s = format!("{}{}", '\u{17f}', &"SchedulerAlgorithm"[1..]);
+    assert!(fold_eq(&long_s, "SchedulerAlgorithm"));
+    assert!(fold_eq("\u{212a}ey", "Key"));
+    assert!(!fold_eq("Items2", "Items"));
+    assert!(!fold_eq("ítems", "Items"));
+}

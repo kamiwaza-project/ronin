@@ -1139,3 +1139,35 @@ async fn operator_routes_over_a_socket() {
     assert_eq!(v["stats"]["nomad"]["leader"], "true");
     agent.stop().await.unwrap();
 }
+
+// req: API-009 (the agent reports the source revision it was built from;
+// H15 minor)
+#[tokio::test]
+async fn the_agent_reports_its_revision() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let r = request(agent.http_addr, "GET", "/v1/agent/members", "").await;
+    let v: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    let revision = v["Members"][0]["Tags"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    agent.stop().await.unwrap();
+    assert_eq!(revision.len(), 40, "{revision:?}");
+    assert!(
+        revision.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{revision:?}"
+    );
+}
+
+// req: API-009 (without -node or HOSTNAME, the host name comes from the
+// `hostname` command, as on macOS; H15 minor)
+#[test]
+fn the_host_name_command_is_read() {
+    let name = ronin::agent::command_host_name().unwrap();
+    let want = std::process::Command::new("hostname")
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(name, String::from_utf8(want).unwrap().trim());
+    assert_ne!(name, "");
+}

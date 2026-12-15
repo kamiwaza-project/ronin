@@ -60,14 +60,24 @@ fn agent_info(args: &AgentArgs, http_addr: SocketAddr, agent_id: String) -> Agen
     }
 }
 
-/// The node name: `-node`, else the host name (`HOSTNAME`, then the
-/// kernel's), else `ronin` (plan Q98).
+/// The node name: `-node`, else the host name (`HOSTNAME`, the kernel's,
+/// then the `hostname` command's, as on macOS), else `ronin` (plan Q98).
 fn node_name(args: &AgentArgs) -> String {
     first_name([
         args.node.clone(),
         std::env::var("HOSTNAME").ok(),
         std::fs::read_to_string("/proc/sys/kernel/hostname").ok(),
+        command_host_name(),
     ])
+}
+
+/// What the `hostname` command prints, trimmed; `None` when it cannot run
+/// or prints nothing.
+#[must_use]
+pub fn command_host_name() -> Option<String> {
+    let out = std::process::Command::new("hostname").output().ok()?;
+    let name = String::from_utf8(out.stdout).ok()?;
+    Some(name.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 /// The first of `candidates` that is not blank, trimmed; `ronin` when all

@@ -508,3 +508,42 @@ fn unpausing_resumes_in_order() {
     b.set_paused(false);
     assert_eq!(ids(&mut b, ALL), ["e2", "e1"]);
 }
+
+// req: API-009 (a delivery made before a pause can still be acked or
+// nacked; a nacked one waits, ready, until the broker resumes; plan Q96,
+// H15 minor)
+#[test]
+fn deliveries_before_a_pause_still_ack_and_nack() {
+    let (mut b, clock) = broker();
+    b.enqueue(eval("e1", "service", "j1", 50));
+    b.enqueue(eval("e2", "service", "j2", 50));
+    let d1 = b.dequeue(ALL).unwrap();
+    let d2 = b.dequeue(ALL).unwrap();
+    b.set_paused(true);
+    b.ack(&d1.eval.id, &d1.token).unwrap();
+    b.nack(&d2.eval.id, &d2.token).unwrap();
+    assert_eq!(ids(&mut b, ALL), Vec::<String>::new());
+    b.set_paused(false);
+    // After its redelivery delay.
+    clock.advance(BrokerConfig::default().initial_redelivery_delay + secs(1));
+    assert_eq!(ids(&mut b, ALL), ["e2"]);
+}
+
+// req: API-009 (a nack timeout fires while paused: the evaluation goes back
+// to ready and is handed out once the broker resumes; plan Q96, H15 minor)
+#[test]
+fn a_nack_timeout_while_paused_waits_for_the_resume() {
+    let (mut b, clock) = broker();
+    b.enqueue(eval("e1", "service", "j1", 50));
+    let d = b.dequeue(ALL).unwrap();
+    b.set_paused(true);
+    clock.advance(BrokerConfig::default().nack_timeout + secs(1));
+    b.tick();
+    assert_eq!(b.stats().total_unacked, 0);
+    assert_eq!(ids(&mut b, ALL), Vec::<String>::new());
+    b.set_paused(false);
+    clock.advance(secs(60));
+    let again = b.dequeue(ALL).unwrap();
+    assert_eq!(again.eval.id, d.eval.id);
+    assert_ne!(again.token, d.token);
+}

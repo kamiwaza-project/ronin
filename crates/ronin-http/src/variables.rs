@@ -38,7 +38,7 @@ use serde::Deserialize;
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::conventions::redirect_to;
-use crate::gojson::{self, Node, check_scalar, parse_uint, unmarshal};
+use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal};
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::response::{
     ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write, multierror,
@@ -237,11 +237,11 @@ fn lock_body(members: Vec<(String, Node)>) -> LockBody {
     let mut lock = LockBody::default();
     for (key, node) in members {
         let set = |slot: &mut Option<Node>| *slot = Some(node.clone()).filter(|n| *n != Node::Null);
-        if key.eq_ignore_ascii_case("TTL") {
+        if fold_eq(&key, "TTL") {
             set(&mut lock.ttl);
-        } else if key.eq_ignore_ascii_case("LockDelay") {
+        } else if fold_eq(&key, "LockDelay") {
             set(&mut lock.lock_delay);
-        } else if let (true, Node::String(id)) = (key.eq_ignore_ascii_case("ID"), node) {
+        } else if let (true, Node::String(id)) = (fold_eq(&key, "ID"), node) {
             lock.id = id;
         }
     }
@@ -274,7 +274,7 @@ fn var_body(raw: &[u8]) -> Result<VarBody, String> {
             "ModifyTime",
         ]
         .into_iter()
-        .find(|f| f.eq_ignore_ascii_case(&key));
+        .find(|f| fold_eq(f, &key));
         match (field, node) {
             (Some("Namespace"), Node::String(ns)) => body.namespace = Some(ns),
             (Some(f @ ("Namespace" | "Path")), node) => check_scalar(&node, f, "string")?,

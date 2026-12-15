@@ -331,3 +331,26 @@ async fn scheduler_config_body_corners() {
         "Error parsing cas value: strconv.ParseUint: parsing \"99999999999999999999\": value out of range"
     );
 }
+
+// req: API-009 (a field named with Go's folding is taken: the long s;
+// H15 minor)
+#[tokio::test]
+async fn folded_field_names_are_taken() {
+    let (api, _log) = common::writable_api_with_pools();
+    // The long s in place of the leading S.
+    let body = format!(
+        r#"{{"{}{}": "spread"}}"#,
+        '\u{17f}',
+        &"SchedulerAlgorithm"[1..]
+    );
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/operator/scheduler/configuration",
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let read = common::json_of(get(api, "/v1/operator/scheduler/configuration").await).await;
+    assert_eq!(read["SchedulerConfig"]["SchedulerAlgorithm"], "spread");
+}
