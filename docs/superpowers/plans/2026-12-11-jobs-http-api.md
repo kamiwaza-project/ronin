@@ -50,6 +50,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H12 | Node routes | node pools (the built-in `all` and `default`, list, read, upsert, delete, their nodes and jobs), node drain (set, cancel, `MarkEligible`, the dev agent's drainer driven by commits) and node purge, all recorded against 2.0.7 | — (no dev-agent replay of drain: it needs a client) |
 | H13 | Namespaces | the `default` namespace at index 1, namespace list/read/upsert/delete, jobs refused in unknown namespaces (and the recorded text for unknown pools), the `?namespace=` query overriding the body, all recorded against 2.0.7 | — |
 | H14 | Variables | `/v1/vars` and `/v1/var/:path` (read, create, update, delete), check-and-set, path rules, locks (acquire, renew, release, TTL expiry, lock delay), all recorded against 2.0.7; held decrypted in the dev agent's state | — (encryption, the keyring and `VariablesQuota` wait for the keyring milestone) |
+| H15 | Operator and agent routes | the scheduler configuration (stored, bootstrapped, read, written with `cas`, used by the scheduler and the broker), `/v1/regions`, `/v1/agent/health`, `servers`, `members` and `self` (provisional shapes), recorded against 2.0.7 | — (the agent configuration surface of `agent/self` waits for the agent configuration protocol doc; `RejectJobRegistration` for ACLs) |
 
 ## Open Questions
 
@@ -2419,3 +2420,168 @@ Not in H14:
 - **Percent-encoded and odd paths:** `%2F`, `%2E`, `%00`, a path of only `/`, very long paths and non-ASCII letters (Go's `[a-zA-Z0-9]` is ASCII only) follow Q87, and none reaches the state unchecked.
 - **Lock expiry racing a renew or release:** a renew that lands just before the leader's release wins or loses cleanly; the leader's release names the lock ID, so it never clears a newer lock.
 - **The empty-table index:** the variables list answers 1 on a fresh agent as recorded, while the jobs table keeps Q61's 0.
+
+## H15: Operator and agent routes
+
+Routes and bodies come from the public API docs (https://developer.hashicorp.com/nomad/api-docs/operator/scheduler, https://developer.hashicorp.com/nomad/api-docs/agent, https://developer.hashicorp.com/nomad/api-docs/regions). Everything else was observed black-box (CR-2) with `curl` against the `nomad-reference` compose service on 2026-12-15. Task 69 turns those observations into recordings. The recording is the reference; where it differs from the list below, the recording wins.
+
+**What ronin has today:**
+- `ronin-structs::SchedulerConfiguration` and `PreemptionConfig` (generated); snapshot kind 13 (`SchedulerConfiguration`) is kept opaque.
+- `ronin_scheduler::select::nomad_defaults()` and `SchedulerParams::of(&SchedulerConfiguration, pool)`. The worker always passes `nomad_defaults()` (crates/ronin-server/src/scheduler.rs): no scheduler configuration is stored or settable.
+- `GET /v1/status/leader` and `/v1/status/peers` (H5, from `api.cluster`). No `/v1/regions`, no `/v1/agent/*`.
+- `ronin-http::gojson` (H14) reads bodies as Go's decoder does; its typed-field check (`scalar`) is private to the variable routes.
+
+**Observed:**
+- **`GET /v1/operator/scheduler/configuration`:**
+  - 200 `{Index, KnownLeader, LastContact, NextToken: "", SchedulerConfig: {CreateIndex, MemoryOversubscriptionEnabled, ModifyIndex, NodeLimitForFeasibilityChecks, PauseEvalBroker, PreemptionConfig: {BatchSchedulerEnabled, ServiceSchedulerEnabled, SysBatchSchedulerEnabled, SystemSchedulerEnabled}, RejectJobRegistration, SchedulerAlgorithm}}` with the read headers, at the configuration's `ModifyIndex`.
+  - A fresh agent has one written by the leader: `binpack`, `NodeLimitForFeasibilityChecks: 0`, preemption for system jobs only, everything else false.
+- **`PUT` and `POST` (the same):**
+  - The body is the whole configuration: a field left out is its zero value (a PUT of only `SchedulerAlgorithm` turns system preemption off). An update keeps `CreateIndex`.
+  - 200 `{"Index": N, "Updated": true}` with `X-Nomad-Index` and no leader headers.
+  - `SchedulerAlgorithm: ""` is stored as `binpack`; another value than `binpack`, `spread` or `""` is 400 `invalid scheduler algorithm: <value>`, no index.
+  - `?cas=N` with another `ModifyIndex` is 200 `{"Index": M, "Updated": false}`: nothing changes, yet the write takes an index (M is new).
+  - `?cas=abc`: 400 `Error parsing cas value: strconv.ParseUint: parsing "abc": invalid syntax`.
+  - Body errors: 400 `Error parsing scheduler config: <Go decoder text>` (`Request body is empty`, `invalid character 'o' in literal null (expecting 'u')`, `json: cannot unmarshal number -1 into Go struct field .NodeLimitForFeasibilityChecks of type uint`).
+  - `DELETE` is the 405 `Invalid method`.
+  - `RejectJobRegistration: true` does not refuse a registration while ACLs are disabled (observed).
+- **`GET /v1/regions`:** `["global"]`, no index or leader headers.
+- **`GET /v1/agent/health`:** `{"client": {"message": "ok", "ok": true}, "server": {"message": "ok", "ok": true}}`; `?type=server` and `?type=client` answer only that part, another type `{}`; no index headers.
+- **`GET /v1/agent/servers`:** the servers' RPC addresses (`["10.89.5.2:4647"]`), as `/v1/status/peers`.
+- **`GET /v1/agent/members`:** `{Members: [{Addr, DelegateCur: 4, DelegateMax: 5, DelegateMin: 2, Name: "<node>.<region>", Port: 4648, ProtocolCur: 2, ProtocolMax: 5, ProtocolMin: 1, Status: "alive", Tags: {build: "2.0.7", bootstrap: "1", dc, expect: "1", id, port: "4647", raft_vsn: "3", region, revision, role: "nomad", rpc_addr, vsn: "1"}}], ServerDC, ServerName, ServerRegion}`.
+- **`GET /v1/agent/self`:** `{config, member, stats}`. `member` is the agent's members entry. `stats` has `nomad` (`server`, `leader`, `leader_addr`, `bootstrap`, `known_regions`, all strings), `raft` (19 string keys, `logstore_backend` among them), `client` and `runtime`. `config` is the whole agent configuration (47 top-level keys).
+
+Not in H15:
+- the agent configuration surface of `agent/self` beyond the keys Q98 names (it needs the agent configuration protocol doc, still blocked since H6);
+- `/v1/agent/join`, `force-leave`, `monitor`, `pprof`, `host`, `keyring`; `/v1/operator/raft/*`, `autopilot/*`, `snapshot`; `/v1/metrics` (API-009 lists it: a later milestone);
+- `RejectJobRegistration` enforcement (it only refuses non-management tokens: the ACL milestone).
+
+### H15 Open Questions
+
+- **Q93 (scheduler configuration state, recorded):**
+  - `ronin-state` gets a singleton: `State::scheduler_config() -> Option<&Arc<SchedulerConfiguration>>` and `Txn::set_scheduler_config`, table `Table::SchedulerConfig` (name `scheduler_config`, in `Table::ALL`; snapshot kind 13 becomes a modelled record, so a restored Nomad snapshot carries its configuration).
+  - The bootstrap writes it at index 1 with the pools and `default` (Q79): `binpack`, `NodeLimitForFeasibilityChecks: 0`, system preemption only. `nomad_defaults()` changes its node limit to 0 to be that value; `SchedulerParams::of` already reads 0 as 100.
+- **Q94 (scheduler configuration reads, recorded):** the envelope `{Index, KnownLeader, LastContact, NextToken: "", SchedulerConfig}` at the configuration's `ModifyIndex`, with the read headers; it blocks on `Table::SchedulerConfig`. No configuration (a store that never bootstrapped) is 404 `scheduler config not found` (provisional).
+- **Q95 (scheduler configuration writes, recorded):**
+  - The body is read with `gojson` and checked field by field: booleans, `NodeLimitForFeasibilityChecks` as Go's `uint` (`json: cannot unmarshal number -1 into Go struct field .NodeLimitForFeasibilityChecks of type uint`), `SchedulerAlgorithm` as a string, `PreemptionConfig` as an object of booleans; every error behind the lead `Error parsing scheduler config: `. Unknown fields and `CreateIndex`/`ModifyIndex` are ignored.
+  - The algorithm check (`invalid scheduler algorithm: <v>`, 400, no index) runs after the body; `""` stores `binpack`.
+  - `cas` is checked in the write. A mismatch writes nothing but answers `Updated: false` at the write's index (recorded: the index advances). A write without `cas`, or with the current `ModifyIndex`, replaces the whole configuration, keeping `CreateIndex`.
+  - The answer is `{"Index", "Updated"}` with `X-Nomad-Index` only.
+- **Q96 (the scheduler uses the configuration, provisional):**
+  - The worker passes `state.scheduler_config()` (or `nomad_defaults()` when none) to `SchedulerParams::of`, so `SchedulerAlgorithm`, `MemoryOversubscriptionEnabled`, `NodeLimitForFeasibilityChecks` and `PreemptionConfig` take effect from the next evaluation.
+  - `PauseEvalBroker: true` stops the broker from handing out evaluations (they stay queued, `nomad eval list` still shows them pending); `false` resumes. The leader follows the committed configuration in `state_committed` (Q76). Not recorded: pausing needs a client-free job that would schedule, which never happens without a node.
+  - `RejectJobRegistration` is stored and has no effect until the ACL milestone (observed with ACLs disabled).
+- **Q97 (regions, health, servers, recorded):**
+  - `/v1/regions` answers the agent's region alone.
+  - `/v1/agent/health`: the dev agent has no client, so it answers `{"server": {"message": "ok", "ok": true}}`; `?type=server` the same, `?type=client` and other types `{}` (provisional: the reference's dev agent has a client). No index headers.
+  - `/v1/agent/servers` answers what `/v1/status/peers` answers.
+- **Q98 (agent members and self, partly recorded):**
+  - `members`: one entry for the dev agent: `Addr` and `rpc_addr` the advertised address, `Name` `<node name>.<region>` (node name: the host name), `Port` 4648, the delegate and protocol numbers as recorded, `Status: "alive"`, `Tags` as recorded with `build: "2.0.7"` (OQ-03's proposed default), `revision` ronin's git revision, `id` the agent's ID, `expect: "1"`, `bootstrap: "1"`; plus `ServerDC`, `ServerName`, `ServerRegion`.
+  - `self`: `member` as above; `stats.nomad` with the five recorded keys; `stats.raft` with `logstore_backend: "ronin-memory"` (dev, in memory; RFT-006 names `ronin-redb` for the persistent store), `applied_index`/`commit_index`/`last_log_index` the state index, `state: "Leader"`, `num_peers: "0"`, `protocol_version: "3"`, the rest of the recorded keys with ronin's values or `"0"`; `stats.runtime` with `kernel.name`, `arch`, `version: "ronin <crate version>"`, `cpu_count`, `max_procs`; no `stats.client` (no client). `config` holds only `Region`, `Datacenter`, `NodeName`, `DevMode`, `Version: {Version: "2.0.7", VersionPrerelease: "", VersionMetadata: "", Revision, BuildDate}`, `ACL: {Enabled: false}`, `Server: {Enabled: true}`, `Client: {Enabled: false}`, and `RoninVersion` (OQ-03: a separate ronin version field).
+  - The recording `agent.toml` pins the shape; replays compare keys and the values named here, not whole bodies (host names, addresses and the agent configuration differ by design).
+
+### H15 Interfaces
+
+- **`ronin-state`:** `Table::SchedulerConfig`; `State::scheduler_config() -> Option<&Arc<SchedulerConfiguration>>`; `Txn::set_scheduler_config(impl Into<Arc<SchedulerConfiguration>>)`; snapshot `Record::SchedulerConfig`.
+- **`ronin-scheduler::select::nomad_defaults()`:** node limit 0 (Q93).
+- **`ronin-server::commit`:** `Write::SchedulerConfig { config: Box<SchedulerConfiguration>, cas: Option<u64> }`; `Applied.updated: Option<bool>` (`Some(false)` on a cas mismatch).
+- **`ronin-server::Leader`:** `state_committed` also applies `PauseEvalBroker` to the broker (`Broker::set_paused(bool)`; `dequeue` answers `None` while paused).
+- **`ronin-http::gojson`:** `pub fn check_scalar(node: &Node, field: &str, go_type: &str) -> Result<(), String>` (moved from `variables::scalar`; `go_type` adds `uint` and `bool`).
+- **`ronin-http::operator`** (new): `scheduler_config`, `set_scheduler_config`.
+- **`ronin-http::agent`** (new): `regions`, `health`, `servers`, `members`, `agent_self`; `Api` gains `agent: Arc<AgentInfo>` (`node_name`, `datacenter`, `advertise_rpc`, `agent_id`, `revision`, `dev`), set by the dev agent and by the tests' `api()`.
+
+### Task 69: Record operator and agent routes
+
+**Files:**
+- Create `fixtures/api/scenarios/operator.toml` (client-free; compat-api replays it in Task 74): the fresh configuration; PUT, read, POST; `cas` mismatch and match; `cas=abc`; the bad algorithm; `""`; body errors (empty, not JSON, `-1`); `DELETE`; `/v1/regions`; a blocking read with `index`.
+- Create `fixtures/api/scenarios/agent.toml` (record only, not replayed): `agent/health` (+ each `type`), `agent/servers`, `agent/members`, `agent/self`. Its hosts, addresses, IDs, revisions and the whole `config` are volatile keys.
+- Record both twice and diff. Update `docs/protocol/http-api.md` (an Operator and agent section; covered routes) and Q93–Q98 where the recording differs.
+
+- [ ] **Step 1:** write the scenarios, record twice, `fixtures diff` → ok. Then the docs and Q updates.
+- [ ] **Step 2: commit** `feat(fixtures): operator and agent scenarios`.
+
+### Task 70: The scheduler configuration in the state, and its read
+
+**Files:**
+- Modify `crates/ronin-state/src/{state.rs,store.rs,table.rs,snapshot.rs}` (Q93), `crates/ronin-server/src/node_pools.rs` (bootstrap), `crates/ronin-scheduler/src/select.rs` (`nomad_defaults`).
+- Create `crates/ronin-http/src/operator.rs` (`scheduler_config`; route).
+- Test `crates/ronin-state/tests/{store.rs,snapshot.rs}`, `crates/ronin-http/tests/operator.rs`, `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `the_scheduler_config_is_a_singleton` (set, replace, table index);
+  - `a_snapshot_keeps_the_scheduler_config` (kind 13 round trip; the recorded corpus snapshot restores it);
+  - `the_fresh_scheduler_config_as_recorded` (bootstrap at index 1, the recorded body);
+  - `scheduler_config_reads_block`;
+  - in the agent tests, a fresh agent answers the configuration at index 1.
+
+  Run → FAIL.
+- [ ] **Step 2: implement.** Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: the scheduler configuration and its read`.
+
+### Task 71: Scheduler configuration writes
+
+**Files:** Modify `crates/ronin-http/src/{gojson.rs,variables.rs,operator.rs,lib.rs}`, `crates/ronin-server/src/commit.rs`; Test `crates/ronin-http/tests/operator.rs`, `crates/ronin-server/tests/commit.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `scheduler_config_writes_match_the_recording` (a replay of the scenario's steps, as H14's `replay`);
+  - `a_cas_mismatch_takes_an_index_and_changes_nothing`;
+  - `a_put_replaces_the_whole_config` (system preemption off after a PUT without it; `CreateIndex` kept);
+  - `scheduler_config_body_errors_in_go_words` (`true` for the uint, a string for a bool, `PreemptionConfig: 1`, the empty body).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q95). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: scheduler configuration writes`.
+
+### Task 72: The scheduler follows its configuration
+
+**Files:** Modify `crates/ronin-server/src/{scheduler.rs,leader.rs,broker.rs}`; Test `crates/ronin-server/tests/{scheduler.rs,broker.rs,leader.rs}`.
+
+- [ ] **Step 1: write the tests:**
+  - `the_worker_uses_the_stored_algorithm` (`spread` stored: the placement the spread scorer picks; the pool's own algorithm still wins);
+  - `the_worker_uses_the_stored_preemption` (service preemption on: a service job preempts as the existing preemption tests do);
+  - `a_paused_broker_hands_out_nothing` and `unpausing_resumes_in_order`;
+  - `the_leader_follows_pause_eval_broker` (a committed configuration pauses and resumes the broker).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q96). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: the scheduler and the broker follow the scheduler configuration`.
+
+### Task 73: Regions and agent routes
+
+**Files:**
+- Create `crates/ronin-http/src/agent.rs`; modify `crates/ronin-http/src/lib.rs` (`AgentInfo`, routes), `crates/ronin/src/agent.rs` (fill `AgentInfo`), `crates/ronin-http/tests/common/mod.rs`.
+- Test `crates/ronin-http/tests/agent_routes.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `regions_as_recorded`;
+  - `health_without_a_client` (no type, `server`, `client`, `x`);
+  - `servers_as_peers`;
+  - `members_have_the_recorded_shape` (the recorded keys and the Q98 values);
+  - `agent_self_has_the_recorded_shape` (`member`, `stats.nomad`, `stats.raft`, `stats.runtime` keys ⊆ the recording's; `config` keys as Q98; `Version.Version` "2.0.7"; `RoninVersion` the crate version).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q97, Q98). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: regions and agent routes`.
+
+### Task 74: Replay and close
+
+**Files:** Modify `devenv/scripts/compat-api.sh` (`operator` joins the defaults); Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `operator_routes_over_a_socket`:
+  - the fresh configuration, a PUT and its read;
+  - `/v1/regions`, `/v1/agent/health`, `/v1/agent/self` (`stats.nomad.leader` is `"true"`).
+
+  Run → PASS.
+- [ ] **Step 2:** run:
+  - `./dev compat-api` (`example-status`, `conventions`, `node_pools`, `namespaces`, `variables`, `operator`);
+  - all gates and the coverage baseline;
+  - mutants on the new and changed modules with `CARGO_TARGET_DIR` unset (never a shared target);
+  - task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: operator routes against the dev agent`.
+
+### H15 Review Focus
+
+- **A configuration written while evaluations are in flight:** a worker that took its snapshot before the write schedules with the old values; the next evaluation sees the new ones. No evaluation is lost when `PauseEvalBroker` flips while one is delivered (its ack and nack still work).
+- **Restoring a Nomad snapshot:** kind 13 now restores into the state (Q93); a snapshot without it keeps the bootstrap's configuration, and a ronin snapshot written afterwards carries it back.
+- **The empty-table index:** a store without a configuration answers the provisional 404, not a panic; every existing test that builds a store without the bootstrap still schedules with `nomad_defaults()`.
+- **Body corners:** fields of the wrong case (`scheduleralgorithm`), `null` for a boolean or the whole `PreemptionConfig`, a node limit above `u32` (Go's `uint` is 64-bit on the reference's platform), and duplicate keys follow the Go decoder as H14's variables do.
+- **Agent routes on a non-dev agent later:** nothing in `AgentInfo` assumes the dev agent's single server, so peers, members and `known_regions` come from one place when Raft arrives.
