@@ -442,6 +442,41 @@ impl<'de> Deserialize<'de> for IpBytes {
     }
 }
 
+/// `s` quoted as Go's `strconv.Quote` (`%q`) writes it: in `"`, with `\"`
+/// and `\\`, the C escapes `\a \b \f \n \r \t \v`, other control
+/// characters as `\xNN`, other unprintable ones as `\uNNNN`; printable
+/// characters as they are (public Go docs,
+/// <https://pkg.go.dev/strconv#Quote>; observed: `invalid path "a\x00b"`).
+#[must_use]
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{b}' => out.push_str("\\v"),
+            c if u32::from(c) < 0x20 || c == '\u{7f}' => {
+                let _ = write!(out, "\\x{:02x}", u32::from(c));
+            }
+            // The other control and space characters are all below
+            // U+10000.
+            c if c.is_control() || c.is_whitespace() && c != ' ' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

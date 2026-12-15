@@ -100,3 +100,28 @@ fn the_zero_variable() {
 fn a_variable_size_counts_keys_and_values() {
     assert_eq!(secret().size(), "user".len() + 1 + "pass".len() + 7);
 }
+
+// req: VAR-001 (texts quote as Go's `%q`: observed `"a\x00b"`, `"a\nb"`,
+// `"ä"`; H14 minor)
+#[test]
+fn strings_quote_as_go_quotes_them() {
+    use ronin_structs::go::quote;
+    assert_eq!(quote("a\0b"), r#""a\x00b""#);
+    assert_eq!(quote("a\nb"), r#""a\nb""#);
+    assert_eq!(quote("ä"), r#""ä""#);
+    assert_eq!(
+        quote("\"\\\u{7}\u{8}\u{c}\r\t\u{b}\u{7f} \u{85}\u{2028}"),
+        r#""\"\\\a\b\f\r\t\v\x7f \u0085\u2028""#
+    );
+}
+
+// req: SEC-004 (items on their way to the state print their keys only)
+#[test]
+fn items_debug_hides_values() {
+    use ronin_structs::variable::Items;
+    let mut items = Items::from(BTreeMap::from([("pass".to_owned(), "hunter2".to_owned())]));
+    items.insert("user".to_owned(), "u".to_owned());
+    let printed = format!("{items:?}");
+    assert!(!printed.contains("hunter2"), "{printed}");
+    assert_eq!(printed, r#"Items(["pass", "user"])"#);
+}

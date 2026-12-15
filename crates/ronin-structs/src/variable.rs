@@ -132,3 +132,36 @@ impl Serialize for VariableLock {
         st.end()
     }
 }
+
+/// A variable's items on their way to the state, with a `Debug` that
+/// prints the keys only (SEC-004).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Items(pub BTreeMap<String, String>);
+
+impl fmt::Debug for Items {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Items")
+            .field(&self.0.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl From<BTreeMap<String, String>> for Items {
+    fn from(items: BTreeMap<String, String>) -> Self {
+        Self(items)
+    }
+}
+
+impl std::ops::Deref for Items {
+    type Target = BTreeMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Items {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}

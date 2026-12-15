@@ -72,7 +72,7 @@ mod writes {
         Write::SetVariable {
             namespace: "default".into(),
             path: path.into(),
-            items: BTreeMap::from([("x".to_owned(), "1".to_owned())]),
+            items: BTreeMap::from([("x".to_owned(), "1".to_owned())]).into(),
             cas,
             op: VarOp::Set { lock: None },
         }
@@ -162,7 +162,7 @@ mod writes {
         Write::SetVariable {
             namespace: "default".into(),
             path: path.into(),
-            items: BTreeMap::new(),
+            items: BTreeMap::new().into(),
             cas: None,
             op,
         }
@@ -296,10 +296,15 @@ mod lapse {
     }
 
     fn lapse(path: &str, id: &str) -> LockLapse {
+        lapse_at(path, id, 0)
+    }
+
+    fn lapse_at(path: &str, id: &str, modify_index: u64) -> LockLapse {
         LockLapse {
             namespace: "default".into(),
             path: path.into(),
             id: id.into(),
+            modify_index,
         }
     }
 
@@ -393,7 +398,7 @@ mod lapse {
         let acquire = |id: &str| Write::SetVariable {
             namespace: "default".into(),
             path: "l".into(),
-            items: BTreeMap::from([("x".to_owned(), "1".to_owned())]),
+            items: BTreeMap::from([("x".to_owned(), "1".to_owned())]).into(),
             cas: None,
             op: VarOp::Acquire(VariableLock {
                 id: id.into(),
@@ -408,7 +413,7 @@ mod lapse {
         clock.advance(21 * S);
         leader.tick_with(&store.reader().snapshot());
         let writes = writes_of(leader.take_outbox(), &SeqIdGen::default());
-        assert_eq!(writes, [Write::LapseLocks(vec![lapse("l", "a")])]);
+        assert_eq!(writes, [Write::LapseLocks(vec![lapse_at("l", "a", 2)])]);
         for (index, write) in (3..).zip(writes) {
             let mut txn = store.txn(index).unwrap();
             apply(&mut txn, write, 99).unwrap();
@@ -424,7 +429,7 @@ mod lapse {
         // A lapse of a lock no longer held changes nothing.
         let mut txn = store.txn(4).unwrap();
         apply(&mut txn, acquire("b"), 8).unwrap();
-        apply(&mut txn, Write::LapseLocks(vec![lapse("l", "a")]), 9).unwrap();
+        apply(&mut txn, Write::LapseLocks(vec![lapse_at("l", "a", 2)]), 9).unwrap();
         assert_eq!(
             txn.state()
                 .variable("default", "l")
@@ -449,4 +454,89 @@ fn the_size_limit_is_64_kib() {
     assert_eq!(check_size(&sized(65_535)), Ok(()));
     assert_eq!(check_size(&sized(65_536)), Err(ERR_TOO_BIG));
     assert_eq!(check_size(&sized(0)), Ok(()));
+}
+
+mod minors {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use ronin_server::commit::{VarOp, Write, apply};
+    use ronin_server::node_pools::bootstrap;
+    use ronin_server::variables::LockTimers;
+    use ronin_state::StateStore;
+    use ronin_structs::variable::VariableLock;
+
+    const S: Duration = Duration::from_secs(1);
+
+    // req: VAR-001 (a lock written again by its holder after it fell due
+    // is not cleared by the lapse taken before; H14 minor)
+    #[test]
+    fn a_holder_write_outlives_a_stale_lapse() {
+        let mut store = StateStore::new();
+        bootstrap(&mut store);
+        let mut t = LockTimers::default();
+        let mut txn = store.txn(2).unwrap();
+        let v = apply(
+            &mut txn,
+            Write::SetVariable {
+                namespace: "default".into(),
+                path: "l".into(),
+                items: BTreeMap::from([("x".to_owned(), "1".to_owned())]).into(),
+                cas: None,
+                op: VarOp::Acquire(VariableLock {
+                    id: "a".into(),
+                    ttl: 10 * S,
+                    lock_delay: S,
+                }),
+            },
+            1,
+        )
+        .unwrap()
+        .variable
+        .unwrap();
+        txn.commit();
+        t.committed(&v, Duration::ZERO);
+        t.tick(21 * S);
+        let lapses = t.take();
+        // The holder writes before the lapse commits.
+        let mut txn = store.txn(3).unwrap();
+        let v = apply(
+            &mut txn,
+            Write::SetVariable {
+                namespace: "default".into(),
+                path: "l".into(),
+                items: BTreeMap::from([("x".to_owned(), "2".to_owned())]).into(),
+                cas: None,
+                op: VarOp::Set {
+                    lock: Some("a".into()),
+                },
+            },
+            2,
+        )
+        .unwrap()
+        .variable
+        .unwrap();
+        txn.commit();
+        t.committed(&v, 21 * S);
+        let mut txn = store.txn(4).unwrap();
+        apply(&mut txn, Write::LapseLocks(lapses), 3).unwrap();
+        assert!(txn.state().variable("default", "l").unwrap().lock.is_some());
+        assert_eq!(t.next_deadline(), Some(21 * S + 30 * S + 15 * S));
+    }
+
+    // req: SEC-004 (a variable write never prints its item values through
+    // `Debug`; H14 minor)
+    #[test]
+    fn a_variable_write_debug_hides_values() {
+        let w = Write::SetVariable {
+            namespace: "default".into(),
+            path: "l".into(),
+            items: BTreeMap::from([("pass".to_owned(), "hunter2".to_owned())]).into(),
+            cas: None,
+            op: VarOp::Set { lock: None },
+        };
+        let printed = format!("{w:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(printed.contains("pass"), "{printed}");
+    }
 }

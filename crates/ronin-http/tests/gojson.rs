@@ -134,3 +134,12 @@ fn deep_nesting_is_refused() {
     let objects = r#"{"a":"#.repeat(100_000);
     assert_eq!(decode(objects.as_bytes()).unwrap_err(), ERR_DEPTH);
 }
+
+// req: SEC-004 (a decoded body never prints its strings through `Debug`;
+// H14 minor)
+#[test]
+fn a_node_debug_hides_strings() {
+    let printed = format!("{:?}", decode(br#"{"pass": "hunter2", "n": [1]}"#).unwrap());
+    assert!(!printed.contains("hunter2"), "{printed}");
+    assert!(printed.contains("pass"), "{printed}");
+}

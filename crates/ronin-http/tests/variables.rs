@@ -794,3 +794,62 @@ async fn an_oversized_body_is_refused() {
     assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(text(r).await, ronin_http::variables::ERR_BODY_TOO_LARGE);
 }
+
+// req: VAR-001 (a numeric TTL beyond u64 nanoseconds is out of range,
+// observed: `1e20` is the TTL bounds error; H14 minor)
+#[tokio::test]
+async fn a_huge_numeric_ttl_is_out_of_range() {
+    let (api, _log) = common::writable_api_with_pools();
+    let r = common::send_raw(
+        api,
+        "PUT",
+        "/v1/var/q?lock-acquire",
+        br#"{"Lock": {"TTL": 1e20}}"#,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.headers()["x-nomad-index"], "0");
+    assert_eq!(
+        text(r).await,
+        "RPC Error:: 400,1 error occurred:\n\t* TTL must be between 10 seconds and 24 hours\n\n"
+    );
+}
+
+// req: VAR-001 (the body is checked before the path, observed: `{}` on
+// `a.b` is the missing items; encoded slashes are kept as written,
+// observed: `a%2F%2Fb` is the path `a//b`; Go quotes the path in its
+// error, observed; H14 minors)
+#[tokio::test]
+async fn paths_as_the_reference_takes_them() {
+    let (api, _log) = common::writable_api_with_pools();
+    let r = common::send_raw(api.clone(), "PUT", "/v1/var/a.b", b"{}").await;
+    assert_eq!(text(r).await, "variable missing required Items object");
+    for (uri, want) in [
+        ("/v1/var/a%2F%2Fb", "a//b"),
+        ("/v1/var/%2F", "/"),
+        ("/v1/var/%2Fa", "/a"),
+    ] {
+        let r = common::send_raw(api.clone(), "PUT", uri, br#"{"Items": {"x": "1"}}"#).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        assert_eq!(common::json_of(r).await["Path"], want, "{uri}");
+        let r = get(api.clone(), uri).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+    }
+    for (uri, want) in [
+        ("/v1/var/a%00b", r#"RPC Error:: 400,invalid path "a\x00b""#),
+        ("/v1/var/a%0Ab", r#"RPC Error:: 400,invalid path "a\nb""#),
+        ("/v1/var/%C3%A4", r#"RPC Error:: 400,invalid path "ä""#),
+        ("/v1/var/a%22b", r#"RPC Error:: 400,invalid path "a\"b""#),
+    ] {
+        let r = common::send_raw(api.clone(), "PUT", uri, br#"{"Items": {"x": "1"}}"#).await;
+        assert_eq!(text(r).await, want, "{uri}");
+    }
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/var/q?lock-acquire",
+        "{\"Lock\": {\"TTL\": \"a\\u0001\"}}".as_bytes(),
+    )
+    .await;
+    assert_eq!(text(r).await, r#"time: invalid duration "a\x01""#);
+}

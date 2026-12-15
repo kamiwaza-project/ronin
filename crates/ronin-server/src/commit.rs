@@ -13,7 +13,6 @@
 //! creation and whenever its desired status, description or transition
 //! changes; client updates leave it.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -47,6 +46,7 @@ use crate::periodic::Launch;
 use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
 use crate::variables;
 pub use crate::variables::{VarConflict, VarOp};
+use ronin_structs::variable::Items;
 
 /// Client status of a failed allocation.
 const ALLOC_FAILED: &str = "failed";
@@ -128,7 +128,7 @@ pub enum Write {
         /// Its path.
         path: String,
         /// The items to write.
-        items: BTreeMap<String, String>,
+        items: Items,
         /// The `ModifyIndex` the writer saw (0: none), if it checks.
         cas: Option<u64>,
         /// What the write does.

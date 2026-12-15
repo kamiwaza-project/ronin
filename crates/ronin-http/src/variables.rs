@@ -17,8 +17,6 @@
 //! check-and-set is 409 with the current variable, or the zero body at
 //! index 0 when there is none (Q89).
 
-use std::collections::BTreeMap;
-
 use axum::body::to_bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::header::CONTENT_TYPE;
@@ -33,7 +31,8 @@ use ronin_server::variables::{
 use ronin_state::Table;
 use ronin_structs::duration::parse_go;
 use ronin_structs::filter::{self, Expr};
-use ronin_structs::variable::{Variable, VariableLock};
+use ronin_structs::go::quote;
+use ronin_structs::variable::{Items, Variable, VariableLock};
 use serde::Deserialize;
 
 use crate::Api;
@@ -217,7 +216,7 @@ struct VarBody {
     /// The body's namespace, when it names one.
     namespace: Option<String>,
     /// The items; `None` when the body has none.
-    items: Option<BTreeMap<String, String>>,
+    items: Option<Items>,
     /// The lock object, when the body has one.
     lock: Option<LockBody>,
 }
@@ -304,7 +303,7 @@ fn var_body(raw: &[u8]) -> Result<VarBody, String> {
             (Some(f @ ("CreateTime" | "ModifyTime")), node) => scalar(&node, f, "int64")?,
             (Some("Items"), Node::Null) => body.items = None,
             (Some("Items"), Node::Object(items)) => {
-                let map = body.items.get_or_insert_with(BTreeMap::new);
+                let map = body.items.get_or_insert_with(Items::default);
                 for (k, v) in items {
                     let value = match v {
                         Node::String(s) => s,
@@ -431,7 +430,8 @@ fn parse_cas(cas: Option<&str>) -> Result<Option<u64>, Refusal> {
     match cas.parse::<u64>() {
         Ok(n) if digits => Ok(Some(n)),
         _ => Err(bad_request(format!(
-            "can not parse cas: strconv.ParseUint: parsing {cas:?}: {reason}"
+            "can not parse cas: strconv.ParseUint: parsing {}: {reason}",
+            quote(cas)
         ))),
     }
 }
@@ -508,7 +508,7 @@ fn lock_duration(node: Option<&Node>) -> Result<Option<i128>, Refusal> {
             };
             parse_go(digits)
                 .map(|d| Some(sign * nanos(d)))
-                .ok_or_else(|| bad_request(format!("time: invalid duration {text:?}")))
+                .ok_or_else(|| bad_request(format!("time: invalid duration {}", quote(text))))
         }
         // Go reads a JSON number into `interface{}` as a float.
         #[allow(
@@ -525,8 +525,11 @@ fn acquired_lock(api: &Api, body: Option<&LockBody>) -> Result<VariableLock, Ref
     let ttl = lock_duration(body.and_then(|l| l.ttl.as_ref()))?.unwrap_or(0);
     let delay = lock_duration(body.and_then(|l| l.lock_delay.as_ref()))?.unwrap_or(0);
     let as_duration = |n: i128| std::time::Duration::from_nanos(u64::try_from(n).unwrap_or(0));
+    let nanos = |d: std::time::Duration| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX);
+    // A TTL of 0 takes the default; any other is checked as given, so one
+    // beyond u64 nanoseconds is out of range (observed: `1e20`).
+    let in_bounds = ttl == 0 || (nanos(MIN_LOCK_TTL)..=nanos(MAX_LOCK_TTL)).contains(&ttl);
     let lock = new_lock(String::new(), as_duration(ttl), as_duration(delay));
-    let in_bounds = ttl >= 0 && (MIN_LOCK_TTL..=MAX_LOCK_TTL).contains(&lock.ttl);
     if !in_bounds {
         return Err(rpc_refused(&multierror(&[ERR_LOCK_TTL.to_owned()])));
     }
@@ -558,7 +561,7 @@ async fn set(api: &Api, path: String, q: VarWriteQuery, raw: &[u8]) -> Result<Re
     let namespace = write_namespace(body.namespace, q.namespace)?;
     check_path(&path).map_err(|e| rpc_refused(&e))?;
     let sized = Variable {
-        items,
+        items: items.0,
         ..Variable::default()
     };
     check_size(&sized).map_err(rpc_refused)?;
@@ -588,7 +591,7 @@ async fn set(api: &Api, path: String, q: VarWriteQuery, raw: &[u8]) -> Result<Re
         .write(Write::SetVariable {
             namespace,
             path,
-            items: sized.items,
+            items: sized.items.into(),
             cas,
             op,
         })
@@ -617,31 +620,36 @@ fn no_lock() -> Refusal {
 /// A lock renew: no write. The variable without its items, and no index
 /// (recorded `renew`); its refusals without an index too.
 fn renew(api: &Api, namespace: &str, path: &str, id: &str) -> Result<Response, Refusal> {
-    let state = api.reader().snapshot();
-    let v = state.variable(namespace, path).ok_or_else(|| {
-        Refusal(Box::new(text(
-            StatusCode::NOT_FOUND,
-            ERR_NO_VARIABLE.to_owned(),
-            None,
-        )))
-    })?;
-    let held = v.lock.as_ref().ok_or_else(no_lock)?;
-    if held.id != id {
-        return Err(Refusal(Box::new(text(
-            StatusCode::CONFLICT,
-            ERR_LOCKED.to_owned(),
-            None,
-        ))));
-    }
-    // The leader restarts the lapse; a lock it found due is gone.
-    let renewed = api
-        .leader
-        .as_ref()
-        .is_none_or(|leader| leader.with(|l| l.renew_lock(namespace, path, id)));
-    if !renewed {
-        return Err(no_lock());
-    }
-    let mut r = json_write(0, &v.without_items());
+    // The state is read and the lapse restarted under the leader's lock,
+    // which every committed write reports to: the two agree (H14 minor).
+    let renewed = |leader: Option<&mut ronin_server::Leader>| {
+        let state = api.reader().snapshot();
+        let v = state.variable(namespace, path).ok_or_else(|| {
+            Refusal(Box::new(text(
+                StatusCode::NOT_FOUND,
+                ERR_NO_VARIABLE.to_owned(),
+                None,
+            )))
+        })?;
+        let held = v.lock.as_ref().ok_or_else(no_lock)?;
+        if held.id != id {
+            return Err(Refusal(Box::new(text(
+                StatusCode::CONFLICT,
+                ERR_LOCKED.to_owned(),
+                None,
+            ))));
+        }
+        // A lock the leader found due is gone.
+        if leader.is_some_and(|l| !l.renew_lock(namespace, path, id)) {
+            return Err(no_lock());
+        }
+        Ok(v.without_items())
+    };
+    let v = match &api.leader {
+        Some(leader) => leader.with(|l| renewed(Some(l)))?,
+        None => renewed(None)?,
+    };
+    let mut r = json_write(0, &v);
     r.headers_mut().remove(HEADER_INDEX);
     Ok(r)
 }

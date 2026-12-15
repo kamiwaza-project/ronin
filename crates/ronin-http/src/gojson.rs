@@ -25,8 +25,9 @@ pub const MAX_DEPTH: usize = 1000;
 /// The text of a body nested deeper than [`MAX_DEPTH`] (provisional).
 pub const ERR_DEPTH: &str = "exceeded max depth";
 
-/// A JSON value as the decoder saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A JSON value as the decoder saw it. Its `Debug` hides strings and
+/// numbers (a body's values may be secrets, SEC-004).
+#[derive(Clone, PartialEq, Eq)]
 pub enum Node {
     /// `null`.
     Null,
@@ -40,6 +41,19 @@ pub enum Node {
     Array(Vec<Node>),
     /// An object: its members in order, duplicates kept.
     Object(Vec<(String, Node)>),
+}
+
+impl std::fmt::Debug for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Array(items) => f.debug_list().entries(items).finish(),
+            Self::Object(members) => f
+                .debug_map()
+                .entries(members.iter().map(|(k, v)| (k, v)))
+                .finish(),
+            other => f.write_str(other.kind()),
+        }
+    }
 }
 
 impl Node {

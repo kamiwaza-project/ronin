@@ -2269,7 +2269,8 @@ Not in H14:
 - **Q87 (paths, recorded):**
   - Valid: `^[a-zA-Z0-9~_\-/]+$` (plus whatever Task 63 records for `@`), checked on the decoded path.
   - Under `nomad/`, only `nomad/jobs`, `nomad/job-templates` and paths below them.
-  - Both checks are 400 `RPC Error:: 400,<text>` at index 0, before the body is read.
+  - Both checks are 400 `RPC Error:: 400,<text>` at index 0, after the body is read and its items checked (observed after H14: `{}` on `a.b` is the missing-items 400). The path is quoted as Go's `%q` quotes it (`"a\x00b"`, `"a\nb"`, `"ä"`; observed).
+  - Percent-encoded slashes are kept as written (observed after H14: `a%2F%2Fb` is the path `a//b`, `%2F` the path `/`); only a literal `//` in the URL redirects.
   - `//` in a `/v1/var/` path is a 307 to the path with runs of `/` collapsed (H11's redirect helper). Other routes keep their behaviour.
 - **Q88 (variable writes, recorded):**
   - The body is read as Go's `json.Decoder.Decode` reads it (observed by `curl` in Task 65): the first value only, what follows ignored; an empty body is 400 `Request body is empty`; one that ends inside its value `unexpected EOF`; syntax errors in Go's scanner words; field names matched without case; type errors `json: cannot unmarshal <kind> into Go struct field .<Field> of type <type>` (`.Items.<key>` of `string`, `.Items` of `structs.VariableItems`, a top-level non-object `… into Go value of type structs.VariableDecrypted`); a `null` item is `""`; a repeated `Items` merges. All without an index header.

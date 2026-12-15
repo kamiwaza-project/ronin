@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ronin_state::{State, Txn};
-use ronin_structs::variable::{Variable, VariableLock};
+use ronin_structs::go::quote;
+use ronin_structs::variable::{Items, Variable, VariableLock};
 
 use crate::commit::CommitError;
 
@@ -32,7 +33,7 @@ pub fn check_path(path: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'~' | b'_' | b'-' | b'/'));
     if !valid {
-        return Err(format!("invalid path {path:?}"));
+        return Err(format!("invalid path {}", quote(path)));
     }
     let top = path.split('/').next().unwrap_or_default();
     let allowed = NOMAD_ALLOWED
@@ -172,7 +173,7 @@ pub struct Set {
     /// Its path.
     pub path: String,
     /// The items to write.
-    pub items: BTreeMap<String, String>,
+    pub items: Items,
     /// The `ModifyIndex` the writer saw (0: none), if it checks.
     pub cas: Option<u64>,
     /// What the write does.
@@ -219,14 +220,14 @@ pub fn set(txn: &mut Txn<'_>, write: Set, now: i64) -> Result<Arc<Variable>, Com
                 return Err(conflict(VarConflict::Locked { namespace, path }));
             }
             let lock = lock.map(|id| new_lock(id, Duration::ZERO, Duration::ZERO));
-            (lock, write.items, now)
+            (lock, write.items.0, now)
         }
         VarOp::Acquire(lock) => {
             if held.is_some() {
                 let (namespace, path) = named();
                 return Err(conflict(VarConflict::Held { namespace, path }));
             }
-            (Some(lock), write.items, now)
+            (Some(lock), write.items.0, now)
         }
         VarOp::Release { id } => {
             let current = current
@@ -288,6 +289,9 @@ pub struct LockLapse {
     pub path: String,
     /// The lapsed lock's ID: a lock taken since is not cleared.
     pub id: String,
+    /// The variable's `ModifyIndex` when its lapse started: a holder's
+    /// write since (which restarts it) is not cleared either.
+    pub modify_index: u64,
 }
 
 /// How long a lock lives after its acquire or last renew: 2 × `TTL` +
@@ -301,6 +305,7 @@ pub fn lapse_after(lock: &VariableLock) -> Duration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Tracked {
     id: String,
+    modify_index: u64,
     /// How long it lives after an acquire or renew.
     lapse: Duration,
     deadline: Duration,
@@ -329,6 +334,7 @@ impl LockTimers {
                     key,
                     Tracked {
                         id: lock.id.clone(),
+                        modify_index: v.modify_index,
                         lapse,
                         deadline,
                     },
@@ -372,6 +378,7 @@ impl LockTimers {
                 namespace,
                 path,
                 id: t.id,
+                modify_index: t.modify_index,
             }));
     }
 
@@ -395,7 +402,8 @@ pub fn lapse(txn: &mut Txn<'_>, lapses: Vec<LockLapse>) {
         let Some(current) = txn.state().variable(&l.namespace, &l.path).cloned() else {
             continue;
         };
-        if current.lock.as_ref().is_some_and(|held| held.id == l.id) {
+        let held = current.lock.as_ref().is_some_and(|held| held.id == l.id);
+        if held && current.modify_index == l.modify_index {
             txn.upsert_variable(Variable {
                 lock: None,
                 modify_index: index,
