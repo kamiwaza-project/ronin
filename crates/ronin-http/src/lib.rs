@@ -168,7 +168,9 @@ fn slash_and_deployment_routes() -> Router<Api> {
         )
         .route(
             "/v1/operator/scheduler/configuration",
-            get(operator::scheduler_config),
+            get(operator::scheduler_config)
+                .put(operator::set_scheduler_config)
+                .post(operator::set_scheduler_config),
         )
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))

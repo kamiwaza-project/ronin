@@ -24,7 +24,7 @@ use ronin_state::{State, Txn};
 use ronin_structs::go::{Bytes, GoTime};
 use ronin_structs::{
     AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, DrainSpec, DrainStrategy,
-    Evaluation, Job, Namespace, Node, NodeEvent, NodePool,
+    Evaluation, Job, Namespace, Node, NodeEvent, NodePool, SchedulerConfiguration,
 };
 
 use crate::Leader;
@@ -133,6 +133,14 @@ pub enum Write {
         cas: Option<u64>,
         /// What the write does.
         op: VarOp,
+    },
+    /// The scheduler configuration, replaced whole unless `cas` names
+    /// another `ModifyIndex` (plan Q95).
+    SchedulerConfig {
+        /// The new configuration.
+        config: Box<SchedulerConfiguration>,
+        /// The `ModifyIndex` the writer saw, if it checks.
+        cas: Option<u64>,
     },
     /// Lapsed variable locks, each cleared if still held (plan Q90).
     LapseLocks(Vec<variables::LockLapse>),
@@ -298,6 +306,9 @@ pub struct Applied {
     pub removed_nodes: Vec<String>,
     /// The variable written.
     pub variable: Option<Arc<ronin_structs::variable::Variable>>,
+    /// Whether a scheduler configuration write replaced it (`Some(false)`:
+    /// its `cas` did not match).
+    pub updated: Option<bool>,
 }
 
 /// A periodic parent is not evaluated: its children are (provisional
@@ -489,6 +500,9 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             cas,
         } => variables::delete(txn, &namespace, &path, cas)?,
         Write::LapseLocks(lapses) => variables::lapse(txn, lapses),
+        Write::SchedulerConfig { config, cas } => {
+            applied.updated = Some(set_scheduler_config(txn, *config, cas));
+        }
         Write::Eligibility {
             node_id,
             eligibility,
@@ -1734,4 +1748,26 @@ fn check_job_home(state: &State, job: &Job) -> Result<(), CommitError> {
     namespaces::check_job_namespace(state, job)
         .and_then(|()| node_pools::check_job_pool(state, job))
         .map_err(|e| CommitError::Failed(node_pools::multierror(&[e])))
+}
+
+/// Replaces the scheduler configuration unless `cas` names another
+/// `ModifyIndex` (0 for none); keeps `CreateIndex` (plan Q95). Whether it
+/// did.
+fn set_scheduler_config(
+    txn: &mut Txn<'_>,
+    config: SchedulerConfiguration,
+    cas: Option<u64>,
+) -> bool {
+    let index = txn.index();
+    let current = txn.state().scheduler_config().cloned();
+    let seen = current.as_ref().map_or(0, |c| c.modify_index);
+    if cas.is_some_and(|c| c != seen) {
+        return false;
+    }
+    txn.set_scheduler_config(SchedulerConfiguration {
+        create_index: current.map_or(index, |c| c.create_index),
+        modify_index: index,
+        ..config
+    });
+    true
 }

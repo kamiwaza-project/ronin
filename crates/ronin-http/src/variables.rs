@@ -38,7 +38,7 @@ use serde::Deserialize;
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::conventions::redirect_to;
-use crate::gojson::{self, Node};
+use crate::gojson::{self, Node, check_scalar, parse_uint, unmarshal};
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::response::{
     ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write, multierror,
@@ -248,27 +248,6 @@ fn lock_body(members: Vec<(String, Node)>) -> LockBody {
     lock
 }
 
-fn unmarshal(kind: &str, field: &str, go_type: &str) -> String {
-    format!("json: cannot unmarshal {kind} into Go struct field .{field} of type {go_type}")
-}
-
-/// Checks a body field Go decodes into `go_type`; a number must fit it.
-fn scalar(node: &Node, field: &str, go_type: &str) -> Result<(), String> {
-    let fits = match (node, go_type) {
-        (Node::Null, _) | (Node::String(_), "string") => true,
-        (Node::Number(n), "uint64") => n.parse::<u64>().is_ok(),
-        (Node::Number(n), "int64") => n.parse::<i64>().is_ok(),
-        _ => false,
-    };
-    if fits {
-        return Ok(());
-    }
-    Err(match node {
-        Node::Number(n) if go_type != "string" => unmarshal(&format!("number {n}"), field, go_type),
-        other => unmarshal(other.kind(), field, go_type),
-    })
-}
-
 /// Reads a variable body (module docs): Go's field names, matched without
 /// case; a repeated `Items` merges into the earlier one.
 fn var_body(raw: &[u8]) -> Result<VarBody, String> {
@@ -298,9 +277,9 @@ fn var_body(raw: &[u8]) -> Result<VarBody, String> {
         .find(|f| f.eq_ignore_ascii_case(&key));
         match (field, node) {
             (Some("Namespace"), Node::String(ns)) => body.namespace = Some(ns),
-            (Some(f @ ("Namespace" | "Path")), node) => scalar(&node, f, "string")?,
-            (Some(f @ ("CreateIndex" | "ModifyIndex")), node) => scalar(&node, f, "uint64")?,
-            (Some(f @ ("CreateTime" | "ModifyTime")), node) => scalar(&node, f, "int64")?,
+            (Some(f @ ("Namespace" | "Path")), node) => check_scalar(&node, f, "string")?,
+            (Some(f @ ("CreateIndex" | "ModifyIndex")), node) => check_scalar(&node, f, "uint64")?,
+            (Some(f @ ("CreateTime" | "ModifyTime")), node) => check_scalar(&node, f, "int64")?,
             (Some("Items"), Node::Null) => body.items = None,
             (Some("Items"), Node::Object(items)) => {
                 let map = body.items.get_or_insert_with(Items::default);
@@ -421,19 +400,9 @@ fn parse_cas(cas: Option<&str>) -> Result<Option<u64>, Refusal> {
     let Some(cas) = cas else {
         return Ok(None);
     };
-    let digits = !cas.is_empty() && cas.bytes().all(|b| b.is_ascii_digit());
-    let reason = if digits {
-        "value out of range"
-    } else {
-        "invalid syntax"
-    };
-    match cas.parse::<u64>() {
-        Ok(n) if digits => Ok(Some(n)),
-        _ => Err(bad_request(format!(
-            "can not parse cas: strconv.ParseUint: parsing {}: {reason}",
-            quote(cas)
-        ))),
-    }
+    parse_uint(cas)
+        .map(Some)
+        .map_err(|e| bad_request(format!("can not parse cas: {e}")))
 }
 
 /// The namespace a write names: the body's, else the query's, else

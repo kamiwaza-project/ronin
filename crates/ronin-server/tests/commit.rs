@@ -340,6 +340,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::SetVariable { .. }
             | Write::DeleteVariable { .. }
             | Write::LapseLocks(_)
+            | Write::SchedulerConfig { .. }
             | Write::Evaluations(_) => "request",
         })
         .collect();

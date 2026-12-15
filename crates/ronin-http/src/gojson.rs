@@ -328,3 +328,56 @@ fn flush(bytes: &mut Vec<u8>, out: &mut Vec<u16>) {
         bytes.clear();
     }
 }
+
+/// Go's text for a body value of `kind` that does not fit the struct field
+/// `field` (a dotted path) of `go_type`.
+#[must_use]
+pub fn unmarshal(kind: &str, field: &str, go_type: &str) -> String {
+    format!("json: cannot unmarshal {kind} into Go struct field .{field} of type {go_type}")
+}
+
+/// Checks a body value Go decodes into the struct field `field` of
+/// `go_type` (`string`, `bool`, `uint`, `uint64`, `int64`); `null` fits
+/// any. A number must fit a numeric type, and Go names it in the error
+/// (`number -1`).
+///
+/// # Errors
+/// Go's type error ([`unmarshal`]).
+pub fn check_scalar(node: &Node, field: &str, go_type: &str) -> Result<(), String> {
+    let numeric = matches!(go_type, "uint" | "uint64" | "int64");
+    let fits = match (node, go_type) {
+        (Node::Null, _) | (Node::String(_), "string") | (Node::Bool(_), "bool") => true,
+        (Node::Number(n), "uint" | "uint64") => n.parse::<u64>().is_ok(),
+        (Node::Number(n), "int64") => n.parse::<i64>().is_ok(),
+        _ => false,
+    };
+    if fits {
+        return Ok(());
+    }
+    Err(match node {
+        Node::Number(n) if numeric => unmarshal(&format!("number {n}"), field, go_type),
+        other => unmarshal(other.kind(), field, go_type),
+    })
+}
+
+/// `s` as Go's `strconv.ParseUint(s, 10, 64)` reads it: decimal digits
+/// only, no sign.
+///
+/// # Errors
+/// Go's text: `strconv.ParseUint: parsing "<s>": invalid syntax`, or
+/// `value out of range` for digits beyond u64.
+pub fn parse_uint(s: &str) -> Result<u64, String> {
+    let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let reason = if digits {
+        "value out of range"
+    } else {
+        "invalid syntax"
+    };
+    match s.parse::<u64>() {
+        Ok(n) if digits => Ok(n),
+        _ => Err(format!(
+            "strconv.ParseUint: parsing {}: {reason}",
+            ronin_structs::go::quote(s)
+        )),
+    }
+}
