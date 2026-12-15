@@ -1113,3 +1113,29 @@ async fn members_report_the_agent() {
     assert_eq!(v["config"]["Datacenter"], "dc1");
     agent.stop().await.unwrap();
 }
+
+// req: API-009 (the dev agent serves the operator and agent routes: the
+// fresh configuration, a PUT and its read, regions, health and self; jobs
+// HTTP API Task 74)
+#[tokio::test]
+async fn operator_routes_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let path = "/v1/operator/scheduler/configuration";
+    let put = request(addr, "PUT", path, r#"{"SchedulerAlgorithm": "spread"}"#).await;
+    assert!(put.starts_with("HTTP/1.1 200"), "{put}");
+    assert!(body(&put).contains(r#""Updated":true"#), "{put}");
+    let read = request(addr, "GET", path, "").await;
+    assert!(
+        body(&read).contains(r#""SchedulerAlgorithm":"spread""#),
+        "{read}"
+    );
+    let regions = request(addr, "GET", "/v1/regions", "").await;
+    assert_eq!(body(&regions), r#"["global"]"#);
+    let health = request(addr, "GET", "/v1/agent/health", "").await;
+    assert_eq!(body(&health), r#"{"server":{"message":"ok","ok":true}}"#);
+    let me = request(addr, "GET", "/v1/agent/self", "").await;
+    let v: serde_json::Value = serde_json::from_str(body(&me)).unwrap();
+    assert_eq!(v["stats"]["nomad"]["leader"], "true");
+    agent.stop().await.unwrap();
+}

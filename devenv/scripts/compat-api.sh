@@ -7,11 +7,11 @@
 # Each scenario runs against a fresh agent.
 #
 # Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status
-# conventions, node_pools, namespaces and variables, the scenarios a dev agent
+# conventions, node_pools, namespaces, variables and operator, the scenarios a dev agent
 # without a client passes)
 set -eu
 
-[ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables
+[ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables operator
 target=${CARGO_TARGET_DIR:-target}
 out="$target/compat-api"
 addr=127.0.0.1:4646
