@@ -134,6 +134,13 @@ async fn agent_self_has_the_recorded_shape() {
     assert_eq!(got["stats"]["nomad"]["leader"], "true");
     assert_eq!(got["stats"]["raft"]["state"], "Leader");
     assert_eq!(got["stats"]["raft"]["logstore_backend"], "ronin-memory");
+    // Go's architecture names (GOARCH).
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        other => other,
+    };
+    assert_eq!(got["stats"]["runtime"]["arch"], arch);
     let config = &got["config"];
     assert_eq!(
         keys(config),

@@ -2532,3 +2532,68 @@ fn done(id: &str) -> ronin_server::DrainCompletion {
         deadline_reached: false,
     }
 }
+
+// req: API-009 (a scheduler configuration write replaces the whole
+// configuration and keeps its CreateIndex; a cas mismatch changes nothing;
+// jobs HTTP API plan Q95)
+#[test]
+fn scheduler_config_writes() {
+    use ronin_structs::SchedulerConfiguration;
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let spread = || {
+        Box::new(SchedulerConfiguration {
+            scheduler_algorithm: "spread".into(),
+            ..Default::default()
+        })
+    };
+    let mut txn = store.txn(2).unwrap();
+    let a = apply(
+        &mut txn,
+        Write::SchedulerConfig {
+            config: spread(),
+            cas: Some(9),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(a.updated, Some(false));
+    assert_eq!(
+        txn.state().scheduler_config().unwrap().scheduler_algorithm,
+        "binpack"
+    );
+    let a = apply(
+        &mut txn,
+        Write::SchedulerConfig {
+            config: spread(),
+            cas: Some(1),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(a.updated, Some(true));
+    let cfg = txn.state().scheduler_config().unwrap().clone();
+    assert_eq!(
+        (
+            cfg.scheduler_algorithm.as_str(),
+            cfg.create_index,
+            cfg.modify_index
+        ),
+        ("spread", 1, 2)
+    );
+    txn.commit();
+    // Without a stored configuration, only cas 0 (or none) writes.
+    let mut empty = StateStore::new();
+    let mut txn = empty.txn(1).unwrap();
+    let a = apply(
+        &mut txn,
+        Write::SchedulerConfig {
+            config: spread(),
+            cas: Some(0),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(a.updated, Some(true));
+    assert_eq!(txn.state().scheduler_config().unwrap().create_index, 1);
+}
