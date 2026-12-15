@@ -866,3 +866,64 @@ async fn a_preemption_commits_end_to_end() {
     assert_eq!(evals[0].r#type, "batch");
     assert_eq!(evals[0].priority, 20);
 }
+
+/// `st` with the scheduler configuration `cfg` written at index 11.
+fn with_config(mut st: StateStore, cfg: ronin_structs::SchedulerConfiguration) -> StateStore {
+    let mut txn = st.txn(11).unwrap();
+    txn.set_scheduler_config(cfg);
+    txn.commit();
+    st
+}
+
+// req: SCH-003, API-009 (the worker schedules with the stored algorithm:
+// binpack fills the busy node, spread takes the empty one; jobs HTTP API
+// plan Q96)
+#[tokio::test]
+async fn the_worker_uses_the_stored_algorithm() {
+    let mut placed = Vec::new();
+    for algorithm in ["binpack", "spread"] {
+        let st = store(
+            &["n1", "n2"],
+            Some(job("service", 1, 100)),
+            vec![other("o1", "n1", 300)],
+        );
+        let st = with_config(
+            st,
+            ronin_structs::SchedulerConfiguration {
+                scheduler_algorithm: algorithm.into(),
+                ..ronin_scheduler::select::nomad_defaults()
+            },
+        );
+        let sink = Sink::new(st, Mode::Apply);
+        run_eval(&sink, eval("pending")).await.unwrap();
+        placed.push(job_allocs(&sink.snapshot())[0].node_id.clone());
+    }
+    assert_eq!(placed, ["n1", "n2"]);
+}
+
+// req: SCH-003, API-009 (the worker preempts as the stored configuration
+// allows: a service job evicts a lower one only with service preemption
+// on; jobs HTTP API plan Q96)
+#[tokio::test]
+async fn the_worker_uses_the_stored_preemption() {
+    let mut evicted = Vec::new();
+    for service in [false, true] {
+        // A victim must belong to a job well below the placing one's.
+        let low = Allocation {
+            job: Some(Box::new(Job {
+                priority: 10,
+                ..job("batch", 1, 1000)
+            })),
+            ..other("o1", "n1", 1000)
+        };
+        let st = store(&["n1"], Some(job("service", 1, 500)), vec![low]);
+        let mut cfg = ronin_scheduler::select::nomad_defaults();
+        cfg.preemption_config.service_scheduler_enabled = service;
+        let st = with_config(st, cfg);
+        let sink = Sink::new(st, Mode::Apply);
+        run_eval(&sink, eval("pending")).await.unwrap();
+        let o1 = sink.snapshot().alloc("o1").unwrap().clone();
+        evicted.push(o1.desired_status == "evict");
+    }
+    assert_eq!(evicted, [false, true]);
+}

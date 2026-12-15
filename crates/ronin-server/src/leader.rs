@@ -314,6 +314,7 @@ impl Leader {
         }
         self.deployments.update(state);
         self.locks.reset(state, self.clock.monotonic());
+        self.follow_scheduler_config(state);
     }
 
     /// Stops leading: disables the broker, the tracker and the heartbeats,
@@ -732,6 +733,15 @@ impl Leader {
         self.deployments.update(state);
     }
 
+    /// Pauses or resumes the broker as the committed scheduler
+    /// configuration's `PauseEvalBroker` says (plan Q96).
+    fn follow_scheduler_config(&mut self, state: &State) {
+        let paused = state
+            .scheduler_config()
+            .is_some_and(|c| c.pause_eval_broker);
+        self.broker.set_paused(paused);
+    }
+
     /// Reports a variable committed: its lock's lapse starts now, or is
     /// forgotten when it has none (plan Q90).
     pub fn variable_committed(&mut self, v: &Variable) {
@@ -753,6 +763,7 @@ impl Leader {
     pub fn state_committed(&mut self, state: &State) {
         self.deployments.update(state);
         self.drainer.update(state);
+        self.follow_scheduler_config(state);
     }
 
     /// Promotes a deployment's canaries (`deployment promote`); see

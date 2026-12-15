@@ -137,6 +137,8 @@ pub struct Broker {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
     enabled: bool,
+    /// `PauseEvalBroker`: nothing is handed out (plan Q96).
+    paused: bool,
     seq: u64,
     evals: HashMap<String, Tracked>,
     ready: BTreeMap<String, BTreeMap<QueueKey, String>>,
@@ -157,6 +159,7 @@ impl Broker {
             clock,
             ids,
             enabled: false,
+            paused: false,
             seq: 0,
             evals: HashMap::new(),
             ready: BTreeMap::new(),
@@ -186,6 +189,18 @@ impl Broker {
             self.timers.clear();
             self.failed.clear();
         }
+    }
+
+    /// Whether the broker is paused (`PauseEvalBroker`, plan Q96).
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Pauses or resumes handing out evaluations. A paused broker keeps
+    /// accepting them, and acks and nacks still work.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
     }
 
     /// Enqueues an evaluation. Returns `false`, and does nothing, if the
@@ -288,6 +303,9 @@ impl Broker {
     /// highest priority, then first enqueued. Runs due timers first.
     pub fn dequeue(&mut self, schedulers: &[&str]) -> Option<Delivery> {
         self.tick();
+        if self.paused {
+            return None;
+        }
         let (scheduler, key) = schedulers
             .iter()
             .filter_map(|s| {

@@ -262,7 +262,8 @@ impl Processor for SchedulerProcessor {
 }
 
 /// Runs the scheduler for `eval` of `job` on `state` at `now`: with the
-/// job's latest deployment, the documented default scheduler configuration (Q49) and the
+/// job's latest deployment, the stored scheduler configuration (Nomad's
+/// defaults before one is written; jobs HTTP API Q96) and the
 /// job's node pool (scheduler plan Q40).
 pub(crate) fn run_scheduler(
     state: &State,
@@ -287,7 +288,14 @@ pub(crate) fn run_scheduler(
         eval,
         job,
         deployment: deployment.map(AsRef::as_ref),
-        params: SchedulerParams::of(&nomad_defaults(), pool.map(AsRef::as_ref)),
+        // The stored configuration, or Nomad's defaults before one is
+        // written (plan Q96).
+        params: SchedulerParams::of(
+            &state
+                .scheduler_config()
+                .map_or_else(nomad_defaults, |c| c.as_ref().clone()),
+            pool.map(AsRef::as_ref),
+        ),
         now,
     };
     process(&StateView::new(state, region), &input, &AgentRandom(rng))

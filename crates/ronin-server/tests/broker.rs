@@ -483,3 +483,28 @@ fn extreme_priorities_order_correctly() {
     b.enqueue(eval("zero", "service", "j3", 0));
     assert_eq!(ids(&mut b, ALL), ["max", "zero", "min"]);
 }
+
+// req: API-009 (`PauseEvalBroker`: a paused broker hands out nothing and
+// keeps what it has; jobs HTTP API plan Q96)
+#[test]
+fn a_paused_broker_hands_out_nothing() {
+    let (mut b, _) = broker();
+    b.enqueue(eval("e1", "service", "j1", 50));
+    b.set_paused(true);
+    assert!(b.paused());
+    assert_eq!(ids(&mut b, ALL), Vec::<String>::new());
+    b.enqueue(eval("e2", "service", "j2", 60));
+    assert_eq!(b.stats().total_ready, 2);
+}
+
+// req: API-009 (unpausing hands out what waited, in priority order; plan
+// Q96)
+#[test]
+fn unpausing_resumes_in_order() {
+    let (mut b, _) = broker();
+    b.set_paused(true);
+    b.enqueue(eval("e1", "service", "j1", 50));
+    b.enqueue(eval("e2", "service", "j2", 60));
+    b.set_paused(false);
+    assert_eq!(ids(&mut b, ALL), ["e2", "e1"]);
+}

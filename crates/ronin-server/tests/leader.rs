@@ -585,3 +585,24 @@ mod deliveries {
 
     use ronin_server::applier::Ticket;
 }
+
+// req: API-009 (the leader follows a committed `PauseEvalBroker`: paused,
+// then resumed; jobs HTTP API plan Q96)
+#[test]
+fn the_leader_follows_pause_eval_broker() {
+    let (mut l, _clock) = leader();
+    let mut store = ronin_state::StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    l.establish(&store.reader().snapshot());
+    assert!(!l.broker().paused());
+    for (index, pause) in [(2, true), (3, false)] {
+        let mut txn = store.txn(index).unwrap();
+        txn.set_scheduler_config(ronin_structs::SchedulerConfiguration {
+            pause_eval_broker: pause,
+            ..ronin_scheduler::select::nomad_defaults()
+        });
+        let s = txn.commit();
+        l.state_committed(&s);
+        assert_eq!(l.broker().paused(), pause, "at {index}");
+    }
+}
