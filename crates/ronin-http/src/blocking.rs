@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::reads::read_index;
-use crate::response::ApiError;
+use crate::response::{ApiError, HEADER_INDEX};
 
 /// The header with the milliseconds since the leader last contacted the
 /// answering server (public API docs), on every state read.
@@ -113,8 +113,14 @@ async fn block(
     .min(MAX_WAIT);
     let reader = api.reader();
     let mut state = reader.snapshot();
-    if seen == 0 || read_index(&state, tables) > seen {
+    if seen == 0 {
         return read(&state);
+    }
+    if read_index(&state, tables) > seen {
+        let answer = read(&state);
+        if answers_after(&answer, seen) {
+            return answer;
+        }
     }
     let bound = u64::try_from(wait.as_nanos() / 16).unwrap_or(u64::MAX);
     let jitter = Duration::from_nanos(below(&*api.rng, bound).unwrap_or(0));
@@ -132,7 +138,27 @@ async fn block(
         }
         state = reader.snapshot();
         if read_index(&state, tables) > seen {
-            return read(&state);
+            let answer = read(&state);
+            if answers_after(&answer, seen) {
+                return answer;
+            }
         }
     }
+}
+
+/// Whether `answer` carries an index above `seen`: a read that answers at
+/// its object's own index (a variable, a namespace) waits for that object,
+/// not for any change of its table (final review of H14). An answer
+/// without an index counts as new.
+fn answers_after(answer: &Result<Response, ApiError>, seen: u64) -> bool {
+    let index = match answer {
+        Ok(response) => response
+            .headers()
+            .get(HEADER_INDEX)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok()),
+        Err(ApiError::NotFound { index, .. }) => Some(*index),
+        Err(_) => None,
+    };
+    index.is_none_or(|index| index > seen)
 }

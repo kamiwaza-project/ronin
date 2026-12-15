@@ -17,6 +17,14 @@ pub const ERR_EMPTY: &str = "Request body is empty";
 /// The text of a body that ends inside its value.
 pub const ERR_EOF: &str = "unexpected EOF";
 
+/// The deepest nesting of arrays and objects read: deeper bodies are
+/// refused before they exhaust the stack (ronin's own limit; final review
+/// of H14).
+pub const MAX_DEPTH: usize = 1000;
+
+/// The text of a body nested deeper than [`MAX_DEPTH`] (provisional).
+pub const ERR_DEPTH: &str = "exceeded max depth";
+
 /// A JSON value as the decoder saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
@@ -79,7 +87,11 @@ fn invalid(c: u8, context: &str) -> String {
 /// [`ERR_EMPTY`] for a body of whitespace only, [`ERR_EOF`] for one that
 /// ends inside its value, and Go's scanner text for a syntax error.
 pub fn decode(body: &[u8]) -> Result<Node, String> {
-    let mut s = Scanner { body, at: 0 };
+    let mut s = Scanner {
+        body,
+        at: 0,
+        depth: 0,
+    };
     s.skip_space();
     if s.peek().is_none() {
         return Err(ERR_EMPTY.to_owned());
@@ -90,6 +102,8 @@ pub fn decode(body: &[u8]) -> Result<Node, String> {
 struct Scanner<'a> {
     body: &'a [u8],
     at: usize,
+    /// Arrays and objects open around the current position.
+    depth: usize,
 }
 
 impl Scanner<'_> {
@@ -117,8 +131,8 @@ impl Scanner<'_> {
 
     fn value(&mut self) -> Result<Node, String> {
         match self.peek_token()? {
-            b'{' => self.object(),
-            b'[' => self.array(),
+            b'{' => self.nested(Self::object),
+            b'[' => self.nested(Self::array),
             b'"' => {
                 self.at += 1;
                 self.string().map(Node::String)
@@ -129,6 +143,18 @@ impl Scanner<'_> {
             b'n' => self.literal("null", Node::Null),
             c => Err(invalid(c, "looking for beginning of value")),
         }
+    }
+
+    /// Reads an array or object one level deeper, refusing past
+    /// [`MAX_DEPTH`].
+    fn nested(&mut self, read: fn(&mut Self) -> Result<Node, String>) -> Result<Node, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err(ERR_DEPTH.to_owned());
+        }
+        self.depth += 1;
+        let node = read(self);
+        self.depth -= 1;
+        node
     }
 
     fn literal(&mut self, word: &str, node: Node) -> Result<Node, String> {

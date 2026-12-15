@@ -759,3 +759,38 @@ async fn a_lapsed_lock_is_not_renewed() {
     assert_eq!(r.status(), StatusCode::CONFLICT);
     assert_eq!(text(r).await, "variable doesn't hold a lock");
 }
+
+// req: VAR-001, BQ-1 (a blocking read of one variable waits until that
+// variable changes, not until any variable does; final review of H14)
+#[tokio::test]
+async fn a_blocking_read_waits_for_its_own_variable() {
+    let mut store = as_before_list();
+    let api = common::api(&store);
+    // `a/b` answers at its own index 3; another variable changes at 10.
+    let waiting = tokio::spawn(get(api, "/v1/var/a/b?index=3&wait=5s"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut txn = store.txn(10).unwrap();
+    txn.upsert_variable(var("default", "other", 10, 10, &[("x", "1")]));
+    txn.commit();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !waiting.is_finished(),
+        "another variable's write does not answer"
+    );
+    let mut txn = store.txn(11).unwrap();
+    txn.upsert_variable(var("default", "a/b", 2, 11, &[("x", "2")]));
+    txn.commit();
+    let r = waiting.await.unwrap();
+    assert_eq!(r.headers()["x-nomad-index"], "11");
+}
+
+// req: VAR-001 (a body far over the 64 KiB limit is refused before it is
+// buffered whole; final review of H14)
+#[tokio::test]
+async fn an_oversized_body_is_refused() {
+    let (api, _log) = common::writable_api_with_pools();
+    let body = vec![b' '; ronin_http::variables::MAX_BODY + 1];
+    let r = common::send_raw(api, "PUT", "/v1/var/x", &body).await;
+    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(text(r).await, ronin_http::variables::ERR_BODY_TOO_LARGE);
+}

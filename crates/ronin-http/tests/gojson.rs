@@ -121,3 +121,16 @@ fn characters_are_quoted_as_go_quotes_them() {
         assert_eq!(decode(body.as_bytes()).unwrap_err(), want, "{body:?}");
     }
 }
+
+// req: VAR-001 (a body nested deeper than the limit is refused, not a
+// crash of the agent; final review of H14)
+#[test]
+fn deep_nesting_is_refused() {
+    use ronin_http::gojson::{ERR_DEPTH, MAX_DEPTH};
+    let at_limit = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+    assert!(decode(at_limit.as_bytes()).is_ok());
+    let over = "[".repeat(MAX_DEPTH + 1);
+    assert_eq!(decode(over.as_bytes()).unwrap_err(), ERR_DEPTH);
+    let objects = r#"{"a":"#.repeat(100_000);
+    assert_eq!(decode(objects.as_bytes()).unwrap_err(), ERR_DEPTH);
+}

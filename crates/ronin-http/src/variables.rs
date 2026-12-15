@@ -185,6 +185,13 @@ pub async fn no_path() -> Result<Response, ApiError> {
     Err(ApiError::BadRequest(ERR_NO_PATH.to_owned()))
 }
 
+/// The largest variable write body read: well above the 64 KiB of items
+/// (ronin's own limit; final review of H14).
+pub const MAX_BODY: usize = 1024 * 1024;
+
+/// 413: a body over [`MAX_BODY`] (provisional text).
+pub const ERR_BODY_TOO_LARGE: &str = "request body too large";
+
 /// 400: a set without items (recorded `no-items`, `empty-items`).
 pub const ERR_NO_ITEMS: &str = "variable missing required Items object";
 
@@ -455,10 +462,14 @@ pub async fn put(
     if let Some(location) = collapsed(&request) {
         return Ok(redirect_to(request.method(), &location));
     }
-    // A body that cannot be read counts as empty.
-    let raw = to_bytes(request.into_body(), usize::MAX)
-        .await
-        .unwrap_or_default();
+    // Only a body over the limit fails to read here.
+    let Ok(raw) = to_bytes(request.into_body(), MAX_BODY).await else {
+        return Ok(text(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ERR_BODY_TOO_LARGE.to_owned(),
+            None,
+        ));
+    };
     Ok(set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0))
 }
 
