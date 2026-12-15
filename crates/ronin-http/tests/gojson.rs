@@ -15,6 +15,15 @@ fn bodies_decode_as_go_reads_them() {
     assert_eq!(decode(b" null x").unwrap(), Node::Null);
     assert_eq!(decode(b"[]").unwrap(), Node::Array(vec![]));
     assert_eq!(
+        decode(br#"[{}, {"a": {}}, [], 1]"#).unwrap(),
+        Node::Array(vec![
+            Node::Object(vec![]),
+            Node::Object(vec![("a".into(), Node::Object(vec![]))]),
+            Node::Array(vec![]),
+            Node::Number("1".into()),
+        ])
+    );
+    assert_eq!(
         decode(br#"[true, false, -0.5e+2, 1E-3, {"a": [1]}]"#).unwrap(),
         Node::Array(vec![
             Node::Bool(true),
@@ -90,6 +99,10 @@ fn characters_are_quoted_as_go_quotes_them() {
             r"invalid character '\x7f' looking for beginning of value",
         ),
         ("[1\n2]", "invalid character '2' after array element"),
+        (
+            "nul l",
+            "invalid character ' ' in literal null (expecting 'l')",
+        ),
         ("\"\n\"", r"invalid character '\n' in string literal"),
         ("\"\r\"", r"invalid character '\r' in string literal"),
         ("\"\t\"", r"invalid character '\t' in string literal"),

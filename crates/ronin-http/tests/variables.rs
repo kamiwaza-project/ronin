@@ -477,6 +477,21 @@ async fn variable_body_errors_in_go_words() {
     }
 }
 
+// req: VAR-001 (fields Go decodes are taken when they fit their type,
+// plan Q88)
+#[tokio::test]
+async fn fitting_body_fields_are_accepted() {
+    let (api, _log) = common::writable_api_with_pools();
+    let body = r#"{"CreateIndex": 5, "ModifyIndex": null, "CreateTime": -5, "ModifyTime": 7, "Path": "p", "Namespace": null, "Items": {"x": "1"}}"#;
+    let r = common::send_raw(api, "PUT", "/v1/var/x", body.as_bytes()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let v = common::json_of(r).await;
+    assert_eq!(
+        (v["Path"].as_str(), v["CreateIndex"].as_u64()),
+        (Some("x"), Some(2))
+    );
+}
+
 // req: VAR-001 (keys and values together up to 64 KiB are written, one
 // byte more is refused at index 0; observed, plan Q88)
 #[tokio::test]

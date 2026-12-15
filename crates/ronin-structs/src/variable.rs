@@ -105,8 +105,8 @@ impl fmt::Debug for Variable {
 
 impl Serialize for Variable {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let fields = 6 + usize::from(!self.items.is_empty()) + usize::from(self.lock.is_some());
-        let mut st = s.serialize_struct("Variable", fields)?;
+        // The field count is a hint; JSON ignores it.
+        let mut st = s.serialize_struct("Variable", 8)?;
         st.serialize_field("CreateIndex", &self.create_index)?;
         st.serialize_field("CreateTime", &self.create_time)?;
         if !self.items.is_empty() {

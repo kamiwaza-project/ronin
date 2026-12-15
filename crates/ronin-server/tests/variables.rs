@@ -8,7 +8,8 @@
     clippy::indexing_slicing
 )] // test-only
 
-use ronin_server::variables::check_path;
+use ronin_server::variables::{ERR_TOO_BIG, MAX_SIZE, check_path, check_size};
+use ronin_structs::variable::Variable;
 
 /// The raw recorded body of `step` in `variables`.
 fn recorded(step: &str) -> String {
@@ -351,6 +352,28 @@ mod lapse {
         assert_eq!(t.next_deadline(), Some(23 * S));
     }
 
+    // req: VAR-001 (a new leader restarts the lapse of every lock in the
+    // state, plan Q90)
+    #[test]
+    fn a_new_leader_tracks_the_locks_it_finds() {
+        let clock = FakeClock::default();
+        let env = Env::new(
+            Arc::new(clock.clone()),
+            Arc::new(SeededRng::new(1)),
+            Arc::new(SeqIdGen::default()),
+        );
+        let mut leader = Leader::new(LeaderConfig::default(), &env);
+        let mut store = StateStore::new();
+        bootstrap(&mut store);
+        let mut txn = store.txn(2).unwrap();
+        txn.upsert_variable(locked("l", "a"));
+        txn.upsert_variable(Variable::zero("default", "free"));
+        txn.commit();
+        clock.advance(5 * S);
+        leader.establish(&store.reader().snapshot());
+        assert_eq!(leader.next_deadline(), Some(26 * S));
+    }
+
     // req: VAR-001 (the dev agent's leader clears a lapsed lock: the lock
     // goes, the items and modify time stay; a lapse of a lock replaced
     // since changes nothing; an acquire right after the lapse holds; plan
@@ -413,4 +436,17 @@ mod lapse {
         );
         apply(&mut txn, Write::LapseLocks(vec![lapse("gone", "a")]), 9).unwrap();
     }
+}
+
+// req: VAR-001 (keys and values together up to 64 KiB, observed; plan Q88)
+#[test]
+fn the_size_limit_is_64_kib() {
+    assert_eq!(MAX_SIZE, 65_536);
+    let sized = |n: usize| Variable {
+        items: [("x".to_owned(), "a".repeat(n))].into(),
+        ..Variable::default()
+    };
+    assert_eq!(check_size(&sized(65_535)), Ok(()));
+    assert_eq!(check_size(&sized(65_536)), Err(ERR_TOO_BIG));
+    assert_eq!(check_size(&sized(0)), Ok(()));
 }
