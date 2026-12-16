@@ -1176,6 +1176,14 @@ path = "/v1/c?next_token=${idx}"
         assert_eq!(fake.seen.borrow()[1].1, "http://x/v1/b?next_token=21");
     }
 
+    /// Reads the rest of the request once the reply is out: a server that
+    /// closes with unread bytes resets the connection, and the client may
+    /// see the reset instead of the reply.
+    fn drain(mut stream: std::net::TcpStream) {
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+    }
+
     // req: CR-2 (a redirect is recorded as the reference answers it, not
     // followed: H11 Task 44)
     // req: CR-2 (a binary gzip answer arrives decoded, whatever its bytes)
@@ -1199,6 +1207,7 @@ path = "/v1/c?next_token=${idx}"
             )
             .unwrap();
             stream.write_all(&gz).unwrap();
+            drain(stream);
         });
         let reply = HttpTransport::default()
             .send(
@@ -1231,6 +1240,7 @@ path = "/v1/c?next_token=${idx}"
                 body.len()
             )
             .unwrap();
+            drain(stream);
         });
         let reply = HttpTransport::default()
             .send(
