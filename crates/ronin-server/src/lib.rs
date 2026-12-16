@@ -7,6 +7,7 @@
 //! - [`deployments`]: the deployment watcher.
 //! - [`drainer`]: node drains.
 //! - [`eval_writes`]: what a scheduler run writes about its evaluation.
+//! - [`events`]: the events of committed writes.
 //! - [`gc`]: core garbage collection.
 //! - [`heartbeat`]: client heartbeat timers.
 //! - [`job_plan`]: `job plan` without writing.
@@ -28,6 +29,7 @@ pub mod deployments;
 pub mod dispatch;
 pub mod drainer;
 pub mod eval_writes;
+pub mod events;
 pub mod gc;
 pub mod heartbeat;
 pub mod job_plan;

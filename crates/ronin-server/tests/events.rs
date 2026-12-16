@@ -1,0 +1,704 @@
+//! Events from committed writes: the type each write emits, and the frames
+//! and payloads of its changes (H18, plan Q112, Q113; recorded in
+//! `fixtures/api/recorded/events.json`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use ronin_server::applier::{PlanResult, Ticket};
+use ronin_server::commit::{VarOp, VersionRef, Write};
+use ronin_server::deployments::DeploymentWrites;
+use ronin_server::dispatch::DispatchRequest;
+use ronin_server::drainer::DrainWrites;
+use ronin_server::eval_writes::EvalWrites;
+use ronin_server::events::{Frame, Tag, frames, tag};
+use ronin_server::gc::GcPlan;
+use ronin_server::heartbeat::Expired;
+use ronin_server::periodic::Launch;
+use ronin_server::variables::LockLapse;
+use ronin_state::{Change, Object};
+use ronin_structs::autopilot::AutopilotConfig;
+use ronin_structs::variable::{Items, Variable};
+use ronin_structs::{
+    Allocation, Deployment, Evaluation, Job, Node, NodePool, SchedulerConfiguration,
+};
+use serde_json::{Value, json};
+
+/// The topics ronin emits.
+const TOPICS: [&str; 7] = [
+    "Job",
+    "Evaluation",
+    "Allocation",
+    "Deployment",
+    "Node",
+    "NodePool",
+    "Variable",
+];
+
+fn job() -> Job {
+    Job {
+        id: "j".into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        ..Default::default()
+    }
+}
+
+fn eval(deployment: &str) -> Evaluation {
+    Evaluation {
+        id: "e1".into(),
+        namespace: "default".into(),
+        job_id: "j".into(),
+        deployment_id: deployment.into(),
+        status: "pending".into(),
+        ..Default::default()
+    }
+}
+
+fn alloc() -> Allocation {
+    Allocation {
+        id: "a1".into(),
+        namespace: "default".into(),
+        job_id: "j".into(),
+        deployment_id: "d1".into(),
+        node_id: "n1".into(),
+        client_status: "pending".into(),
+        desired_status: "run".into(),
+        job: Some(Box::new(job())),
+        create_index: 4,
+        modify_index: 4,
+        ..Default::default()
+    }
+}
+
+fn deployment() -> Deployment {
+    Deployment {
+        id: "d1".into(),
+        namespace: "default".into(),
+        job_id: "j".into(),
+        status: "running".into(),
+        ..Default::default()
+    }
+}
+
+fn node() -> Node {
+    Node {
+        id: "n1".into(),
+        node_pool: "default".into(),
+        ..Default::default()
+    }
+}
+
+fn pool() -> NodePool {
+    NodePool {
+        name: "p".into(),
+        ..Default::default()
+    }
+}
+
+fn variable() -> Variable {
+    let mut v = Variable {
+        namespace: "default".into(),
+        path: "x".into(),
+        create_index: 6,
+        create_time: 11,
+        modify_index: 7,
+        modify_time: 12,
+        ..Default::default()
+    };
+    v.items.insert("secret".into(), "value".into());
+    v
+}
+
+fn up(object: Object) -> Change {
+    Change {
+        object,
+        deleted: false,
+    }
+}
+
+fn down(object: Object) -> Change {
+    Change {
+        object,
+        deleted: true,
+    }
+}
+
+fn register() -> Write {
+    Write::Register {
+        job: Box::new(job()),
+        eval_id: Some("e1".into()),
+    }
+}
+
+fn value<T: serde::Serialize>(x: &T) -> Value {
+    serde_json::to_value(x).unwrap()
+}
+
+/// An event as `(Topic, Type, Key)`.
+type Brief = (String, String, String);
+
+/// Each frame's index and events.
+fn shape(frames: &[Frame]) -> Vec<(u64, Vec<Brief>)> {
+    frames
+        .iter()
+        .map(|f| {
+            let v = value(f);
+            let events = v["Events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    assert_eq!(e["Index"], v["Index"], "every event has the frame's index");
+                    (
+                        e["Topic"].as_str().unwrap().to_owned(),
+                        e["Type"].as_str().unwrap().to_owned(),
+                        e["Key"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            (v["Index"].as_u64().unwrap(), events)
+        })
+        .collect()
+}
+
+fn ev(topic: &str, kind: &str, key: &str) -> Brief {
+    (topic.to_owned(), kind.to_owned(), key.to_owned())
+}
+
+/// The one event of frames that must hold exactly one.
+fn only_event(frames: &[Frame]) -> Value {
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    let v = value(&frames[0]);
+    assert_eq!(v["Events"].as_array().unwrap().len(), 1, "{v}");
+    v["Events"][0].clone()
+}
+
+// req: API-007 (a registration is the job's frame, then the evaluation's,
+// at one index; recorded `from-register`)
+#[test]
+fn register_splits_job_and_evaluation() {
+    let changes = [
+        up(Object::Job(Arc::new(job()))),
+        up(Object::Eval(Arc::new(eval("")))),
+    ];
+    let got = frames(&tag(&register()), 2, &changes);
+    assert_eq!(
+        shape(&got),
+        [
+            (2, vec![ev("Job", "JobRegistered", "j")]),
+            (2, vec![ev("Evaluation", "JobRegistered", "e1")]),
+        ]
+    );
+    // A periodic or parameterized parent has no evaluation: the job's
+    // frame only.
+    let got = frames(&tag(&register()), 3, &changes[..1]);
+    assert_eq!(shape(&got), [(3, vec![ev("Job", "JobRegistered", "j")])]);
+    // An evaluation only (no job written): its frame only.
+    let got = frames(&tag(&register()), 4, &changes[1..]);
+    assert_eq!(
+        shape(&got),
+        [(4, vec![ev("Evaluation", "JobRegistered", "e1")])]
+    );
+    assert!(frames(&tag(&register()), 5, &[]).is_empty(), "no changes");
+}
+
+// req: API-007 (a purge's job event carries `Deleted: true` and the job
+// before the purge; recorded `from-stop`)
+#[test]
+fn a_purge_marks_the_job_deleted() {
+    let purge = Write::Deregister {
+        namespace: "default".into(),
+        job_id: "j".into(),
+        purge: true,
+        eval_id: "e1".into(),
+    };
+    let changes = [
+        down(Object::Job(Arc::new(job()))),
+        up(Object::Eval(Arc::new(eval("")))),
+    ];
+    let got = frames(&tag(&purge), 30, &changes);
+    assert_eq!(
+        shape(&got),
+        [
+            (30, vec![ev("Job", "JobDeregistered", "j")]),
+            (30, vec![ev("Evaluation", "JobDeregistered", "e1")]),
+        ]
+    );
+    let payload = value(&got[0])["Events"][0]["Payload"].clone();
+    assert_eq!(payload, json!({"Deleted": true, "Job": value(&job())}));
+    let text = serde_json::to_string(&got[0]).unwrap();
+    assert!(
+        text.contains(&format!(
+            r#""Payload":{{"Deleted":true,"Job":{}}}"#,
+            serde_json::to_string(&job()).unwrap()
+        )),
+        "{text}"
+    );
+    // A stop writes the job: no `Deleted` key.
+    let got = frames(&tag(&purge), 31, &[up(Object::Job(Arc::new(job())))]);
+    assert_eq!(only_event(&got)["Payload"], json!({"Job": value(&job())}));
+}
+
+// req: API-007 (an applied plan is one frame of `PlanResult` events, in the
+// order of their first write; recorded `from-register`)
+#[test]
+fn plan_result_in_one_frame() {
+    let write = Write::Plan(Ticket(1), PlanResult::default());
+    let changes = [
+        up(Object::Eval(Arc::new(eval("")))),
+        up(Object::Deployment(Arc::new(deployment()))),
+        up(Object::Alloc(Arc::new(alloc()))),
+        up(Object::Job(Arc::new(job()))),
+    ];
+    let got = frames(&tag(&write), 13, &changes);
+    assert_eq!(
+        shape(&got),
+        [(
+            13,
+            vec![
+                ev("Evaluation", "PlanResult", "e1"),
+                ev("Deployment", "PlanResult", "d1"),
+                ev("Allocation", "PlanResult", "a1"),
+                ev("Job", "PlanResult", "j"),
+            ]
+        )]
+    );
+    let v = value(&got[0]);
+    assert_eq!(
+        v["Events"][0]["Payload"],
+        json!({"Evaluation": value(&eval(""))})
+    );
+    assert_eq!(
+        v["Events"][1]["Payload"],
+        json!({"Deployment": value(&deployment())})
+    );
+    assert_eq!(v["Events"][3]["Payload"], json!({"Job": value(&job())}));
+}
+
+// req: API-007 (an allocation's payload is its API form without `Job`)
+#[test]
+fn allocation_payload_has_no_job() {
+    let write = Write::Plan(Ticket(1), PlanResult::default());
+    let a = alloc();
+    let got = frames(&tag(&write), 4, &[up(Object::Alloc(Arc::new(a.clone())))]);
+    let payload = only_event(&got)["Payload"].clone();
+    let mut api = value(&a);
+    assert!(api.get("Job").is_some(), "the API form has the job");
+    api.as_object_mut().unwrap().remove("Job");
+    assert_eq!(payload, json!({ "Allocation": api }));
+    // Key for key and in order: the API form of the allocation without
+    // its job.
+    let bare = Allocation {
+        job: None,
+        ..a.clone()
+    };
+    let text = serde_json::to_string(&got[0]).unwrap();
+    assert!(
+        text.contains(&format!(
+            r#""Payload":{{"Allocation":{}}}"#,
+            serde_json::to_string(&bare).unwrap()
+        )),
+        "{text}"
+    );
+    // One without a job is its API form as is.
+    let got = frames(
+        &tag(&write),
+        4,
+        &[up(Object::Alloc(Arc::new(bare.clone())))],
+    );
+    assert_eq!(
+        only_event(&got)["Payload"],
+        json!({"Allocation": value(&bare)})
+    );
+}
+
+// req: API-007 (a variable's payload is its metadata and whether it was
+// deleted; recorded `from-register`)
+#[test]
+fn variable_payload_is_metadata() {
+    let write = Write::DeleteVariable {
+        namespace: "default".into(),
+        path: "x".into(),
+        cas: None,
+    };
+    let metadata = r#"{"CreateIndex":6,"CreateTime":11,"ModifyIndex":7,"ModifyTime":12,"Namespace":"default","Path":"x"}"#;
+    let got = frames(
+        &tag(&write),
+        7,
+        &[up(Object::Variable(Arc::new(variable())))],
+    );
+    let e = only_event(&got);
+    assert_eq!(
+        (&e["Topic"], &e["Type"], &e["Key"], &e["Namespace"]),
+        (
+            &json!("Variable"),
+            &json!("VariableUpdated"),
+            &json!("x"),
+            &json!("default")
+        )
+    );
+    let text = serde_json::to_string(&got[0]).unwrap();
+    assert!(
+        text.contains(&format!(
+            r#""Payload":{{"Deleted":false,"Metadata":{metadata}}}"#
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("secret"), "no items: {text}");
+    let got = frames(
+        &tag(&write),
+        8,
+        &[down(Object::Variable(Arc::new(variable())))],
+    );
+    let text = serde_json::to_string(&got[0]).unwrap();
+    assert!(
+        text.contains(&format!(
+            r#""Payload":{{"Deleted":true,"Metadata":{metadata}}}"#
+        )),
+        "{text}"
+    );
+}
+
+// req: API-007 (`Key`, `Namespace` and `FilterKeys` per topic; recorded
+// `from-register`, `from-stop`)
+#[test]
+fn filter_keys_per_topic() {
+    let write = Write::Plan(Ticket(1), PlanResult::default());
+    let keys = |object: Object| {
+        let e = only_event(&frames(&tag(&write), 9, &[up(object)]));
+        (
+            e["Key"].clone(),
+            e["Namespace"].clone(),
+            e["FilterKeys"].clone(),
+        )
+    };
+    assert_eq!(
+        keys(Object::Eval(Arc::new(eval("")))),
+        (json!("e1"), json!("default"), json!(["j", ""]))
+    );
+    assert_eq!(
+        keys(Object::Eval(Arc::new(eval("d1")))),
+        (json!("e1"), json!("default"), json!(["j", "d1"]))
+    );
+    assert_eq!(
+        keys(Object::Alloc(Arc::new(alloc()))),
+        (json!("a1"), json!("default"), json!(["j", "d1"]))
+    );
+    assert_eq!(
+        keys(Object::Deployment(Arc::new(deployment()))),
+        (json!("d1"), json!("default"), json!(["j"]))
+    );
+    assert_eq!(
+        keys(Object::Job(Arc::new(job()))),
+        (json!("j"), json!("default"), Value::Null)
+    );
+    // Nodes and pools have no namespace.
+    let write = Write::UpsertNode(Box::new(node()));
+    let e = only_event(&frames(
+        &tag(&write),
+        9,
+        &[up(Object::Node(Arc::new(node())))],
+    ));
+    assert_eq!(
+        (&e["Key"], &e["Namespace"], &e["FilterKeys"], &e["Payload"]),
+        (
+            &json!("n1"),
+            &json!(""),
+            &Value::Null,
+            &json!({"Node": value(&node())})
+        )
+    );
+    let write = Write::UpsertNodePool(Box::new(pool()));
+    let e = only_event(&frames(
+        &tag(&write),
+        9,
+        &[up(Object::NodePool(Arc::new(pool())))],
+    ));
+    assert_eq!(
+        (&e["Key"], &e["Namespace"], &e["FilterKeys"], &e["Payload"]),
+        (
+            &json!("p"),
+            &json!(""),
+            &Value::Null,
+            &json!({"NodePool": value(&pool())})
+        )
+    );
+    let write = Write::DeleteVariable {
+        namespace: "default".into(),
+        path: "x".into(),
+        cas: None,
+    };
+    let e = only_event(&frames(
+        &tag(&write),
+        9,
+        &[up(Object::Variable(Arc::new(variable())))],
+    ));
+    assert_eq!(e["FilterKeys"], Value::Null);
+}
+
+// req: API-007 (namespaces, configurations, version stability and the
+// garbage collector emit nothing)
+#[test]
+fn writes_without_events() {
+    let changes = [
+        up(Object::Job(Arc::new(job()))),
+        down(Object::Eval(Arc::new(eval("")))),
+        down(Object::Alloc(Arc::new(alloc()))),
+    ];
+    for write in [
+        Write::Stability {
+            namespace: "default".into(),
+            job_id: "j".into(),
+            version: 0,
+            stable: true,
+        },
+        Write::UpsertNamespace(Box::default()),
+        Write::DeleteNamespace {
+            name: "other".into(),
+            region: "global".into(),
+        },
+        Write::SchedulerConfig {
+            config: Box::new(SchedulerConfiguration::default()),
+            cas: None,
+        },
+        Write::AutopilotConfig {
+            config: Box::new(AutopilotConfig::default()),
+            cas: None,
+        },
+        Write::Gc(GcPlan::default()),
+    ] {
+        assert!(
+            frames(&tag(&write), 9, &changes).is_empty(),
+            "{write:?} emits nothing"
+        );
+    }
+}
+
+// req: API-007 (the frame's and the event's keys in the recorded order,
+// `events.json`)
+#[test]
+fn event_json_key_order() {
+    let got = frames(&tag(&register()), 2, &[up(Object::Job(Arc::new(job())))]);
+    let text = serde_json::to_string(&got[0]).unwrap();
+    let job = serde_json::to_string(&job()).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"Events":[{{"FilterKeys":null,"Index":2,"Key":"j","Namespace":"default","Payload":{{"Job":{job}}},"Topic":"Job","Type":"JobRegistered"}}],"Index":2}}"#
+        )
+    );
+}
+
+/// What a write is expected to emit (Q113): the type of its events, the
+/// type of its node events where that differs, and whether the job and
+/// evaluation split. The match is exhaustive: a new variant fails to
+/// compile until it is listed here.
+fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool) {
+    match write {
+        Write::Plan(..) => (Some("PlanResult"), None, false),
+        Write::Evals(..) | Write::Cancel(_) | Write::Failed(_) | Write::Evaluations(_) => {
+            (Some("EvaluationUpdated"), None, false)
+        }
+        Write::Expired(_) | Write::UpsertNode(_) => (Some("NodeRegistration"), None, false),
+        Write::Drain(_) => (
+            Some("AllocationUpdateDesiredStatus"),
+            Some("NodeDrain"),
+            false,
+        ),
+        Write::Launches(_)
+        | Write::Forced { .. }
+        | Write::Register { .. }
+        | Write::Revert { .. }
+        | Write::Scale { .. }
+        | Write::Dispatch { .. } => (Some("JobRegistered"), None, true),
+        Write::Deregister { .. } => (Some("JobDeregistered"), None, true),
+        Write::Gc(_)
+        | Write::UpsertNamespace(_)
+        | Write::DeleteNamespace { .. }
+        | Write::SchedulerConfig { .. }
+        | Write::AutopilotConfig { .. }
+        | Write::Stability { .. } => (None, None, false),
+        Write::Deployments(_) => (Some("DeploymentStatusUpdate"), None, false),
+        Write::SetVariable { .. } | Write::DeleteVariable { .. } | Write::LapseLocks(_) => {
+            (Some("VariableUpdated"), None, false)
+        }
+        Write::UpsertNodePool(_) => (Some("NodePoolUpserted"), None, false),
+        Write::DeleteNodePool { .. } => (Some("NodePoolDeleted"), None, false),
+        Write::NodeDrain { .. } => (Some("NodeDrain"), None, false),
+        Write::NodePurge { .. } => (Some("NodeDeregistration"), None, false),
+        Write::Eligibility { .. } => (Some("NodeEligibility"), None, false),
+        Write::StopAlloc { .. } | Write::Evaluate { .. } => {
+            (Some("AllocationUpdateDesiredStatus"), None, false)
+        }
+    }
+}
+
+/// One write of every variant.
+#[allow(clippy::too_many_lines, reason = "one value per variant")]
+fn every_write() -> Vec<Write> {
+    let s = String::new;
+    let launch = Launch {
+        child: Arc::new(job()),
+        launch_time: jiff::Timestamp::UNIX_EPOCH,
+        forced: false,
+    };
+    vec![
+        Write::Plan(Ticket(1), PlanResult::default()),
+        Write::Evals(Ticket(1), EvalWrites::default()),
+        Write::Cancel(vec![]),
+        Write::Failed(vec![]),
+        Write::Expired(vec![Expired::Missed(s())]),
+        Write::Drain(DrainWrites::default()),
+        Write::Launches(vec![(launch.clone(), s())]),
+        Write::Forced {
+            launch,
+            eval_id: s(),
+        },
+        Write::Gc(GcPlan::default()),
+        Write::Deployments(DeploymentWrites::default()),
+        register(),
+        Write::UpsertNode(Box::new(node())),
+        Write::Deregister {
+            namespace: s(),
+            job_id: s(),
+            purge: false,
+            eval_id: s(),
+        },
+        Write::UpsertNamespace(Box::default()),
+        Write::SetVariable {
+            namespace: s(),
+            path: s(),
+            items: Items::default(),
+            cas: None,
+            op: VarOp::Set { lock: None },
+        },
+        Write::SchedulerConfig {
+            config: Box::new(SchedulerConfiguration::default()),
+            cas: None,
+        },
+        Write::AutopilotConfig {
+            config: Box::new(AutopilotConfig::default()),
+            cas: None,
+        },
+        Write::LapseLocks(vec![LockLapse {
+            namespace: s(),
+            path: s(),
+            id: s(),
+            modify_index: 0,
+        }]),
+        Write::DeleteVariable {
+            namespace: s(),
+            path: s(),
+            cas: None,
+        },
+        Write::DeleteNamespace {
+            name: s(),
+            region: s(),
+        },
+        Write::UpsertNodePool(Box::new(pool())),
+        Write::DeleteNodePool {
+            name: s(),
+            region: s(),
+        },
+        Write::NodeDrain {
+            node_id: s(),
+            strategy: None,
+            mark_eligible: false,
+            meta: None,
+        },
+        Write::NodePurge { node_id: s() },
+        Write::Evaluations(vec![]),
+        Write::Eligibility {
+            node_id: s(),
+            eligibility: s(),
+        },
+        Write::StopAlloc {
+            alloc_id: s(),
+            eval_id: s(),
+        },
+        Write::Evaluate {
+            namespace: s(),
+            job_id: s(),
+            eval_id: s(),
+            force_reschedule: false,
+        },
+        Write::Revert {
+            namespace: s(),
+            job_id: s(),
+            target: VersionRef::Number(0),
+            enforce_prior: None,
+            eval_id: s(),
+        },
+        Write::Scale {
+            namespace: s(),
+            job_id: s(),
+            group: s(),
+            count: 1,
+            enforce_index: None,
+            eval_id: s(),
+        },
+        Write::Dispatch {
+            namespace: s(),
+            parent_id: s(),
+            request: DispatchRequest::default(),
+            now_unix: 0,
+            suffix: s(),
+            eval_id: s(),
+        },
+        Write::Stability {
+            namespace: s(),
+            job_id: s(),
+            version: 0,
+            stable: false,
+        },
+    ]
+}
+
+// req: API-007 (every write has its Q113 type; a new write must be given
+// one)
+#[test]
+fn every_write_has_a_tag() {
+    let writes = every_write();
+    let variants: HashSet<_> = writes.iter().map(std::mem::discriminant).collect();
+    assert_eq!(variants.len(), 32, "one write per variant");
+    for write in &writes {
+        let (kind, node, split) = expected(write);
+        let t: Tag = tag(write);
+        for topic in TOPICS {
+            let want = if topic == "Node" { node.or(kind) } else { kind };
+            assert_eq!(t.kind(topic), want, "{write:?} on {topic}");
+        }
+        assert_eq!(t.split, split, "{write:?}");
+    }
+}
+
+// req: API-007 (a drain's node is `NodeDrain`, its allocations and
+// evaluations `AllocationUpdateDesiredStatus`, in one frame)
+#[test]
+fn a_drain_types_its_node_apart() {
+    let write = Write::Drain(DrainWrites::default());
+    let changes = [
+        up(Object::Alloc(Arc::new(alloc()))),
+        up(Object::Node(Arc::new(node()))),
+        up(Object::Eval(Arc::new(eval("")))),
+    ];
+    assert_eq!(
+        shape(&frames(&tag(&write), 20, &changes)),
+        [(
+            20,
+            vec![
+                ev("Allocation", "AllocationUpdateDesiredStatus", "a1"),
+                ev("Node", "NodeDrain", "n1"),
+                ev("Evaluation", "AllocationUpdateDesiredStatus", "e1"),
+            ]
+        )]
+    );
+}

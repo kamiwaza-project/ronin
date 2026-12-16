@@ -1,0 +1,321 @@
+//! Events from committed writes (API-007; jobs HTTP API plan Q112, Q113).
+//!
+//! A write's [`Tag`] says which event type it emits on each topic, and
+//! whether its job and its evaluation go in frames of their own. [`frames`]
+//! turns the [`Change`]s of its transaction into the [`Frame`]s of its
+//! index. Events hold the written objects as `Arc`s; they are encoded to
+//! JSON only when a subscriber reads them.
+//!
+//! The forms are recorded (`fixtures/api/recorded/events.json`): a frame is
+//! `{"Events","Index"}`, an event `{"FilterKeys","Index","Key","Namespace",
+//! "Payload","Topic","Type"}`, and a payload holds the object as its API
+//! read serializes it, under the object's name.
+
+use std::borrow::Cow;
+
+use ronin_state::{Change, Object};
+use ronin_structs::Allocation;
+use serde::ser::{SerializeMap, SerializeStruct};
+use serde::{Serialize, Serializer};
+
+use crate::commit::Write;
+
+/// The topic of jobs.
+pub const TOPIC_JOB: &str = "Job";
+/// The topic of evaluations.
+pub const TOPIC_EVALUATION: &str = "Evaluation";
+/// The topic of allocations.
+pub const TOPIC_ALLOCATION: &str = "Allocation";
+/// The topic of deployments.
+pub const TOPIC_DEPLOYMENT: &str = "Deployment";
+/// The topic of nodes.
+pub const TOPIC_NODE: &str = "Node";
+/// The topic of node pools.
+pub const TOPIC_NODE_POOL: &str = "NodePool";
+/// The topic of variables.
+pub const TOPIC_VARIABLE: &str = "Variable";
+
+/// A job registered, reverted, scaled, dispatched or launched.
+pub const JOB_REGISTERED: &str = "JobRegistered";
+/// A job stopped or purged.
+pub const JOB_DEREGISTERED: &str = "JobDeregistered";
+/// A plan applied.
+pub const PLAN_RESULT: &str = "PlanResult";
+/// Evaluations written by the scheduler, cancelled, failed or followed up.
+pub const EVALUATION_UPDATED: &str = "EvaluationUpdated";
+/// A job evaluated, an allocation stopped, a drain's migrations.
+pub const ALLOCATION_UPDATE_DESIRED_STATUS: &str = "AllocationUpdateDesiredStatus";
+/// The deployment watcher's writes.
+pub const DEPLOYMENT_STATUS_UPDATE: &str = "DeploymentStatusUpdate";
+/// A node's eligibility.
+pub const NODE_ELIGIBILITY: &str = "NodeEligibility";
+/// A node's drain set, cancelled or completed.
+pub const NODE_DRAIN: &str = "NodeDrain";
+/// A node registered, or marked down or disconnected by its timers.
+pub const NODE_REGISTRATION: &str = "NodeRegistration";
+/// A node purged (the docs' type list; provisional).
+pub const NODE_DEREGISTRATION: &str = "NodeDeregistration";
+/// A node pool written.
+pub const NODE_POOL_UPSERTED: &str = "NodePoolUpserted";
+/// A node pool deleted.
+pub const NODE_POOL_DELETED: &str = "NodePoolDeleted";
+/// A variable written, deleted, or its lock lapsed.
+pub const VARIABLE_UPDATED: &str = "VariableUpdated";
+
+/// What a write emits (Q113).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tag {
+    /// The type of its events; `None`: it emits nothing.
+    pub kind: Option<&'static str>,
+    /// The type of its node events, where it differs from `kind`.
+    pub node_kind: Option<&'static str>,
+    /// Whether its job events go in a frame of their own, before the
+    /// frame of the rest.
+    pub split: bool,
+}
+
+impl Tag {
+    const NONE: Self = Self {
+        kind: None,
+        node_kind: None,
+        split: false,
+    };
+
+    const fn of(kind: &'static str) -> Self {
+        Self {
+            kind: Some(kind),
+            node_kind: None,
+            split: false,
+        }
+    }
+
+    const fn split(kind: &'static str) -> Self {
+        Self {
+            kind: Some(kind),
+            node_kind: None,
+            split: true,
+        }
+    }
+
+    /// The type of its events on `topic`; `None`: it emits none there.
+    #[must_use]
+    pub fn kind(&self, topic: &str) -> Option<&'static str> {
+        if topic == TOPIC_NODE {
+            self.node_kind.or(self.kind)
+        } else {
+            self.kind
+        }
+    }
+}
+
+/// What `write` emits (Q113): recorded where the H18 table says so,
+/// provisional otherwise.
+#[must_use]
+pub fn tag(write: &Write) -> Tag {
+    match write {
+        Write::Plan(..) => Tag::of(PLAN_RESULT),
+        Write::Evals(..) | Write::Cancel(_) | Write::Failed(_) | Write::Evaluations(_) => {
+            Tag::of(EVALUATION_UPDATED)
+        }
+        Write::Expired(_) | Write::UpsertNode(_) => Tag::of(NODE_REGISTRATION),
+        Write::Drain(_) => Tag {
+            node_kind: Some(NODE_DRAIN),
+            ..Tag::of(ALLOCATION_UPDATE_DESIRED_STATUS)
+        },
+        Write::Launches(_)
+        | Write::Forced { .. }
+        | Write::Register { .. }
+        | Write::Revert { .. }
+        | Write::Scale { .. }
+        | Write::Dispatch { .. } => Tag::split(JOB_REGISTERED),
+        Write::Deregister { .. } => Tag::split(JOB_DEREGISTERED),
+        // Promotions and allocation health are deployment writes too.
+        Write::Deployments(_) => Tag::of(DEPLOYMENT_STATUS_UPDATE),
+        Write::SetVariable { .. } | Write::DeleteVariable { .. } | Write::LapseLocks(_) => {
+            Tag::of(VARIABLE_UPDATED)
+        }
+        Write::UpsertNodePool(_) => Tag::of(NODE_POOL_UPSERTED),
+        Write::DeleteNodePool { .. } => Tag::of(NODE_POOL_DELETED),
+        Write::NodeDrain { .. } => Tag::of(NODE_DRAIN),
+        Write::NodePurge { .. } => Tag::of(NODE_DEREGISTRATION),
+        Write::Eligibility { .. } => Tag::of(NODE_ELIGIBILITY),
+        Write::StopAlloc { .. } | Write::Evaluate { .. } => {
+            Tag::of(ALLOCATION_UPDATE_DESIRED_STATUS)
+        }
+        Write::Gc(_)
+        | Write::UpsertNamespace(_)
+        | Write::DeleteNamespace { .. }
+        | Write::SchedulerConfig { .. }
+        | Write::AutopilotConfig { .. }
+        | Write::Stability { .. } => Tag::NONE,
+    }
+}
+
+/// One event: an object a write changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    /// Its topic.
+    pub topic: &'static str,
+    /// Its type (`Type`).
+    pub kind: &'static str,
+    /// The object's ID, name or path.
+    pub key: String,
+    /// The object's namespace; `""` for nodes and pools.
+    pub namespace: String,
+    /// The job and deployment it belongs to, for evaluations, allocations
+    /// and deployments.
+    pub filter_keys: Option<Vec<String>>,
+    /// The index of its write.
+    pub index: u64,
+    /// The object.
+    pub payload: Change,
+}
+
+impl Serialize for Event {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut st = s.serialize_struct("Event", 7)?;
+        st.serialize_field("FilterKeys", &self.filter_keys)?;
+        st.serialize_field("Index", &self.index)?;
+        st.serialize_field("Key", &self.key)?;
+        st.serialize_field("Namespace", &self.namespace)?;
+        st.serialize_field("Payload", &Payload(&self.payload))?;
+        st.serialize_field("Topic", self.topic)?;
+        st.serialize_field("Type", self.kind)?;
+        st.end()
+    }
+}
+
+/// An event's payload: the object under its name, as its API read
+/// serializes it.
+struct Payload<'a>(&'a Change);
+
+impl Serialize for Payload<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let deleted = self.0.deleted;
+        match &self.0.object {
+            Object::Job(j) if deleted => {
+                let mut m = s.serialize_map(Some(2))?;
+                m.serialize_entry("Deleted", &true)?;
+                m.serialize_entry("Job", j.as_ref())?;
+                m.end()
+            }
+            Object::Job(j) => one(s, "Job", j.as_ref()),
+            Object::Eval(e) => one(s, "Evaluation", e.as_ref()),
+            Object::Alloc(a) => one(s, "Allocation", without_job(a).as_ref()),
+            Object::Deployment(d) => one(s, "Deployment", d.as_ref()),
+            Object::Node(n) => one(s, "Node", n.as_ref()),
+            Object::NodePool(p) => one(s, "NodePool", p.as_ref()),
+            Object::Variable(v) => {
+                let mut m = s.serialize_map(Some(2))?;
+                m.serialize_entry("Deleted", &deleted)?;
+                m.serialize_entry("Metadata", &v.metadata())?;
+                m.end()
+            }
+        }
+    }
+}
+
+/// `{name: value}`.
+fn one<S: Serializer, T: Serialize + ?Sized>(
+    s: S,
+    name: &str,
+    value: &T,
+) -> Result<S::Ok, S::Error> {
+    let mut m = s.serialize_map(Some(1))?;
+    m.serialize_entry(name, value)?;
+    m.end()
+}
+
+/// The allocation without its job: the payload has "no job information"
+/// (the docs), and the `Job` key is then omitted.
+fn without_job(a: &Allocation) -> Cow<'_, Allocation> {
+    if a.job.is_some() {
+        Cow::Owned(Allocation {
+            job: None,
+            ..a.clone()
+        })
+    } else {
+        Cow::Borrowed(a)
+    }
+}
+
+/// The events of one index that go out together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    /// The index of its write.
+    pub index: u64,
+    /// Its events, in the order of their objects' first write.
+    pub events: Vec<Event>,
+}
+
+impl Serialize for Frame {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut st = s.serialize_struct("Frame", 2)?;
+        st.serialize_field("Events", &self.events)?;
+        st.serialize_field("Index", &self.index)?;
+        st.end()
+    }
+}
+
+/// The topic, key, namespace and filter keys of an object.
+fn identify(object: &Object) -> (&'static str, String, String, Option<Vec<String>>) {
+    match object {
+        Object::Job(j) => (TOPIC_JOB, j.id.clone(), j.namespace.clone(), None),
+        Object::Eval(e) => (
+            TOPIC_EVALUATION,
+            e.id.clone(),
+            e.namespace.clone(),
+            Some(vec![e.job_id.clone(), e.deployment_id.clone()]),
+        ),
+        Object::Alloc(a) => (
+            TOPIC_ALLOCATION,
+            a.id.clone(),
+            a.namespace.clone(),
+            Some(vec![a.job_id.clone(), a.deployment_id.clone()]),
+        ),
+        Object::Deployment(d) => (
+            TOPIC_DEPLOYMENT,
+            d.id.clone(),
+            d.namespace.clone(),
+            Some(vec![d.job_id.clone()]),
+        ),
+        Object::Node(n) => (TOPIC_NODE, n.id.clone(), String::new(), None),
+        Object::NodePool(p) => (TOPIC_NODE_POOL, p.name.clone(), String::new(), None),
+        Object::Variable(v) => (TOPIC_VARIABLE, v.path.clone(), v.namespace.clone(), None),
+    }
+}
+
+/// The frames a write tagged `tag` emits at `index` for `changes`, its
+/// transaction's changes in the order of their first write: one frame, or
+/// with [`Tag::split`] the job events' frame and then the rest's. Frames
+/// without events are left out.
+#[must_use]
+pub fn frames(tag: &Tag, index: u64, changes: &[Change]) -> Vec<Frame> {
+    let mut first = Vec::new();
+    let mut rest = Vec::new();
+    for change in changes {
+        let (topic, key, namespace, filter_keys) = identify(&change.object);
+        let Some(kind) = tag.kind(topic) else {
+            continue;
+        };
+        let event = Event {
+            topic,
+            kind,
+            key,
+            namespace,
+            filter_keys,
+            index,
+            payload: change.clone(),
+        };
+        if tag.split && topic == TOPIC_JOB {
+            first.push(event);
+        } else {
+            rest.push(event);
+        }
+    }
+    [first, rest]
+        .into_iter()
+        .filter(|events| !events.is_empty())
+        .map(|events| Frame { index, events })
+        .collect()
+}

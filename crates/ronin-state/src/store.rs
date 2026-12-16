@@ -1,6 +1,6 @@
 //! The store, its readers and write transactions (STS-1, STS-3).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -45,6 +45,77 @@ impl Deref for Snapshot {
 
     fn deref(&self) -> &State {
         &self.0
+    }
+}
+
+/// An object of a table the event stream reports (H18, plan Q112).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Object {
+    /// A job's current version.
+    Job(Arc<Job>),
+    /// An evaluation.
+    Eval(Arc<Evaluation>),
+    /// An allocation.
+    Alloc(Arc<Allocation>),
+    /// A deployment.
+    Deployment(Arc<Deployment>),
+    /// A node.
+    Node(Arc<Node>),
+    /// A node pool.
+    NodePool(Arc<NodePool>),
+    /// A variable.
+    Variable(Arc<Variable>),
+}
+
+/// One object a transaction wrote: its last value, or the object it
+/// deleted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    /// The object.
+    pub object: Object,
+    /// Whether the transaction deleted it.
+    pub deleted: bool,
+}
+
+/// What identifies an object in the journal: its table and its key.
+type ObjectKey = (u8, String, String);
+
+impl Object {
+    fn key(&self) -> ObjectKey {
+        match self {
+            Self::Job(j) => (0, j.namespace.clone(), j.id.clone()),
+            Self::Eval(e) => (1, String::new(), e.id.clone()),
+            Self::Alloc(a) => (2, String::new(), a.id.clone()),
+            Self::Deployment(d) => (3, String::new(), d.id.clone()),
+            Self::Node(n) => (4, String::new(), n.id.clone()),
+            Self::NodePool(p) => (5, String::new(), p.name.clone()),
+            Self::Variable(v) => (6, v.namespace.clone(), v.path.clone()),
+        }
+    }
+}
+
+/// The objects a transaction upserted or deleted: one entry per object,
+/// with its last value, in the order of its first write.
+#[derive(Debug, Default)]
+struct Journal {
+    changes: Vec<Change>,
+    positions: BTreeMap<ObjectKey, usize>,
+}
+
+impl Journal {
+    fn record(&mut self, object: Object, deleted: bool) {
+        let key = object.key();
+        let change = Change { object, deleted };
+        if let Some(slot) = self
+            .positions
+            .get(&key)
+            .and_then(|&i| self.changes.get_mut(i))
+        {
+            *slot = change;
+        } else {
+            self.positions.insert(key, self.changes.len());
+            self.changes.push(change);
+        }
     }
 }
 
@@ -165,6 +236,7 @@ impl StateStore {
             state: State::default(),
             index: UNINSTALLED,
             touched: BTreeSet::new(),
+            journal: Journal::default(),
         };
         let mut table_index = Vec::new();
         for rec in Records::new(state_bin)? {
@@ -233,6 +305,7 @@ impl StateStore {
             state,
             index,
             touched: BTreeSet::new(),
+            journal: Journal::default(),
         })
     }
 
@@ -246,6 +319,7 @@ impl StateStore {
             state,
             index,
             touched: BTreeSet::new(),
+            journal: Journal::default(),
         }
     }
 }
@@ -255,12 +329,17 @@ impl StateStore {
 /// Every write sets the index of the changed table and of the watch keys it
 /// affects to the transaction's index. A delete of a missing object changes
 /// nothing.
+///
+/// The public writes of jobs, evaluations, allocations, deployments, nodes,
+/// node pools and variables are journaled ([`Txn::changes`]); restoring a
+/// snapshot is not.
 #[derive(Debug)]
 pub struct Txn<'a> {
     store: &'a mut StateStore,
     state: State,
     index: u64,
     touched: BTreeSet<Slot>,
+    journal: Journal,
 }
 
 fn file<G: Ord + Clone>(index: &mut Index<G>, group: G, id: &str) {
@@ -286,6 +365,15 @@ impl Txn<'_> {
     #[must_use]
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// The objects of the journaled tables this transaction upserted or
+    /// deleted so far: one entry per object, with its last value, in the
+    /// order of its first write. A deletion carries the deleted object; a
+    /// delete of a missing object is no change.
+    #[must_use]
+    pub fn changes(&self) -> Vec<Change> {
+        self.journal.changes.clone()
     }
 
     /// Publishes the writes to all readers, wakes the watches on what changed
@@ -314,14 +402,14 @@ impl Txn<'_> {
     /// `table_index`: they apply after all data, which sets indexes too.
     fn apply(&mut self, rec: Record, table_index: &mut Vec<SnapshotIndexEntry>) {
         match rec {
-            Record::Node(v) => self.upsert_node(v),
-            Record::Job(v) => self.upsert_job(v),
-            Record::Eval(v) => self.upsert_eval(v),
-            Record::Alloc(v) => self.upsert_alloc(v),
+            Record::Node(v) => self.upsert_node_arc(&Arc::new(v)),
+            Record::Job(v) => self.upsert_job_arc(Arc::new(v)),
+            Record::Eval(v) => self.upsert_eval_arc(&Arc::new(v)),
+            Record::Alloc(v) => self.upsert_alloc_arc(&Arc::new(v)),
             Record::JobSummary(v) => self.upsert_job_summary(v),
             Record::JobVersion(v) => self.upsert_job_version(v),
-            Record::Deployment(v) => self.upsert_deployment(v),
-            Record::NodePool(v) => self.upsert_node_pool(v),
+            Record::Deployment(v) => self.upsert_deployment_arc(&Arc::new(v)),
+            Record::NodePool(v) => self.upsert_node_pool_arc(Arc::new(v)),
             Record::Namespace(v) => self.upsert_namespace(v),
             Record::SchedulerConfig(v) => self.set_scheduler_config(v),
             Record::Opaque(kind, raw) => self.state.opaque.push_back((kind, raw)),
@@ -343,7 +431,9 @@ impl Txn<'_> {
 
     /// Inserts or replaces a node.
     pub fn upsert_node(&mut self, node: impl Into<Arc<Node>>) {
-        self.upsert_node_arc(&node.into());
+        let node = node.into();
+        self.upsert_node_arc(&node);
+        self.journal.record(Object::Node(node), false);
     }
 
     fn upsert_node_arc(&mut self, node: &Arc<Node>) {
@@ -382,6 +472,7 @@ impl Txn<'_> {
                 WatchKey::NodesByPool(old.node_pool.clone()),
             ],
         );
+        self.journal.record(Object::Node(Arc::clone(&old)), true);
         Some(old)
     }
 
@@ -389,7 +480,9 @@ impl Txn<'_> {
 
     /// Inserts or replaces the current version of a job.
     pub fn upsert_job(&mut self, job: impl Into<Arc<Job>>) {
-        self.upsert_job_arc(job.into());
+        let job = job.into();
+        self.upsert_job_arc(Arc::clone(&job));
+        self.journal.record(Object::Job(job), false);
     }
 
     fn upsert_job_arc(&mut self, job: Arc<Job>) {
@@ -417,6 +510,7 @@ impl Txn<'_> {
             Table::Jobs,
             &[WatchKey::Job(namespace.to_owned(), id.to_owned())],
         );
+        self.journal.record(Object::Job(Arc::clone(&old)), true);
         Some(old)
     }
 
@@ -497,7 +591,9 @@ impl Txn<'_> {
 
     /// Inserts or replaces an evaluation.
     pub fn upsert_eval(&mut self, eval: impl Into<Arc<Evaluation>>) {
-        self.upsert_eval_arc(&eval.into());
+        let eval = eval.into();
+        self.upsert_eval_arc(&eval);
+        self.journal.record(Object::Eval(eval), false);
     }
 
     fn upsert_eval_arc(&mut self, eval: &Arc<Evaluation>) {
@@ -539,6 +635,7 @@ impl Txn<'_> {
                 WatchKey::EvalsByJob(old.namespace.clone(), old.job_id.clone()),
             ],
         );
+        self.journal.record(Object::Eval(Arc::clone(&old)), true);
         Some(old)
     }
 
@@ -563,7 +660,9 @@ impl Txn<'_> {
 
     /// Inserts or replaces an allocation.
     pub fn upsert_alloc(&mut self, alloc: impl Into<Arc<Allocation>>) {
-        self.upsert_alloc_arc(&alloc.into());
+        let alloc = alloc.into();
+        self.upsert_alloc_arc(&alloc);
+        self.journal.record(Object::Alloc(alloc), false);
     }
 
     fn upsert_alloc_arc(&mut self, a: &Arc<Allocation>) {
@@ -588,6 +687,7 @@ impl Txn<'_> {
         let mut keys = vec![WatchKey::Alloc(old.id.clone())];
         Self::alloc_keys(&old, &mut keys);
         self.touch(Table::Allocs, &keys);
+        self.journal.record(Object::Alloc(Arc::clone(&old)), true);
         Some(old)
     }
 
@@ -595,7 +695,9 @@ impl Txn<'_> {
 
     /// Inserts or replaces a deployment.
     pub fn upsert_deployment(&mut self, deployment: impl Into<Arc<Deployment>>) {
-        self.upsert_deployment_arc(&deployment.into());
+        let deployment = deployment.into();
+        self.upsert_deployment_arc(&deployment);
+        self.journal.record(Object::Deployment(deployment), false);
     }
 
     fn upsert_deployment_arc(&mut self, d: &Arc<Deployment>) {
@@ -637,6 +739,8 @@ impl Txn<'_> {
                 WatchKey::DeploymentsByJob(old.namespace.clone(), old.job_id.clone()),
             ],
         );
+        self.journal
+            .record(Object::Deployment(Arc::clone(&old)), true);
         Some(old)
     }
 
@@ -662,7 +766,9 @@ impl Txn<'_> {
 
     /// Inserts or replaces a node pool.
     pub fn upsert_node_pool(&mut self, pool: impl Into<Arc<NodePool>>) {
-        self.upsert_node_pool_arc(pool.into());
+        let pool = pool.into();
+        self.upsert_node_pool_arc(Arc::clone(&pool));
+        self.journal.record(Object::NodePool(pool), false);
     }
 
     fn upsert_node_pool_arc(&mut self, pool: Arc<NodePool>) {
@@ -675,6 +781,8 @@ impl Txn<'_> {
     pub fn delete_node_pool(&mut self, name: &str) -> Option<Arc<NodePool>> {
         let old = self.state.node_pools.remove(name)?;
         self.touch(Table::NodePools, &[WatchKey::NodePool(name.to_owned())]);
+        self.journal
+            .record(Object::NodePool(Arc::clone(&old)), true);
         Some(old)
     }
 
@@ -703,8 +811,9 @@ impl Txn<'_> {
         let key = WatchKey::Variable(v.namespace.clone(), v.path.clone());
         self.state
             .variables
-            .insert(ns_key(&v.namespace, &v.path), v);
+            .insert(ns_key(&v.namespace, &v.path), Arc::clone(&v));
         self.touch(Table::Variables, &[key]);
+        self.journal.record(Object::Variable(v), false);
     }
 
     /// Removes a variable and returns it. Removing a missing one still
@@ -715,6 +824,65 @@ impl Txn<'_> {
             Table::Variables,
             &[WatchKey::Variable(namespace.to_owned(), path.to_owned())],
         );
+        if let Some(v) = &old {
+            self.journal.record(Object::Variable(Arc::clone(v)), true);
+        }
         old
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // req: API-007 (snapshot restores emit nothing: restored records are
+    // not journaled)
+    #[test]
+    fn restored_records_are_not_journaled() {
+        let mut store = StateStore::new();
+        let mut txn = store.next_txn();
+        let mut table_index = Vec::new();
+        for rec in [
+            Record::Node(Node {
+                id: "n".into(),
+                ..Default::default()
+            }),
+            Record::Job(Job {
+                id: "j".into(),
+                ..Default::default()
+            }),
+            Record::Eval(Evaluation {
+                id: "e".into(),
+                ..Default::default()
+            }),
+            Record::Alloc(Allocation {
+                id: "a".into(),
+                ..Default::default()
+            }),
+            Record::Deployment(Deployment {
+                id: "d".into(),
+                ..Default::default()
+            }),
+            Record::NodePool(NodePool {
+                name: "p".into(),
+                ..Default::default()
+            }),
+        ] {
+            txn.apply(rec, &mut table_index);
+        }
+        let s = txn.state();
+        assert_eq!(
+            (
+                s.node("n").is_some(),
+                s.job("", "j").is_some(),
+                s.eval("e").is_some(),
+                s.alloc("a").is_some(),
+                s.deployment("d").is_some(),
+                s.node_pool("p").is_some(),
+            ),
+            (true, true, true, true, true, true),
+            "restored"
+        );
+        assert!(txn.changes().is_empty(), "{:?}", txn.changes());
     }
 }
