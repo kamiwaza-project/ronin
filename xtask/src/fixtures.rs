@@ -31,6 +31,17 @@
 //! path = "/v1/job/web/allocations"
 //! wait = { pointer = "/0/ClientStatus", equals = "running" }
 //! ```
+//!
+//! A step can read a stream of newline-delimited JSON (`/v1/event/stream`):
+//! it reads until `frames` lines other than the `{}` heartbeat have come or
+//! `timeout_ms` has passed, and records the lines as `{"stream": […]}`.
+//!
+//! ```toml
+//! [[step]]
+//! name = "jobs"
+//! path = "/v1/event/stream?topic=Job&index=${reg}"
+//! stream = { frames = 2, timeout_ms = 3000 }
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -92,6 +103,18 @@ pub struct Normalize {
     /// values become `"<volatile>"`.
     #[serde(default)]
     pub volatile_keys: Vec<String>,
+    /// Regexes for parts of strings that vary between runs (a periodic or
+    /// dispatched child job's ID carries the launch time); matches become
+    /// `<volatile>`.
+    #[serde(default, deserialize_with = "regexes")]
+    pub volatile_patterns: Vec<Regex>,
+}
+
+fn regexes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Regex>, D::Error> {
+    Vec::<String>::deserialize(d)?
+        .iter()
+        .map(|p| Regex::new(p).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 /// One request.
@@ -136,6 +159,19 @@ pub struct Step {
     /// for captured values that differ between runs (an index in a token).
     #[serde(default)]
     pub path_template: bool,
+    /// Read the answer as a stream of lines (`GET` only).
+    pub stream: Option<StreamRead>,
+}
+
+/// How long a stream step reads.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamRead {
+    /// Stop once this many frames (lines other than the `{}` heartbeat)
+    /// have come; `None` reads until the timeout.
+    pub frames: Option<usize>,
+    /// Stop reading after this many milliseconds; this is no error.
+    pub timeout_ms: u64,
 }
 
 /// Repeat a request until a JSON pointer in the response equals a value.
@@ -252,6 +288,19 @@ pub trait Transport {
         body: Option<&[u8]>,
     ) -> Result<Exchange>;
 
+    /// Opens a `GET` stream and reads whole lines until `read.frames`
+    /// frames have come or `read.timeout_ms` has passed. A status other than
+    /// 200 is read whole, as by `send`.
+    ///
+    /// # Errors
+    /// Fails on transport errors (not on HTTP error statuses or the timeout).
+    fn stream(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        read: &StreamRead,
+    ) -> Result<Exchange>;
+
     /// Pauses between the attempts of a waiting step.
     fn pause(&self, duration: Duration) {
         std::thread::sleep(duration);
@@ -319,6 +368,92 @@ impl Transport for HttpTransport {
             body,
         })
     }
+
+    fn stream(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        read: &StreamRead,
+    ) -> Result<Exchange> {
+        let mut request = ureq::http::Request::builder().method("GET").uri(url);
+        for (k, v) in headers {
+            request = request.header(k, v);
+        }
+        let request = self
+            .agent
+            .configure_request(request.body(())?)
+            // The body's budget ends the read; the global timeout only
+            // bounds a server that never answers.
+            .timeout_global(Some(
+                Duration::from_millis(read.timeout_ms) + Duration::from_secs(30),
+            ))
+            .timeout_recv_body(Some(Duration::from_millis(read.timeout_ms)))
+            .build();
+        let mut response = self
+            .agent
+            .run(request)
+            .with_context(|| format!("GET {url}"))?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_ascii_lowercase(),
+                    v.to_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        let body = if status == 200 {
+            read_lines(&mut response.body_mut().as_reader(), read.frames)?
+        } else {
+            response.body_mut().read_to_vec()?
+        };
+        Ok(Exchange {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+/// Whether a read ended at its timeout: the socket's, or ureq's body
+/// budget (which it wraps in an `io::Error` of kind `Other`).
+fn is_timeout(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::TimedOut
+        || e.get_ref()
+            .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+            .is_some_and(|inner| matches!(inner, ureq::Error::Timeout(_)))
+}
+
+/// The whole lines `reader` gives until `frames` of them are frames (not
+/// the `{}` heartbeat), it ends, or it times out.
+fn read_lines(reader: &mut dyn std::io::Read, frames: Option<usize>) -> Result<Vec<u8>> {
+    let mut pending = Vec::new();
+    let mut body = Vec::new();
+    let mut seen = 0;
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if is_timeout(&e) => break,
+            Err(e) => return Err(e).context("reading the stream"),
+        };
+        pending.extend_from_slice(chunk.get(..n).unwrap_or_default());
+        while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            let text = line.trim_ascii();
+            if !text.is_empty() && text != b"{}" {
+                seen += 1;
+            }
+            body.extend_from_slice(&line);
+            if frames.is_some_and(|want| seen >= want) {
+                return Ok(body);
+            }
+        }
+    }
+    Ok(body)
 }
 
 /// `bytes` decoded per their `Content-Encoding`: gzip, or deflate as raw
@@ -558,6 +693,40 @@ pub fn request_body(
     }
 }
 
+/// A streamed body as recorded: `{"stream": [<line>, …]}`, each line as
+/// [`parse_body`] reads it, a frame's `Events` sorted by `Topic`, `Type`
+/// and `Key` (their order within a frame differs between runs).
+#[must_use]
+pub fn stream_body(bytes: &[u8]) -> Value {
+    let lines = String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(parse_body)
+        .collect();
+    let mut body = json!({ "stream": Value::Array(lines) });
+    sort_events(&mut body);
+    body
+}
+
+/// Sorts the `Events` of each frame of a `{"stream": […]}` body by
+/// `Topic`, `Type` and `Key`. [`record`] sorts again after normalising, so
+/// that events tying on `Topic` and `Type` are ordered by their normalised
+/// keys, not by random UUIDs.
+fn sort_events(body: &mut Value) {
+    let frames = body
+        .get_mut("stream")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten();
+    for frame in frames {
+        if let Some(events) = frame.get_mut("Events").and_then(Value::as_array_mut) {
+            events.sort_by_cached_key(|e| {
+                ["Topic", "Type", "Key"].map(|k| e.get(k).map(Value::to_string))
+            });
+        }
+    }
+}
+
 fn parse_body(text: &str) -> Value {
     if text.is_empty() {
         return Value::Null;
@@ -587,7 +756,11 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
             .collect::<Result<BTreeMap<_, _>>>()?;
         let body = request_body(step, &scenario.root, &vars)?;
         let url = format!("{}{path}", base_url.trim_end_matches('/'));
-        let exchange = send_until(step, transport, &url, &headers, body.as_deref())?;
+        let exchange = match &step.stream {
+            Some(read) if step.method == "GET" => transport.stream(&url, &headers, read)?,
+            Some(_) => bail!("step {:?}: a stream step only sends GET", step.name),
+            None => send_until(step, transport, &url, &headers, body.as_deref())?,
+        };
         if let Some(expected) = step.expect_status
             && expected != exchange.status
         {
@@ -604,7 +777,9 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
                 capture(&parsed, pointer).with_context(|| format!("step {:?}", step.name))?;
             vars.insert(name.clone(), value);
         }
-        let body_form = if !step.metrics.is_empty() {
+        let body_form = if step.stream.is_some() && exchange.status == 200 {
+            stream_body(&exchange.body)
+        } else if !step.metrics.is_empty() {
             summarise_metrics(&exchange.body, &step.metrics)
         } else if step.archive {
             summarise_archive(
@@ -639,6 +814,18 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
     }
     let mut recording = json!({ "scenario": scenario.name, "steps": steps });
     normalize(&mut recording, &scenario.normalize);
+    let recorded = recording
+        .get_mut("steps")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten();
+    scenario
+        .steps
+        .iter()
+        .zip(recorded)
+        .filter(|(step, _)| step.stream.is_some())
+        .filter_map(|(_, recorded)| recorded.pointer_mut("/response/body"))
+        .for_each(sort_events);
     Ok(recording)
 }
 
@@ -723,6 +910,9 @@ impl Normalizer<'_> {
         }
         if self.rules.addresses {
             out = ADDR.replace_all(&out, "<addr>").into_owned();
+        }
+        for pattern in &self.rules.volatile_patterns {
+            out = pattern.replace_all(&out, "<volatile>").into_owned();
         }
         out
     }
@@ -922,6 +1112,21 @@ mod tests {
                 url.into(),
                 headers.clone(),
                 body.map(|b| String::from_utf8_lossy(b).into_owned()),
+            ));
+            self.replies.borrow_mut().pop().context("no reply queued")
+        }
+
+        fn stream(
+            &self,
+            url: &str,
+            headers: &BTreeMap<String, String>,
+            read: &StreamRead,
+        ) -> Result<Exchange> {
+            self.seen.borrow_mut().push((
+                "STREAM".into(),
+                url.into(),
+                headers.clone(),
+                Some(format!("{read:?}")),
             ));
             self.replies.borrow_mut().pop().context("no reply queued")
         }
@@ -1470,6 +1675,31 @@ wait = { pointer = "/Status", equals = "running", attempts = 1 }
         );
     }
 
+    // req: API-007 (generated IDs that carry a time, as a periodic or
+    // dispatched child job's, are masked where they appear in a string)
+    #[test]
+    fn volatile_patterns_are_masked() {
+        let s = scenario(
+            r#"
+name = "v"
+[normalize]
+volatile_patterns = ['periodic-\d+', 'dispatch-\d+-[0-9a-f]{8}']
+[[step]]
+name = "a"
+path = "/"
+"#,
+        );
+        let mut v = json!({"Key": "p/periodic-1765900000", "FilterKeys": ["d/dispatch-1765900000-0a1b2c3d", "cf"]});
+        normalize(&mut v, &s.normalize);
+        assert_eq!(
+            v,
+            json!({"Key": "p/<volatile>", "FilterKeys": ["d/<volatile>", "cf"]})
+        );
+        let bad: Result<Scenario, _> =
+            toml::from_str("name = \"v\"\nstep = []\n[normalize]\nvolatile_patterns = ['(']\n");
+        assert!(bad.is_err());
+    }
+
     #[test]
     fn index_ranks_follow_numeric_order() {
         let rules = Normalize {
@@ -1651,6 +1881,292 @@ raw = true
             diff(&a, &json!({"raw": "[]\n"})).len(),
             3,
             "not encoded at all"
+        );
+    }
+
+    /// Serves one streamed answer: the status line and headers, no
+    /// `Content-Length` (the body runs until the connection closes, as the
+    /// reference sends it), `lines` one by one, then the connection stays
+    /// open for `open` before the server closes its side.
+    fn stream_server(lines: Vec<String>, open: Duration) -> std::net::SocketAddr {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                      Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            for line in lines {
+                stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+                stream.flush().unwrap();
+            }
+            std::thread::sleep(open);
+            drain(stream);
+        });
+        addr
+    }
+
+    fn frame(index: u64, topics: &[&str]) -> String {
+        let events: Vec<Value> = topics
+            .iter()
+            .map(|t| json!({"Topic": t, "Type": "JobRegistered", "Key": "cf", "Index": index}))
+            .collect();
+        json!({"Events": events, "Index": index}).to_string()
+    }
+
+    // req: API-007 (a stream step reads until `frames` frames have come,
+    // heartbeats not counted, and records each line)
+    #[test]
+    fn streams_are_read_to_a_frame_count() {
+        let addr = stream_server(
+            vec![
+                "{}".into(),
+                frame(10, &["Job"]),
+                frame(11, &["Job"]),
+                frame(12, &["Job"]),
+            ],
+            Duration::from_secs(10),
+        );
+        let s = scenario(
+            "name = \"e\"\n[normalize]\nheaders = [\"content-type\"]\n[[step]]\nname = \"read\"\npath = \"/v1/event/stream\"\nheaders = { \"X-Nomad-Token\" = \"t\" }\nstream = { frames = 2, timeout_ms = 8000 }\n",
+        );
+        let started = std::time::Instant::now();
+        let rec = record(&s, &format!("http://{addr}"), &HttpTransport::default()).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        let response = &rec["steps"][0]["response"];
+        assert_eq!(response["status"], 200);
+        assert_eq!(
+            response["headers"],
+            json!({"content-type": "application/json"})
+        );
+        assert_eq!(
+            response["body"],
+            json!({"stream": [
+                {},
+                {"Events": [{"Topic": "Job", "Type": "JobRegistered", "Key": "cf", "Index": 10}], "Index": 10},
+                {"Events": [{"Topic": "Job", "Type": "JobRegistered", "Key": "cf", "Index": 11}], "Index": 11},
+            ]})
+        );
+    }
+
+    // req: API-007 (a stream that sends nothing more ends at the timeout,
+    // which is no error)
+    #[test]
+    fn streams_end_at_the_timeout() {
+        let addr = stream_server(vec!["{}".into()], Duration::from_secs(10));
+        let s = scenario(
+            "name = \"e\"\n[[step]]\nname = \"read\"\npath = \"/v1/event/stream\"\nstream = { timeout_ms = 400 }\n",
+        );
+        let started = std::time::Instant::now();
+        let rec = record(&s, &format!("http://{addr}"), &HttpTransport::default()).unwrap();
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        assert_eq!(rec["steps"][0]["response"]["body"], json!({"stream": [{}]}));
+
+        // A stream the server closes ends there; one that cannot connect fails.
+        let addr = stream_server(vec!["{}".into(), frame(3, &["Job"])], Duration::ZERO);
+        let read = StreamRead {
+            frames: None,
+            timeout_ms: 5000,
+        };
+        let started = std::time::Instant::now();
+        let reply = HttpTransport::default()
+            .stream(&format!("http://{addr}/"), &BTreeMap::new(), &read)
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            reply.body,
+            format!("{{}}\n{}\n", frame(3, &["Job"])).as_bytes()
+        );
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gone = closed.local_addr().unwrap();
+        drop(closed);
+        assert!(
+            HttpTransport::default()
+                .stream(&format!("http://{gone}/"), &BTreeMap::new(), &read)
+                .is_err()
+        );
+    }
+
+    // req: API-007 (a frame's events are recorded sorted by Topic, Type
+    // and Key, as their order differs between runs: plan Q112)
+    #[test]
+    fn frame_events_are_sorted() {
+        let s = scenario(
+            "name = \"e\"\n[[step]]\nname = \"read\"\npath = \"/v1/event/stream?topic=Job\"\nstream = { frames = 1, timeout_ms = 1000 }\n",
+        );
+        let body = format!("{{}}\n{}\n", frame(7, &["Job", "Evaluation", "Deployment"]));
+        let fake = Fake::new(vec![(200, &[], &body)]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        let topics: Vec<&Value> = rec["steps"][0]["response"]["body"]["stream"][1]["Events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["Topic"])
+            .collect();
+        assert_eq!(topics, ["Deployment", "Evaluation", "Job"]);
+        let seen = fake.seen.borrow();
+        assert_eq!(seen[0].0, "STREAM");
+        assert_eq!(seen[0].1, "http://x/v1/event/stream?topic=Job");
+        assert_eq!(
+            seen[0].3.as_deref(),
+            Some("StreamRead { frames: Some(1), timeout_ms: 1000 }")
+        );
+        // Ties on Topic and Type go by Key; a line that is not JSON is text.
+        let lines = [
+            json!({"Events": [
+                {"Topic": "Job", "Type": "JobRegistered", "Key": "b"},
+                {"Topic": "Job", "Type": "JobDeregistered", "Key": "c"},
+                {"Topic": "Job", "Type": "JobRegistered", "Key": "a"},
+            ], "Index": 3})
+            .to_string(),
+            "oops".to_owned(),
+        ];
+        assert_eq!(
+            stream_body(lines.join("\n").as_bytes()),
+            json!({"stream": [
+                {"Events": [
+                    {"Topic": "Job", "Type": "JobDeregistered", "Key": "c"},
+                    {"Topic": "Job", "Type": "JobRegistered", "Key": "a"},
+                    {"Topic": "Job", "Type": "JobRegistered", "Key": "b"},
+                ], "Index": 3},
+                {"text": "oops"},
+            ]})
+        );
+    }
+
+    // req: API-007 (events that tie on Topic and Type are ordered by their
+    // normalised Key, so random UUIDs do not reorder them between runs)
+    #[test]
+    fn frame_events_sort_by_normalised_keys() {
+        let s = scenario(
+            "name = \"e\"\n[[step]]\nname = \"ids\"\npath = \"/\"\n[[step]]\nname = \"read\"\npath = \"/s\"\nstream = { timeout_ms = 1000 }\n",
+        );
+        let ids = format!(r#"["{UUID_B}", "{UUID_A}"]"#);
+        let line = json!({"Events": [
+            {"Topic": "Evaluation", "Type": "EvaluationUpdated", "Key": UUID_A},
+            {"Topic": "Evaluation", "Type": "EvaluationUpdated", "Key": UUID_B},
+        ], "Index": 3})
+        .to_string();
+        let fake = Fake::new(vec![(200, &[], &ids), (200, &[], &line)]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        let keys: Vec<&Value> = rec["steps"][1]["response"]["body"]["stream"][0]["Events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["Key"])
+            .collect();
+        assert_eq!(keys, ["<uuid:1>", "<uuid:2>"]);
+    }
+
+    // req: API-007 (a refused stream is recorded as any other answer; a
+    // stream step only sends GET)
+    #[test]
+    fn a_stream_error_is_recorded_whole() {
+        use std::io::{Read as _, Write as _};
+        let s = scenario(
+            "name = \"e\"\n[[step]]\nname = \"bad\"\npath = \"/v1/event/stream?index=abc\"\nstream = { timeout_ms = 1000 }\nexpect_status = 400\n",
+        );
+        let text = "Unable to parse index: strconv.Atoi: parsing \"abc\": invalid syntax";
+        let fake = Fake::new(vec![(400, &[], text)]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(
+            rec["steps"][0]["response"],
+            json!({"status": 400, "headers": {}, "body": {"text": text}})
+        );
+
+        // Through HTTP: the error's body is read whole, not as lines.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
+            )
+            .unwrap();
+            drain(stream);
+        });
+        let read = StreamRead {
+            frames: None,
+            timeout_ms: 5000,
+        };
+        let reply = HttpTransport::default()
+            .stream(
+                &format!("http://{addr}/v1/event/stream"),
+                &BTreeMap::new(),
+                &read,
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body, text.as_bytes());
+
+        let post = scenario(
+            "name = \"e\"\n[[step]]\nname = \"post\"\nmethod = \"POST\"\npath = \"/v1/event/stream\"\nstream = { timeout_ms = 1000 }\n",
+        );
+        assert!(record(&post, "http://x", &Fake::new(vec![])).is_err());
+    }
+
+    /// Gives `data`, then fails with `kind`.
+    struct Failing(Vec<u8>, std::io::ErrorKind);
+
+    impl std::io::Read for Failing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(self.1.into());
+            }
+            let n = self.0.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0.drain(..n);
+            Ok(n)
+        }
+    }
+
+    // req: API-007 (only a timeout ends a stream read quietly; a partial
+    // line at the end is dropped; other read errors fail the step)
+    #[test]
+    fn stream_reads_end_quietly_only_at_a_timeout() {
+        let data = b"{}\n{\"Index\":1}\n{\"In".to_vec();
+        assert_eq!(
+            read_lines(
+                &mut Failing(data.clone(), std::io::ErrorKind::TimedOut),
+                None
+            )
+            .unwrap(),
+            b"{}\n{\"Index\":1}\n"
+        );
+        assert!(
+            read_lines(
+                &mut Failing(data, std::io::ErrorKind::ConnectionReset),
+                None
+            )
+            .is_err()
+        );
+        let wrapped = std::io::Error::other(ureq::Error::Timeout(ureq::Timeout::RecvBody));
+        assert!(is_timeout(&wrapped));
+        assert!(!is_timeout(&std::io::Error::other(ureq::Error::BadUri(
+            "x".into()
+        ))));
+        // Blank lines and heartbeats are kept but not counted.
+        let mut lines: &[u8] = b"{}\n\n{\"Index\":1}\n{\"Index\":2}\n";
+        assert_eq!(
+            read_lines(&mut lines, Some(1)).unwrap(),
+            b"{}\n\n{\"Index\":1}\n"
         );
     }
 }

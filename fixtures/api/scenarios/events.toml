@@ -1,0 +1,308 @@
+# The event stream (jobs HTTP API plan H18, Task 85, Q111–Q115).
+# Route, topics, types and parameters: https://developer.hashicorp.com/nomad/api-docs/events
+# Client-free: every write targets the pool `empty`, which has no nodes, so
+# no allocation is placed; the stream reads never name the Node or
+# Allocation topics (the dev agent's client writes those). Each read starts
+# at a captured index and runs for 1.5 s: the buffered frames come at once,
+# and the next heartbeat would come only at 30 s. A frame's events are
+# recorded sorted by (Topic, Type, Key) (Q112). The answers' framing
+# (Connection: close against chunking) is not recorded: see
+# fixtures/api/deviations.toml.
+name = "events"
+description = "the event stream: frames and payloads per write, topic, namespace and index filters, errors"
+
+[normalize]
+headers = ["content-type", "cache-control", "vary", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
+  "EvalCreateIndex", "SnapshotIndex", "AllocModifyIndex", "DeploymentModifyIndex", "JobSpecModifyIndex",
+  "PreviousEvalIndex", "LastContactIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StatusUpdatedAt", "RequireProgressBy",
+  "LaunchTime",
+]
+# A placement's measured duration.
+volatile_keys = ["AllocationTime"]
+# The children's IDs carry their launch time.
+volatile_patterns = ['periodic-\d+', 'dispatch-\d+-[0-9a-f]{8}']
+addresses = true
+
+# --- writes ---
+[[step]]
+name = "pool"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name": "empty"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "pool-read"
+path = "/v1/node/pool/empty"
+expect_status = 200
+capture = { pool = "/ModifyIndex" }
+
+[[step]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "cf", "Name": "cf", "Type": "service", "Datacenters": ["*"], "NodePool": "empty", "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+capture = { reg = "/JobModifyIndex" }
+
+[[step]]
+name = "running"
+path = "/v1/job/cf"
+expect_status = 200
+wait = { pointer = "/Status", equals = "running", attempts = 40, interval_ms = 250 }
+
+[[step]]
+name = "var-put"
+method = "PUT"
+path = "/v1/var/x"
+body = '{"Items": {"a": "b"}}'
+expect_status = 200
+
+[[step]]
+name = "var-delete"
+method = "DELETE"
+path = "/v1/var/x"
+expect_status = 204
+raw = true
+
+# --- reads from the registration ---
+[[step]]
+name = "from-register"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "job-cf"
+path = "/v1/event/stream?topic=Job:cf&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# The key matches an evaluation's FilterKeys (its JobID).
+[[step]]
+name = "evaluation-cf"
+path = "/v1/event/stream?topic=Evaluation:cf&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "job-star"
+path = "/v1/event/stream?topic=Job:*&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "star-cf"
+path = "/v1/event/stream?topic=*:cf&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# No match: the heartbeat only.
+[[step]]
+name = "job-nope"
+path = "/v1/event/stream?topic=Job:nope&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# Topics are case-sensitive: nothing.
+[[step]]
+name = "lower-case"
+path = "/v1/event/stream?topic=job&index=${reg}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# From the pool's write: pool events have no namespace and pass; the job's do not.
+[[step]]
+name = "namespace-other"
+path = "/v1/event/stream?topic=Job&topic=NodePool&namespace=other&index=${pool}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "namespace-all"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&namespace=*&index=${pool}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# Past the newest frame: the newest frame.
+[[step]]
+name = "newest"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=99999999"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# --- evaluate ---
+[[step]]
+name = "evaluate"
+method = "POST"
+path = "/v1/job/cf/evaluate"
+body = '{"JobID":"cf"}'
+expect_status = 200
+capture = { evaluate = "/EvalCreateIndex" }
+
+[[step]]
+name = "from-evaluate"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=${evaluate}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# --- periodic and parameterized parents and their children ---
+[[step]]
+name = "register-periodic"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "p", "Name": "p", "Type": "batch", "Datacenters": ["*"], "NodePool": "empty", "Periodic": {"Enabled": true, "SpecType": "cron", "Specs": ["0 0 1 1 *"]}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+capture = { parents = "/JobModifyIndex" }
+
+[[step]]
+name = "force"
+method = "POST"
+path = "/v1/job/p/periodic/force"
+expect_status = 200
+
+[[step]]
+name = "register-parameterized"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {"ID": "d", "Name": "d", "Type": "batch", "Datacenters": ["*"], "NodePool": "empty", "ParameterizedJob": {}, "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/true"}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "dispatch"
+method = "POST"
+path = "/v1/job/d/dispatch"
+body = '{}'
+expect_status = 200
+
+[[step]]
+name = "from-parents"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=${parents}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# --- deployment, stability, namespace and scheduler configuration ---
+[[step]]
+name = "deployment"
+path = "/v1/job/cf/deployment"
+expect_status = 200
+capture = { dep = "/ID" }
+
+[[step]]
+name = "pause"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "${dep}", "Pause": true}'
+expect_status = 200
+capture = { pause = "/DeploymentModifyIndex" }
+
+[[step]]
+name = "resume"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID": "${dep}", "Pause": false}'
+expect_status = 200
+
+[[step]]
+name = "stable"
+method = "PUT"
+path = "/v1/job/cf/stable"
+body = '{"JobID": "cf", "JobVersion": 0, "Stable": true}'
+expect_status = 200
+
+[[step]]
+name = "namespace"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name": "other"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "scheduler"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm": "binpack", "PreemptionConfig": {"SystemSchedulerEnabled": true}}'
+expect_status = 200
+
+[[step]]
+name = "from-pause"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=${pause}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# --- stop and purge ---
+[[step]]
+name = "stop"
+method = "DELETE"
+path = "/v1/job/cf"
+expect_status = 200
+capture = { stop = "/JobModifyIndex" }
+
+[[step]]
+name = "purge"
+method = "DELETE"
+path = "/v1/job/cf?purge=true"
+expect_status = 200
+
+[[step]]
+name = "from-stop"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=${stop}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+# --- errors ---
+[[step]]
+name = "topic-two-colons"
+path = "/v1/event/stream?topic=Job:cf:x&index=${reg}"
+path_template = true
+expect_status = 400
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "index-not-a-number"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=abc"
+path_template = true
+expect_status = 400
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "put"
+method = "PUT"
+path = "/v1/event/stream"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "post"
+method = "POST"
+path = "/v1/event/stream"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "delete"
+method = "DELETE"
+path = "/v1/event/stream"
+expect_status = 405
+raw = true

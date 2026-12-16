@@ -179,6 +179,32 @@ Recorded 2026-12-16. Route: https://developer.hashicorp.com/nomad/api-docs/metri
 - `?format=prometheus` (exactly; `PROMETHEUS`, `Prometheus`, `format=` and other values answer JSON; of a repeated `format` the first value decides): `text/plain; version=0.0.4; charset=utf-8; escaping=underscores`, each family as `# HELP n n` / `# TYPE n gauge` / `n{host="<node>"} <value>` with `_` for `.`, sorted by name. The reference adds the Go client's `go_*` and `process_*` families; ronin does not.
 - `PUT` and `POST` are 405 `Invalid method`.
 
+### Event stream (`events.toml`)
+
+Recorded 2026-12-16 (plan H18, Q111–Q115). Route, topics, event types and parameters: https://developer.hashicorp.com/nomad/api-docs/events. The rest was observed black-box. The recorder reads the stream until a timeout and records each line, sorting a frame's events by `(Topic, Type, Key)`. Object key order was observed with `curl`, but the recording does not keep it.
+
+- **The answer.** `GET /v1/event/stream` answers 200 with `Content-Type: application/json`, `Cache-Control: no-cache` and `Vary: Accept-Encoding`, and no index or leader headers. The reference sends `Connection: close` with no `Content-Length` and no chunking: the body runs until the connection closes. The body is newline-delimited JSON. The first line is `{}`, and a `{}` heartbeat follows every 30 s from when the connection opened. `gzip` and `pretty` change nothing. `PUT`, `POST` and `DELETE` are 405 `Invalid method`.
+- **A frame.** A frame is the line `{"Events":[…],"Index":n}`. An event is `{FilterKeys, Index, Key, Namespace, Payload, Topic, Type}`, and every event carries its frame's `Index`. There is mostly one frame per Raft index. A job registration or deregistration (register, periodic force, dispatch, stop, purge) gives two frames at one index: the `Job` event's frame, then the `Evaluation` event's frame. A periodic or parameterized parent's registration gives the job's frame only.
+- **Payloads.** A payload has one key named after the object, holding the object as its API read serializes it: `{"Job"}`, `{"Evaluation"}`, `{"Deployment"}` or `{"NodePool"}`. A purge gives `{"Deleted": true, "Job": <the job before the purge>}`. A variable gives `{"Deleted": bool, "Metadata": {CreateIndex, CreateTime, ModifyIndex, ModifyTime, Namespace, Path}}`, and a deletion carries the deleted variable's metadata, indexes and all.
+- **Key, Namespace and FilterKeys.**
+  - `Key` is the object's ID. It is the name for a job or a pool, and the path for a variable.
+  - `Namespace` is `""` for pools.
+  - `FilterKeys` is `[JobID, DeploymentID]` for an evaluation (`""` when it has no deployment), `[JobID]` for a deployment, and `null` otherwise.
+- **The types recorded for a client-free job in a pool with no nodes:**
+  - register: `JobRegistered` (split);
+  - the scheduler's blocked evaluation, then its completed evaluation: `EvaluationUpdated`, each in its own frame, with the job when its status changed (`pending` → `running`);
+  - the plan: `PlanResult` (the deployment and the evaluation; on a stop, the deployment `cancelled`);
+  - `/evaluate`: `AllocationUpdateDesiredStatus` (the evaluation). Its scheduling then writes a new blocked evaluation, the completed evaluation, and the cancellation of the earlier blocked evaluation: three `EvaluationUpdated` frames;
+  - pause: `DeploymentStatusUpdate` (the deployment). Resume: `DeploymentStatusUpdate` (the deployment and its new evaluation). Its scheduling writes as `/evaluate` does;
+  - stop: `JobDeregistered` (split; the job still `running`), `PlanResult`, then one `EvaluationUpdated` frame with the completed evaluation, the cancelled blocked evaluation and the job (`dead`);
+  - purge: `JobDeregistered` (split, `Deleted: true`), then `EvaluationUpdated` (the evaluation);
+  - pool upsert: `NodePoolUpserted`;
+  - variable write and delete: `VariableUpdated`;
+  - job stability, namespace upsert and scheduler configuration: no event.
+- **`index`.** The stream starts at the newest buffered frame whose `Index` is at or below `index`. `index=99999999` replays the newest frame. `index=abc` is 400 `Unable to parse index: strconv.Atoi: parsing "abc": invalid syntax`.
+- **`topic`.** The value is `Topic` or `Topic:Key`, and `*` matches all. The key matches `Key` or one of the `FilterKeys`: `Evaluation:cf` gives the job's evaluations. Repeated parameters add up. Topics are case-sensitive: `job` gives nothing, with no error. `Job:cf:x` is 400 `Invalid topic query: error parsing topics: Invalid key value pair for topic, topic: Job:cf:x`.
+- **`namespace`.** The default is `default`, and `*` means all. Pool events pass any namespace, and `namespace=other` is no error even before `other` exists.
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -197,6 +223,7 @@ Recorded 2026-12-16. Route: https://developer.hashicorp.com/nomad/api-docs/metri
 | Snapshot (`snapshot.toml`, against a server without `-dev`) | `GET /v1/operator/snapshot` (+`stale`, gzip, `DELETE`), `PUT`/`POST /v1/operator/snapshot` (the errors, the 2.0.7 capture snapshot) and the reads after it |
 | Raft and autopilot (`raft.toml`) | `GET /v1/operator/raft/configuration` (+`PUT`), `DELETE /v1/operator/raft/peer`, `PUT`/`POST /v1/operator/raft/transfer-leadership` (and their errors), `GET`/`PUT /v1/operator/autopilot/configuration` (+`cas`, the errors), `GET /v1/operator/autopilot/health`, `/v1/operator/autopilot/state` |
 | Metrics (`metrics.toml`, shape and server gauges) | `GET /v1/metrics` (+`pretty`, `format=prometheus`, other formats, a repeated `format`, `index`/`wait`), `PUT`, `POST` |
+| Event stream (`events.toml`, frames sorted per line) | `GET /v1/event/stream` (`index`, `topic` with keys and `*`, `namespace`, the errors), `PUT`, `POST`, `DELETE` |
 | Variables (`variables.toml`) | `GET /v1/vars` (+`prefix`, `per_page`, `next_token`, `namespace=*`, `filter`), `GET /v1/var/:path` (+missing, no path), `PUT /v1/var/:path` (+`cas`, the body and path errors, `lock-acquire`, `lock-renew`, `lock-release` and their errors, the expiry), `DELETE /v1/var/:path` (+`cas`), namespace deletes with variables |
 | Node pools (`node_pools.toml`) | `GET /v1/node/pools` (+`prefix`, `per_page`), `GET /v1/node/pool/:name` (+missing), `/jobs`, `/nodes`, upserts by both routes, the write errors, deletes and their errors |
 | Node drain (`node_drain.toml`) | `POST /v1/node/:id/drain` (deadline, none, `{}`, `MarkEligible`, errors), eligibility with a short ID, `PUT /v1/node/:id/purge` (+errors) |
@@ -205,4 +232,4 @@ Recorded 2026-12-16. Route: https://developer.hashicorp.com/nomad/api-docs/metri
 ## Open items (Phase 1)
 
 - Blocking queries (`index`, `wait`), ACL tokens with ACLs enabled, namespaces, and the order of a job's evaluations and allocations.
-- The remaining route groups (services, ACL, operator, agent, client FS/logs/exec, event stream); multiregion deployments.
+- The remaining route groups (services, ACL, operator, agent, client FS/logs/exec); multiregion deployments.

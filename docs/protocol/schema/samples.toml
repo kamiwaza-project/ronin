@@ -351,3 +351,38 @@
 "variables/read-released" = "VariableDecrypted"
 "variables/acquire-after-release" = "VariableDecrypted"
 "variables/acquire-after-expiry" = "VariableDecrypted"
+
+# The event stream (H18 Task 85). Stream bodies are the recorder's {stream} wrapper:
+# their frames are no nomad/structs type (the payloads are, as their API reads).
+"events/pool" = "-" # recorder wrapper {raw}
+"events/pool-read" = "NodePool"
+"events/register" = "JobRegisterResponse"
+"events/running" = "Job"
+"events/var-put" = "VariableDecrypted"
+"events/from-register" = "-" # recorder wrapper {stream}
+"events/job-cf" = "-" # recorder wrapper {stream}
+"events/evaluation-cf" = "-" # recorder wrapper {stream}
+"events/job-star" = "-" # recorder wrapper {stream}
+"events/star-cf" = "-" # recorder wrapper {stream}
+"events/job-nope" = "-" # recorder wrapper {stream}
+"events/lower-case" = "-" # recorder wrapper {stream}
+"events/namespace-other" = "-" # recorder wrapper {stream}
+"events/namespace-all" = "-" # recorder wrapper {stream}
+"events/newest" = "-" # recorder wrapper {stream}
+"events/evaluate" = "JobRegisterResponse"
+"events/from-evaluate" = "-" # recorder wrapper {stream}
+"events/register-periodic" = "JobRegisterResponse"
+"events/force" = "-" # periodic force reply: type not extracted yet
+"events/register-parameterized" = "JobRegisterResponse"
+"events/dispatch" = "-" # dispatch reply: type not extracted yet
+"events/from-parents" = "-" # recorder wrapper {stream}
+"events/deployment" = "Deployment"
+"events/pause" = "-" # deployment write reply: type not extracted yet
+"events/resume" = "-" # deployment write reply: type not extracted yet
+"events/stable" = "-" # job stability reply: type not extracted yet
+"events/namespace" = "-" # recorder wrapper {raw}
+"events/scheduler" = "-" # operator reply: type not extracted yet
+"events/from-pause" = "-" # recorder wrapper {stream}
+"events/stop" = "JobDeregisterResponse"
+"events/purge" = "JobDeregisterResponse"
+"events/from-stop" = "-" # recorder wrapper {stream}

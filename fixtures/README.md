@@ -47,6 +47,7 @@ index_keys = ["ModifyIndex", "x-nomad-index"]   # values become "<index:N>" by a
 headers = ["content-type", "x-nomad-index"]     # response headers to keep (lower case)
 addresses = true                        # ip:port strings become "<addr>"
 volatile_keys = ["AllocationTime"]      # values become "<volatile>" (measured, or Go map order)
+volatile_patterns = ['periodic-\d+']   # matching parts of strings become "<volatile>"
 # keep_uuids = true                     # otherwise UUIDs become "<uuid:N>" in order of appearance
 
 [[step]]
@@ -67,6 +68,19 @@ wait = { pointer = "/0/ClientStatus", equals = "running" }   # repeat until it m
 [[step]]
 name = "evaluation"
 path = "/v1/evaluation/${eval}"
+```
+
+A `stream` step reads newline-delimited JSON (`GET` only, `/v1/event/stream`). It stops once
+`frames` lines other than the `{}` heartbeat have come, or after `timeout_ms`, which is no error.
+The lines are recorded as `{"stream": [...]}`, and a frame's `Events` are sorted by `Topic`, `Type`
+and `Key`. A status other than 200 is recorded as for any step.
+
+```toml
+[[step]]
+name = "jobs"
+path = "/v1/event/stream?topic=Job&index=${reg}"
+path_template = true
+stream = { frames = 2, timeout_ms = 1500 }   # frames is optional
 ```
 
 The same scenarios replayed against ronin and compared with `fixtures diff` form the `compat-api`
