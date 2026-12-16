@@ -12,7 +12,7 @@
 //! - `region` and `namespace` (default `default`) come from the query.
 //!
 //! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]); the jobs
-//! reads in [`reads`].
+//! reads in [`reads`]; the event stream ([`events::stream`]).
 //!
 //! Blocking queries, ACL tokens and request forwarding come later.
 
@@ -23,6 +23,7 @@ pub mod blocking;
 pub mod conventions;
 pub mod deployments;
 pub mod evals;
+pub mod events;
 pub mod gojson;
 pub mod job_routes;
 pub mod jobs;
@@ -203,8 +204,12 @@ pub fn router(api: Api) -> Router {
         .route("/v1/allocation", bare.clone())
         .route("/v1/evaluation", bare.clone())
         .route("/v1/deployment", bare)
-        .fallback_service(routes(api))
+        // A stream: outside the layers that buffer whole bodies; it applies
+        // the conventions to its errors itself (plan Q111).
+        .route("/v1/event/stream", axum::routing::any(events::stream))
+        .fallback_service(routes(api.clone()))
         .layer(axum::middleware::from_fn(conventions::without_allow))
+        .with_state(api)
 }
 
 /// The operator and agent routes (plan H15, H16).

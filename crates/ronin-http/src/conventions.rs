@@ -7,19 +7,20 @@
 //! refuses `HEAD` and any method the path does not take with
 //! [`INVALID_METHOD`] (an unknown path is axum's empty 404 without it);
 //! [`pretty`] formats a JSON body with a 4-space indent and a trailing
-//! newline, keeping its key order. The middlewares buffer whole bodies,
-//! which suits every route so far; streaming routes (API-007) need
-//! streaming compression. Formatting and compressing run on tokio's
-//! blocking pool, so a large answer does not hold up an async worker; a
-//! formatted, compressed answer still holds about three times its
-//! minimized size in memory while it is built.
+//! newline, keeping its key order. The middlewares buffer whole bodies.
+//! Formatting and compressing run on tokio's blocking pool, so a large
+//! answer does not hold up an async worker; a formatted, compressed answer
+//! still holds about three times its minimized size in memory while it is
+//! built. The event stream (API-007) streams, so it sits outside them all
+//! and applies [`compress_answer`] and [`protocol_value`] to its errors
+//! only (`crate::events`).
 
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::header::{
     ACCEPT_ENCODING, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, VARY,
 };
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Version};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::de::IgnoredAny;
@@ -218,18 +219,29 @@ fn compressed(coding: Coding, bytes: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Compresses every answer the request accepts compressed, and marks every
-/// answer `Vary: Accept-Encoding` (Q50).
-pub async fn compress(request: Request, next: Next) -> Response {
-    let accept = request
-        .headers()
+/// The coding the request's `Accept-Encoding` values ask for (Q50).
+#[must_use]
+pub fn accepted_coding(headers: &HeaderMap) -> Option<Coding> {
+    let accept = headers
         .get_all(ACCEPT_ENCODING)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .collect::<Vec<_>>()
         .join(",");
-    let coding = negotiate(&accept);
-    let mut response = next.run(request).await;
+    negotiate(&accept)
+}
+
+/// Compresses every answer the request accepts compressed, and marks every
+/// answer `Vary: Accept-Encoding` (Q50).
+pub async fn compress(request: Request, next: Next) -> Response {
+    let coding = accepted_coding(request.headers());
+    let response = next.run(request).await;
+    compress_answer(coding, response).await
+}
+
+/// `response` marked `Vary: Accept-Encoding` and, with a `coding`,
+/// compressed in full (what [`compress`] does to every answer).
+pub async fn compress_answer(coding: Option<Coding>, mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
@@ -331,7 +343,8 @@ pub async fn without_allow(request: Request, next: Next) -> Response {
 pub const INVALID_METHOD: &str = "Invalid method";
 
 /// The recorded 405: text/plain [`INVALID_METHOD`], no `Allow`.
-fn invalid_method() -> Response {
+#[must_use]
+pub fn invalid_method() -> Response {
     let mut refused = Response::new(Body::from(INVALID_METHOD));
     *refused.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
     refused
@@ -363,14 +376,20 @@ pub async fn bare_method_not_allowed() -> Response {
 #[derive(Debug, Clone, Copy)]
 struct Deliberate;
 
+/// The [`HEADER_PROTOCOL`] value naming `version` (`HTTP/1.1`).
+#[must_use]
+pub fn protocol_value(version: Version) -> HeaderValue {
+    HeaderValue::from_str(&format!("{version:?}"))
+        .unwrap_or_else(|_| HeaderValue::from_static("HTTP/1.1"))
+}
+
 /// On a matched path (a route layer): adds [`HEADER_PROTOCOL`] and refuses
 /// `HEAD` (which axum would answer from `GET`) and every method the path
 /// does not take with [`invalid_method`] (Q53, Q54; recorded steps
 /// `head-*`, `options-jobs`, `method-refused*`). hyper drops a HEAD
 /// answer's body and keeps its length.
 pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
-    let protocol = HeaderValue::from_str(&format!("{:?}", request.version()))
-        .unwrap_or_else(|_| HeaderValue::from_static("HTTP/1.1"));
+    let protocol = protocol_value(request.version());
     let mut response = if request.method() == Method::HEAD {
         invalid_method()
     } else {
