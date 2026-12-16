@@ -51,6 +51,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H13 | Namespaces | the `default` namespace at index 1, namespace list/read/upsert/delete, jobs refused in unknown namespaces (and the recorded text for unknown pools), the `?namespace=` query overriding the body, all recorded against 2.0.7 | — |
 | H14 | Variables | `/v1/vars` and `/v1/var/:path` (read, create, update, delete), check-and-set, path rules, locks (acquire, renew, release, TTL expiry, lock delay), all recorded against 2.0.7; held decrypted in the dev agent's state | — (encryption, the keyring and `VariablesQuota` wait for the keyring milestone) |
 | H15 | Operator and agent routes | the scheduler configuration (stored, bootstrapped, read, written with `cas`, used by the scheduler and the broker), `/v1/regions`, `/v1/agent/health`, `servers`, `members` and `self` (provisional shapes), recorded against 2.0.7 | — (the agent configuration surface of `agent/self` waits for the agent configuration protocol doc; `RejectJobRegistration` for ACLs) |
+| H16 | Snapshot, Raft and autopilot routes | `/v1/operator/snapshot` save and restore in the dev agent (recorded against a 2.0.7 server without `-dev`, SNAP-001/002 through HTTP), `/v1/operator/raft/configuration`, `peer`, `transfer-leadership`, the autopilot configuration (stored, bootstrapped, written with `cas`) and health, all recorded against 2.0.7 | — (several servers and real transfers wait for Raft; encrypted variables for the keyring) |
 
 ## Open Questions
 
@@ -2585,3 +2586,239 @@ Not in H15:
 - **The empty-table index:** a store without a configuration answers the provisional 404, not a panic; every existing test that builds a store without the bootstrap still schedules with `nomad_defaults()`.
 - **Body corners:** fields of the wrong case (`scheduleralgorithm`), `null` for a boolean or the whole `PreemptionConfig`, a node limit above `u32` (Go's `uint` is 64-bit on the reference's platform), and duplicate keys follow the Go decoder as H14's variables do.
 - **Agent routes on a non-dev agent later:** nothing in `AgentInfo` assumes the dev agent's single server, so peers, members and `known_regions` come from one place when Raft arrives.
+
+## H16: Snapshot, Raft and autopilot routes
+
+Routes come from the public API docs (https://developer.hashicorp.com/nomad/api-docs/operator/snapshot, https://developer.hashicorp.com/nomad/api-docs/operator/raft, https://developer.hashicorp.com/nomad/api-docs/operator/autopilot). Everything else was observed black-box (CR-2) with `curl` on 2026-12-16 against two 2.0.7 agents: the `nomad-reference` compose service (`-dev`) and a server started without `-dev` (`agent -server -bootstrap-expect=1`). Task 75 turns those observations into recordings. The recording is the reference: where it differs from the list below, the recording wins.
+
+**What ronin has today:**
+- `ronin-fsm::archive::{read_archive, write_archive, SnapshotMeta, Configuration, Server}`: the snapshot archive, byte-compatible with the 2.0.7 capture (SNAP-001 corpus test). `ronin-state::State::write_snapshot` and `StateStore::restore(index, state_bin)`: opaque record kinds (ACL, encrypted variables, keyring, submissions, cluster metadata) survive a round trip.
+- The dev agent's `LocalLog` owns the `StateStore`. `Leader::establish(&State)` starts over from a state; it re-reads the scheduler configuration (H15).
+- `ClusterStatus` (`leader`, `peers`) behind `api.cluster`; `AgentInfo` (`node_name`, `advertise_addr`, `agent_id`, …). There is no autopilot configuration, no term and no server ID.
+- The H15 rulings left for this milestone: write `nomad_defaults()` when a restored state has no scheduler configuration, and keep the cluster view behind one trait.
+
+**Observed:**
+- **The dev agent cannot snapshot.** `GET /v1/operator/snapshot` on the `-dev` reference is 500 `failed to open snapshot: open is not supported:`, and `PUT` with a valid archive makes the agent panic (`failed to restore snapshot: failed to open snapshot discard`). Everything below about snapshots comes from the server without `-dev`.
+- **`GET /v1/operator/snapshot` (and `?stale`):**
+  - 200 with the archive (`meta.json`, `state.bin`, `SHA256SUMS`, as `docs/protocol/snapshot.md`). `Content-Type: application/x-gzip`, `Digest: sha-256=<base64 of the archive's SHA-256>`, chunked, no index or leader headers.
+  - With `Accept-Encoding: gzip` the archive is gzipped again (`Content-Encoding: gzip`), `Content-Type` is gone, and `Digest` is still the inner archive's digest.
+  - `DELETE` is 405 `Invalid method`.
+- **`PUT` and `POST /v1/operator/snapshot` (restore):**
+  - A valid archive: 200, empty body, `Content-Length: 0`, no `Content-Type`, no index headers.
+  - Errors, all 500, under the lead `failed to restore from snapshot: `:
+    - empty body: `failed to decompress snapshot: EOF`;
+    - `garbage` (7 bytes): `failed to decompress snapshot: unexpected EOF`;
+    - gzip of a text that is not a tar: `failed to read snapshot file: failed reading snapshot: unexpected EOF`;
+    - `state.bin` changed after the sums: `failed to read snapshot file: failed checking integrity of snapshot: hash check failed for "state.bin"`;
+    - no `SHA256SUMS`: `failed to read snapshot file: failed checking integrity of snapshot: file missing for "meta.json"`.
+  - The Raft index keeps growing; the tables take the snapshot's indexes. After restoring a snapshot taken at index 7, `/v1/jobs` answers `X-Nomad-Index: 0` (Q61) while the next write lands at 53. After restoring the capture snapshot (index 46), its jobs, nodes, pools and variables are served, and the next write lands at 49.
+  - The Raft configuration is not restored: it still names the running server.
+  - The autopilot configuration is not in the snapshot. After every restore it is the default again, with a new `CreateIndex` (49 and 53 above).
+- **`GET /v1/operator/raft/configuration`:** `{"Index": 0, "Servers": [{"Address", "ID", "Leader": true, "Node": "<node>.<region>", "RaftProtocol": "3", "Voter": true}]}`, no index or leader headers, does not block. `PUT` is 405 with an empty body.
+- **`DELETE /v1/operator/raft/peer`:**
+  - neither `id` nor `address`: 400 `Must specify the peer's ID to remove`;
+  - any `address` (with or without `id`): 400 `Removing a peer by address is not supported in the current raft protocol version`;
+  - an unknown `id`: 500 `id "nope" was not found in the Raft configuration`;
+  - the only server's own `id`: 500 `need at least one voter in configuration: {[]}`, nothing changes;
+  - `GET` and `POST` are 404 `Invalid method`.
+- **`PUT`/`POST /v1/operator/raft/transfer-leadership`:**
+  - neither: 400 `must specify id or address`; both: 400 `must specify either id or address`;
+  - `id=nope`: 400 `id must be a uuid: uuid string is wrong length`; an unknown UUID (upper case counts as unknown): 400 `id "<id>" was not found in the Raft configuration`; an unknown `address`: 400 `address "<a>" was not found in the Raft configuration`;
+  - its own `id` or `address`: 200 `{"Err": null, "From": {"Address", "ID"}, "Noop": true, "To": {"Address", "ID"}}`;
+  - `GET` is 405 `Invalid method`.
+- **`GET /v1/operator/autopilot/configuration`:** `{"LastContactThreshold": "200ms", "ServerStabilizationTime": "10s", "CleanupDeadServers": true, "MaxTrailingLogs": 250, "MinQuorum": 0, "EnableRedundancyZones": false, "DisableUpgradeMigration": false, "EnableCustomUpgrades": false, "CreateIndex": 4, "ModifyIndex": 4}` on a fresh dev agent. Durations are Go strings (`1h30m0s`). No index or leader headers; `?index=…&wait=2s` answers at once.
+- **`PUT /v1/operator/autopilot/configuration`:**
+  - The body is the whole configuration: a missing field, or `null`, is its zero value. `CreateIndex`, `ModifyIndex` and unknown fields are ignored; field names match case-insensitively, as Go's decoder does. A negative duration (`-5s`) is stored.
+  - 200 with the bare JSON `true`, or `false` on a `cas` mismatch. No index header. A mismatch still takes an index.
+  - `cas=abc`: 400 `Error parsing cas value: strconv.ParseUint: parsing "abc": invalid syntax`.
+  - Body errors, 400, under the lead `Error parsing autopilot config: `:
+    - `Request body is empty`; `invalid character 'o' in literal null (expecting 'u')`;
+    - `json: cannot unmarshal number into Go struct field .LastContactThreshold of type string`;
+    - `json: cannot unmarshal number -1 into Go struct field .MaxTrailingLogs of type uint64`; `json: cannot unmarshal number 1.5 into Go struct field .MinQuorum of type uint`;
+    - `json: cannot unmarshal string into Go struct field .CleanupDeadServers of type bool`;
+    - `json: cannot unmarshal array into Go value of type struct { LastContactThreshold string; ServerStabilizationTime string; *api.Alias }`;
+    - `time: invalid duration "x"`.
+  - `POST` and `DELETE` are 404 `Invalid method`.
+- **`GET /v1/operator/autopilot/health`:** `{"FailureTolerance": 0, "Healthy": true, "Leader": "<id>", "Servers": [{"LastContact": "0s", "ID", "Name": "<node>.<region>", "Address", "SerfStatus": "alive", "Version": "2.0.7", "Leader": true, "LastTerm": 2, "LastIndex": <the Raft index>, "Healthy": true, "Voter": true, "StableSince": "<RFC 3339, seconds>"}], "Voters": ["<id>"]}`, no index headers. `/v1/operator/autopilot/state` is 404 with an empty body.
+
+Not in H16:
+- `ronin operator snapshot save|restore|inspect|state` and `operator raft list-peers` (the CLI milestone; SNAP-003 is CLI output);
+- encrypted variables after a restore (kind 22 stays opaque until the keyring milestone, Q106);
+- several servers, peer removal that changes something, and a leadership transfer that moves (the Raft milestone);
+- the Raft log (`/v1/operator/raft` beyond the configuration), `autopilot/state` (404 in 2.0.7) and the Enterprise autopilot fields.
+
+### H16 Open Questions
+
+- **Q99 (the dev agent snapshots, a deviation):** ronin's dev agent saves and restores snapshots like the 2.0.7 server without `-dev`, not like the 2.0.7 dev agent (a 500 and a panic). Reason: SNAP-001 and SNAP-002 are the migration and rollback paths, and the dev agent is the only agent ronin has. `snapshot.toml` is recorded against the server without `-dev` and replayed against ronin's dev agent. `docs/protocol/http-api.md` records the dev agent's behaviour.
+- **Q100 (snapshot save, recorded):**
+  - The answer is `ronin_server::snapshot::save` of the committed state: `Content-Type: application/x-gzip` and `Digest: sha-256=<standard base64>`, without index headers. `stale` and the blocking parameters are accepted and ignored.
+  - `meta.json`: `Term` 1 (the dev agent's one term), `Index` the state's index, `ID` `<term>-<index>-<unix millis now>`, `Configuration` the cluster's servers (Suffrage 0), `ConfigurationIndex` 1, tar entry time now.
+  - A gzipped answer keeps the `Digest` of the inner archive and has no `Content-Type` (recorded).
+- **Q101 (snapshot restore, recorded):**
+  - The body is read whole; there is no size limit (provisional: the reference sets none).
+  - The state is replaced at the log's next index; the tables keep the snapshot's table indexes. The leader starts over on the restored state (`Leader::establish`). Then the log writes what the snapshot lacked: `nomad_defaults()` as the scheduler configuration when there is none (H15 ruling), and the default autopilot configuration (always, as it is never in a snapshot). Waiting blocking queries wake.
+  - The Raft configuration is not restored.
+  - Error texts: the recorded five, each with its lead; ronin's other archive errors (a duplicate or extra file, `meta.json` that does not parse, a size mismatch, a `state.bin` that does not decode) are 500 `failed to restore from snapshot: <ronin's error>` (provisional). A failed restore changes nothing.
+- **Q102 (the cluster view, provisional where not recorded):** `ClusterStatus` gains `servers() -> Vec<RaftServer>`, the one place routes learn the servers (H15 ruling). The dev agent has one server: `ID` the agent ID, `Name` `<node name>.<region>`, `Address` the advertised RPC address, leader, voter, term 1, stable since the agent started. `leader()` and `peers()` stay as they are.
+- **Q103 (Raft routes, recorded):** the configuration, peer removal and leadership transfer answer as observed. Removing the dev agent's own ID is the recorded 500 and changes nothing. A transfer to itself is the recorded `Noop`. The ID check is Go's UUID parse: 36 characters, else `uuid string is wrong length`. A 36-character value that is not a UUID answers what Task 75 records.
+- **Q104 (autopilot configuration, recorded):**
+  - Stored as a singleton beside the scheduler configuration, without a table index and not in snapshots. The bootstrap writes the default at index 1, with the pools.
+  - Reads answer the bare configuration without index headers and do not block.
+  - Writes as observed: `gojson` with the lead `Error parsing autopilot config: `, Go durations through `duration::parse_go` (`time: invalid duration "x"` uses `go::quote`), `cas` as in Q95, and the bare `true`/`false` answer.
+  - Nothing reads it yet. Autopilot itself is the Raft milestone.
+- **Q105 (autopilot health, partly recorded):** one entry for the dev agent: `LastContact` `"0s"`, `SerfStatus` `"alive"`, `Version` `"2.0.7"` (OQ-03), `LastTerm` 1, `LastIndex` the state's index, `StableSince` the agent's start, to the second. `FailureTolerance` 0, `Healthy` true.
+- **Q106 (variables and snapshots, a known gap):**
+  - A restore keeps the snapshot's encrypted variables (kind 22) and their quotas (kind 23) opaque. It writes them back on save but does not serve them: `/v1/vars` lists nothing after a restore until the keyring milestone.
+  - The dev agent's own variables live decrypted outside the snapshot (Q85). A save leaves them out, and a restore drops them.
+  - Both are documented in `docs/protocol/http-api.md`, and `snapshot.toml` does not read variables.
+
+### H16 Interfaces
+
+- **`ronin-structs::autopilot`** (new, hand-written: not in the schema): `AutopilotConfig { last_contact_threshold: i64, server_stabilization_time: i64, cleanup_dead_servers: bool, max_trailing_logs: u64, min_quorum: u64, enable_redundancy_zones: bool, disable_upgrade_migration: bool, enable_custom_upgrades: bool, create_index: u64, modify_index: u64 }` (durations in nanoseconds). Its JSON uses the observed names and Go duration strings. `Default` is the recorded fresh configuration with indexes 0.
+- **`ronin-state`:** `State::autopilot_config() -> Option<&Arc<AutopilotConfig>>`, `Txn::set_autopilot_config(impl Into<Arc<AutopilotConfig>>)`; no `Table`, no snapshot record.
+- **`ronin-fsm::archive::ArchiveError`:** gains `Gzip(std::io::Error)` and `Tar(std::io::Error)` in place of `Io`, for the separate decompression and tar texts (Q101).
+- **`ronin-server`:**
+  - `commit::Write::AutopilotConfig { config: Box<AutopilotConfig>, cas: Option<u64> }` → `Applied.updated`.
+  - `node_pools::bootstrap` also writes the autopilot default.
+  - `snapshot::save(state: &State, meta: &SnapshotMeta, mtime: u64) -> Result<Vec<u8>, ArchiveStateError>`.
+  - `Log::restore(&self, archive: Vec<u8>) -> BoxFuture<'_, Result<u64, RestoreError>>`, where `RestoreError` is `Archive(ArchiveStateError)` or `Log(LogError)` and the `u64` is the restore's index. `LocalLog` does this under its store lock: read, `StateStore::restore` at the next index, `Leader::establish`, then the missing singletons as writes.
+- **`ronin-http`:**
+  - `RaftServer { id, name, address: String, leader: bool, voter: bool, term: u64, stable_since: jiff::Timestamp }`; `ClusterStatus::servers(&self) -> Vec<RaftServer>`; `StaticCluster.servers`.
+  - New modules `raft` (`configuration`, `remove_peer`, `transfer_leadership`), `autopilot` (`configuration`, `set_configuration`, `health`) and `snapshot` (`save`, `restore`).
+- **`xtask fixtures`:**
+  - `Scenario.profile: Option<String>`: the compose profile `record.sh` records against, default `reference`.
+  - `Step.body_file: Option<String>`: a repository path sent as the raw body.
+  - `Step.archive: bool`: the body is recorded as `{"archive": {"files": [...], "meta_keys": [...], "version": N, "sums_ok": bool, "digest_ok": bool}}`.
+
+### Task 75: Record snapshot, Raft and autopilot routes
+
+**Files:**
+- Modify `devenv/compose.yaml`: service `nomad-reference-server`, profile `reference-server`, the same pinned image, `hostname: nomad-reference-server`, `nomad agent -server -bootstrap-expect=1 -data-dir=/tmp/nomad -bind=0.0.0.0`, port 4646.
+- Modify `fixtures/api/record.sh`: a scenario's `profile` picks the compose profile; `reference-server` is ready when `/v1/status/leader` names a leader.
+- Modify `xtask/src/fixtures.rs` (`profile`, `body_file`, `archive`).
+- Create `fixtures/api/files/make.sh` and its outputs `not-tar.gz`, `bad-sum.snap`, `no-sums.snap`. They are built from `fixtures/wire/rpc/nomad-2.0.7/snapshot.snap` with `gzip -n` and a fixed tar mtime, so they are reproducible.
+- Create `fixtures/api/scenarios/raft.toml` (`-dev` reference, client-free, replayed). It covers:
+  - the Raft configuration, capturing the server's `ID` and `Address`;
+  - every peer and transfer case, including a 36-character id that is not a UUID and the own `ID` (path templates);
+  - the autopilot configuration: fresh, PUT, read, `cas` mismatch and match, every body error, `null`s, `-5s`, `1.5h`, `300`, a `MinQuorum` above 2^64;
+  - the refused methods; autopilot health.
+  - IDs, addresses, node names, `LastTerm`, `LastIndex` and `StableSince` are normalized or volatile.
+- Create `fixtures/api/scenarios/snapshot.toml` (`profile = "reference-server"`). It covers:
+  - save (`archive`), save with `Accept-Encoding: gzip`, `DELETE`;
+  - the restore errors (empty, `garbage`, a long text, the three files);
+  - restoring `fixtures/wire/rpc/nomad-2.0.7/snapshot.snap` by PUT and by POST;
+  - then `/v1/jobs`, `/v1/job/capture`, `/versions`, `/summary`, `/v1/nodes`, `/v1/node/pools`, `/v1/namespaces`, `/v1/evaluations`, `/v1/allocations`, `/v1/deployments`, the scheduler and autopilot configurations, and the Raft configuration.
+- Test `xtask/src/fixtures.rs` (unit tests).
+
+- [ ] **Step 1: write the xtask tests:**
+  - `a_body_file_is_sent_as_bytes` (`request_body(&step, root) -> Vec<u8>` reads the file; `body` and `body_file` together are an error);
+  - `archives_are_summarised` (`summarise_archive(bytes, digest_header) -> Value` on the capture snapshot: the three files in order, `version` 1, `sums_ok` true, `digest_ok` true when the header matches, false when it does not);
+  - `the_profile_is_read` (a scenario with and without `profile`).
+
+  Run `./dev cargo nextest run -p xtask` → FAIL.
+- [ ] **Step 2: implement.** Run → PASS. Write `make.sh` and both scenarios. Record each twice and compare: `fixtures/api/record.sh OUT fixtures/api/scenarios/{raft,snapshot}.toml`, then `./dev cargo xtask fixtures diff` → ok. Compare the recordings with the Observed list and correct Q99–Q106 where they differ.
+- [ ] **Step 3:** in `docs/protocol/http-api.md`, add the section "Snapshot, Raft and autopilot", including the dev agent's 500 and panic and Q106, and update the covered routes.
+- [ ] **Step 4: commit** `feat(fixtures): snapshot, raft and autopilot scenarios`.
+
+### Task 76: The autopilot configuration
+
+**Files:**
+- Create `crates/ronin-structs/src/autopilot.rs`, `crates/ronin-http/src/autopilot.rs` (`configuration`, `set_configuration`).
+- Modify `crates/ronin-state/src/{state.rs,store.rs}`, `crates/ronin-server/src/{commit.rs,node_pools.rs}`, `crates/ronin-http/src/lib.rs`.
+- Test `crates/ronin-structs/tests/autopilot.rs`, `crates/ronin-state/tests/store.rs`, `crates/ronin-server/tests/commit.rs`, `crates/ronin-http/tests/autopilot.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `autopilot_json_as_recorded` (the default serializes to the recorded body with indexes 4; `90m` reads back as `1h30m0s`; `-5s` round-trips);
+  - `the_autopilot_config_is_a_singleton` (set and replace; no table index; not in `write_snapshot`'s output);
+  - `the_fresh_autopilot_config_as_recorded` (bootstrap at index 1);
+  - `an_autopilot_cas_mismatch_takes_an_index_and_changes_nothing`;
+  - `autopilot_writes_match_the_recording`: a replay of `raft.toml`'s autopilot steps, as H14's `replay`. It checks bodies, statuses and the headers the scenario keeps, including the bare `true`/`false` and no index header;
+  - `autopilot_body_errors_in_go_words`: `true` for the `uint64`, an object for a duration, a field name in another case, and `{"MinQuorum": 18446744073709551616}`, answered with the text Task 75 records;
+  - `autopilot_reads_do_not_block`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q104). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: the autopilot configuration`.
+
+### Task 77: The cluster view, the Raft routes and autopilot health
+
+**Files:**
+- Create `crates/ronin-http/src/raft.rs`.
+- Modify `crates/ronin-http/src/{lib.rs,autopilot.rs}` (`RaftServer`, `ClusterStatus::servers`, `health`), `crates/ronin/src/agent.rs` (the dev agent's one server, its start time), `crates/ronin-http/tests/common/mod.rs`.
+- Test `crates/ronin-http/tests/raft.rs`, `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `raft_configuration_as_recorded`;
+  - `peer_removal_as_recorded`: every recorded case, including the own ID, after which the configuration is unchanged;
+  - `leadership_transfer_as_recorded`: every recorded case, including `Noop` by ID and by address, and the upper-case ID;
+  - `autopilot_health_as_recorded` (the recorded keys; Q105's values);
+  - `the_refused_raft_methods_as_recorded`;
+  - in the agent tests, `the_dev_agent_is_its_one_raft_server` (ID equals `agent/members`' `Tags.id`).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q102, Q103, Q105). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: raft routes and autopilot health`.
+
+### Task 78: Snapshot save
+
+**Files:**
+- Create `crates/ronin-server/src/snapshot.rs` (`save`), `crates/ronin-http/src/snapshot.rs` (`save` route).
+- Modify `crates/ronin-server/Cargo.toml` (`ronin-fsm`), `crates/ronin-fsm/src/archive.rs` (`Gzip`/`Tar`), `crates/ronin-http/src/lib.rs`.
+- Test `crates/ronin-server/tests/snapshot.rs`, `crates/ronin-http/tests/snapshot.rs`, `crates/ronin-fsm/tests/archive.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `a_saved_snapshot_reads_back` (`read_archive` of `save`: meta as Q100, `state.bin` restores to the same jobs, nodes and scheduler configuration);
+  - `save_keeps_opaque_records` (restore the capture snapshot, save, and `state.bin`'s opaque records are byte-identical);
+  - `the_save_route_as_recorded` (`Content-Type`, `Digest` matches the body, no index headers, `archive` summary equals the recording's);
+  - `a_gzipped_save_keeps_the_inner_digest`;
+  - `archive_errors_tell_gzip_from_tar` (empty input, short garbage, gzip of text).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q100). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: snapshot save`.
+
+### Task 79: Snapshot restore
+
+**Files:**
+- Modify `crates/ronin-server/src/{log.rs,snapshot.rs}` (`Log::restore`, `RestoreError`), `crates/ronin-http/src/snapshot.rs` (`restore` route), `crates/ronin-http/tests/common/mod.rs` (test log).
+- Test `crates/ronin-server/tests/log.rs`, `crates/ronin-http/tests/snapshot.rs`, `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `a_restore_takes_the_next_index` (after a restore of a snapshot at a lower index, the state's index is above the old one and the tables keep the snapshot's indexes);
+  - `a_restore_writes_the_missing_configurations`: a snapshot without a scheduler configuration gets `nomad_defaults()`, the autopilot default is always rewritten, and both have indexes after the restore's;
+  - `the_leader_starts_over_after_a_restore`: a pending evaluation in the snapshot is in the broker, and an evaluation acked before the restore cannot be acked again;
+  - `a_failed_restore_changes_nothing`;
+  - `restore_errors_as_recorded` (the five texts and the 500s);
+  - `the_capture_snapshot_restores_as_recorded`: an in-process replay of `snapshot.toml`'s restore and reads against the recording;
+  - in the agent tests, `restore_wakes_blocking_queries` (a `?index=` read waiting on `/v1/jobs` answers after a restore).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q101, Q106). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: snapshot restore`.
+
+### Task 80: Replay and close
+
+**Files:**
+- Modify `devenv/scripts/compat-api.sh`: `raft` and `snapshot` join the defaults. compat-api keeps one dev agent per scenario, and the snapshot scenario's `profile` does not matter there.
+- Create `devenv/scripts/snapshot-roundtrip.sh` (SNAP-002 and SNAP-004 by hand). It:
+  - restores the capture snapshot into a ronin dev agent and saves it;
+  - restores that save into `nomad-reference-server`;
+  - compares `/v1/jobs`, `/v1/nodes`, `/v1/node/pools`, `/v1/namespaces` and `/v1/operator/scheduler/configuration` between the two after normalization.
+- Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `snapshot_routes_over_a_socket` (save, restore the save, the jobs list is unchanged; `/v1/operator/raft/configuration` names the agent). Run → PASS.
+- [ ] **Step 2:** run:
+  - `./dev compat-api`: `example-status`, `conventions`, `node_pools`, `namespaces`, `variables`, `operator`, `raft`, `snapshot`;
+  - `devenv/scripts/snapshot-roundtrip.sh` once, with `./dev compose --profile reference-server up -d` and then `down`;
+  - all gates and the coverage baseline;
+  - mutants on the new and changed modules, with `CARGO_TARGET_DIR` unset;
+  - task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: snapshot and raft routes against the dev agent`.
+
+### H16 Review Focus
+
+- **A restore while evaluations are in flight:** a worker that dequeued before the restore gets a refused ack or nack, not a panic. No evaluation from the snapshot is lost or queued twice. Plans submitted against the old state are refused, since their indexes no longer match.
+- **Restoring an older snapshot:** the index never goes back, so a blocking query with an `index` above the restored table index still answers once the restore commits. `X-Nomad-Index` on tables the snapshot left empty is 0 (Q61).
+- **Snapshots with what ronin does not model:** ACL tokens, keyring metadata, submissions and encrypted variables restore opaque and come back byte-identical in a save (Q106). A record kind ronin has never seen does not fail the restore.
+- **Big and hostile bodies:** a multi-megabyte snapshot restores; a body that is gzip of gigabytes is bounded only by memory (Q101); a tar with path tricks (`../meta.json`, links) is refused as an unexpected file.
+- **Autopilot body corners:** null for the whole body (`null`), duplicate keys, and durations like `1.5h` or `300` without a unit answer what Task 75 records; `duration::parse_go` (H14) is checked against those texts.
