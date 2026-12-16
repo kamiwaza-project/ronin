@@ -1,0 +1,458 @@
+{
+  "scenario": "metrics",
+  "steps": [
+    {
+      "name": "json",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.nomad.autopilot.failure_tolerance": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.autopilot.healthy": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              },
+              "nomad.nomad.blocked_evals.total_blocked": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.blocked_evals.total_escaped": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.blocked_evals.total_quota_limit": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.broker.total_cancelable": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.broker.total_pending": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.broker.total_ready": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.broker.total_unacked": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.broker.total_waiting": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.job_status.dead": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.job_status.pending": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.job_status.running": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.nomad.plan.queue_depth": {
+                "labels": [
+                  "host"
+                ],
+                "value": 0.0
+              },
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pretty",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?pretty"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prometheus",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=prometheus"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "families": {
+              "nomad_nomad_autopilot_failure_tolerance": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_autopilot_healthy": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 1.0
+              },
+              "nomad_nomad_blocked_evals_total_blocked": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_blocked_evals_total_escaped": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_blocked_evals_total_quota_limit": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_broker_total_cancelable": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_broker_total_pending": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_broker_total_ready": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_broker_total_unacked": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_broker_total_waiting": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_job_status_dead": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_job_status_pending": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_job_status_running": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_nomad_plan_queue_depth": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 0.0
+              },
+              "nomad_raft_peers": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 1.0
+              }
+            }
+          }
+        },
+        "headers": {
+          "content-type": "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prometheus-upper-case",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=PROMETHEUS"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "format-empty",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format="
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "format-other",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=xml"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "blocking",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?index=1000&wait=10ms"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "put",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/metrics"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "post",
+      "request": {
+        "body": null,
+        "method": "POST",
+        "path": "/v1/metrics"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
+    }
+  ]
+}

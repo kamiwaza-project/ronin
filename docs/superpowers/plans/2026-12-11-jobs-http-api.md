@@ -2847,7 +2847,7 @@ Route from the public API docs (https://developer.hashicorp.com/nomad/api-docs/m
   - 200 `Content-Type: text/plain; version=0.0.4; charset=utf-8; escaping=underscores`.
   - Each family is `# HELP <name> <name>`, `# TYPE <name> gauge|counter|summary`, then `<name>{host="nomad-reference"} <value>`; names have `_` for `.`.
   - Families are sorted by name. Besides `nomad_*`, the Go client's `go_*` and `process_*` families are present.
-  - `nomad_raft_peers` did not show up in the text form while the JSON had `nomad.raft.peers`; Task 81's recording decides which families ronin writes.
+  - `nomad_raft_peers` did not show up in one `curl` of the text form; the recordings of Task 81 (two fresh agents) have it, so ronin writes all fifteen gauges in both forms.
 - `PUT` and `POST` are 405 `Invalid method`. `pretty` indents the JSON.
 
 Not in H17:

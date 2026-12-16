@@ -1,0 +1,65 @@
+# The agent's metrics over the HTTP API (jobs HTTP API plan H17, Q107–Q110).
+# Route: https://developer.hashicorp.com/nomad/api-docs/metrics
+# Names: https://developer.hashicorp.com/nomad/docs/reference/metrics
+# Only the server gauges ronin reports are compared, by name, labels and
+# value; the rest of each answer is recorded as its shape. Client-free:
+# compat-api replays it against the dev agent.
+name = "metrics"
+description = "metrics as JSON and Prometheus text: shape and the server gauges"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+
+[[step]]
+name = "json"
+path = "/v1/metrics"
+expect_status = 200
+metrics = ["nomad.nomad.broker.", "nomad.nomad.blocked_evals.", "nomad.nomad.job_status.", "nomad.nomad.plan.queue_depth", "nomad.raft.peers", "nomad.nomad.autopilot."]
+
+[[step]]
+name = "pretty"
+path = "/v1/metrics?pretty"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "prometheus"
+path = "/v1/metrics?format=prometheus"
+expect_status = 200
+metrics = ["nomad.nomad.broker.", "nomad.nomad.blocked_evals.", "nomad.nomad.job_status.", "nomad.nomad.plan.queue_depth", "nomad.raft.peers", "nomad.nomad.autopilot."]
+
+[[step]]
+name = "prometheus-upper-case"
+path = "/v1/metrics?format=PROMETHEUS"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "format-empty"
+path = "/v1/metrics?format="
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "format-other"
+path = "/v1/metrics?format=xml"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "blocking"
+path = "/v1/metrics?index=1000&wait=10ms"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "put"
+method = "PUT"
+path = "/v1/metrics"
+expect_status = 405
+
+[[step]]
+name = "post"
+method = "POST"
+path = "/v1/metrics"
+expect_status = 405

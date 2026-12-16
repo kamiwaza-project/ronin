@@ -117,6 +117,10 @@ pub struct Step {
     /// ([`summarise_archive`]) instead of its bytes.
     #[serde(default)]
     pub archive: bool,
+    /// Record the body as the shape of a metrics answer
+    /// ([`summarise_metrics`]) with the gauges whose names start with these.
+    #[serde(default)]
+    pub metrics: Vec<String>,
     /// Fail the recording if the status differs.
     pub expect_status: Option<u16>,
     /// Variables to capture from the JSON response: name → JSON pointer.
@@ -416,6 +420,121 @@ fn archive_files(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     (!files.is_empty()).then_some(files)
 }
 
+/// A JSON object's keys in the order the text has them (`serde_json`'s
+/// map sorts them).
+struct OrderedKeys(Vec<String>);
+
+impl<'de> Deserialize<'de> for OrderedKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Keys;
+        impl<'de> serde::de::Visitor<'de> for Keys {
+            type Value = OrderedKeys;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<OrderedKeys, A::Error> {
+                let mut keys = Vec::new();
+                while let Some((k, serde::de::IgnoredAny)) =
+                    map.next_entry::<String, serde::de::IgnoredAny>()?
+                {
+                    keys.push(k);
+                }
+                Ok(OrderedKeys(keys))
+            }
+        }
+        d.deserialize_map(Keys)
+    }
+}
+
+static GO_TIME: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d0 \+0000 UTC$"));
+
+/// A metrics answer as its shape (plan H17): for go-metrics' JSON, the
+/// top-level keys in order, whether `Timestamp` is a 10-second interval
+/// start in Go's `time.String` form, and each gauge whose name starts with
+/// one of `prefixes` (its label keys and value); for Prometheus text, each
+/// family whose dotted name starts with a prefix (its type, the label keys
+/// and value of its first sample). `{"metrics": {"error": true}}` for
+/// anything else.
+#[must_use]
+pub fn summarise_metrics(body: &[u8], prefixes: &[String]) -> Value {
+    let wanted = |name: &str| prefixes.iter().any(|p| name.starts_with(p.as_str()));
+    if let (Ok(OrderedKeys(keys)), Ok(Value::Object(map))) = (
+        serde_json::from_slice::<OrderedKeys>(body),
+        serde_json::from_slice::<Value>(body),
+    ) {
+        let gauges: Map<String, Value> = map
+            .get("Gauges")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|g| {
+                let name = g.get("Name")?.as_str()?;
+                wanted(name).then(|| {
+                    let labels: Vec<&String> = g
+                        .get("Labels")
+                        .and_then(Value::as_object)
+                        .map(|l| l.keys().collect())
+                        .unwrap_or_default();
+                    let value = g
+                        .get("Value")
+                        .and_then(Value::as_f64)
+                        .map_or(Value::Null, Value::from);
+                    (name.to_owned(), json!({ "labels": labels, "value": value }))
+                })
+            })
+            .collect();
+        let timestamp_ok = map
+            .get("Timestamp")
+            .and_then(Value::as_str)
+            .is_some_and(|t| GO_TIME.is_match(t));
+        return json!({ "metrics": { "keys": keys, "timestamp_ok": timestamp_ok, "gauges": gauges } });
+    }
+    let Ok(text) = std::str::from_utf8(body) else {
+        return json!({ "metrics": { "error": true } });
+    };
+    if !text.contains("# TYPE ") {
+        return json!({ "metrics": { "error": true } });
+    }
+    let underscored: Vec<String> = prefixes.iter().map(|p| p.replace('.', "_")).collect();
+    let mut families = Map::new();
+    let mut types = HashMap::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            if let Some((name, kind)) = rest.split_once(' ') {
+                types.insert(name.to_owned(), kind.to_owned());
+            }
+            continue;
+        }
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        let (series, value) = line.rsplit_once(' ').unwrap_or((line, ""));
+        let (name, labels) = match series.split_once('{') {
+            Some((name, labels)) => (name, labels.trim_end_matches('}')),
+            None => (series, ""),
+        };
+        if families.contains_key(name) || !underscored.iter().any(|p| name.starts_with(p.as_str()))
+        {
+            continue;
+        }
+        let mut keys: Vec<&str> = labels
+            .split(',')
+            .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+            .collect();
+        keys.sort_unstable();
+        let value = value.parse::<f64>().map_or(Value::Null, Value::from);
+        families.insert(
+            name.to_owned(),
+            json!({ "type": types.get(name), "labels": keys, "value": value }),
+        );
+    }
+    json!({ "metrics": { "families": families } })
+}
+
 /// The request body of `step`: its `body` with `${var}`s substituted, or
 /// the bytes of its `body_file` under `root`.
 ///
@@ -485,7 +604,9 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
                 capture(&parsed, pointer).with_context(|| format!("step {:?}", step.name))?;
             vars.insert(name.clone(), value);
         }
-        let body_form = if step.archive {
+        let body_form = if !step.metrics.is_empty() {
+            summarise_metrics(&exchange.body, &step.metrics)
+        } else if step.archive {
             summarise_archive(
                 &exchange.body,
                 exchange.headers.get("digest").map(String::as_str),
@@ -942,6 +1063,62 @@ mod tests {
         assert_eq!(with.profile(), "reference-server");
         let without = scenario("name = \"p\"\n[[step]]\nname = \"a\"\npath = \"/\"\n");
         assert_eq!(without.profile(), "reference");
+    }
+
+    // req: CR-2 (a metrics answer is recorded as its shape and the values
+    // of the gauges a scenario names, JSON or Prometheus text; plan H17)
+    #[test]
+    fn metrics_are_summarised() {
+        let prefixes = vec![
+            "nomad.nomad.broker.".to_owned(),
+            "nomad.raft.peers".to_owned(),
+        ];
+        let json_body = br#"{"Counters":[],"Gauges":[
+            {"Labels":{"host":"h"},"Name":"nomad.nomad.broker.total_ready","Value":0.0},
+            {"Labels":{"host":"h"},"Name":"nomad.raft.peers","Value":1.0},
+            {"Labels":{"host":"h"},"Name":"nomad.runtime.num_goroutines","Value":178.0}],
+            "Points":[],"PrecisionGauges":[],"Samples":[],"Timestamp":"2026-12-16 09:36:30 +0000 UTC"}"#;
+        assert_eq!(
+            summarise_metrics(json_body, &prefixes),
+            json!({"metrics": {
+                "keys": ["Counters", "Gauges", "Points", "PrecisionGauges", "Samples", "Timestamp"],
+                "timestamp_ok": true,
+                "gauges": {
+                    "nomad.nomad.broker.total_ready": {"labels": ["host"], "value": 0.0},
+                    "nomad.raft.peers": {"labels": ["host"], "value": 1.0},
+                },
+            }})
+        );
+        let rfc = br#"{"Gauges":[],"Timestamp":"2026-12-16T09:36:30Z"}"#;
+        assert_eq!(
+            summarise_metrics(rfc, &prefixes)["metrics"]["timestamp_ok"],
+            false
+        );
+        let text = b"# HELP go_goroutines x\n# TYPE go_goroutines gauge\ngo_goroutines 9\n\
+            # HELP nomad_nomad_broker_total_ready nomad_nomad_broker_total_ready\n\
+            # TYPE nomad_nomad_broker_total_ready gauge\n\
+            nomad_nomad_broker_total_ready{host=\"h\"} 0\n";
+        assert_eq!(
+            summarise_metrics(text, &prefixes),
+            json!({"metrics": {"families": {
+                "nomad_nomad_broker_total_ready": {"type": "gauge", "labels": ["host"], "value": 0.0},
+            }}})
+        );
+        assert_eq!(
+            summarise_metrics(b"<html>", &prefixes),
+            json!({"metrics": {"error": true}})
+        );
+
+        // Through a recording.
+        let s = scenario(
+            "name = \"m\"\n[[step]]\nname = \"m\"\npath = \"/v1/metrics\"\nmetrics = [\"nomad.raft.peers\"]\n",
+        );
+        let fake = Fake::with_bytes(200, &[], json_body.to_vec());
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(
+            rec["steps"][0]["response"]["body"]["metrics"]["gauges"],
+            json!({"nomad.raft.peers": {"labels": ["host"], "value": 1.0}})
+        );
     }
 
     // req: CR-2 (a step whose path carries a captured index records the

@@ -170,6 +170,15 @@ Recorded 2026-12-16. Routes and bodies: https://developer.hashicorp.com/nomad/ap
 - `PUT` replaces it whole (a missing field is zero, a `null` field leaves the value an earlier duplicate key gave (Go docs); a `null` body writes all zeros; negative and fractional durations such as `-5s` and `1.5h` are kept) and answers the bare `true`, or `false` on a `cas` mismatch, which still takes an index; no index header. Field names fold case as Go's decoder does. Body errors are 400 `Error parsing autopilot config: <Go decoder text>` (`Request body is empty`; `json: cannot unmarshal number into Go struct field .LastContactThreshold of type string`; `json: cannot unmarshal number -1 into Go struct field .MaxTrailingLogs of type uint64`; `json: cannot unmarshal array into Go value of type struct { LastContactThreshold string; ServerStabilizationTime string; *api.Alias }`; `time: invalid duration "x"`; `time: missing unit in duration "300"`). `POST` and `DELETE` are 404 `Invalid method`.
 - `GET /v1/operator/autopilot/health`: `{FailureTolerance, Healthy, Leader, Servers: [{Address, Healthy, ID, LastContact: "0s", LastIndex, LastTerm, Leader, Name, SerfStatus: "alive", StableSince, Version: "2.0.7", Voter}], Voters}`, no index headers. `/v1/operator/autopilot/state` is 404 with an empty body.
 
+### Metrics (`metrics.toml`)
+
+Recorded 2026-12-16. Route: https://developer.hashicorp.com/nomad/api-docs/metrics; names: https://developer.hashicorp.com/nomad/docs/reference/metrics.
+
+- `GET /v1/metrics`: 200 `application/json`, no index or leader headers, does not block. The body has the keys `Counters`, `Gauges`, `Points`, `PrecisionGauges`, `Samples`, `Timestamp` in that order; `Timestamp` is the start of the current 10-second interval in Go's `time.String` form (`2026-12-16 09:36:30 +0000 UTC`). Gauges are `{Labels, Name, Value}`, sorted by name, `Value` a float, server gauges labelled `{"host": <node name>}`; counters and samples are `{Count, Labels, Max, Mean, Min, Name, Rate, Stddev, Sum}`.
+- A fresh agent's server gauges: `nomad.nomad.broker.total_{cancelable,pending,ready,unacked,waiting}`, `nomad.nomad.blocked_evals.total_{blocked,escaped,quota_limit}`, `nomad.nomad.job_status.{dead,pending,running}` and `nomad.nomad.plan.queue_depth` at 0, `nomad.raft.peers` and `nomad.nomad.autopilot.healthy` at 1, `nomad.nomad.autopilot.failure_tolerance` at 0. The reference also reports Go runtime, Raft, gossip, RPC and client metrics; the recording compares only these fifteen.
+- `?format=prometheus` (exactly; `PROMETHEUS`, `format=` and other values answer JSON): `text/plain; version=0.0.4; charset=utf-8; escaping=underscores`, each family as `# HELP n n` / `# TYPE n gauge` / `n{host="<node>"} <value>` with `_` for `.`, sorted by name. The reference adds the Go client's `go_*` and `process_*` families; ronin does not.
+- `PUT` and `POST` are 405 `Invalid method`.
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -187,6 +196,7 @@ Recorded 2026-12-16. Routes and bodies: https://developer.hashicorp.com/nomad/ap
 | Agent (`agent.toml`, shape only) | `GET /v1/agent/health` (+`type`), `/v1/agent/servers`, `/v1/agent/members`, `/v1/agent/self` |
 | Snapshot (`snapshot.toml`, against a server without `-dev`) | `GET /v1/operator/snapshot` (+`stale`, gzip, `DELETE`), `PUT`/`POST /v1/operator/snapshot` (the errors, the 2.0.7 capture snapshot) and the reads after it |
 | Raft and autopilot (`raft.toml`) | `GET /v1/operator/raft/configuration` (+`PUT`), `DELETE /v1/operator/raft/peer`, `PUT`/`POST /v1/operator/raft/transfer-leadership` (and their errors), `GET`/`PUT /v1/operator/autopilot/configuration` (+`cas`, the errors), `GET /v1/operator/autopilot/health`, `/v1/operator/autopilot/state` |
+| Metrics (`metrics.toml`, shape and server gauges) | `GET /v1/metrics` (+`pretty`, `format=prometheus`, other formats, `index`/`wait`), `PUT`, `POST` |
 | Variables (`variables.toml`) | `GET /v1/vars` (+`prefix`, `per_page`, `next_token`, `namespace=*`, `filter`), `GET /v1/var/:path` (+missing, no path), `PUT /v1/var/:path` (+`cas`, the body and path errors, `lock-acquire`, `lock-renew`, `lock-release` and their errors, the expiry), `DELETE /v1/var/:path` (+`cas`), namespace deletes with variables |
 | Node pools (`node_pools.toml`) | `GET /v1/node/pools` (+`prefix`, `per_page`), `GET /v1/node/pool/:name` (+missing), `/jobs`, `/nodes`, upserts by both routes, the write errors, deletes and their errors |
 | Node drain (`node_drain.toml`) | `POST /v1/node/:id/drain` (deadline, none, `{}`, `MarkEligible`, errors), eligibility with a short ID, `PUT /v1/node/:id/purge` (+errors) |
