@@ -2870,7 +2870,7 @@ Not in H17:
   - The recorded content type. One family per gauge, as `# HELP n n` / `# TYPE n gauge` / `n{host="<node>"} <value>`, sorted by name. Values are integers when whole, else the shortest round-trip decimal; label values are escaped as the exposition format says (`\\`, `\"`, `\n`).
   - The families are the gauges of Q107 that the recording shows in the text form, and no `go_*` or `process_*` families.
 - **Q110 (the route, recorded):**
-  - `format=prometheus` (exact) answers text, anything else JSON.
+  - `format=prometheus` (exact) answers text, anything else JSON. Of a repeated `format` the first value decides (`format=prometheus&format=xml` is text, `format=xml&format=prometheus` JSON; recorded after the H17 review, which found a repeated `format` answered 400).
   - No index or leader headers, no blocking. `PUT`/`POST` are the 405. `pretty` applies to the JSON form only.
 
 ### H17 Interfaces
@@ -2950,4 +2950,4 @@ Not in H17:
 - **Metrics while the leader is busy:** the route takes the leader lock briefly for the stats. A metrics scrape every few seconds must not stall plan application or the broker (no state walk under the leader lock).
 - **Large clusters:** `job_status` counts walk all jobs once per scrape, not once per gauge, and never under the leader lock.
 - **Clock edges:** a request at `…:59.999` truncates into its own interval; the `Timestamp` is UTC whatever the host's zone.
-- **Unknown query parameters** (`format=Prometheus`, `format=text`, repeated `format`) answer JSON as recorded, never a 400.
+- **Unknown query parameters** (`format=Prometheus`, `format=text`) answer JSON as recorded, never a 400; of a repeated `format` the first decides (Q110, recorded).

@@ -386,6 +386,138 @@
       }
     },
     {
+      "name": "format-capitalized",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=Prometheus"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "format-text",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=text"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "format-repeated-prometheus-first",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=prometheus&format=xml"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "families": {
+              "nomad_raft_peers": {
+                "labels": [
+                  "host"
+                ],
+                "type": "gauge",
+                "value": 1.0
+              }
+            }
+          }
+        },
+        "headers": {
+          "content-type": "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "format-repeated-other-first",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/metrics?format=xml&format=prometheus"
+      },
+      "response": {
+        "body": {
+          "metrics": {
+            "gauges": {
+              "nomad.raft.peers": {
+                "labels": [
+                  "host"
+                ],
+                "value": 1.0
+              }
+            },
+            "keys": [
+              "Counters",
+              "Gauges",
+              "Points",
+              "PrecisionGauges",
+              "Samples",
+              "Timestamp"
+            ],
+            "timestamp_ok": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
       "name": "blocking",
       "request": {
         "body": null,

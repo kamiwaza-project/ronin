@@ -47,6 +47,31 @@ expect_status = 200
 metrics = ["nomad.raft.peers"]
 
 [[step]]
+name = "format-capitalized"
+path = "/v1/metrics?format=Prometheus"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "format-text"
+path = "/v1/metrics?format=text"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+# A repeated `format`: the first value decides (H17 review).
+[[step]]
+name = "format-repeated-prometheus-first"
+path = "/v1/metrics?format=prometheus&format=xml"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
+name = "format-repeated-other-first"
+path = "/v1/metrics?format=xml&format=prometheus"
+expect_status = 200
+metrics = ["nomad.raft.peers"]
+
+[[step]]
 name = "blocking"
 path = "/v1/metrics?index=1000&wait=10ms"
 expect_status = 200

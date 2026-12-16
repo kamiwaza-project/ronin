@@ -199,6 +199,10 @@
 "metrics/prometheus-upper-case" = "-" # recorder wrapper {metrics}
 "metrics/format-empty" = "-" # recorder wrapper {metrics}
 "metrics/format-other" = "-" # recorder wrapper {metrics}
+"metrics/format-capitalized" = "-" # recorder wrapper {metrics}
+"metrics/format-text" = "-" # recorder wrapper {metrics}
+"metrics/format-repeated-prometheus-first" = "-" # recorder wrapper {metrics}
+"metrics/format-repeated-other-first" = "-" # recorder wrapper {metrics}
 "metrics/blocking" = "-" # recorder wrapper {metrics}
 
 "namespaces/list" = "[]Namespace"
