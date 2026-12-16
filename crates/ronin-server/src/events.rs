@@ -10,13 +10,19 @@
 //! `{"Events","Index"}`, an event `{"FilterKeys","Index","Key","Namespace",
 //! "Payload","Topic","Type"}`, and a payload holds the object as its API
 //! read serializes it, under the object's name.
+//!
+//! An [`EventBroker`] keeps the newest frames (Q114) and hands them to
+//! each [`Subscription`] in order.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use ronin_state::{Change, Object};
 use ronin_structs::Allocation;
 use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Serialize, Serializer};
+use tokio::sync::watch;
 
 use crate::commit::Write;
 
@@ -318,4 +324,133 @@ pub fn frames(tag: &Tag, index: u64, changes: &[Change]) -> Vec<Frame> {
         .filter(|events| !events.is_empty())
         .map(|events| Frame { index, events })
         .collect()
+}
+
+/// The frames a dev agent's broker keeps (Q114: the docs'
+/// `event_buffer_size` default, counted in frames).
+pub const BUFFER_FRAMES: usize = 100;
+
+/// The newest frames, each with a sequence number: frames can share an
+/// index, so subscribers count frames, not indexes.
+#[derive(Debug)]
+struct Buffer {
+    frames: VecDeque<Arc<Frame>>,
+    /// The sequence number the next frame published gets.
+    next: u64,
+    /// How many frames it keeps, at least 1.
+    capacity: usize,
+}
+
+impl Buffer {
+    /// The oldest buffered frame's sequence number (`next` when empty).
+    fn oldest(&self) -> u64 {
+        self.next.saturating_sub(self.frames.len() as u64)
+    }
+
+    /// The frame numbered `seq`, if buffered.
+    fn get(&self, seq: u64) -> Option<&Arc<Frame>> {
+        let at = usize::try_from(seq.checked_sub(self.oldest())?).ok()?;
+        self.frames.get(at)
+    }
+
+    /// Where a subscription from `index` starts (the recorded `index`
+    /// parameter): at the first frame of `index` if one is buffered, else
+    /// at the newest frame below it, else at the oldest frame. Frames are
+    /// published in index order.
+    fn start(&self, index: u64) -> u64 {
+        let at_or_below = self.frames.iter().take_while(|f| f.index <= index).count();
+        let at = self.frames.iter().filter(|f| f.index == index).count();
+        let skip = if at > 0 {
+            at_or_below.saturating_sub(at)
+        } else {
+            at_or_below.saturating_sub(1)
+        };
+        self.oldest().saturating_add(skip as u64)
+    }
+}
+
+/// The event broker: it keeps the newest frames and wakes subscriptions
+/// (Q114). Share it as `Arc<EventBroker>`.
+///
+/// [`EventBroker::publish`] never waits for a subscriber: it appends under
+/// a short lock that readers hold only to clone a frame's `Arc`, and
+/// wakes the waiting subscriptions. A subscription that falls behind the
+/// buffer goes on at its oldest frame.
+#[derive(Debug)]
+pub struct EventBroker {
+    buffer: watch::Sender<Buffer>,
+}
+
+impl EventBroker {
+    /// A broker keeping the newest `capacity` frames (at least one).
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            buffer: watch::Sender::new(Buffer {
+                frames: VecDeque::new(),
+                next: 0,
+                capacity: capacity.max(1),
+            }),
+        }
+    }
+
+    /// Appends `frames`, in index order after every frame before, dropping
+    /// the oldest past the capacity, and wakes the subscriptions.
+    pub fn publish(&self, frames: Vec<Frame>) {
+        self.buffer.send_if_modified(|buffer| {
+            let any = !frames.is_empty();
+            for frame in frames {
+                buffer.frames.push_back(Arc::new(frame));
+                buffer.next = buffer.next.saturating_add(1);
+                if buffer.frames.len() > buffer.capacity {
+                    buffer.frames.pop_front();
+                }
+            }
+            any
+        });
+    }
+
+    /// A subscription from `index`: from the first buffered frame of
+    /// `index`, else the newest frame below it, else the oldest frame
+    /// (the recorded `index` parameter).
+    #[must_use]
+    pub fn subscribe(&self, index: u64) -> Subscription {
+        let buffer = self.buffer.subscribe();
+        let next = buffer.borrow().start(index);
+        Subscription { buffer, next }
+    }
+
+    /// How many subscriptions are alive.
+    #[must_use]
+    pub fn subscribers(&self) -> usize {
+        self.buffer.receiver_count()
+    }
+}
+
+/// A subscriber's place in an [`EventBroker`]. Dropping it unsubscribes.
+#[derive(Debug)]
+pub struct Subscription {
+    buffer: watch::Receiver<Buffer>,
+    /// The sequence number of the frame it yields next.
+    next: u64,
+}
+
+impl Subscription {
+    /// The next frame, waiting for one to be published. One that left the
+    /// buffer is skipped: it goes on at the oldest buffered frame (Q114).
+    /// `None` once the broker is dropped and every frame it held is read.
+    pub async fn next(&mut self) -> Option<Arc<Frame>> {
+        loop {
+            {
+                let buffer = self.buffer.borrow_and_update();
+                self.next = self.next.max(buffer.oldest());
+                if let Some(frame) = buffer.get(self.next) {
+                    self.next = self.next.saturating_add(1);
+                    return Some(Arc::clone(frame));
+                }
+            }
+            // Without the lock: a publish since the borrow above wakes it.
+            self.buffer.changed().await.ok()?;
+        }
+    }
 }

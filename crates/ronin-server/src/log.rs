@@ -14,6 +14,11 @@
 //! task it serves ends while the server is not stopping
 //! ([`LocalLog::halt_when_done`]): every later write is refused with the
 //! first reason, and the agent exits.
+//!
+//! [`LocalLog`] publishes each commit's [`events::frames`] to its
+//! [`EventBroker`] after the commit, under the store's lock, so frames come
+//! out in index order and a subscriber that reads the state on receipt sees
+//! the write (API-007).
 
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::LeaderHandle;
 use crate::commit::{self, Applied, CommitError, Write};
+use crate::events::{self, BUFFER_FRAMES, EventBroker};
 use crate::snapshot::RestoreError;
 use crate::worker::BoxFuture;
 
@@ -52,6 +58,11 @@ pub trait Log: Send + Sync + Debug {
         drop(archive);
         Box::pin(async { Err(LogError::Halted(NO_SNAPSHOTS.into()).into()) })
     }
+
+    /// The broker its commits' events go to; `None`: it publishes none.
+    fn events(&self) -> Option<Arc<EventBroker>> {
+        None
+    }
 }
 
 /// Why a restore failed when its decoding task panicked.
@@ -69,6 +80,7 @@ pub struct LocalLog {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
     halt: watch::Sender<Option<String>>,
+    events: Arc<EventBroker>,
 }
 
 impl LocalLog {
@@ -88,6 +100,7 @@ impl LocalLog {
             clock,
             ids,
             halt: watch::Sender::new(None),
+            events: Arc::new(EventBroker::new(BUFFER_FRAMES)),
         }
     }
 
@@ -150,9 +163,13 @@ impl LocalLog {
         let now = i64::try_from(self.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
         let mut txn = store.next_txn();
         let index = txn.index();
+        let tag = events::tag(&write);
         commit::apply(&mut txn, write, now)
             .map(|applied| {
+                let changes = txn.changes();
                 let state = txn.commit();
+                // After the commit, under the store's lock (module docs).
+                self.events.publish(events::frames(&tag, index, &changes));
                 self.handle.with(|leader| {
                     commit::report(leader, &applied, index);
                     // Deployments and drains move on what the commit
@@ -251,5 +268,9 @@ impl Log for LocalLog {
 
     fn reader(&self) -> StateReader {
         self.reader.clone()
+    }
+
+    fn events(&self) -> Option<Arc<EventBroker>> {
+        Some(Arc::clone(&self.events))
     }
 }

@@ -36,6 +36,11 @@ fn eval(id: &str) -> Evaluation {
 
 /// A log over an empty store, with its leader handle.
 fn log() -> (Arc<LocalLog>, LeaderHandle) {
+    log_over(StateStore::new())
+}
+
+/// A log over `store`, with its leader handle.
+fn log_over(store: StateStore) -> (Arc<LocalLog>, LeaderHandle) {
     let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
     let env = Env::new(
         clock.clone(),
@@ -44,7 +49,7 @@ fn log() -> (Arc<LocalLog>, LeaderHandle) {
     );
     let handle = LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock.clone());
     let log = Arc::new(LocalLog::new(
-        StateStore::new(),
+        store,
         handle.clone(),
         clock,
         Arc::new(SeqIdGen::default()),
@@ -424,4 +429,57 @@ async fn a_restore_drops_the_writes_queued_before_it() {
     let state = log.reader().snapshot();
     assert!(state.eval("stale").is_none());
     assert!(state.eval("fresh").is_some());
+}
+
+fn register(namespace: &str) -> Write {
+    Write::Register {
+        job: Box::new(ronin_structs::Job {
+            id: "web".into(),
+            name: "web".into(),
+            namespace: namespace.into(),
+            r#type: "service".into(),
+            ..Default::default()
+        }),
+        eval_id: Some("ev1".into()),
+    }
+}
+
+// req: API-007 (a frame comes out after its commit: the state has its write)
+#[tokio::test]
+async fn the_log_publishes_after_commit() {
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let (log, _) = log_over(store);
+    let mut sub = log.events().expect("a broker").subscribe(0);
+    let reader = log.reader();
+    let received = tokio::spawn(async move {
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            let frame = sub.next().await.unwrap();
+            // Read on receipt: the commit came first.
+            let state = reader.snapshot();
+            assert!(state.index() >= frame.index);
+            assert!(state.job("default", "web").is_some());
+            got.push((frame.index, frame.events[0].topic));
+        }
+        got
+    });
+    tokio::task::yield_now().await;
+    let (index, _) = log.write(register("default")).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), received)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got, [(index, "Job"), (index, "Evaluation")]);
+}
+
+// req: API-007 (a write that fails is not committed and emits nothing)
+#[tokio::test(start_paused = true)]
+async fn a_failed_write_publishes_nothing() {
+    let (log, _) = log();
+    let mut sub = log.events().expect("a broker").subscribe(0);
+    // No namespace `nowhere`: the registration fails.
+    assert!(log.write(register("nowhere")).await.is_err());
+    let next = tokio::time::timeout(Duration::from_secs(60), sub.next()).await;
+    assert!(next.is_err(), "{next:?}");
 }
