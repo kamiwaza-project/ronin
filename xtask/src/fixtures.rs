@@ -33,6 +33,7 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -54,9 +55,17 @@ pub struct Scenario {
     /// Normalisation rules.
     #[serde(default)]
     pub normalize: Normalize,
+    /// The compose profile `record.sh` records the scenario against;
+    /// [`Scenario::profile`] gives the default.
+    #[serde(default, rename = "profile")]
+    pub compose_profile: Option<String>,
     /// Requests, in order.
     #[serde(rename = "step")]
     pub steps: Vec<Step>,
+    /// The directory `body_file` paths are relative to (the repository
+    /// root); set by the caller, not read from the file.
+    #[serde(skip)]
+    pub root: std::path::PathBuf,
 }
 
 /// Rules that make recordings deterministic.
@@ -101,6 +110,13 @@ pub struct Step {
     pub headers: BTreeMap<String, String>,
     /// Request body (JSON text); substituted.
     pub body: Option<String>,
+    /// A file, relative to the repository root, sent as the raw body (a
+    /// snapshot archive); the recording names the file.
+    pub body_file: Option<String>,
+    /// Record the body as the shape of a snapshot archive
+    /// ([`summarise_archive`]) instead of its bytes.
+    #[serde(default)]
+    pub archive: bool,
     /// Fail the recording if the status differs.
     pub expect_status: Option<u16>,
     /// Variables to capture from the JSON response: name → JSON pointer.
@@ -156,6 +172,13 @@ impl Scenario {
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
+
+    /// The compose profile to record against: `reference` (the dev agent)
+    /// unless the scenario names another.
+    #[must_use]
+    pub fn profile(&self) -> &str {
+        self.compose_profile.as_deref().unwrap_or("reference")
+    }
 }
 
 static VAR: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{([A-Za-z0-9_]+)\}"));
@@ -207,8 +230,8 @@ pub struct Exchange {
     pub status: u16,
     /// Response headers (lower-case names).
     pub headers: BTreeMap<String, String>,
-    /// Response body.
-    pub body: String,
+    /// Response body, decoded per its `Content-Encoding`.
+    pub body: Vec<u8>,
 }
 
 /// Sends requests; abstracted so recording logic is testable without a network.
@@ -222,7 +245,7 @@ pub trait Transport {
         method: &str,
         url: &str,
         headers: &BTreeMap<String, String>,
-        body: Option<&str>,
+        body: Option<&[u8]>,
     ) -> Result<Exchange>;
 
     /// Pauses between the attempts of a waiting step.
@@ -256,13 +279,13 @@ impl Transport for HttpTransport {
         method: &str,
         url: &str,
         headers: &BTreeMap<String, String>,
-        body: Option<&str>,
+        body: Option<&[u8]>,
     ) -> Result<Exchange> {
         let mut request = ureq::http::Request::builder().method(method).uri(url);
         for (k, v) in headers {
             request = request.header(k, v);
         }
-        let request = request.body(body.unwrap_or_default().to_owned())?;
+        let request = request.body(body.unwrap_or_default().to_vec())?;
         let mut response = self
             .agent
             .run(request)
@@ -299,20 +322,121 @@ impl Transport for HttpTransport {
 /// as they are.
 ///
 /// # Errors
-/// Fails when the body does not decode, or is not UTF-8.
-pub fn decode_body(coding: Option<&str>, bytes: Vec<u8>) -> Result<String> {
+/// Fails when the body does not decode.
+pub fn decode_body(coding: Option<&str>, bytes: Vec<u8>) -> Result<Vec<u8>> {
     use std::io::Read as _;
-    let mut text = String::new();
+    let mut out = Vec::new();
     match coding {
         Some("gzip") => {
-            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_string(&mut text)?;
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut out)?;
         }
         Some("deflate") => {
-            flate2::read::DeflateDecoder::new(bytes.as_slice()).read_to_string(&mut text)?;
+            flate2::read::DeflateDecoder::new(bytes.as_slice()).read_to_end(&mut out)?;
         }
-        _ => text = String::from_utf8(bytes).context("the body is not UTF-8")?,
+        _ => out = bytes,
     }
-    Ok(text)
+    Ok(out)
+}
+
+/// A response body as recorded: parsed JSON, `{"text": …}`, or
+/// `{"bytes": <length>}` when it is not UTF-8.
+fn body_value(bytes: &[u8]) -> Value {
+    std::str::from_utf8(bytes).map_or_else(|_| json!({ "bytes": bytes.len() }), parse_body)
+}
+
+/// Standard base64 with padding, as HTTP `Digest` headers carry it.
+pub(crate) fn base64_std(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The shape of a snapshot archive (docs/protocol/snapshot.md §1): its
+/// files in order, `meta.json`'s keys and `Version`, whether every file
+/// matches `SHA256SUMS`, and whether `digest` (a `Digest` header,
+/// `sha-256=<base64>`) is the archive's. `{"archive": {"error": true}}` when
+/// it is not a gzip tar with a JSON `meta.json`.
+#[must_use]
+pub fn summarise_archive(bytes: &[u8], digest: Option<&str>) -> Value {
+    use sha2::Digest as _;
+    let digest_ok =
+        digest == Some(format!("sha-256={}", base64_std(&sha2::Sha256::digest(bytes))).as_str());
+    let Some(files) = archive_files(bytes) else {
+        return json!({ "archive": { "error": true } });
+    };
+    let meta = files
+        .iter()
+        .find(|(name, _)| name == "meta.json")
+        .and_then(|(_, data)| serde_json::from_slice::<Map<String, Value>>(data).ok());
+    let Some(meta) = meta else {
+        return json!({ "archive": { "error": true } });
+    };
+    let sums = files
+        .iter()
+        .find(|(name, _)| name == "SHA256SUMS")
+        .map(|(_, data)| String::from_utf8_lossy(data).into_owned());
+    let sums_ok = sums.is_some_and(|sums| {
+        let listed: Vec<(&str, &str)> = sums
+            .lines()
+            .filter_map(|line| line.split_once("  "))
+            .collect();
+        files
+            .iter()
+            .filter(|(name, _)| name != "SHA256SUMS")
+            .all(|(name, data)| {
+                let hex = sha2::Sha256::digest(data)
+                    .iter()
+                    .fold(String::new(), |mut hex, b| {
+                        let _ = write!(hex, "{b:02x}");
+                        hex
+                    });
+                listed.contains(&(hex.as_str(), name.as_str()))
+            })
+    });
+    json!({ "archive": {
+        "files": files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+        "meta_keys": meta.keys().collect::<Vec<_>>(),
+        "version": meta.get("Version").cloned().unwrap_or(Value::Null),
+        "sums_ok": sums_ok,
+        "digest_ok": digest_ok,
+    }})
+}
+
+/// The files of a gzip tar, in order, or `None` when it is not one.
+fn archive_files(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    use std::io::Read as _;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    let mut files = Vec::new();
+    for entry in archive.entries().ok()? {
+        let mut entry = entry.ok()?;
+        let name = entry.path().ok()?.to_string_lossy().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).ok()?;
+        files.push((name, data));
+    }
+    (!files.is_empty()).then_some(files)
+}
+
+/// The request body of `step`: its `body` with `${var}`s substituted, or
+/// the bytes of its `body_file` under `root`.
+///
+/// # Errors
+/// Fails on an unknown variable, an unreadable file, or a step with both.
+pub fn request_body(
+    step: &Step,
+    root: &Path,
+    vars: &BTreeMap<String, String>,
+) -> Result<Option<Vec<u8>>> {
+    match (&step.body, &step.body_file) {
+        (Some(_), Some(_)) => bail!("step {:?}: body and body_file together", step.name),
+        (Some(body), None) => Ok(Some(substitute(body, vars)?.into_bytes())),
+        (None, Some(file)) => {
+            let path = root.join(file);
+            Ok(Some(std::fs::read(&path).with_context(|| {
+                format!("step {:?}: reading {}", step.name, path.display())
+            })?))
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 fn parse_body(text: &str) -> Value {
@@ -342,11 +466,7 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
             .iter()
             .map(|(k, v)| Ok((k.clone(), substitute(v, &vars)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let body = step
-            .body
-            .as_deref()
-            .map(|b| substitute(b, &vars))
-            .transpose()?;
+        let body = request_body(step, &scenario.root, &vars)?;
         let url = format!("{}{path}", base_url.trim_end_matches('/'));
         let exchange = send_until(step, transport, &url, &headers, body.as_deref())?;
         if let Some(expected) = step.expect_status
@@ -356,19 +476,29 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
                 "step {:?}: expected status {expected}, got {}: {}",
                 step.name,
                 exchange.status,
-                exchange.body
+                String::from_utf8_lossy(&exchange.body)
             );
         }
-        let parsed = parse_body(&exchange.body);
+        let parsed = body_value(&exchange.body);
         for (name, pointer) in &step.capture {
             let value =
                 capture(&parsed, pointer).with_context(|| format!("step {:?}", step.name))?;
             vars.insert(name.clone(), value);
         }
-        let body_form = if step.raw {
-            json!({ "raw": exchange.body })
+        let body_form = if step.archive {
+            summarise_archive(
+                &exchange.body,
+                exchange.headers.get("digest").map(String::as_str),
+            )
+        } else if step.raw {
+            json!({ "raw": String::from_utf8_lossy(&exchange.body) })
         } else {
             parsed
+        };
+        let request_form = match (&step.body_file, &body) {
+            (Some(file), _) => Some(json!({ "file": file })),
+            (None, Some(bytes)) => Some(body_value(bytes)),
+            (None, None) => None,
         };
         let response_body = match exchange.headers.get("content-encoding") {
             Some(coding) => json!({ "encoding": coding, "body": body_form }),
@@ -382,7 +512,7 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
             .collect();
         steps.push(json!({
             "name": step.name,
-            "request": { "method": step.method, "path": if step.path_template { &step.path } else { &path }, "body": body.as_deref().map(parse_body) },
+            "request": { "method": step.method, "path": if step.path_template { &step.path } else { &path }, "body": request_form },
             "response": { "status": exchange.status, "headers": recorded_headers, "body": response_body },
         }));
     }
@@ -397,7 +527,7 @@ fn send_until(
     transport: &dyn Transport,
     url: &str,
     headers: &BTreeMap<String, String>,
-    body: Option<&str>,
+    body: Option<&[u8]>,
 ) -> Result<Exchange> {
     let mut attempt = 1;
     loop {
@@ -405,7 +535,7 @@ fn send_until(
         let Some(wait) = &step.wait else {
             return Ok(exchange);
         };
-        let found = parse_body(&exchange.body).pointer(&wait.pointer).cloned();
+        let found = body_value(&exchange.body).pointer(&wait.pointer).cloned();
         if found.as_ref() == Some(&wait.equals) {
             return Ok(exchange);
         }
@@ -632,11 +762,27 @@ mod tests {
                         .iter()
                         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                         .collect(),
-                    body: body.to_owned(),
+                    body: body.as_bytes().to_vec(),
                 })
                 .collect();
             Self {
                 replies: RefCell::new(replies),
+                seen: RefCell::default(),
+            }
+        }
+    }
+
+    impl Fake {
+        fn with_bytes(status: u16, headers: &[(&str, &str)], bytes: Vec<u8>) -> Self {
+            Self {
+                replies: RefCell::new(vec![Exchange {
+                    status,
+                    headers: headers
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                    body: bytes,
+                }]),
                 seen: RefCell::default(),
             }
         }
@@ -648,13 +794,13 @@ mod tests {
             method: &str,
             url: &str,
             headers: &BTreeMap<String, String>,
-            body: Option<&str>,
+            body: Option<&[u8]>,
         ) -> Result<Exchange> {
             self.seen.borrow_mut().push((
                 method.into(),
                 url.into(),
                 headers.clone(),
-                body.map(Into::into),
+                body.map(|b| String::from_utf8_lossy(b).into_owned()),
             ));
             self.replies.borrow_mut().pop().context("no reply queued")
         }
@@ -675,6 +821,111 @@ mod tests {
 
     const UUID_A: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
     const UUID_B: &str = "ffffffff-0000-1111-2222-333333333333";
+
+    // req: CR-2 (a step can send a repository file as its raw body; `body`
+    // and `body_file` together are refused)
+    #[test]
+    fn a_body_file_is_sent_as_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("blob.bin"), [0x1f, 0x8b, 0xff, 0x00]).unwrap();
+        let s = scenario(
+            "name = \"f\"\n[[step]]\nname = \"a\"\nmethod = \"PUT\"\npath = \"/\"\nbody_file = \"blob.bin\"\n",
+        );
+        let vars = BTreeMap::new();
+        assert_eq!(
+            request_body(&s.steps[0], root.path(), &vars).unwrap(),
+            Some(vec![0x1f, 0x8b, 0xff, 0x00])
+        );
+        let both = scenario(
+            "name = \"f\"\n[[step]]\nname = \"a\"\npath = \"/\"\nbody = \"{}\"\nbody_file = \"blob.bin\"\n",
+        );
+        assert!(request_body(&both.steps[0], root.path(), &vars).is_err());
+        let missing = scenario(
+            "name = \"f\"\n[[step]]\nname = \"a\"\npath = \"/\"\nbody_file = \"nope.bin\"\n",
+        );
+        assert!(request_body(&missing.steps[0], root.path(), &vars).is_err());
+
+        // The recording names the file, and the transport gets its bytes.
+        let mut s = s;
+        s.root = root.path().to_path_buf();
+        let fake = Fake::new(vec![(200, &[], "")]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(
+            rec["steps"][0]["request"]["body"],
+            json!({"file": "blob.bin"})
+        );
+        assert_eq!(
+            fake.seen.borrow()[0].3.as_deref(),
+            Some(String::from_utf8_lossy(&[0x1f, 0x8b, 0xff, 0x00]).as_ref())
+        );
+    }
+
+    fn capture_snapshot() -> Vec<u8> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        std::fs::read(root.join("fixtures/wire/rpc/nomad-2.0.7/snapshot.snap")).unwrap()
+    }
+
+    fn digest_of(bytes: &[u8]) -> String {
+        use sha2::Digest as _;
+        let sum = sha2::Sha256::digest(bytes);
+        format!("sha-256={}", base64_std(&sum))
+    }
+
+    // req: CR-2 (a snapshot archive is recorded as its shape: files in
+    // order, meta.json's keys and version, whether the sums and the Digest
+    // header match; never its volatile bytes)
+    #[test]
+    fn archives_are_summarised() {
+        let snap = capture_snapshot();
+        let good = digest_of(&snap);
+        let summary = summarise_archive(&snap, Some(&good));
+        assert_eq!(
+            summary,
+            json!({"archive": {
+                "files": ["meta.json", "state.bin", "SHA256SUMS"],
+                "meta_keys": ["Configuration", "ConfigurationIndex", "ID", "Index", "Peers", "Size", "Term", "Version"],
+                "version": 1,
+                "sums_ok": true,
+                "digest_ok": true,
+            }})
+        );
+        let bad = summarise_archive(&snap, Some("sha-256=AAAA"));
+        assert_eq!(bad["archive"]["digest_ok"], false);
+        assert_eq!(
+            summarise_archive(&snap, None)["archive"]["digest_ok"],
+            false
+        );
+        // Not an archive at all.
+        assert_eq!(
+            summarise_archive(b"garbage", None),
+            json!({"archive": {"error": true}})
+        );
+
+        // Through a recording, from bytes that are not UTF-8.
+        let s = scenario(
+            "name = \"s\"\n[[step]]\nname = \"save\"\npath = \"/v1/operator/snapshot\"\narchive = true\n",
+        );
+        let fake = Fake::with_bytes(200, &[("digest", &good)], snap.clone());
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(rec["steps"][0]["response"]["body"], summary);
+        // A binary body of a step that is not an archive keeps its length.
+        let s = scenario("name = \"s\"\n[[step]]\nname = \"bin\"\npath = \"/\"\n");
+        let fake = Fake::with_bytes(200, &[], vec![0xff, 0xfe, 0x00]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(rec["steps"][0]["response"]["body"], json!({"bytes": 3}));
+    }
+
+    // req: CR-2 (a scenario names the compose profile it is recorded
+    // against; the default is the dev reference)
+    #[test]
+    fn the_profile_is_read() {
+        let with = scenario(
+            "name = \"p\"\nprofile = \"reference-server\"\n[[step]]\nname = \"a\"\npath = \"/\"\n",
+        );
+        assert_eq!(with.profile(), "reference-server");
+        let without = scenario("name = \"p\"\n[[step]]\nname = \"a\"\npath = \"/\"\n");
+        assert_eq!(without.profile(), "reference");
+    }
 
     // req: CR-2 (a step whose path carries a captured index records the
     // path as written, so the index's shift between runs is no difference)
@@ -744,7 +995,7 @@ path = "/v1/c?next_token=${idx}"
         assert_eq!(reply.headers["location"], "/v1/job/");
         assert_eq!(
             reply.body,
-            "<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n"
+            b"<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n"
         );
     }
 
@@ -1075,15 +1326,19 @@ path = "/v1/status/peers"
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         deflated.write_all(b"job not found").unwrap();
         let deflated = deflated.finish().unwrap();
-        assert_eq!(decode_body(Some("gzip"), gz).unwrap(), "[1]");
+        assert_eq!(decode_body(Some("gzip"), gz).unwrap(), b"[1]");
         assert_eq!(
             decode_body(Some("deflate"), deflated).unwrap(),
-            "job not found"
+            b"job not found"
         );
-        assert_eq!(decode_body(None, b"plain".to_vec()).unwrap(), "plain");
-        assert_eq!(decode_body(Some("br"), b"x".to_vec()).unwrap(), "x");
+        assert_eq!(decode_body(None, b"plain".to_vec()).unwrap(), b"plain");
+        assert_eq!(decode_body(Some("br"), b"x".to_vec()).unwrap(), b"x");
         assert!(decode_body(Some("gzip"), b"not gzip".to_vec()).is_err());
-        assert!(decode_body(None, vec![0xff, 0xfe]).is_err(), "not UTF-8");
+        assert_eq!(
+            decode_body(None, vec![0xff, 0xfe]).unwrap(),
+            [0xff, 0xfe],
+            "binary bodies are kept"
+        );
 
         let s = scenario(
             r#"

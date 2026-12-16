@@ -6,6 +6,7 @@
 #
 # Profiles:
 #   reference   Nomad 2.0.7 dev agent (server + client) on :4646
+#   reference-server  Nomad 2.0.7 server without -dev on :4646 (snapshots)
 #   consul      Consul dev agent on :8500
 #   vault       Vault dev server on :8200 (root token "root")
 #   mixed       Go servers + ronin clients and vice versa      (Phase 2; needs `ronin agent`)
@@ -30,6 +31,22 @@ services:
     volumes:
       - ./reference/nomad.hcl:/etc/nomad.d/nomad.hcl:ro,Z
       - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
+    ports:
+      - "4646:4646"
+    healthcheck:
+      test: ["CMD", "nomad", "status"]
+      interval: 5s
+      retries: 12
+
+  # A 2.0.7 server without -dev: the dev agent cannot save or restore
+  # snapshots (jobs HTTP API plan H16, Q99), so snapshot scenarios are
+  # recorded against this one. Server only; no client.
+  nomad-reference-server:
+    profiles: ["reference-server"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: nomad-reference-server
+    entrypoint: ["nomad"]
+    command: ["agent", "-server", "-bootstrap-expect=1", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO"]
     ports:
       - "4646:4646"
     healthcheck:

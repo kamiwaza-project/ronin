@@ -2607,6 +2607,7 @@ Routes come from the public API docs (https://developer.hashicorp.com/nomad/api-
   - A valid archive: 200, empty body, `Content-Length: 0`, no `Content-Type`, no index headers.
   - Errors, all 500, under the lead `failed to restore from snapshot: `:
     - empty body: `failed to decompress snapshot: EOF`;
+    - a longer text that is not gzip: `failed to decompress snapshot: gzip: invalid header` (Task 75);
     - `garbage` (7 bytes): `failed to decompress snapshot: unexpected EOF`;
     - gzip of a text that is not a tar: `failed to read snapshot file: failed reading snapshot: unexpected EOF`;
     - `state.bin` changed after the sums: `failed to read snapshot file: failed checking integrity of snapshot: hash check failed for "state.bin"`;
@@ -2656,15 +2657,15 @@ Not in H16:
   - A gzipped answer keeps the `Digest` of the inner archive and has no `Content-Type` (recorded).
 - **Q101 (snapshot restore, recorded):**
   - The body is read whole; there is no size limit (provisional: the reference sets none).
-  - The state is replaced at the log's next index; the tables keep the snapshot's table indexes. The leader starts over on the restored state (`Leader::establish`). Then the log writes what the snapshot lacked: `nomad_defaults()` as the scheduler configuration when there is none (H15 ruling), and the default autopilot configuration (always, as it is never in a snapshot). Waiting blocking queries wake.
+  - The state is replaced at the index above both the log's and the snapshot's (corrected by Task 75: the reference's next write lands above both); the tables keep the snapshot's table indexes. The leader starts over on the restored state (`Leader::establish`). Then the log writes what the snapshot lacked: `nomad_defaults()` as the scheduler configuration when there is none (H15 ruling), and the default autopilot configuration (always, as it is never in a snapshot). Waiting blocking queries wake.
   - The Raft configuration is not restored.
   - Error texts: the recorded five, each with its lead; ronin's other archive errors (a duplicate or extra file, `meta.json` that does not parse, a size mismatch, a `state.bin` that does not decode) are 500 `failed to restore from snapshot: <ronin's error>` (provisional). A failed restore changes nothing.
 - **Q102 (the cluster view, provisional where not recorded):** `ClusterStatus` gains `servers() -> Vec<RaftServer>`, the one place routes learn the servers (H15 ruling). The dev agent has one server: `ID` the agent ID, `Name` `<node name>.<region>`, `Address` the advertised RPC address, leader, voter, term 1, stable since the agent started. `leader()` and `peers()` stay as they are.
-- **Q103 (Raft routes, recorded):** the configuration, peer removal and leadership transfer answer as observed. Removing the dev agent's own ID is the recorded 500 and changes nothing. A transfer to itself is the recorded `Noop`. The ID check is Go's UUID parse: 36 characters, else `uuid string is wrong length`. A 36-character value that is not a UUID answers what Task 75 records.
+- **Q103 (Raft routes, recorded):** the configuration, peer removal and leadership transfer answer as observed. Removing the dev agent's own ID is the recorded 500 and changes nothing. A transfer to itself is the recorded `Noop`. The ID check is Go's UUID parse: 36 characters, else `uuid string is wrong length`. A 36-character value that is not a UUID is 400 `id must be a uuid: encoding/hex: invalid byte: U+007A 'z'` (recorded: Go's hex error for the first bad character, `U+%04X '%c'`).
 - **Q104 (autopilot configuration, recorded):**
   - Stored as a singleton beside the scheduler configuration, without a table index and not in snapshots. The bootstrap writes the default at index 1, with the pools.
   - Reads answer the bare configuration without index headers and do not block.
-  - Writes as observed: `gojson` with the lead `Error parsing autopilot config: `, Go durations through `duration::parse_go` (`time: invalid duration "x"` uses `go::quote`), `cas` as in Q95, and the bare `true`/`false` answer.
+  - Writes as observed (Task 75 adds: a `null` body writes all zeros, `1.5h` is kept, `300` is `time: missing unit in duration "300"`, a `MinQuorum` of 2^64 is `cannot unmarshal number 18446744073709551616 … of type uint`): `gojson` with the lead `Error parsing autopilot config: `, Go durations through `duration::parse_go` (`time: invalid duration "x"` uses `go::quote`), `cas` as in Q95, and the bare `true`/`false` answer.
   - Nothing reads it yet. Autopilot itself is the Raft milestone.
 - **Q105 (autopilot health, partly recorded):** one entry for the dev agent: `LastContact` `"0s"`, `SerfStatus` `"alive"`, `Version` `"2.0.7"` (OQ-03), `LastTerm` 1, `LastIndex` the state's index, `StableSince` the agent's start, to the second. `FailureTolerance` 0, `Healthy` true.
 - **Q106 (variables and snapshots, a known gap):**

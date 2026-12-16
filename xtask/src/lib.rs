@@ -335,7 +335,8 @@ fn fixtures_command(command: FixturesCommand, root: &Path, out: &mut dyn Write) 
         } => {
             let transport = fixtures::HttpTransport::default();
             for path in scenarios {
-                let scenario = fixtures::Scenario::load(&root.join(&path))?;
+                let mut scenario = fixtures::Scenario::load(&root.join(&path))?;
+                scenario.root = root.to_path_buf();
                 let recording = fixtures::record(&scenario, &target, &transport)?;
                 let file = root.join(&dir).join(format!("{}.json", scenario.name));
                 fixtures::write(&file, &recording)?;

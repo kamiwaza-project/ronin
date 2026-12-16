@@ -1,0 +1,2712 @@
+{
+  "scenario": "snapshot",
+  "steps": [
+    {
+      "name": "save",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "archive": {
+            "digest_ok": true,
+            "files": [
+              "meta.json",
+              "state.bin",
+              "SHA256SUMS"
+            ],
+            "meta_keys": [
+              "Configuration",
+              "ConfigurationIndex",
+              "ID",
+              "Index",
+              "Peers",
+              "Size",
+              "Term",
+              "Version"
+            ],
+            "sums_ok": true,
+            "version": 1
+          }
+        },
+        "headers": {
+          "content-type": "application/x-gzip"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "save-stale",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/snapshot?stale"
+      },
+      "response": {
+        "body": {
+          "archive": {
+            "digest_ok": true,
+            "files": [
+              "meta.json",
+              "state.bin",
+              "SHA256SUMS"
+            ],
+            "meta_keys": [
+              "Configuration",
+              "ConfigurationIndex",
+              "ID",
+              "Index",
+              "Peers",
+              "Size",
+              "Term",
+              "Version"
+            ],
+            "sums_ok": true,
+            "version": 1
+          }
+        },
+        "headers": {
+          "content-type": "application/x-gzip"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "save-gzip",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "body": {
+            "archive": {
+              "digest_ok": true,
+              "files": [
+                "meta.json",
+                "state.bin",
+                "SHA256SUMS"
+              ],
+              "meta_keys": [
+                "Configuration",
+                "ConfigurationIndex",
+                "ID",
+                "Index",
+                "Peers",
+                "Size",
+                "Term",
+                "Version"
+              ],
+              "sums_ok": true,
+              "version": 1
+            }
+          },
+          "encoding": "gzip"
+        },
+        "headers": {},
+        "status": 200
+      }
+    },
+    {
+      "name": "save-delete",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "restore-empty",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "failed to restore from snapshot: failed to decompress snapshot: EOF"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "restore-garbage",
+      "request": {
+        "body": {
+          "text": "garbage"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "failed to restore from snapshot: failed to decompress snapshot: unexpected EOF"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "restore-long-text",
+      "request": {
+        "body": {
+          "text": "this is not a snapshot archive, only text"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "failed to restore from snapshot: failed to decompress snapshot: gzip: invalid header"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "restore-not-tar",
+      "request": {
+        "body": {
+          "file": "fixtures/api/files/not-tar.gz"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "failed to restore from snapshot: failed to read snapshot file: failed reading snapshot: unexpected EOF"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "restore-bad-sum",
+      "request": {
+        "body": {
+          "file": "fixtures/api/files/bad-sum.snap"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "failed to restore from snapshot: failed to read snapshot file: failed checking integrity of snapshot: hash check failed for \"state.bin\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "restore-no-sums",
+      "request": {
+        "body": {
+          "file": "fixtures/api/files/no-sums.snap"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "text": "failed to restore from snapshot: failed to read snapshot file: failed checking integrity of snapshot: file missing for \"meta.json\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "jobs-before",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "restore-capture",
+      "request": {
+        "body": {
+          "file": "fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": null,
+        "headers": {},
+        "status": 200
+      }
+    },
+    {
+      "name": "jobs",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:4>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "capture",
+            "JobModifyIndex": "<index:26>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:4>",
+              "JobID": "capture",
+              "ModifyIndex": "<index:28>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 1,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:27>",
+            "Multiregion": null,
+            "Name": "capture",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "dead",
+            "StatusDescription": "",
+            "Stop": true,
+            "SubmitTime": 1792088740536706148,
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:7>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "features",
+            "JobModifyIndex": "<index:23>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:7>",
+              "JobID": "features",
+              "ModifyIndex": "<index:25>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 1,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:24>",
+            "Multiregion": null,
+            "Name": "features",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "dead",
+            "StatusDescription": "",
+            "Stop": true,
+            "SubmitTime": 1792088740314975944,
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:11>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "features2",
+            "JobModifyIndex": "<index:11>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:11>",
+              "JobID": "features2",
+              "ModifyIndex": "<index:14>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 1,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:14>",
+            "Multiregion": null,
+            "Name": "features2",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "dead",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": 1792088734342300504,
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:28>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "job",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/capture"
+      },
+      "response": {
+        "body": {
+          "Affinities": null,
+          "AllAtOnce": false,
+          "Constraints": null,
+          "ConsulNamespace": "",
+          "CreateIndex": "<index:4>",
+          "Datacenters": [
+            "*"
+          ],
+          "DispatchIdempotencyToken": "",
+          "Dispatched": false,
+          "ID": "capture",
+          "JobModifyIndex": "<index:26>",
+          "Meta": null,
+          "ModifyIndex": "<index:27>",
+          "Multiregion": null,
+          "Name": "capture",
+          "Namespace": "default",
+          "NodePool": "default",
+          "NomadTokenID": "",
+          "ParameterizedJob": null,
+          "ParentID": "",
+          "Payload": null,
+          "Periodic": null,
+          "Priority": 50,
+          "Region": "global",
+          "Spreads": null,
+          "Stable": true,
+          "Status": "dead",
+          "StatusDescription": "",
+          "Stop": true,
+          "SubmitTime": 1792088740536706148,
+          "TaskGroups": [
+            {
+              "Affinities": null,
+              "Constraints": [
+                {
+                  "LTarget": "${attr.nomad.service_discovery}",
+                  "Operand": "=",
+                  "RTarget": "true"
+                }
+              ],
+              "Consul": null,
+              "Count": 1,
+              "Disconnect": null,
+              "EphemeralDisk": {
+                "Migrate": false,
+                "SizeMB": 300,
+                "Sticky": false
+              },
+              "HasPerAllocVolumes": false,
+              "MaxClientDisconnect": null,
+              "MaxRunDuration": null,
+              "Meta": null,
+              "Migrate": {
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000
+              },
+              "Name": "g",
+              "Networks": null,
+              "PreventRescheduleOnLost": false,
+              "ReschedulePolicy": {
+                "Attempts": 0,
+                "Delay": 30000000000,
+                "DelayFunction": "exponential",
+                "Interval": 0,
+                "MaxDelay": 3600000000000,
+                "Unlimited": true
+              },
+              "RestartPolicy": {
+                "Attempts": 2,
+                "Delay": 15000000000,
+                "Interval": 1800000000000,
+                "Mode": "fail",
+                "RenderTemplates": false
+              },
+              "Scaling": null,
+              "Services": [
+                {
+                  "Address": "",
+                  "AddressMode": "auto",
+                  "CanaryMeta": null,
+                  "CanaryTags": null,
+                  "Checks": null,
+                  "Cluster": "default",
+                  "Connect": null,
+                  "EnableTagOverride": false,
+                  "Identity": null,
+                  "Kind": "",
+                  "Meta": null,
+                  "Name": "capture-svc",
+                  "Namespace": "default",
+                  "OnUpdate": "require_healthy",
+                  "PortLabel": "",
+                  "Provider": "nomad",
+                  "TaggedAddresses": null,
+                  "Tags": null,
+                  "TaskName": "",
+                  "Weights": null
+                }
+              ],
+              "ShutdownDelay": null,
+              "Spreads": null,
+              "StopAfterClientDisconnect": null,
+              "Tasks": [
+                {
+                  "Actions": null,
+                  "Affinities": null,
+                  "Artifacts": null,
+                  "CSIPluginConfig": null,
+                  "Config": {
+                    "args": [
+                      "-c",
+                      "echo started; while true; do echo tick; sleep 1; done"
+                    ],
+                    "command": "/bin/sh"
+                  },
+                  "Constraints": null,
+                  "Consul": null,
+                  "DispatchPayload": null,
+                  "Driver": "raw_exec",
+                  "Env": null,
+                  "Identities": null,
+                  "Identity": {
+                    "Audience": [
+                      "nomadproject.io"
+                    ],
+                    "ChangeMode": "",
+                    "ChangeSignal": "",
+                    "Env": false,
+                    "ExtraClaims": null,
+                    "File": false,
+                    "Filepath": "",
+                    "Name": "default",
+                    "ServiceName": "",
+                    "TTL": 0
+                  },
+                  "KillSignal": "",
+                  "KillTimeout": 5000000000,
+                  "Kind": "",
+                  "Leader": false,
+                  "Lifecycle": null,
+                  "LogConfig": {
+                    "Disabled": false,
+                    "MaxFileSizeMB": 10,
+                    "MaxFiles": 10
+                  },
+                  "Meta": null,
+                  "Name": "t",
+                  "Resources": {
+                    "CPU": 50,
+                    "Cores": 0,
+                    "Devices": null,
+                    "DiskMB": 0,
+                    "IOPS": 0,
+                    "MemoryMB": 32,
+                    "MemoryMaxMB": 0,
+                    "NUMA": null,
+                    "Networks": null,
+                    "SecretsMB": 0
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "ScalingPolicies": null,
+                  "Schedule": null,
+                  "Secrets": null,
+                  "Services": null,
+                  "ShutdownDelay": 0,
+                  "Templates": [
+                    {
+                      "ChangeMode": "restart",
+                      "ChangeScript": null,
+                      "ChangeSignal": "",
+                      "DestPath": "local/out.txt",
+                      "EmbeddedTmpl": "value={{ with nomadVar \"nomad/jobs/capture\" }}{{ .key }}{{ end }}",
+                      "Envvars": false,
+                      "ErrMissingKey": false,
+                      "Gid": null,
+                      "LeftDelim": "{{",
+                      "Once": false,
+                      "Perms": "0644",
+                      "RightDelim": "}}",
+                      "SourcePath": "",
+                      "Splay": 5000000000,
+                      "Uid": null,
+                      "VaultGrace": 0,
+                      "Wait": null
+                    }
+                  ],
+                  "User": "",
+                  "Vault": null,
+                  "VolumeMounts": null
+                }
+              ],
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "checks",
+                "HealthyDeadline": 300000000000,
+                "MaxParallel": 1,
+                "MinHealthyTime": 10000000000,
+                "ProgressDeadline": 600000000000,
+                "Stagger": 30000000000
+              },
+              "Volumes": null
+            }
+          ],
+          "Type": "service",
+          "UI": null,
+          "Update": {
+            "AutoPromote": false,
+            "AutoRevert": false,
+            "Canary": 0,
+            "HealthCheck": "",
+            "HealthyDeadline": 0,
+            "MaxParallel": 1,
+            "MinHealthyTime": 0,
+            "ProgressDeadline": 0,
+            "Stagger": 30000000000
+          },
+          "VaultNamespace": "",
+          "Version": 1,
+          "VersionTag": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:27>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "job-versions",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/features/versions"
+      },
+      "response": {
+        "body": {
+          "Diffs": null,
+          "Index": "<index:24>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "Versions": [
+            {
+              "Affinities": null,
+              "AllAtOnce": false,
+              "Constraints": null,
+              "ConsulNamespace": "",
+              "CreateIndex": "<index:7>",
+              "Datacenters": [
+                "*"
+              ],
+              "DispatchIdempotencyToken": "",
+              "Dispatched": false,
+              "ID": "features",
+              "JobModifyIndex": "<index:23>",
+              "Meta": null,
+              "ModifyIndex": "<index:24>",
+              "Multiregion": null,
+              "Name": "features",
+              "Namespace": "default",
+              "NodePool": "default",
+              "NomadTokenID": "",
+              "ParameterizedJob": null,
+              "ParentID": "",
+              "Payload": null,
+              "Periodic": null,
+              "Priority": 50,
+              "Region": "global",
+              "Spreads": null,
+              "Stable": false,
+              "Status": "dead",
+              "StatusDescription": "",
+              "Stop": true,
+              "SubmitTime": 1792088740314975944,
+              "TaskGroups": [
+                {
+                  "Affinities": null,
+                  "Constraints": [
+                    {
+                      "LTarget": "${attr.nomad.version}",
+                      "Operand": "semver",
+                      "RTarget": ">= 1.7.0-a"
+                    }
+                  ],
+                  "Consul": null,
+                  "Count": 1,
+                  "Disconnect": {
+                    "LostAfter": 3600000000000,
+                    "Reconcile": "keep_original",
+                    "Replace": false,
+                    "StopOnClientAfter": null
+                  },
+                  "EphemeralDisk": {
+                    "Migrate": false,
+                    "SizeMB": 300,
+                    "Sticky": false
+                  },
+                  "HasPerAllocVolumes": false,
+                  "MaxClientDisconnect": null,
+                  "MaxRunDuration": null,
+                  "Meta": null,
+                  "Migrate": {
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000
+                  },
+                  "Name": "g",
+                  "Networks": null,
+                  "PreventRescheduleOnLost": false,
+                  "ReschedulePolicy": {
+                    "Attempts": 0,
+                    "Delay": 30000000000,
+                    "DelayFunction": "exponential",
+                    "Interval": 0,
+                    "MaxDelay": 3600000000000,
+                    "Unlimited": true
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "Scaling": null,
+                  "Services": null,
+                  "ShutdownDelay": null,
+                  "Spreads": null,
+                  "StopAfterClientDisconnect": null,
+                  "Tasks": [
+                    {
+                      "Actions": [
+                        {
+                          "Args": [
+                            "hi"
+                          ],
+                          "Command": "/bin/echo",
+                          "Name": "hello"
+                        }
+                      ],
+                      "Affinities": null,
+                      "Artifacts": null,
+                      "CSIPluginConfig": null,
+                      "Config": {
+                        "args": [
+                          "-c",
+                          "while true; do sleep 1; done"
+                        ],
+                        "command": "/bin/sh"
+                      },
+                      "Constraints": null,
+                      "Consul": null,
+                      "DispatchPayload": null,
+                      "Driver": "raw_exec",
+                      "Env": null,
+                      "Identities": [
+                        {
+                          "Audience": [
+                            "capture.example"
+                          ],
+                          "ChangeMode": "signal",
+                          "ChangeSignal": "SIGHUP",
+                          "Env": false,
+                          "ExtraClaims": null,
+                          "File": true,
+                          "Filepath": "local/extra.jwt",
+                          "Name": "extra",
+                          "ServiceName": "",
+                          "TTL": 3600000000000
+                        }
+                      ],
+                      "Identity": {
+                        "Audience": [
+                          "nomadproject.io"
+                        ],
+                        "ChangeMode": "",
+                        "ChangeSignal": "",
+                        "Env": true,
+                        "ExtraClaims": null,
+                        "File": true,
+                        "Filepath": "",
+                        "Name": "default",
+                        "ServiceName": "",
+                        "TTL": 0
+                      },
+                      "KillSignal": "",
+                      "KillTimeout": 5000000000,
+                      "Kind": "",
+                      "Leader": false,
+                      "Lifecycle": null,
+                      "LogConfig": {
+                        "Disabled": false,
+                        "MaxFileSizeMB": 10,
+                        "MaxFiles": 10
+                      },
+                      "Meta": null,
+                      "Name": "t",
+                      "Resources": {
+                        "CPU": 50,
+                        "Cores": 0,
+                        "Devices": null,
+                        "DiskMB": 0,
+                        "IOPS": 0,
+                        "MemoryMB": 32,
+                        "MemoryMaxMB": 0,
+                        "NUMA": null,
+                        "Networks": null,
+                        "SecretsMB": 0
+                      },
+                      "RestartPolicy": {
+                        "Attempts": 2,
+                        "Delay": 15000000000,
+                        "Interval": 1800000000000,
+                        "Mode": "fail",
+                        "RenderTemplates": false
+                      },
+                      "ScalingPolicies": null,
+                      "Schedule": null,
+                      "Secrets": null,
+                      "Services": null,
+                      "ShutdownDelay": 0,
+                      "Templates": [
+                        {
+                          "ChangeMode": "restart",
+                          "ChangeScript": null,
+                          "ChangeSignal": "",
+                          "DestPath": "local/once.txt",
+                          "EmbeddedTmpl": "once={{ env \"NOMAD_ALLOC_ID\" }}",
+                          "Envvars": false,
+                          "ErrMissingKey": false,
+                          "Gid": null,
+                          "LeftDelim": "{{",
+                          "Once": true,
+                          "Perms": "0644",
+                          "RightDelim": "}}",
+                          "SourcePath": "",
+                          "Splay": 5000000000,
+                          "Uid": null,
+                          "VaultGrace": 0,
+                          "Wait": null
+                        }
+                      ],
+                      "User": "",
+                      "Vault": null,
+                      "VolumeMounts": null
+                    }
+                  ],
+                  "Update": {
+                    "AutoPromote": false,
+                    "AutoRevert": false,
+                    "Canary": 0,
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000,
+                    "ProgressDeadline": 600000000000,
+                    "Stagger": 30000000000
+                  },
+                  "Volumes": null
+                }
+              ],
+              "Type": "service",
+              "UI": {
+                "Description": "Capture of **2.0** job fields",
+                "Links": [
+                  {
+                    "Label": "Docs",
+                    "Url": "https://developer.hashicorp.com/nomad"
+                  }
+                ]
+              },
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "",
+                "HealthyDeadline": 0,
+                "MaxParallel": 1,
+                "MinHealthyTime": 0,
+                "ProgressDeadline": 0,
+                "Stagger": 30000000000
+              },
+              "VaultNamespace": "",
+              "Version": 1,
+              "VersionTag": {
+                "Description": "first tag",
+                "Name": "v1",
+                "TaggedTime": 1792088734222782817
+              }
+            },
+            {
+              "Affinities": null,
+              "AllAtOnce": false,
+              "Constraints": null,
+              "ConsulNamespace": "",
+              "CreateIndex": "<index:7>",
+              "Datacenters": [
+                "*"
+              ],
+              "DispatchIdempotencyToken": "",
+              "Dispatched": false,
+              "ID": "features",
+              "JobModifyIndex": "<index:7>",
+              "Meta": null,
+              "ModifyIndex": "<index:10>",
+              "Multiregion": null,
+              "Name": "features",
+              "Namespace": "default",
+              "NodePool": "default",
+              "NomadTokenID": "",
+              "ParameterizedJob": null,
+              "ParentID": "",
+              "Payload": null,
+              "Periodic": null,
+              "Priority": 50,
+              "Region": "global",
+              "Spreads": null,
+              "Stable": false,
+              "Status": "running",
+              "StatusDescription": "",
+              "Stop": false,
+              "SubmitTime": 1792088733957924312,
+              "TaskGroups": [
+                {
+                  "Affinities": null,
+                  "Constraints": [
+                    {
+                      "LTarget": "${attr.nomad.version}",
+                      "Operand": "semver",
+                      "RTarget": ">= 1.7.0-a"
+                    }
+                  ],
+                  "Consul": null,
+                  "Count": 1,
+                  "Disconnect": {
+                    "LostAfter": 3600000000000,
+                    "Reconcile": "keep_original",
+                    "Replace": false,
+                    "StopOnClientAfter": null
+                  },
+                  "EphemeralDisk": {
+                    "Migrate": false,
+                    "SizeMB": 300,
+                    "Sticky": false
+                  },
+                  "HasPerAllocVolumes": false,
+                  "MaxClientDisconnect": null,
+                  "MaxRunDuration": null,
+                  "Meta": null,
+                  "Migrate": {
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000
+                  },
+                  "Name": "g",
+                  "Networks": null,
+                  "PreventRescheduleOnLost": false,
+                  "ReschedulePolicy": {
+                    "Attempts": 0,
+                    "Delay": 30000000000,
+                    "DelayFunction": "exponential",
+                    "Interval": 0,
+                    "MaxDelay": 3600000000000,
+                    "Unlimited": true
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "Scaling": null,
+                  "Services": null,
+                  "ShutdownDelay": null,
+                  "Spreads": null,
+                  "StopAfterClientDisconnect": null,
+                  "Tasks": [
+                    {
+                      "Actions": [
+                        {
+                          "Args": [
+                            "hi"
+                          ],
+                          "Command": "/bin/echo",
+                          "Name": "hello"
+                        }
+                      ],
+                      "Affinities": null,
+                      "Artifacts": null,
+                      "CSIPluginConfig": null,
+                      "Config": {
+                        "args": [
+                          "-c",
+                          "while true; do sleep 1; done"
+                        ],
+                        "command": "/bin/sh"
+                      },
+                      "Constraints": null,
+                      "Consul": null,
+                      "DispatchPayload": null,
+                      "Driver": "raw_exec",
+                      "Env": null,
+                      "Identities": [
+                        {
+                          "Audience": [
+                            "capture.example"
+                          ],
+                          "ChangeMode": "signal",
+                          "ChangeSignal": "SIGHUP",
+                          "Env": false,
+                          "ExtraClaims": null,
+                          "File": true,
+                          "Filepath": "local/extra.jwt",
+                          "Name": "extra",
+                          "ServiceName": "",
+                          "TTL": 3600000000000
+                        }
+                      ],
+                      "Identity": {
+                        "Audience": [
+                          "nomadproject.io"
+                        ],
+                        "ChangeMode": "",
+                        "ChangeSignal": "",
+                        "Env": true,
+                        "ExtraClaims": null,
+                        "File": true,
+                        "Filepath": "",
+                        "Name": "default",
+                        "ServiceName": "",
+                        "TTL": 0
+                      },
+                      "KillSignal": "",
+                      "KillTimeout": 5000000000,
+                      "Kind": "",
+                      "Leader": false,
+                      "Lifecycle": null,
+                      "LogConfig": {
+                        "Disabled": false,
+                        "MaxFileSizeMB": 10,
+                        "MaxFiles": 10
+                      },
+                      "Meta": null,
+                      "Name": "t",
+                      "Resources": {
+                        "CPU": 50,
+                        "Cores": 0,
+                        "Devices": null,
+                        "DiskMB": 0,
+                        "IOPS": 0,
+                        "MemoryMB": 32,
+                        "MemoryMaxMB": 0,
+                        "NUMA": null,
+                        "Networks": null,
+                        "SecretsMB": 0
+                      },
+                      "RestartPolicy": {
+                        "Attempts": 2,
+                        "Delay": 15000000000,
+                        "Interval": 1800000000000,
+                        "Mode": "fail",
+                        "RenderTemplates": false
+                      },
+                      "ScalingPolicies": null,
+                      "Schedule": null,
+                      "Secrets": null,
+                      "Services": null,
+                      "ShutdownDelay": 0,
+                      "Templates": [
+                        {
+                          "ChangeMode": "restart",
+                          "ChangeScript": null,
+                          "ChangeSignal": "",
+                          "DestPath": "local/once.txt",
+                          "EmbeddedTmpl": "once={{ env \"NOMAD_ALLOC_ID\" }}",
+                          "Envvars": false,
+                          "ErrMissingKey": false,
+                          "Gid": null,
+                          "LeftDelim": "{{",
+                          "Once": true,
+                          "Perms": "0644",
+                          "RightDelim": "}}",
+                          "SourcePath": "",
+                          "Splay": 5000000000,
+                          "Uid": null,
+                          "VaultGrace": 0,
+                          "Wait": null
+                        }
+                      ],
+                      "User": "",
+                      "Vault": null,
+                      "VolumeMounts": null
+                    }
+                  ],
+                  "Update": {
+                    "AutoPromote": false,
+                    "AutoRevert": false,
+                    "Canary": 0,
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000,
+                    "ProgressDeadline": 600000000000,
+                    "Stagger": 30000000000
+                  },
+                  "Volumes": null
+                }
+              ],
+              "Type": "service",
+              "UI": {
+                "Description": "Capture of **2.0** job fields",
+                "Links": [
+                  {
+                    "Label": "Docs",
+                    "Url": "https://developer.hashicorp.com/nomad"
+                  }
+                ]
+              },
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "",
+                "HealthyDeadline": 0,
+                "MaxParallel": 1,
+                "MinHealthyTime": 0,
+                "ProgressDeadline": 0,
+                "Stagger": 30000000000
+              },
+              "VaultNamespace": "",
+              "Version": 0,
+              "VersionTag": {
+                "Description": "first tag",
+                "Name": "v1",
+                "TaggedTime": 1792088734222782817
+              }
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:24>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "job-summary",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/capture/summary"
+      },
+      "response": {
+        "body": {
+          "Children": {
+            "Dead": 0,
+            "Pending": 0,
+            "Running": 0
+          },
+          "CreateIndex": "<index:4>",
+          "JobID": "capture",
+          "ModifyIndex": "<index:28>",
+          "Namespace": "default",
+          "Summary": {
+            "g": {
+              "Complete": 1,
+              "Failed": 0,
+              "Lost": 0,
+              "Queued": 0,
+              "Running": 0,
+              "Starting": 0,
+              "Unknown": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:28>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "nodes",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/nodes"
+      },
+      "response": {
+        "body": [
+          {
+            "Address": "10.89.77.30",
+            "CreateIndex": "<index:3>",
+            "Datacenter": "dc1",
+            "Drain": false,
+            "Drivers": {
+              "docker": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "Failed to connect to docker daemon",
+                "Healthy": false,
+                "UpdateTime": "2026-10-15T18:25:26.937990536Z"
+              },
+              "exec": {
+                "Attributes": {
+                  "driver.exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-10-15T18:25:26.93678603Z"
+              },
+              "java": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-10-15T18:25:26.936565946Z"
+              },
+              "qemu": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-10-15T18:25:26.937385325Z"
+              },
+              "raw_exec": {
+                "Attributes": {
+                  "driver.raw_exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-10-15T18:25:26.936785155Z"
+              }
+            },
+            "HostVolumes": {},
+            "ID": "<uuid:1>",
+            "LastDrain": {
+              "AccessorID": "token:acls-disabled",
+              "Meta": {},
+              "StartedAt": "2026-10-15T18:25:34Z",
+              "Status": "canceled",
+              "UpdatedAt": "2026-10-15T18:25:37Z"
+            },
+            "ModifyIndex": "<index:15>",
+            "Name": "a602f352567a",
+            "NodeClass": "",
+            "NodePool": "default",
+            "SchedulingEligibility": "eligible",
+            "Status": "ready",
+            "StatusDescription": "",
+            "Version": "2.0.7"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:28>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "node-pools",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Node pool with all nodes in the cluster.",
+            "Hash": "mtv2rLvwsNN/jnFouZDH4APDHXgIbOIz9gNX2CSXDpE=",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "all",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          },
+          {
+            "CreateIndex": "<index:1>",
+            "Description": "Default node pool.",
+            "Hash": "FdBCyS//RxgwzkepdFt/MQv2a+XEX4ZZ7cN42mDxiCk=",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "default",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "namespaces",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/namespaces"
+      },
+      "response": {
+        "body": [
+          {
+            "Capabilities": null,
+            "ConsulConfiguration": null,
+            "CreateIndex": "<index:1>",
+            "Description": "Default shared namespace",
+            "Hash": "C7UbjDwBK0dK8wQq7Izg7SJIzaV+lIo2X7wRtzY3pSw=",
+            "Meta": null,
+            "ModifyIndex": "<index:1>",
+            "Name": "default",
+            "NodePoolConfiguration": null,
+            "OptionalExtraClaims": null,
+            "Quota": "",
+            "RequiredExtraClaims": null,
+            "VaultConfiguration": null
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "evaluations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:4>",
+            "CreateTime": 1792088727862817211,
+            "DeploymentID": "<uuid:2>",
+            "ID": "<uuid:3>",
+            "JobID": "capture",
+            "JobModifyIndex": "<index:4>",
+            "ModifyIndex": "<index:6>",
+            "ModifyTime": 1792088727869413828,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:4>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:7>",
+            "CreateTime": 1792088733957924312,
+            "DeploymentID": "<uuid:4>",
+            "ID": "<uuid:5>",
+            "JobID": "features",
+            "JobModifyIndex": "<index:7>",
+            "ModifyIndex": "<index:9>",
+            "ModifyTime": 1792088733962557460,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:7>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:11>",
+            "CreateTime": 1792088734342300504,
+            "ID": "<uuid:6>",
+            "JobID": "features2",
+            "JobModifyIndex": "<index:11>",
+            "ModifyIndex": "<index:13>",
+            "ModifyTime": 1792088734345769064,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:11>",
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "batch"
+          },
+          {
+            "CreateIndex": "<index:16>",
+            "CreateTime": 1792088737897004889,
+            "DeploymentID": "<uuid:2>",
+            "ID": "<uuid:7>",
+            "JobID": "capture",
+            "ModifyIndex": "<index:18>",
+            "ModifyTime": 1792088737897701976,
+            "Namespace": "default",
+            "NodeID": "<uuid:1>",
+            "NodeModifyIndex": 28,
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 1,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 0,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:16>",
+            "Status": "complete",
+            "TriggeredBy": "node-update",
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:16>",
+            "CreateTime": 1792088737897004889,
+            "DeploymentID": "<uuid:4>",
+            "ID": "<uuid:8>",
+            "JobID": "features",
+            "ModifyIndex": "<index:17>",
+            "ModifyTime": 1792088737897656101,
+            "Namespace": "default",
+            "NodeID": "<uuid:1>",
+            "NodeModifyIndex": 28,
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 1,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 0,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:16>",
+            "Status": "complete",
+            "TriggeredBy": "node-update",
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:20>",
+            "CreateTime": 1792088739528994721,
+            "DeploymentID": "<uuid:2>",
+            "ID": "<uuid:9>",
+            "JobID": "capture",
+            "ModifyIndex": "<index:22>",
+            "ModifyTime": 1792088739785930729,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 1,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 0,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:20>",
+            "Status": "complete",
+            "TriggeredBy": "deployment-watcher",
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:23>",
+            "CreateTime": 1792088740314975944,
+            "DeploymentID": "<uuid:4>",
+            "ID": "<uuid:10>",
+            "JobID": "features",
+            "JobModifyIndex": "<index:23>",
+            "ModifyIndex": "<index:24>",
+            "ModifyTime": 1792088740317333748,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 0,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 1
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:23>",
+            "Status": "complete",
+            "TriggeredBy": "job-deregister",
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:26>",
+            "CreateTime": 1792088740536706148,
+            "DeploymentID": "<uuid:2>",
+            "ID": "<uuid:11>",
+            "JobID": "capture",
+            "JobModifyIndex": "<index:26>",
+            "ModifyIndex": "<index:27>",
+            "ModifyTime": 1792088740538875701,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 0,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 1
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": "<index:26>",
+            "Status": "complete",
+            "TriggeredBy": "job-deregister",
+            "Type": "service"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:27>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "allocations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/allocations"
+      },
+      "response": {
+        "body": [
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:5>",
+            "CreateTime": 1792088727865117848,
+            "DeploymentStatus": {
+              "Canary": false,
+              "Healthy": true,
+              "ModifyIndex": "<index:19>",
+              "Timestamp": "2026-10-15T18:25:38.121101605Z"
+            },
+            "DesiredDescription": "alloc not needed due to job update",
+            "DesiredStatus": "stop",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:3>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:12>",
+            "JobID": "capture",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:28>",
+            "ModifyTime": 1792088740591508425,
+            "Name": "capture.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:1>",
+            "NodeName": "a602f352567a",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088727916040313,
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088727927584997,
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088728116715703,
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "kill_timeout": "5s"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Sent interrupt. Waiting 5s before force killing",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 5000000000,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088740583399759,
+                    "Type": "Killing",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "exit_code": "130",
+                      "oom_killed": "false",
+                      "signal": "2"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Exit Code: 130, Signal: 2",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 130,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 2,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088740586655693,
+                    "Type": "Terminated",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task successfully killed",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088740587052486,
+                    "Type": "Killed",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": "2026-10-15T18:25:40.587550239Z",
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "2026-10-15T18:25:28.116830245Z",
+                "State": "dead"
+              }
+            }
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:8>",
+            "CreateTime": 1792088733959609195,
+            "DeploymentStatus": {
+              "Canary": false,
+              "Healthy": false,
+              "ModifyIndex": "<index:25>",
+              "Timestamp": "2026-10-15T18:25:40.328521263Z"
+            },
+            "DesiredDescription": "alloc not needed due to job update",
+            "DesiredStatus": "stop",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:5>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:13>",
+            "JobID": "features",
+            "JobType": "service",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:25>",
+            "ModifyTime": 1792088740338344229,
+            "Name": "features.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:1>",
+            "NodeName": "a602f352567a",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088733964678471,
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088733968958284,
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088734031752310,
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "kill_timeout": "5s"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Sent interrupt. Waiting 5s before force killing",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 5000000000,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088740320274638,
+                    "Type": "Killing",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "exit_code": "130",
+                      "oom_killed": "false",
+                      "signal": "2"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Exit Code: 130, Signal: 2",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 130,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 2,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088740323499362,
+                    "Type": "Terminated",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task successfully killed",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088740324057865,
+                    "Type": "Killed",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": "2026-10-15T18:25:40.324624368Z",
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "2026-10-15T18:25:34.031776018Z",
+                "State": "dead"
+              }
+            }
+          },
+          {
+            "ClientDescription": "All tasks have completed",
+            "ClientStatus": "complete",
+            "CreateIndex": "<index:12>",
+            "CreateTime": 1792088734343646303,
+            "DeploymentStatus": null,
+            "DesiredDescription": "",
+            "DesiredStatus": "run",
+            "DesiredTransition": {
+              "ForceReschedule": null,
+              "Migrate": null,
+              "MigrateDisablePlacement": null,
+              "NoShutdownDelay": null,
+              "Reschedule": null
+            },
+            "EvalID": "<uuid:6>",
+            "FollowupEvalID": "",
+            "ID": "<uuid:14>",
+            "JobID": "features2",
+            "JobType": "batch",
+            "JobVersion": 0,
+            "ModifyIndex": "<index:14>",
+            "ModifyTime": 1792088735407672598,
+            "Name": "features2.g[0]",
+            "Namespace": "default",
+            "NextAllocation": "",
+            "NodeID": "<uuid:1>",
+            "NodeName": "a602f352567a",
+            "PreemptedAllocations": null,
+            "PreemptedByAllocation": "",
+            "RescheduleTracker": null,
+            "TaskGroup": "g",
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088734348482911,
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088734352849141,
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088734403643398,
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "exit_code": "0",
+                      "oom_killed": "false",
+                      "signal": "0"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Exit Code: 0",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1792088734404937863,
+                    "Type": "Terminated",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": "2026-10-15T18:25:34.407984878Z",
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "2026-10-15T18:25:34.403657773Z",
+                "State": "dead"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:28>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "deployments",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/deployments"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:5>",
+            "CreateTime": 1792088727864671012,
+            "EvalPriority": 50,
+            "ID": "<uuid:2>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:4>",
+            "JobID": "capture",
+            "JobModifyIndex": "<index:4>",
+            "JobSpecModifyIndex": 11,
+            "JobVersion": 0,
+            "ModifyIndex": "<index:21>",
+            "ModifyTime": 1792088739783539800,
+            "Namespace": "default",
+            "Status": "successful",
+            "StatusDescription": "Deployment completed successfully",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 0,
+                "DesiredTotal": 1,
+                "HealthyAllocs": 1,
+                "PlacedAllocs": 1,
+                "PlacedCanaries": null,
+                "ProgressDeadline": 600000000000,
+                "Promoted": false,
+                "RequireProgressBy": "2026-10-15T18:35:38.121101605Z",
+                "UnhealthyAllocs": 0
+              }
+            }
+          },
+          {
+            "CreateIndex": "<index:8>",
+            "CreateTime": 1792088733959302652,
+            "EvalPriority": 50,
+            "ID": "<uuid:4>",
+            "IsMultiregion": false,
+            "JobCreateIndex": "<index:7>",
+            "JobID": "features",
+            "JobModifyIndex": "<index:7>",
+            "JobSpecModifyIndex": 18,
+            "JobVersion": 0,
+            "ModifyIndex": "<index:25>",
+            "ModifyTime": 1792088740338344229,
+            "Namespace": "default",
+            "Status": "cancelled",
+            "StatusDescription": "Cancelled because job is stopped",
+            "TaskGroups": {
+              "g": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "DesiredCanaries": 0,
+                "DesiredTotal": 1,
+                "HealthyAllocs": 0,
+                "PlacedAllocs": 1,
+                "PlacedCanaries": null,
+                "ProgressDeadline": 600000000000,
+                "Promoted": false,
+                "RequireProgressBy": "2026-10-15T18:35:33.959609195Z",
+                "UnhealthyAllocs": 1
+              }
+            }
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:25>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "scheduler-configuration",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/scheduler/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:2>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": "",
+          "SchedulerConfig": {
+            "CreateIndex": "<index:2>",
+            "MemoryOversubscriptionEnabled": false,
+            "ModifyIndex": "<index:2>",
+            "NodeLimitForFeasibilityChecks": 0,
+            "PauseEvalBroker": false,
+            "PreemptionConfig": {
+              "BatchSchedulerEnabled": false,
+              "ServiceSchedulerEnabled": false,
+              "SysBatchSchedulerEnabled": false,
+              "SystemSchedulerEnabled": true
+            },
+            "RejectJobRegistration": false,
+            "SchedulerAlgorithm": "binpack"
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-configuration",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": true,
+          "CreateIndex": "<index:29>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "200ms",
+          "MaxTrailingLogs": 250,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:29>",
+          "ServerStabilizationTime": "10s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "raft-configuration",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/raft/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": 0,
+          "Servers": [
+            {
+              "Address": "<addr>",
+              "ID": "<uuid:15>",
+              "Leader": true,
+              "Node": "<volatile>",
+              "RaftProtocol": "3",
+              "Voter": true
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "restore-capture-post",
+      "request": {
+        "body": {
+          "file": "fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+        },
+        "method": "POST",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": null,
+        "headers": {},
+        "status": 200
+      }
+    },
+    {
+      "name": "jobs-after-post",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": [
+          {
+            "CreateIndex": "<index:4>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "capture",
+            "JobModifyIndex": "<index:26>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:4>",
+              "JobID": "capture",
+              "ModifyIndex": "<index:28>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 1,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:27>",
+            "Multiregion": null,
+            "Name": "capture",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "dead",
+            "StatusDescription": "",
+            "Stop": true,
+            "SubmitTime": 1792088740536706148,
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:7>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "features",
+            "JobModifyIndex": "<index:23>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:7>",
+              "JobID": "features",
+              "ModifyIndex": "<index:25>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 1,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:24>",
+            "Multiregion": null,
+            "Name": "features",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "dead",
+            "StatusDescription": "",
+            "Stop": true,
+            "SubmitTime": 1792088740314975944,
+            "Type": "service"
+          },
+          {
+            "CreateIndex": "<index:11>",
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "features2",
+            "JobModifyIndex": "<index:11>",
+            "JobSummary": {
+              "Children": {
+                "Dead": 0,
+                "Pending": 0,
+                "Running": 0
+              },
+              "CreateIndex": "<index:11>",
+              "JobID": "features2",
+              "ModifyIndex": "<index:14>",
+              "Namespace": "default",
+              "Summary": {
+                "g": {
+                  "Complete": 1,
+                  "Failed": 0,
+                  "Lost": 0,
+                  "Queued": 0,
+                  "Running": 0,
+                  "Starting": 0,
+                  "Unknown": 0
+                }
+              }
+            },
+            "ModifyIndex": "<index:14>",
+            "Multiregion": null,
+            "Name": "features2",
+            "Namespace": "default",
+            "NodePool": "default",
+            "ParameterizedJob": false,
+            "ParentID": "",
+            "Periodic": false,
+            "Priority": 50,
+            "Status": "dead",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": 1792088734342300504,
+            "Type": "batch"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:28>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-post",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": true,
+          "CreateIndex": "<index:30>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "200ms",
+          "MaxTrailingLogs": 250,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:30>",
+          "ServerStabilizationTime": "10s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "save-after-restore",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/snapshot"
+      },
+      "response": {
+        "body": {
+          "archive": {
+            "digest_ok": true,
+            "files": [
+              "meta.json",
+              "state.bin",
+              "SHA256SUMS"
+            ],
+            "meta_keys": [
+              "Configuration",
+              "ConfigurationIndex",
+              "ID",
+              "Index",
+              "Peers",
+              "Size",
+              "Term",
+              "Version"
+            ],
+            "sums_ok": true,
+            "version": 1
+          }
+        },
+        "headers": {
+          "content-type": "application/x-gzip"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

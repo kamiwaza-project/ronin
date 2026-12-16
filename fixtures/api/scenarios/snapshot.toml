@@ -1,0 +1,183 @@
+# Snapshot save and restore over the HTTP API (jobs HTTP API plan H16,
+# Q99–Q101, Q106). Route: https://developer.hashicorp.com/nomad/api-docs/operator/snapshot
+# The 2.0.7 dev agent cannot snapshot (a 500 on save, a panic on restore), so
+# this is recorded against a server without -dev (`reference-server`), and
+# compat-api replays it against ronin's dev agent, which snapshots (Q99).
+# It restores the 2.0.7 capture snapshot (SNAP-001) and reads what it holds;
+# variables are left out until the keyring milestone (Q106).
+name = "snapshot"
+description = "snapshot save (shape, digest, gzip), restore errors, restoring the 2.0.7 capture snapshot and reading it back"
+profile = "reference-server"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex", "SnapshotIndex", "JobCreateIndex", "ConfigurationIndex"]
+addresses = true
+# The server's own name and ID differ by design.
+volatile_keys = ["Node"]
+
+[[step]]
+name = "save"
+path = "/v1/operator/snapshot"
+archive = true
+expect_status = 200
+
+[[step]]
+name = "save-stale"
+path = "/v1/operator/snapshot?stale"
+archive = true
+expect_status = 200
+
+[[step]]
+name = "save-gzip"
+path = "/v1/operator/snapshot"
+archive = true
+headers = { "Accept-Encoding" = "gzip" }
+expect_status = 200
+
+[[step]]
+name = "save-delete"
+method = "DELETE"
+path = "/v1/operator/snapshot"
+expect_status = 405
+
+[[step]]
+name = "restore-empty"
+method = "PUT"
+path = "/v1/operator/snapshot"
+expect_status = 500
+
+[[step]]
+name = "restore-garbage"
+method = "PUT"
+path = "/v1/operator/snapshot"
+body = 'garbage'
+expect_status = 500
+
+[[step]]
+name = "restore-long-text"
+method = "PUT"
+path = "/v1/operator/snapshot"
+body = 'this is not a snapshot archive, only text'
+expect_status = 500
+
+[[step]]
+name = "restore-not-tar"
+method = "PUT"
+path = "/v1/operator/snapshot"
+body_file = "fixtures/api/files/not-tar.gz"
+expect_status = 500
+
+[[step]]
+name = "restore-bad-sum"
+method = "PUT"
+path = "/v1/operator/snapshot"
+body_file = "fixtures/api/files/bad-sum.snap"
+expect_status = 500
+
+[[step]]
+name = "restore-no-sums"
+method = "PUT"
+path = "/v1/operator/snapshot"
+body_file = "fixtures/api/files/no-sums.snap"
+expect_status = 500
+
+[[step]]
+name = "jobs-before"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "restore-capture"
+method = "PUT"
+path = "/v1/operator/snapshot"
+body_file = "fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+expect_status = 200
+
+[[step]]
+name = "jobs"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "job"
+path = "/v1/job/capture"
+expect_status = 200
+
+[[step]]
+name = "job-versions"
+path = "/v1/job/features/versions"
+expect_status = 200
+
+[[step]]
+name = "job-summary"
+path = "/v1/job/capture/summary"
+expect_status = 200
+
+[[step]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+
+[[step]]
+name = "node-pools"
+path = "/v1/node/pools"
+expect_status = 200
+
+[[step]]
+name = "namespaces"
+path = "/v1/namespaces"
+expect_status = 200
+
+[[step]]
+name = "evaluations"
+path = "/v1/evaluations"
+expect_status = 200
+
+[[step]]
+name = "allocations"
+path = "/v1/allocations"
+expect_status = 200
+
+[[step]]
+name = "deployments"
+path = "/v1/deployments"
+expect_status = 200
+
+[[step]]
+name = "scheduler-configuration"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-configuration"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "raft-configuration"
+path = "/v1/operator/raft/configuration"
+expect_status = 200
+
+[[step]]
+name = "restore-capture-post"
+method = "POST"
+path = "/v1/operator/snapshot"
+body_file = "fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+expect_status = 200
+
+[[step]]
+name = "jobs-after-post"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "autopilot-after-post"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "save-after-restore"
+path = "/v1/operator/snapshot"
+archive = true
+expect_status = 200

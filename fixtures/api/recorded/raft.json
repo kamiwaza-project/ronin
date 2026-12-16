@@ -1,0 +1,1177 @@
+{
+  "scenario": "raft",
+  "steps": [
+    {
+      "name": "raft-configuration",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/raft/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": 0,
+          "Servers": [
+            {
+              "Address": "<addr>",
+              "ID": "<uuid:1>",
+              "Leader": true,
+              "Node": "<volatile>",
+              "RaftProtocol": "3",
+              "Voter": true
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "raft-configuration-stale",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/raft/configuration?stale&index=1&wait=10ms"
+      },
+      "response": {
+        "body": {
+          "Index": 0,
+          "Servers": [
+            {
+              "Address": "<addr>",
+              "ID": "<uuid:1>",
+              "Leader": true,
+              "Node": "<volatile>",
+              "RaftProtocol": "3",
+              "Voter": true
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "raft-configuration-put",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/configuration"
+      },
+      "response": {
+        "body": null,
+        "headers": {},
+        "status": 405
+      }
+    },
+    {
+      "name": "peer-none",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/raft/peer"
+      },
+      "response": {
+        "body": {
+          "text": "Must specify the peer's ID to remove"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "peer-address",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/raft/peer?address=<addr>"
+      },
+      "response": {
+        "body": {
+          "text": "Removing a peer by address is not supported in the current raft protocol version"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "peer-id-and-address",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/raft/peer?id=a&address=b"
+      },
+      "response": {
+        "body": {
+          "text": "Removing a peer by address is not supported in the current raft protocol version"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "peer-unknown",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/raft/peer?id=nope"
+      },
+      "response": {
+        "body": {
+          "text": "id \"nope\" was not found in the Raft configuration"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "peer-self",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/raft/peer?id=${id}"
+      },
+      "response": {
+        "body": {
+          "text": "need at least one voter in configuration: {[]}"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "peer-get",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/raft/peer?id=nope"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "peer-post",
+      "request": {
+        "body": null,
+        "method": "POST",
+        "path": "/v1/operator/raft/peer?id=nope"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "peer-put",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/peer?id=nope"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "raft-after-peer-self",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/raft/configuration"
+      },
+      "response": {
+        "body": {
+          "Index": 0,
+          "Servers": [
+            {
+              "Address": "<addr>",
+              "ID": "<uuid:1>",
+              "Leader": true,
+              "Node": "<volatile>",
+              "RaftProtocol": "3",
+              "Voter": true
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "transfer-none",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/transfer-leadership"
+      },
+      "response": {
+        "body": {
+          "text": "must specify id or address"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "transfer-both",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/transfer-leadership?id=a&address=b"
+      },
+      "response": {
+        "body": {
+          "text": "must specify either id or address"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "transfer-short-id",
+      "request": {
+        "body": null,
+        "method": "POST",
+        "path": "/v1/operator/raft/transfer-leadership?id=nope"
+      },
+      "response": {
+        "body": {
+          "text": "id must be a uuid: uuid string is wrong length"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "transfer-bad-uuid",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/transfer-leadership?id=zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"
+      },
+      "response": {
+        "body": {
+          "text": "id must be a uuid: encoding/hex: invalid byte: U+007A 'z'"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "transfer-unknown-id",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/transfer-leadership?id=<uuid:2>"
+      },
+      "response": {
+        "body": {
+          "text": "id \"<uuid:2>\" was not found in the Raft configuration"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "transfer-unknown-address",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/transfer-leadership?address=<addr>"
+      },
+      "response": {
+        "body": {
+          "text": "address \"<addr>\" was not found in the Raft configuration"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "transfer-self-id",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/raft/transfer-leadership?id=${id}"
+      },
+      "response": {
+        "body": {
+          "Err": null,
+          "From": {
+            "Address": "<addr>",
+            "ID": "<uuid:1>"
+          },
+          "Noop": true,
+          "To": {
+            "Address": "<addr>",
+            "ID": "<uuid:1>"
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "transfer-self-address",
+      "request": {
+        "body": null,
+        "method": "POST",
+        "path": "/v1/operator/raft/transfer-leadership?address=${addr}"
+      },
+      "response": {
+        "body": {
+          "Err": null,
+          "From": {
+            "Address": "<addr>",
+            "ID": "<uuid:1>"
+          },
+          "Noop": true,
+          "To": {
+            "Address": "<addr>",
+            "ID": "<uuid:1>"
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "transfer-get",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/raft/transfer-leadership"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "autopilot-fresh",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": true,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "200ms",
+          "MaxTrailingLogs": 250,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:1>",
+          "ServerStabilizationTime": "10s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-blocking",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration?index=1000&wait=10ms"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": true,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "200ms",
+          "MaxTrailingLogs": 250,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:1>",
+          "ServerStabilizationTime": "10s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-put",
+      "request": {
+        "body": {
+          "CleanupDeadServers": false
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-put",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": false,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "0s",
+          "MaxTrailingLogs": 0,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:2>",
+          "ServerStabilizationTime": "0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-cas-mismatch",
+      "request": {
+        "body": {
+          "CleanupDeadServers": true
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration?cas=1"
+      },
+      "response": {
+        "body": false,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-cas-abc",
+      "request": {
+        "body": {},
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration?cas=abc"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing cas value: strconv.ParseUint: parsing \"abc\": invalid syntax"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-after-mismatch",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": false,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "0s",
+          "MaxTrailingLogs": 0,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:2>",
+          "ServerStabilizationTime": "0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-cas-match",
+      "request": {
+        "body": {
+          "CleanupDeadServers": true,
+          "LastContactThreshold": "200ms",
+          "MaxTrailingLogs": 250,
+          "ServerStabilizationTime": "10s"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration?cas=${modify2}"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-match",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": true,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "200ms",
+          "MaxTrailingLogs": 250,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:3>",
+          "ServerStabilizationTime": "10s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-durations",
+      "request": {
+        "body": {
+          "DisableUpgradeMigration": true,
+          "EnableCustomUpgrades": true,
+          "EnableRedundancyZones": true,
+          "LastContactThreshold": "-5s",
+          "MinQuorum": 3,
+          "ServerStabilizationTime": "90m"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-durations",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": false,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": true,
+          "EnableCustomUpgrades": true,
+          "EnableRedundancyZones": true,
+          "LastContactThreshold": "-5s",
+          "MaxTrailingLogs": 0,
+          "MinQuorum": 3,
+          "ModifyIndex": "<index:4>",
+          "ServerStabilizationTime": "1h30m0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-fractional-duration",
+      "request": {
+        "body": {
+          "ServerStabilizationTime": "1.5h"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-fractional",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": false,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "0s",
+          "MaxTrailingLogs": 0,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:5>",
+          "ServerStabilizationTime": "1h30m0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-case-and-unknown",
+      "request": {
+        "body": {
+          "CreateIndex": "<index:9>",
+          "ModifyIndex": "<index:9>",
+          "Unknown": 1,
+          "cleanupdeadservers": true,
+          "maxtrailinglogs": 7
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-case",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": true,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "0s",
+          "MaxTrailingLogs": 7,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:6>",
+          "ServerStabilizationTime": "0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-nulls",
+      "request": {
+        "body": {
+          "CleanupDeadServers": null,
+          "LastContactThreshold": null
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-after-nulls",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": false,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "0s",
+          "MaxTrailingLogs": 0,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:7>",
+          "ServerStabilizationTime": "0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-empty",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: Request body is empty"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-not-json",
+      "request": {
+        "body": {
+          "text": "nope"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: invalid character 'o' in literal null (expecting 'u')"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-null-body",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": true,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-array",
+      "request": {
+        "body": [],
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal array into Go value of type struct { LastContactThreshold string; ServerStabilizationTime string; *api.Alias }"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-number-duration",
+      "request": {
+        "body": {
+          "LastContactThreshold": 5
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal number into Go struct field .LastContactThreshold of type string"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-object-duration",
+      "request": {
+        "body": {
+          "LastContactThreshold": {}
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal object into Go struct field .LastContactThreshold of type string"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-bad-duration",
+      "request": {
+        "body": {
+          "LastContactThreshold": "x"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: time: invalid duration \"x\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-unitless-duration",
+      "request": {
+        "body": {
+          "LastContactThreshold": "300"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: time: missing unit in duration \"300\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-negative-uint64",
+      "request": {
+        "body": {
+          "MaxTrailingLogs": -1
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal number -1 into Go struct field .MaxTrailingLogs of type uint64"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-bool-uint64",
+      "request": {
+        "body": {
+          "MaxTrailingLogs": true
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal bool into Go struct field .MaxTrailingLogs of type uint64"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-fraction-uint",
+      "request": {
+        "body": {
+          "MinQuorum": 1.5
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal number 1.5 into Go struct field .MinQuorum of type uint"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-huge-uint",
+      "request": {
+        "body": {
+          "MinQuorum": 1.8446744073709552e+19
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal number 18446744073709551616 into Go struct field .MinQuorum of type uint"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-string-bool",
+      "request": {
+        "body": {
+          "CleanupDeadServers": "true"
+        },
+        "method": "PUT",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Error parsing autopilot config: json: cannot unmarshal string into Go struct field .CleanupDeadServers of type bool"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "autopilot-post",
+      "request": {
+        "body": {},
+        "method": "POST",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "autopilot-delete",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 404
+      }
+    },
+    {
+      "name": "autopilot-final",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "response": {
+        "body": {
+          "CleanupDeadServers": false,
+          "CreateIndex": "<index:1>",
+          "DisableUpgradeMigration": false,
+          "EnableCustomUpgrades": false,
+          "EnableRedundancyZones": false,
+          "LastContactThreshold": "0s",
+          "MaxTrailingLogs": 0,
+          "MinQuorum": 0,
+          "ModifyIndex": "<index:8>",
+          "ServerStabilizationTime": "0s"
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-health",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/health"
+      },
+      "response": {
+        "body": {
+          "FailureTolerance": 0,
+          "Healthy": true,
+          "Leader": "<uuid:1>",
+          "Servers": [
+            {
+              "Address": "<addr>",
+              "Healthy": true,
+              "ID": "<uuid:1>",
+              "LastContact": "0s",
+              "LastIndex": "<volatile>",
+              "LastTerm": "<volatile>",
+              "Leader": true,
+              "Name": "<volatile>",
+              "SerfStatus": "alive",
+              "StableSince": "<time>",
+              "Version": "2.0.7",
+              "Voter": true
+            }
+          ],
+          "Voters": [
+            "<uuid:1>"
+          ]
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-health-stale",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/health?stale"
+      },
+      "response": {
+        "body": {
+          "FailureTolerance": 0,
+          "Healthy": true,
+          "Leader": "<uuid:1>",
+          "Servers": [
+            {
+              "Address": "<addr>",
+              "Healthy": true,
+              "ID": "<uuid:1>",
+              "LastContact": "0s",
+              "LastIndex": "<volatile>",
+              "LastTerm": "<volatile>",
+              "Leader": true,
+              "Name": "<volatile>",
+              "SerfStatus": "alive",
+              "StableSince": "<time>",
+              "Version": "2.0.7",
+              "Voter": true
+            }
+          ],
+          "Voters": [
+            "<uuid:1>"
+          ]
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "autopilot-state",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/operator/autopilot/state"
+      },
+      "response": {
+        "body": null,
+        "headers": {},
+        "status": 404
+      }
+    }
+  ]
+}

@@ -1,0 +1,364 @@
+# Raft configuration, peer removal, leadership transfer and autopilot over
+# the HTTP API (jobs HTTP API plan H16, Q102–Q105). Routes and bodies:
+# https://developer.hashicorp.com/nomad/api-docs/operator/raft and
+# https://developer.hashicorp.com/nomad/api-docs/operator/autopilot
+# Client-free and single-server: compat-api replays it against the dev agent.
+name = "raft"
+description = "raft configuration, peer removal and leadership transfer errors, autopilot configuration (read, write, cas, errors) and health"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+index_keys = ["x-nomad-index", "CreateIndex", "ModifyIndex"]
+time_keys = ["StableSince"]
+addresses = true
+# The node name is the host name; term and index are the Raft log's.
+volatile_keys = ["Node", "Name", "LastTerm", "LastIndex"]
+
+[[step]]
+name = "raft-configuration"
+path = "/v1/operator/raft/configuration"
+capture = { id = "/Servers/0/ID", addr = "/Servers/0/Address" }
+expect_status = 200
+
+[[step]]
+name = "raft-configuration-stale"
+path = "/v1/operator/raft/configuration?stale&index=1&wait=10ms"
+expect_status = 200
+
+[[step]]
+name = "raft-configuration-put"
+method = "PUT"
+path = "/v1/operator/raft/configuration"
+expect_status = 405
+
+[[step]]
+name = "peer-none"
+method = "DELETE"
+path = "/v1/operator/raft/peer"
+expect_status = 400
+
+[[step]]
+name = "peer-address"
+method = "DELETE"
+path = "/v1/operator/raft/peer?address=1.2.3.4:4647"
+expect_status = 400
+
+[[step]]
+name = "peer-id-and-address"
+method = "DELETE"
+path = "/v1/operator/raft/peer?id=a&address=b"
+expect_status = 400
+
+[[step]]
+name = "peer-unknown"
+method = "DELETE"
+path = "/v1/operator/raft/peer?id=nope"
+expect_status = 500
+
+[[step]]
+name = "peer-self"
+method = "DELETE"
+path = "/v1/operator/raft/peer?id=${id}"
+path_template = true
+expect_status = 500
+
+[[step]]
+name = "peer-get"
+path = "/v1/operator/raft/peer?id=nope"
+expect_status = 404
+
+[[step]]
+name = "peer-post"
+method = "POST"
+path = "/v1/operator/raft/peer?id=nope"
+expect_status = 404
+
+[[step]]
+name = "peer-put"
+method = "PUT"
+path = "/v1/operator/raft/peer?id=nope"
+expect_status = 404
+
+[[step]]
+name = "raft-after-peer-self"
+path = "/v1/operator/raft/configuration"
+expect_status = 200
+
+[[step]]
+name = "transfer-none"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership"
+expect_status = 400
+
+[[step]]
+name = "transfer-both"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=a&address=b"
+expect_status = 400
+
+[[step]]
+name = "transfer-short-id"
+method = "POST"
+path = "/v1/operator/raft/transfer-leadership?id=nope"
+expect_status = 400
+
+[[step]]
+name = "transfer-bad-uuid"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"
+
+[[step]]
+name = "transfer-unknown-id"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=00000000-0000-0000-0000-000000000000"
+expect_status = 400
+
+[[step]]
+name = "transfer-unknown-address"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?address=1.2.3.4:4647"
+expect_status = 400
+
+[[step]]
+name = "transfer-self-id"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=${id}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "transfer-self-address"
+method = "POST"
+path = "/v1/operator/raft/transfer-leadership?address=${addr}"
+path_template = true
+expect_status = 200
+
+[[step]]
+name = "transfer-get"
+path = "/v1/operator/raft/transfer-leadership"
+expect_status = 405
+
+[[step]]
+name = "autopilot-fresh"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-blocking"
+path = "/v1/operator/autopilot/configuration?index=1000&wait=10ms"
+expect_status = 200
+
+[[step]]
+name = "autopilot-put"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"CleanupDeadServers": false}'
+expect_status = 200
+
+[[step]]
+name = "autopilot-after-put"
+path = "/v1/operator/autopilot/configuration"
+capture = { modify = "/ModifyIndex" }
+expect_status = 200
+
+[[step]]
+name = "autopilot-cas-mismatch"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration?cas=1"
+body = '{"CleanupDeadServers": true}'
+expect_status = 200
+
+[[step]]
+name = "autopilot-cas-abc"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration?cas=abc"
+body = '{}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-after-mismatch"
+path = "/v1/operator/autopilot/configuration"
+capture = { modify2 = "/ModifyIndex" }
+expect_status = 200
+
+[[step]]
+name = "autopilot-cas-match"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration?cas=${modify2}"
+path_template = true
+body = '{"CleanupDeadServers": true, "LastContactThreshold": "200ms", "ServerStabilizationTime": "10s", "MaxTrailingLogs": 250}'
+expect_status = 200
+
+[[step]]
+name = "autopilot-after-match"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-durations"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"LastContactThreshold": "-5s", "ServerStabilizationTime": "90m", "MinQuorum": 3, "EnableRedundancyZones": true, "DisableUpgradeMigration": true, "EnableCustomUpgrades": true}'
+expect_status = 200
+
+[[step]]
+name = "autopilot-after-durations"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-fractional-duration"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"ServerStabilizationTime": "1.5h"}'
+
+[[step]]
+name = "autopilot-after-fractional"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-case-and-unknown"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"cleanupdeadservers": true, "maxtrailinglogs": 7, "Unknown": 1, "CreateIndex": 99, "ModifyIndex": 99}'
+expect_status = 200
+
+[[step]]
+name = "autopilot-after-case"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-nulls"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"LastContactThreshold": null, "CleanupDeadServers": null}'
+expect_status = 200
+
+[[step]]
+name = "autopilot-after-nulls"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-empty"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 400
+
+[[step]]
+name = "autopilot-not-json"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = 'nope'
+expect_status = 400
+
+[[step]]
+name = "autopilot-null-body"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = 'null'
+
+[[step]]
+name = "autopilot-array"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '[]'
+expect_status = 400
+
+[[step]]
+name = "autopilot-number-duration"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"LastContactThreshold": 5}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-object-duration"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"LastContactThreshold": {}}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-bad-duration"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"LastContactThreshold": "x"}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-unitless-duration"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"LastContactThreshold": "300"}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-negative-uint64"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"MaxTrailingLogs": -1}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-bool-uint64"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"MaxTrailingLogs": true}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-fraction-uint"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"MinQuorum": 1.5}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-huge-uint"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"MinQuorum": 18446744073709551616}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-string-bool"
+method = "PUT"
+path = "/v1/operator/autopilot/configuration"
+body = '{"CleanupDeadServers": "true"}'
+expect_status = 400
+
+[[step]]
+name = "autopilot-post"
+method = "POST"
+path = "/v1/operator/autopilot/configuration"
+body = '{}'
+expect_status = 404
+
+[[step]]
+name = "autopilot-delete"
+method = "DELETE"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 404
+
+[[step]]
+name = "autopilot-final"
+path = "/v1/operator/autopilot/configuration"
+expect_status = 200
+
+[[step]]
+name = "autopilot-health"
+path = "/v1/operator/autopilot/health"
+expect_status = 200
+
+[[step]]
+name = "autopilot-health-stale"
+path = "/v1/operator/autopilot/health?stale"
+expect_status = 200
+
+[[step]]
+name = "autopilot-state"
+path = "/v1/operator/autopilot/state"
+expect_status = 404
