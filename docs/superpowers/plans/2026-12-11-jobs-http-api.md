@@ -53,6 +53,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H15 | Operator and agent routes | the scheduler configuration (stored, bootstrapped, read, written with `cas`, used by the scheduler and the broker), `/v1/regions`, `/v1/agent/health`, `servers`, `members` and `self` (provisional shapes), recorded against 2.0.7 | — (the agent configuration surface of `agent/self` waits for the agent configuration protocol doc; `RejectJobRegistration` for ACLs) |
 | H16 | Snapshot, Raft and autopilot routes | `/v1/operator/snapshot` save and restore in the dev agent (recorded against a 2.0.7 server without `-dev`, SNAP-001/002 through HTTP), `/v1/operator/raft/configuration`, `peer`, `transfer-leadership`, the autopilot configuration (stored, bootstrapped, written with `cas`) and health, all recorded against 2.0.7 | — (several servers and real transfers wait for Raft; encrypted variables for the keyring) |
 | H17 | Metrics | `/v1/metrics` as JSON and with `format=prometheus` (API-009): the server gauges (broker, blocked evaluations, plan queue, job status, Raft peers, autopilot) in go-metrics' display form and the Prometheus exposition text, `ronin-telemetry::metrics`, recorded against 2.0.7 | — (counters, samples, statsd and the `telemetry {}` block wait for measurements and the agent configuration doc) |
+| H18 | Event stream | `/v1/event/stream` (API-007): events from every committed write (a change journal in `Txn`), an event broker of 100 frames in the dev agent, the `index`, `topic` and `namespace` filters and 30-second heartbeats, recorded against 2.0.7 | — (ACL checks, the non-OSS topics, the buffer setting and client-driven events wait for Phase 2/3 and the agent configuration doc) |
 
 ## Open Questions
 
@@ -2951,3 +2952,257 @@ Not in H17:
 - **Large clusters:** `job_status` counts walk all jobs once per scrape, not once per gauge, and never under the leader lock.
 - **Clock edges:** a request at `…:59.999` truncates into its own interval; the `Timestamp` is UTC whatever the host's zone.
 - **Unknown query parameters** (`format=Prometheus`, `format=text`) answer JSON as recorded, never a 400; of a repeated `format` the first decides (Q110, recorded).
+
+## H18: Event stream
+
+The route and its parameters come from the public API docs (https://developer.hashicorp.com/nomad/api-docs/events): the topics, the flat list of event types, `index`, `namespace` and `topic`. `event_buffer_size` (default 100) and `enable_event_broker` come from the server configuration docs (https://developer.hashicorp.com/nomad/docs/configuration/server). Everything else was observed black-box (CR-2) against the `nomad-reference` compose service (`-dev`) on 2026-12-16 with `curl` and a socket reader that timed every line. Task 85 turns this into a recording, and the recording wins where it differs.
+
+The roadmap (spec 11) puts the event stream in Phase 3; the user chose it as H18 on 2026-12-16. API-007 is the requirement.
+
+**What ronin has today:**
+- Every write goes through `LocalLog::commit_locked`: `commit::apply` on a `Txn`, then `txn.commit()`, then the leader is told. That is the one place events can come from.
+- `summary::refresh` writes a job only when its status changes, as the reference emits a `Job` event only then.
+- `Txn` tracks the touched tables and watch keys (`touched`), but not the objects written.
+- The `pretty` and `compress` middlewares (H10) buffer the whole body, so they would never answer a stream.
+
+**Observed:**
+- **The answer:**
+  - `GET /v1/event/stream` answers 200 with `Content-Type: application/json`, `Cache-Control: no-cache`, `Vary: Accept-Encoding` and `Connection: close`. There is no `Content-Length`, no chunking (the body runs until the connection closes) and no index or leader headers.
+  - The body is newline-delimited JSON. The first line is `{}`. After that a `{}` heartbeat is sent every 30 s from when the connection opened (at 30.01 s and 60.01 s), whether or not frames came in between.
+  - `Accept-Encoding: gzip` does not compress the stream, and `pretty` does not indent it.
+  - `PUT`, `POST` and `DELETE` are the 405 `Invalid method`. `HEAD` too, but the answer never ends.
+- **A frame:** a line `{"Events":[…],"Index":n}`. An event is `{"FilterKeys","Index","Key","Namespace","Payload","Topic","Type"}`, with keys in that order.
+  - Every event of a frame has the frame's `Index`.
+  - Mostly one frame per Raft index. A job registration or deregistration gives two frames at the same index: the `Job` event's frame, then the `Evaluation` event's frame.
+  - The order of events within a frame differs between runs (index 13: Evaluation, Deployment, Allocation, Job; index 33: Evaluation, Allocation, Deployment, Allocation).
+- **Payloads:** one key named after the object, holding the object as its API read serializes it (same keys, same order):
+  - `{"Job"}`, `{"Evaluation"}`, `{"Deployment"}`, `{"Node"}`, `{"NodePool"}`;
+  - `{"Allocation"}` without its `Job` key (the docs: "no job information");
+  - a purged job is `{"Deleted": true, "Job": <the job before the purge>}`;
+  - a variable is `{"Deleted": bool, "Metadata": {CreateIndex, CreateTime, ModifyIndex, ModifyTime, Namespace, Path}}`, and a deletion carries the deleted variable's metadata.
+- **`Key`, `Namespace` and `FilterKeys`:**
+  - `Key` is the object's ID. It is the name for a job, a pool or a variable's path.
+  - `Namespace` is the object's namespace, `""` for nodes and pools.
+  - `FilterKeys` are `[JobID, DeploymentID]` for an evaluation or an allocation (`""` when there is no deployment), `[JobID]` for a deployment, and `null` otherwise.
+- **The types, per write** (the `Type` names a write; a frame's events can have different topics):
+
+  | Write | `Type` | Events |
+  |---|---|---|
+  | job register, revert, dispatch (the child), periodic force (the child) | `JobRegistered` | the job's frame, then the evaluation's; a periodic or parameterized parent gives the job's frame only |
+  | job stop, purge | `JobDeregistered` | as for a registration; a purge's job carries `Deleted: true` |
+  | plan applied | `PlanResult` | evaluation, deployments, allocations, the job when its status changed |
+  | scheduler evaluation writes (blocked evaluation created, evaluation completed), blocked evaluations cancelled, follow-up evaluations of a node write | `EvaluationUpdated` | evaluations, and the job when its status changed |
+  | job evaluate (`/evaluate`), allocation stop | `AllocationUpdateDesiredStatus` | the evaluation (and the stopped allocation) |
+  | deployment pause and resume | `DeploymentStatusUpdate` | the deployment, and the evaluation of a resume |
+  | node eligibility | `NodeEligibility` | the node |
+  | node drain set, drain complete | `NodeDrain` | the node; the drainer's migrations are `AllocationUpdateDesiredStatus` |
+  | node registered | `NodeRegistration` | the node |
+  | pool upsert, delete | `NodePoolUpserted`, `NodePoolDeleted` | the pool |
+  | variable write, delete | `VariableUpdated` | the variable |
+  | namespace upsert or delete, scheduler and autopilot configuration, version stability, the scale write's scaling event | — | none |
+
+  - A scale gave `JobRegistered` for the job at one index and `EvaluationUpdated` for its evaluation at the next.
+  - Client updates give `AllocationUpdated` (allocations, their deployment and the node). ronin's dev agent has no client, so it emits none.
+- **`index`:**
+  - The stream starts at the newest buffered frame whose `Index` is at or below `index`, or at the oldest buffered frame when there is none. Filters apply after that point. Examples:
+    - `index=11` with frames at 10 and 12 starts at 10.
+    - `index=100` (past the newest frame, 19) replays frame 19.
+    - `index=0` and no `index` both start at the oldest frame.
+    - `topic=Variable&index=70`, where the newest Variable frame is 64, gives no frame.
+  - `index=abc` is 400 `Unable to parse index: strconv.Atoi: parsing "abc": invalid syntax`.
+  - `index=-1` answers a 400 status line followed by a second, 200 status line in the body: a broken answer.
+  - The buffer held 101 frames (136 events) after about 160 writes.
+- **`topic`:**
+  - The value is `Topic` or `Topic:Key`. `*` as the topic or as the key matches all. Repeated `topic` parameters add up, and no `topic` means all topics.
+  - The key matches an event's `Key` or one of its `FilterKeys` (so `Allocation:<job ID>` and `Allocation:<deployment ID>` both match the job's allocations).
+  - Topics are case-sensitive: `job` and `Bogus` match nothing, with no error.
+  - A value with two colons is 400 `Invalid topic query: error parsing topics: Invalid key value pair for topic, topic: Job:ev:x`.
+- **`namespace`:** the default is `default`, and `*` means all. Events whose `Namespace` is `""` (nodes, pools) pass whatever the namespace, and a namespace that does not exist is no error.
+- **A subscriber that falls behind:** not observed.
+
+Not in H18:
+- ACL token checks, and the management token the docs require for `*` (Phase 3);
+- the ACL, CSI, host volume, service and Enterprise topics;
+- the `event_buffer_size` and `enable_event_broker` agent settings (they wait for the agent configuration protocol doc);
+- `AllocationUpdated` and `NodeEvent` (they need a client), and events of the garbage collector and of lost nodes, until a recording shows them.
+
+### H18 Open Questions
+
+- **Q111 (the route, recorded):**
+  - The status, headers and body form as observed.
+  - ronin's HTTP server may chunk the body where the reference closes the connection; clients that read lines see no difference (a deviation in `fixtures/api/deviations.toml`).
+  - The route sits outside the `pretty` and `compress` layers and sets `Vary: Accept-Encoding` itself.
+  - The heartbeat is `{}\n` at once and then every 30 s, on tokio's clock.
+- **Q112 (frames and payloads, recorded):**
+  - The frame and event forms are as observed, payloads serialized as the API reads serialize them, and an allocation without `Job`.
+  - Within a frame ronin orders events by the first write of each object in the transaction. Recordings compare a frame's events sorted by `(Topic, Type, Key)`.
+  - Each object appears at most once per frame, with its last value in the transaction.
+- **Q113 (which writes emit which events; recorded where the table says so, provisional otherwise):**
+  - The table above, with the job/evaluation split for the writes it names.
+  - ronin's scale is one write. It emits `JobRegistered` with the split, and no scaling event.
+  - Provisional:
+    - expired evaluations written as failed are `EvaluationUpdated`;
+    - a node purge is `NodeDeregistration` (from the docs' type list);
+    - promotions are `DeploymentPromotion`;
+    - allocation health is `DeploymentAllocHealth`;
+    - the deployment watcher's other status writes (fail, success, cancellation) are `DeploymentStatusUpdate`;
+    - lapsed variable locks are `VariableUpdated`;
+    - nodes the timers mark down or disconnected are `NodeRegistration`;
+    - garbage collection and snapshot restores emit nothing.
+  - Only the topics `Job`, `Evaluation`, `Allocation`, `Deployment`, `Node`, `NodePool` and `Variable` exist in ronin. Namespaces, configurations, job versions and summaries emit nothing.
+- **Q114 (the buffer, provisional):**
+  - The dev agent keeps the last 100 frames (the docs' `event_buffer_size` default, counted in frames as the observed 101 suggests).
+  - A subscriber that falls more than the buffer behind skips to the oldest buffered frame and goes on from there, without an error.
+  - Snapshot restores keep the buffer.
+- **Q115 (filters, recorded):**
+  - `index`, `topic` and `namespace` behave as observed.
+  - `index` parses as Go's `strconv.Atoi` does: an optional sign, then decimal digits. The error text is `Unable to parse index: strconv.Atoi: parsing "<value>": invalid syntax`, or `…: value out of range` past `i64`.
+  - A negative `index` answers 400 `Unable to parse index: must not be negative` (provisional: the reference sends a broken answer).
+- **Q116 (without a broker, provisional):** an `Api` whose log has no event broker answers 500 `event broker is not enabled`.
+
+### H18 Interfaces
+
+- **`ronin-state`:**
+  - `pub enum Object { Job(Arc<Job>), Eval(Arc<Evaluation>), Alloc(Arc<Allocation>), Deployment(Arc<Deployment>), Node(Arc<Node>), NodePool(Arc<NodePool>), Variable(Arc<Variable>) }`
+  - `pub struct Change { pub object: Object, pub deleted: bool }`
+  - `Txn::changes(&self) -> Vec<Change>`: the objects of those seven tables that the transaction upserted or deleted. There is one entry per object, with its last value, in the order of its first write. A deletion carries the deleted object. Restores (`apply` of records) are not journaled.
+- **`ronin-server::events`** (new):
+  - `pub struct Event { pub topic: &'static str, pub kind: &'static str, pub key: String, pub namespace: String, pub filter_keys: Option<Vec<String>>, pub index: u64, pub payload: Change }` serializes as the observed event (`kind` → `Type`).
+  - `pub struct Frame { pub index: u64, pub events: Vec<Event> }` serializes as `{"Events","Index"}`.
+  - `pub struct Tag` is what a write emits (a type per topic, and whether the job and evaluation split). It is built by `pub fn tag(write: &Write) -> Tag`, which encodes Q113.
+  - `pub fn frames(tag: &Tag, index: u64, changes: &[Change]) -> Vec<Frame>`
+  - `pub const BUFFER_FRAMES: usize = 100`
+  - `pub struct EventBroker`: `new(capacity: usize)`, `publish(&self, frames: Vec<Frame>)` and `subscribe(&self, index: u64) -> Subscription`. `Subscription::next(&mut self) -> Option<Arc<Frame>>` is async and returns `None` only when the broker is dropped. A broker is shared as `Arc<EventBroker>`.
+- **`ronin-server::log`:**
+  - `Log::events(&self) -> Option<Arc<EventBroker>>` defaults to `None`.
+  - `LocalLog` owns a broker of `BUFFER_FRAMES`. `commit_locked` takes `tag(&write)` before `apply`, then `txn.changes()` before `commit`, and publishes the frames after the commit, under the store's lock.
+- **`ronin-http::events`** (new):
+  - `stream` (GET), registered beside the bare redirects, outside the `pretty` and `compress` layers.
+  - `pub struct EventFilter`, with `EventFilter::parse(params: &[(String, String)]) -> Result<(u64, EventFilter), ApiError>` (index, topics, namespace) and `EventFilter::select(&self, frame: &Frame) -> Option<Frame>` (the matching events, `None` when none).
+  - The constants `HEARTBEAT: Duration = 30 s`, `ERR_TOPIC`, `ERR_INDEX_NEGATIVE` and `ERR_NO_BROKER`.
+- **`xtask fixtures`:**
+  - `Step.stream: Option<StreamRead>`, with `StreamRead { frames: Option<usize>, timeout_ms: u64 }`.
+  - `Transport::stream(&self, url, headers, read: &StreamRead) -> Result<Exchange>` reads lines until `frames` non-heartbeat frames have come or the timeout ends the read. The timeout is not an error.
+  - The body is recorded as `{"stream": [<line>, …]}`, each frame with its events sorted by `(Topic, Type, Key)`. The usual normalisation then applies, with `Index` among the scenario's index keys.
+
+### Task 85: Record the event stream
+
+**Files:**
+- Modify `xtask/src/fixtures.rs` (`stream` steps, `HttpTransport::stream`).
+- Create `fixtures/api/scenarios/events.toml` (the dev reference, client-free, replayed).
+- Update `docs/protocol/schema/samples.toml` (the new samples, `"-"` for the stream bodies), `docs/protocol/http-api.md` (an "Event stream" section and the covered-routes row) and `fixtures/api/deviations.toml` (Q111 framing).
+- Test `xtask/src/fixtures.rs`.
+
+- [ ] **Step 1: write the xtask tests:**
+  - `streams_are_read_to_a_frame_count`: a fake server writes `{}`, three frames and then stays open. With `frames = 2` the step records `{}` and the first two frames and returns well before the timeout.
+  - `streams_end_at_the_timeout`: a fake server writes `{}` and stays open. The step records `["{}" as {}]` after about `timeout_ms`, with no error.
+  - `frame_events_are_sorted`: a frame with events in the order Job, Evaluation, Deployment is recorded in the order Deployment, Evaluation, Job.
+  - `a_stream_error_is_recorded_whole`: a 400 with a text body is recorded as for any step.
+
+  Run `./dev cargo nextest run -p xtask` → FAIL.
+- [ ] **Step 2: implement.** Run → PASS.
+- [ ] **Step 3: write the scenario.** It is client-free and every write targets the pool `empty`, which has no nodes. Every stream read lists the topics `Job`, `Evaluation`, `Deployment`, `Variable` and `NodePool` (never `Node`, `Allocation` or a missing `topic`), uses `path_template = true`, and starts at a captured index. The steps:
+  - create the pool, register `cf` (capture `reg`), and wait for its `Status` to be `running`;
+  - put and delete the variable `x`;
+  - read from `reg`;
+  - read `topic=Job:cf`, `topic=Evaluation:cf`, `topic=Job:*`, `topic=*:cf` and `topic=Job:nope` (heartbeat only);
+  - read `topic=job` (nothing), `namespace=other` with `Job` and `NodePool`, `namespace=*`, and `index=99999999` (the newest frame);
+  - `/evaluate` with `{"JobID":"cf"}`, then read from its index;
+  - register a periodic parent and force it, and register a parameterized parent and dispatch it; read from the first of these;
+  - pause and resume the deployment of `cf`, mark version 0 stable, create a namespace, write the scheduler configuration; read from the first of these;
+  - stop `cf`, then purge it; read from the stop's index;
+  - the errors: `topic=Job:cf:x`, `index=abc`, and `PUT`, `POST` and `DELETE`.
+- [ ] **Step 4:** record twice with `fixtures/api/record.sh` and diff the two recordings. Compare the recording with Observed and correct Q111–Q115 where it differs.
+- [ ] **Step 5:** map the samples, then run `./dev cargo xtask schema-check`. Write the docs and the deviation.
+- [ ] **Step 6: commit** `feat(fixtures): event stream scenario`.
+
+### Task 86: Change journal and frames
+
+**Files:**
+- Modify `crates/ronin-state/src/store.rs` (the journal).
+- Create `crates/ronin-server/src/events.rs` (`Event`, `Frame`, `Tag`, `tag`, `frames`).
+- Test `crates/ronin-state/tests/changes.rs` and `crates/ronin-server/tests/events.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `changes_keep_the_last_value_in_first_write_order`: upsert eval A, then job J, then A again, then delete alloc X (present). The changes are `[A (second value), J, X deleted]`.
+  - `changes_skip_other_tables`: summaries, versions, namespaces and the scheduler configuration journal nothing, and a delete of a missing object journals nothing.
+  - `register_splits_job_and_evaluation`: `tag(&Write::Register{..})` over a job and an evaluation gives two frames at the index, `[Job JobRegistered]` then `[Evaluation JobRegistered]`.
+  - `a_purge_marks_the_job_deleted`: the job event's payload serializes as `{"Deleted":true,"Job":{…}}`.
+  - `plan_result_in_one_frame`: a plan's evaluation, deployment, allocation and job are one frame of `PlanResult` events.
+  - `allocation_payload_has_no_job`: the serialized payload has no `Job` key, and every other key of the allocation's API form.
+  - `variable_payload_is_metadata`: an upsert gives `{"Deleted":false,"Metadata":{…6 keys…}}`, and a deletion gives the deleted variable's metadata with `Deleted: true`.
+  - `filter_keys_per_topic`: an evaluation without a deployment gives `["j",""]`, a deployment gives `["j"]`, and a job, node, pool or variable gives `null`.
+  - `writes_without_events`: `Stability`, `UpsertNamespace`, `SchedulerConfig`, `AutopilotConfig` and `Gc` give no frame.
+  - `event_json_key_order`: the frame and event keys are in the recorded order.
+  - `every_write_has_a_tag`: one case per `Write` variant, asserting its Q113 type. An exhaustive `match` in the test makes a new variant fail to compile.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q112, Q113). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: events from committed writes`.
+
+### Task 87: The broker and the log
+
+**Files:**
+- Modify `crates/ronin-server/src/{events.rs,log.rs}`.
+- Test `crates/ronin-server/tests/events.rs` and `crates/ronin-server/tests/log.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `subscribe_starts_at_the_newest_frame_at_or_below`: with frames at 10, 12 and 12, `subscribe(11)` yields 10, 12, 12; `subscribe(12)` yields 12, 12; `subscribe(100)` yields the last 12; `subscribe(0)` yields 10.
+  - `old_frames_leave_the_buffer`: with capacity 3, after five frames `subscribe(0)` starts at the third.
+  - `a_slow_subscriber_skips_to_the_oldest`: subscribe, publish capacity + 2 frames, and the next `next()` is the oldest buffered frame.
+  - `next_waits_for_a_publish`: under paused tokio time, `next()` is pending until `publish`.
+  - `the_log_publishes_after_commit`: through `LocalLog::write(Register)`, a subscriber gets the two frames, and the state read on receipt already has the job.
+  - `a_failed_write_publishes_nothing`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q114). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: the event broker`.
+
+### Task 88: The route
+
+**Files:**
+- Create `crates/ronin-http/src/events.rs`.
+- Modify `crates/ronin-http/src/lib.rs` (routing outside the layers).
+- Test `crates/ronin-http/tests/events.rs`.
+
+- [ ] **Step 1: write the tests** (`// req: API-007 (...)`):
+  - `the_stream_answer`: the status and headers of Q111. The first line is `{}`. A registration gives its two frames as lines.
+  - `heartbeats_every_thirty_seconds`: under paused time, `{}` at 0, then none at 29 s and one at 30 s, with no frames in between, and again at 60 s.
+  - `stream_is_neither_compressed_nor_pretty`: `Accept-Encoding: gzip` and `?pretty` give the plain lines.
+  - `topic_filters`:
+    - `Job:cf` keeps the job's events;
+    - `Evaluation:cf` keeps them through `FilterKeys`;
+    - `*:*`, `Job:*` and none keep all;
+    - `job` keeps nothing;
+    - two `topic` parameters add up.
+  - `namespace_filters`: `default`, `other` (no job events, pool events kept) and `*`.
+  - `filter_errors`: `Job:a:b` is the recorded 400 text; `index=abc`, `index=+1`, `index=99999999999999999999` and `index=-1` give the texts of Q115.
+  - `a_dropped_stream_unsubscribes`: drop the response body, and the broker's subscriber count is back to 0 (`EventBroker::subscribers(&self) -> usize`, added for this test).
+  - `the_refused_stream_methods`: `PUT`, `POST` and `DELETE` are the 405.
+  - `no_broker_is_a_500` (Q116).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q111, Q115, Q116). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: /v1/event/stream`.
+
+### Task 89: Replay and close
+
+**Files:**
+- Modify `devenv/scripts/compat-api.sh` (`events` joins the defaults).
+- Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `events_over_a_socket`. Open `/v1/event/stream?topic=Job` on the dev agent, register a job, and read lines until the `JobRegistered` frame arrives (within 5 s). Close the connection, and register a second job: the agent still answers.
+- [ ] **Step 2:** run:
+  - `./dev compat-api` (10 scenarios). For each difference, decide whether ronin or a Q113 entry is wrong, fix it, and note the decision in the Q;
+  - all gates, schema-check and the coverage baseline;
+  - mutants on the new modules with `CARGO_TARGET_DIR` unset;
+  - task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: the event stream against the dev agent`.
+
+### H18 Review Focus
+
+- **A client that hangs up:** its subscription ends and nothing keeps a reference to it. A thousand short-lived streams leave the broker's subscriber count at 0 (Task 88, `a_dropped_stream_unsubscribes`).
+- **A slow reader** (a stalled TCP window): the log's commit never waits for a subscriber. `publish` only appends under a short lock, and a lagging subscriber skips ahead (Task 87, `a_slow_subscriber_skips_to_the_oldest`).
+- **Events and state agree:** a frame is published only after its commit, so a client that reads the object on receipt sees at least that index (Task 87, `the_log_publishes_after_commit`).
+- **Large payloads under the store's lock:** frames hold `Arc`s of the written objects. JSON encoding happens in the route, per subscriber, outside every lock.
+- **Writes with no events or new writes:** every `Write` variant is covered by `tag`. A new variant must not silently emit nothing (Task 86, `every_write_has_a_tag`, exhaustive).
