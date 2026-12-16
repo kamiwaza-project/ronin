@@ -2007,6 +2007,7 @@ dependencies = [
  "ronin-server",
  "ronin-state",
  "ronin-structs",
+ "ronin-telemetry",
  "ronin-testkit",
  "serde",
  "serde_json",

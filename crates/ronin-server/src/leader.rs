@@ -696,6 +696,12 @@ impl Leader {
         }
     }
 
+    /// The plans waiting to be applied.
+    #[must_use]
+    pub fn plans_queued(&self) -> usize {
+        self.plans.len()
+    }
+
     /// The broker, for dequeues and timers. Ack and nack through the leader.
     pub fn broker_mut(&mut self) -> &mut Broker {
         &mut self.broker

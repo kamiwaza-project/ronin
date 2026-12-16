@@ -34,6 +34,8 @@ pub struct BlockedStats {
     pub total_blocked: usize,
     /// Of those, the ones that escaped computed classes.
     pub total_escaped: usize,
+    /// Older evaluations of a blocked job, waiting to be cancelled.
+    pub total_duplicates: usize,
 }
 
 /// The blocked evaluations, at most one per job. See the module docs.
@@ -190,6 +192,7 @@ impl BlockedEvals {
                 .values()
                 .filter(|e| e.escaped_computed_class)
                 .count(),
+            total_duplicates: self.duplicates.len(),
         }
     }
 }

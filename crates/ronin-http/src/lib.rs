@@ -27,6 +27,7 @@ pub mod gojson;
 pub mod job_routes;
 pub mod jobs;
 pub mod listing;
+pub mod metrics;
 pub mod namespaces;
 pub mod node_pools;
 pub mod nodes;
@@ -223,6 +224,7 @@ fn operator_and_agent_routes() -> Router<Api> {
                 .delete(conventions::invalid_method_not_found),
         )
         .route("/v1/operator/autopilot/health", get(autopilot::health))
+        .route("/v1/metrics", get(metrics::metrics))
         .route(
             "/v1/operator/snapshot",
             get(snapshot::save)

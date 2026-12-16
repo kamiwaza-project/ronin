@@ -82,7 +82,8 @@ fn a_class_change_releases_the_evaluations_that_can_use_it() {
         b.stats(),
         BlockedStats {
             total_blocked: 5,
-            total_escaped: 1
+            total_escaped: 1,
+            total_duplicates: 0,
         }
     );
 

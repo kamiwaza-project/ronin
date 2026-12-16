@@ -211,9 +211,9 @@ pub async fn health(State(api): State<Api>) -> Response {
         .filter(|s| s.voter)
         .map(|s| s.id.as_str())
         .collect();
-    let quorum = voters.len() / 2 + 1;
+    let (_, failure_tolerance) = health_of(&servers);
     Json(Health {
-        failure_tolerance: voters.len().saturating_sub(quorum),
+        failure_tolerance,
         healthy: true,
         leader: servers
             .iter()
@@ -239,4 +239,14 @@ pub async fn health(State(api): State<Api>) -> Response {
         voters,
     })
     .into_response()
+}
+
+/// Whether the cluster of `servers` is healthy, and how many voters it can
+/// lose: the voters beyond a quorum (plan Q105). Every reported server is
+/// healthy, so the cluster is when it has a voter (plan Q107).
+#[must_use]
+pub fn health_of(servers: &[crate::RaftServer]) -> (bool, usize) {
+    let voters = servers.iter().filter(|s| s.voter).count();
+    let quorum = voters / 2 + 1;
+    (voters > 0, voters.saturating_sub(quorum))
 }
