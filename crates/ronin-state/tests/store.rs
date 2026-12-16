@@ -510,3 +510,36 @@ fn the_scheduler_config_is_a_singleton() {
     assert_eq!(r.scheduler_config(), s.scheduler_config());
     assert_eq!(r.table_index(Table::SchedulerConfig), 3);
 }
+
+// req: STS-2, API-009 (one autopilot configuration, replaced whole; it has
+// no table index and no snapshot record, as the reference's restore shows;
+// plan Q104)
+#[test]
+fn the_autopilot_config_is_a_singleton() {
+    use ronin_structs::autopilot::AutopilotConfig;
+    let mut store = StateStore::new();
+    assert!(store.reader().snapshot().autopilot_config().is_none());
+    let mut txn = store.txn(2).unwrap();
+    txn.set_autopilot_config(AutopilotConfig {
+        create_index: 2,
+        modify_index: 2,
+        ..Default::default()
+    });
+    txn.commit();
+    let mut txn = store.txn(3).unwrap();
+    txn.set_autopilot_config(AutopilotConfig {
+        max_trailing_logs: 7,
+        create_index: 2,
+        modify_index: 3,
+        ..Default::default()
+    });
+    let s = txn.commit();
+    assert_eq!(s.autopilot_config().unwrap().max_trailing_logs, 7);
+    let mut out = Vec::new();
+    s.write_snapshot(&mut out).unwrap();
+    // Nothing is written for it: a restore has none.
+    let mut other = StateStore::new();
+    let r = other.restore(3, &out).unwrap();
+    assert!(r.autopilot_config().is_none());
+    assert!(Table::ALL.iter().all(|t| t.name() != "autopilot_config"));
+}

@@ -146,5 +146,11 @@ pub fn bootstrap(store: &mut StateStore) {
         modify_index: index,
         ..ronin_scheduler::select::nomad_defaults()
     });
+    // The autopilot configuration a fresh agent has (plan Q104).
+    txn.set_autopilot_config(ronin_structs::autopilot::AutopilotConfig {
+        create_index: index,
+        modify_index: index,
+        ..Default::default()
+    });
     txn.commit();
 }

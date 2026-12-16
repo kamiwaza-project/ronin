@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use imbl::{OrdMap, OrdSet};
+use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
@@ -69,6 +70,10 @@ pub struct State {
 
     /// The scheduler configuration, once written (plan Q93).
     pub(crate) scheduler_config: Option<Arc<SchedulerConfiguration>>,
+
+    /// The autopilot configuration, once written: no table index, not in
+    /// snapshots (plan Q104).
+    pub(crate) autopilot_config: Option<Arc<AutopilotConfig>>,
 }
 
 /// Values of `map` whose key starts with `prefix`, in key order.
@@ -366,6 +371,12 @@ impl State {
     #[must_use]
     pub fn scheduler_config(&self) -> Option<&Arc<SchedulerConfiguration>> {
         self.scheduler_config.as_ref()
+    }
+
+    /// The autopilot configuration, once one is written (plan Q104).
+    #[must_use]
+    pub fn autopilot_config(&self) -> Option<&Arc<AutopilotConfig>> {
+        self.autopilot_config.as_ref()
     }
 
     // --- variables ---

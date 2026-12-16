@@ -10,6 +10,7 @@
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
+pub mod autopilot;
 pub mod duration;
 pub mod filter;
 pub mod go;

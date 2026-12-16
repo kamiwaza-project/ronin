@@ -10,6 +10,7 @@ use ronin_structs::{
     SchedulerConfiguration, SnapshotIndexEntry,
 };
 
+use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 
 use crate::snapshot::{Record, Records, SnapshotError};
@@ -643,6 +644,15 @@ impl Txn<'_> {
     pub fn set_scheduler_config(&mut self, config: impl Into<Arc<SchedulerConfiguration>>) {
         self.state.scheduler_config = Some(config.into());
         self.touch(Table::SchedulerConfig, &[]);
+    }
+
+    // --- the autopilot configuration ---
+
+    /// Writes the autopilot configuration, replacing the stored one. It has
+    /// no table, so no table index moves and no blocking query wakes (its
+    /// read does not block; plan Q104).
+    pub fn set_autopilot_config(&mut self, config: impl Into<Arc<AutopilotConfig>>) {
+        self.state.autopilot_config = Some(config.into());
     }
 
     // --- variables ---

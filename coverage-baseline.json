@@ -61,7 +61,7 @@
       "branch": null
     },
     "ronin-http": {
-      "line": 99.67,
+      "line": 99.59,
       "branch": 100.0
     },
     "ronin-identity": {
@@ -101,8 +101,8 @@
       "branch": 100.0
     },
     "ronin-structs": {
-      "line": 98.91,
-      "branch": 95.56
+      "line": 99.12,
+      "branch": 96.53
     },
     "ronin-sys": {
       "line": null,
@@ -129,8 +129,8 @@
       "branch": null
     },
     "xtask": {
-      "line": 99.26,
-      "branch": 96.55
+      "line": 99.33,
+      "branch": 96.61
     }
   }
 }

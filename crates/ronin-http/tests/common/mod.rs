@@ -45,7 +45,7 @@ pub const SOME_ADDR: &str = "10.89.5.2:4646";
 pub const SOME_TIME_NANOS: i64 = 1_767_225_600_000_000_000;
 
 /// The recording of `scenario`.
-fn recording(scenario: &str) -> Value {
+pub fn recording(scenario: &str) -> Value {
     let path = format!(
         "{}/../../fixtures/api/recorded/{scenario}.json",
         env!("CARGO_MANIFEST_DIR")

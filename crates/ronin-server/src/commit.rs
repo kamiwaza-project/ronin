@@ -46,6 +46,7 @@ use crate::periodic::Launch;
 use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
 use crate::variables;
 pub use crate::variables::{VarConflict, VarOp};
+use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Items;
 
 /// Client status of a failed allocation.
@@ -139,6 +140,14 @@ pub enum Write {
     SchedulerConfig {
         /// The new configuration.
         config: Box<SchedulerConfiguration>,
+        /// The `ModifyIndex` the writer saw, if it checks.
+        cas: Option<u64>,
+    },
+    /// The autopilot configuration, replaced whole unless `cas` names
+    /// another `ModifyIndex` (plan Q104).
+    AutopilotConfig {
+        /// The new configuration.
+        config: Box<AutopilotConfig>,
         /// The `ModifyIndex` the writer saw, if it checks.
         cas: Option<u64>,
     },
@@ -502,6 +511,9 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         Write::LapseLocks(lapses) => variables::lapse(txn, lapses),
         Write::SchedulerConfig { config, cas } => {
             applied.updated = Some(set_scheduler_config(txn, *config, cas));
+        }
+        Write::AutopilotConfig { config, cas } => {
+            applied.updated = Some(set_autopilot_config(txn, *config, cas));
         }
         Write::Eligibility {
             node_id,
@@ -1748,6 +1760,24 @@ fn check_job_home(state: &State, job: &Job) -> Result<(), CommitError> {
     namespaces::check_job_namespace(state, job)
         .and_then(|()| node_pools::check_job_pool(state, job))
         .map_err(|e| CommitError::Failed(node_pools::multierror(&[e])))
+}
+
+/// Replaces the autopilot configuration unless `cas` names another
+/// `ModifyIndex` (0 for none); keeps `CreateIndex` (plan Q104). Whether it
+/// did.
+fn set_autopilot_config(txn: &mut Txn<'_>, config: AutopilotConfig, cas: Option<u64>) -> bool {
+    let index = txn.index();
+    let current = txn.state().autopilot_config().cloned();
+    let seen = current.as_ref().map_or(0, |c| c.modify_index);
+    if cas.is_some_and(|c| c != seen) {
+        return false;
+    }
+    txn.set_autopilot_config(AutopilotConfig {
+        create_index: current.map_or(index, |c| c.create_index),
+        modify_index: index,
+        ..config
+    });
+    true
 }
 
 /// Replaces the scheduler configuration unless `cas` names another

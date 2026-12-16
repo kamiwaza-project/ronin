@@ -900,6 +900,23 @@ mod tests {
             summarise_archive(b"garbage", None),
             json!({"archive": {"error": true}})
         );
+        // A tar without meta.json, and one whose meta.json is not JSON.
+        for (name, data) in [("SHA256SUMS", &b""[..]), ("meta.json", &b"not json"[..])] {
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+                Vec::new(),
+                flate2::Compression::default(),
+            ));
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            tar.append_data(&mut header, name, data).unwrap();
+            let bytes = tar.into_inner().unwrap().finish().unwrap();
+            assert_eq!(
+                summarise_archive(&bytes, None),
+                json!({"archive": {"error": true}}),
+                "{name}"
+            );
+        }
 
         // Through a recording, from bytes that are not UTF-8.
         let s = scenario(
@@ -963,6 +980,41 @@ path = "/v1/c?next_token=${idx}"
 
     // req: CR-2 (a redirect is recorded as the reference answers it, not
     // followed: H11 Task 44)
+    // req: CR-2 (a binary gzip answer arrives decoded, whatever its bytes)
+    #[test]
+    fn binary_gzip_answers_are_decoded() {
+        use std::io::{Read as _, Write as _};
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&[0xff, 0x00, 0xfe]).unwrap();
+        let gz = gz.finish().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                gz.len()
+            )
+            .unwrap();
+            stream.write_all(&gz).unwrap();
+        });
+        let reply = HttpTransport::default()
+            .send(
+                "PUT",
+                &format!("http://{addr}/s"),
+                &BTreeMap::new(),
+                Some(&[1, 2]),
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(reply.body, [0xff, 0x00, 0xfe]);
+        assert_eq!(reply.headers["content-encoding"], "gzip");
+    }
+
     #[test]
     fn redirects_are_recorded_not_followed() {
         use std::io::{Read as _, Write as _};

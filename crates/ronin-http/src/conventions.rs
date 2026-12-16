@@ -331,6 +331,15 @@ fn invalid_method() -> Response {
     refused
 }
 
+/// The 404 `Invalid method` some operator routes answer for a method
+/// they do not take, where others answer the 405 (recorded `peer-get`,
+/// `autopilot-post`, `autopilot-delete`; plan Q103, Q104).
+pub async fn invalid_method_not_found() -> Response {
+    let mut refused = invalid_method();
+    *refused.status_mut() = StatusCode::NOT_FOUND;
+    refused
+}
+
 /// On a matched path (a route layer): adds [`HEADER_PROTOCOL`] and refuses
 /// `HEAD` (which axum would answer from `GET`) and every method the path
 /// does not take with [`invalid_method`] (Q53, Q54; recorded steps

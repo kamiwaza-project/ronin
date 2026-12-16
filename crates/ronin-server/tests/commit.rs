@@ -341,6 +341,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::DeleteVariable { .. }
             | Write::LapseLocks(_)
             | Write::SchedulerConfig { .. }
+            | Write::AutopilotConfig { .. }
             | Write::Evaluations(_) => "request",
         })
         .collect();
@@ -2596,4 +2597,91 @@ fn scheduler_config_writes() {
     .unwrap();
     assert_eq!(a.updated, Some(true));
     assert_eq!(txn.state().scheduler_config().unwrap().create_index, 1);
+}
+
+// req: API-009 (the bootstrap writes the recorded fresh autopilot
+// configuration at index 1; plan Q104)
+#[test]
+fn the_fresh_autopilot_config_as_recorded() {
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let cfg = store
+        .reader()
+        .snapshot()
+        .autopilot_config()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        *cfg,
+        ronin_structs::autopilot::AutopilotConfig {
+            create_index: 1,
+            modify_index: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(cfg.last_contact_threshold, 200_000_000);
+    assert!(cfg.cleanup_dead_servers);
+}
+
+// req: API-009 (an autopilot write replaces the whole configuration and
+// keeps its CreateIndex; a cas mismatch changes nothing; plan Q104)
+#[test]
+fn an_autopilot_cas_mismatch_takes_an_index_and_changes_nothing() {
+    use ronin_structs::autopilot::AutopilotConfig;
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let seven = || {
+        Box::new(AutopilotConfig {
+            max_trailing_logs: 7,
+            cleanup_dead_servers: false,
+            ..Default::default()
+        })
+    };
+    let mut txn = store.txn(2).unwrap();
+    let a = apply(
+        &mut txn,
+        Write::AutopilotConfig {
+            config: seven(),
+            cas: Some(9),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(a.updated, Some(false));
+    assert_eq!(
+        txn.state().autopilot_config().unwrap().max_trailing_logs,
+        250
+    );
+    txn.commit();
+    let mut txn = store.txn(3).unwrap();
+    let a = apply(
+        &mut txn,
+        Write::AutopilotConfig {
+            config: seven(),
+            cas: Some(1),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(a.updated, Some(true));
+    let cfg = txn.state().autopilot_config().unwrap().clone();
+    assert_eq!(
+        (cfg.max_trailing_logs, cfg.create_index, cfg.modify_index),
+        (7, 1, 3)
+    );
+    // Without cas it always replaces; on a store without one, it creates.
+    let mut fresh = StateStore::new();
+    let mut txn = fresh.txn(5).unwrap();
+    let a = apply(
+        &mut txn,
+        Write::AutopilotConfig {
+            config: seven(),
+            cas: None,
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(a.updated, Some(true));
+    let cfg = txn.state().autopilot_config().unwrap().clone();
+    assert_eq!((cfg.create_index, cfg.modify_index), (5, 5));
 }

@@ -18,6 +18,7 @@
 
 pub mod agent;
 pub mod allocs;
+pub mod autopilot;
 pub mod blocking;
 pub mod conventions;
 pub mod deployments;
@@ -175,6 +176,29 @@ pub fn router(api: Api) -> Router {
         .layer(axum::middleware::from_fn(conventions::without_allow))
 }
 
+/// The operator and agent routes (plan H15, H16).
+fn operator_and_agent_routes() -> Router<Api> {
+    Router::new()
+        .route(
+            "/v1/operator/scheduler/configuration",
+            get(operator::scheduler_config)
+                .put(operator::set_scheduler_config)
+                .post(operator::set_scheduler_config),
+        )
+        .route(
+            "/v1/operator/autopilot/configuration",
+            get(autopilot::configuration)
+                .put(autopilot::set_configuration)
+                .post(conventions::invalid_method_not_found)
+                .delete(conventions::invalid_method_not_found),
+        )
+        .route("/v1/regions", get(agent::regions))
+        .route("/v1/agent/health", get(agent::health))
+        .route("/v1/agent/servers", get(agent::servers))
+        .route("/v1/agent/members", get(agent::members))
+        .route("/v1/agent/self", get(agent::agent_self))
+}
+
 /// The `<prefix>/` reads of the ID "" and the deployment reads (plan
 /// Q65, Q66).
 fn slash_and_deployment_routes() -> Router<Api> {
@@ -200,17 +224,6 @@ fn slash_and_deployment_routes() -> Router<Api> {
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
-        .route(
-            "/v1/operator/scheduler/configuration",
-            get(operator::scheduler_config)
-                .put(operator::set_scheduler_config)
-                .post(operator::set_scheduler_config),
-        )
-        .route("/v1/regions", get(agent::regions))
-        .route("/v1/agent/health", get(agent::health))
-        .route("/v1/agent/servers", get(agent::servers))
-        .route("/v1/agent/members", get(agent::members))
-        .route("/v1/agent/self", get(agent::agent_self))
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))
         .route(
@@ -359,6 +372,7 @@ fn routes(api: Api) -> Router {
             post(job_routes::validate).put(job_routes::validate),
         )
         .merge(slash_and_deployment_routes())
+        .merge(operator_and_agent_routes())
         .layer(axum::middleware::from_fn(conventions::pretty))
         .route_layer(axum::middleware::from_fn(conventions::protocol_and_methods))
         .layer(axum::middleware::from_fn(conventions::compress))
