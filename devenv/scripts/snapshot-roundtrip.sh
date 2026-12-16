@@ -13,6 +13,7 @@ SCENARIO=devenv/scripts/snapshot-roundtrip.toml
 mkdir -p "$OUT"
 
 # ronin: restore the capture, save it, record the reads.
+# shellcheck disable=SC2016 # the container's shell expands these
 ./dev sh -c '
     set -eu
     out=target/snapshot-roundtrip
