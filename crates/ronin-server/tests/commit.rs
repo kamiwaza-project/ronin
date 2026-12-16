@@ -2621,6 +2621,10 @@ fn the_fresh_autopilot_config_as_recorded() {
     );
     assert_eq!(cfg.last_contact_threshold, 200_000_000);
     assert!(cfg.cleanup_dead_servers);
+    // The rest of the bootstrap sits at the same index.
+    let state = store.reader().snapshot();
+    let ns = state.namespace("default").unwrap();
+    assert_eq!((ns.create_index, ns.modify_index), (1, 1));
 }
 
 // req: API-009 (an autopilot write replaces the whole configuration and

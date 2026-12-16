@@ -1243,3 +1243,59 @@ async fn restore_wakes_blocking_queries() {
     assert!(r.to_ascii_lowercase().contains("x-nomad-index: 46"), "{r}");
     agent.stop().await.unwrap();
 }
+
+/// The body of an answer to `request_bytes`, as bytes.
+async fn answer_bytes(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (String, Vec<u8>) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&out[..split]).into_owned();
+    (head, out[split + 4..].to_vec())
+}
+
+// req: SNAP-001, SNAP-002 (over a socket: a save restores into the same
+// agent and the jobs it held are unchanged; the Raft configuration names
+// the agent; plan Q99–Q103)
+#[tokio::test]
+async fn snapshot_routes_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let snap = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+    ))
+    .unwrap();
+    let (head, _) = answer_bytes(addr, "PUT", "/v1/operator/snapshot", &snap).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let jobs = body(&request(addr, "GET", "/v1/jobs", "").await).to_owned();
+    let (head, saved) = answer_bytes(addr, "GET", "/v1/operator/snapshot", b"").await;
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/x-gzip"),
+        "{head}"
+    );
+    assert!(
+        head.to_ascii_lowercase().contains("digest: sha-256="),
+        "{head}"
+    );
+    let (head, _) = answer_bytes(addr, "POST", "/v1/operator/snapshot", &saved).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body(&request(addr, "GET", "/v1/jobs", "").await), jobs);
+    let r = request(addr, "GET", "/v1/operator/raft/configuration", "").await;
+    let raft: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    assert_eq!(raft["Servers"][0]["Address"], "127.0.0.1:4647");
+    assert_eq!(raft["Index"], 0);
+    agent.stop().await.unwrap();
+}

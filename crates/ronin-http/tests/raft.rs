@@ -405,3 +405,24 @@ async fn ids_that_are_not_uuids() {
         assert_eq!(text(r).await, format!("id must be a uuid: {want}"), "{id}");
     }
 }
+
+// req: API-009 (three voters tolerate one failure: the voters beyond a
+// quorum of two; provisional beyond one server, plan Q105)
+#[tokio::test]
+async fn three_voters_tolerate_one_failure() {
+    let base = two_servers(true);
+    let mut servers = base.cluster.servers();
+    servers.push(RaftServer {
+        id: "00000000-0000-0000-0000-0000000000ff".into(),
+        ..servers[1].clone()
+    });
+    let api = ronin_http::Api {
+        cluster: Arc::new(StaticCluster {
+            servers,
+            ..StaticCluster::default()
+        }),
+        ..base
+    };
+    let v = common::json_of(common::get(api, "/v1/operator/autopilot/health").await).await;
+    assert_eq!(v["FailureTolerance"], 1);
+}

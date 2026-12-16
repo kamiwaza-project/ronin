@@ -1,0 +1,66 @@
+# The reads devenv/scripts/snapshot-roundtrip.sh compares between ronin and
+# Nomad 2.0.7 after the same snapshot (jobs HTTP API plan H16, Task 80).
+# Not a recorded scenario: both sides are recorded and diffed on the spot.
+name = "snapshot-roundtrip"
+description = "the state after restoring ronin's save of the 2.0.7 capture snapshot"
+
+[normalize]
+headers = ["content-type", "x-nomad-index"]
+index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex", "JobCreateIndex"]
+addresses = true
+volatile_keys = ["Hash"]
+
+[[step]]
+name = "jobs"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "job"
+path = "/v1/job/capture"
+expect_status = 200
+
+[[step]]
+name = "versions"
+path = "/v1/job/features/versions"
+expect_status = 200
+
+[[step]]
+name = "summary"
+path = "/v1/job/capture/summary"
+expect_status = 200
+
+[[step]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+
+[[step]]
+name = "node-pools"
+path = "/v1/node/pools"
+expect_status = 200
+
+[[step]]
+name = "namespaces"
+path = "/v1/namespaces"
+expect_status = 200
+
+[[step]]
+name = "evaluations"
+path = "/v1/evaluations"
+expect_status = 200
+
+[[step]]
+name = "allocations"
+path = "/v1/allocations"
+expect_status = 200
+
+[[step]]
+name = "deployments"
+path = "/v1/deployments"
+expect_status = 200
+
+[[step]]
+name = "scheduler-configuration"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
