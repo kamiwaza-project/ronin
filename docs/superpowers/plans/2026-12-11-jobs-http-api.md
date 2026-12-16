@@ -3043,9 +3043,10 @@ Not in H18:
   - Provisional:
     - expired evaluations written as failed are `EvaluationUpdated`;
     - a node purge is `NodeDeregistration` (from the docs' type list);
-    - promotions are `DeploymentPromotion`;
-    - allocation health is `DeploymentAllocHealth`;
-    - the deployment watcher's other status writes (fail, success, cancellation) are `DeploymentStatusUpdate`;
+    - every deployment watcher write (status changes, promotions, allocation health) is `DeploymentStatusUpdate`: ronin has no separate write for promotions or health, so the docs' `DeploymentPromotion` and `DeploymentAllocHealth` are not emitted (ruling in Task 86);
+    - every event of a write has the write's type, except a drain's node (`NodeDrain`): the allocations and evaluations a node expiry writes are `NodeRegistration`, those of a node purge `NodeDeregistration`, and a pool created for a registering node `NodeRegistration`;
+    - a purged node's payload is `{"Node"}` without `Deleted` (only jobs and variables carry it);
+    - a periodic launch or dispatch splits as a registration: the child job's frame, then its evaluation's;
     - lapsed variable locks are `VariableUpdated`;
     - nodes the timers mark down or disconnected are `NodeRegistration`;
     - garbage collection and snapshot restores emit nothing.
