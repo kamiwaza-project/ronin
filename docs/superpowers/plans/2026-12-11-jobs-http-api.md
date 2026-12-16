@@ -52,6 +52,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H14 | Variables | `/v1/vars` and `/v1/var/:path` (read, create, update, delete), check-and-set, path rules, locks (acquire, renew, release, TTL expiry, lock delay), all recorded against 2.0.7; held decrypted in the dev agent's state | — (encryption, the keyring and `VariablesQuota` wait for the keyring milestone) |
 | H15 | Operator and agent routes | the scheduler configuration (stored, bootstrapped, read, written with `cas`, used by the scheduler and the broker), `/v1/regions`, `/v1/agent/health`, `servers`, `members` and `self` (provisional shapes), recorded against 2.0.7 | — (the agent configuration surface of `agent/self` waits for the agent configuration protocol doc; `RejectJobRegistration` for ACLs) |
 | H16 | Snapshot, Raft and autopilot routes | `/v1/operator/snapshot` save and restore in the dev agent (recorded against a 2.0.7 server without `-dev`, SNAP-001/002 through HTTP), `/v1/operator/raft/configuration`, `peer`, `transfer-leadership`, the autopilot configuration (stored, bootstrapped, written with `cas`) and health, all recorded against 2.0.7 | — (several servers and real transfers wait for Raft; encrypted variables for the keyring) |
+| H17 | Metrics | `/v1/metrics` as JSON and with `format=prometheus` (API-009): the server gauges (broker, blocked evaluations, plan queue, job status, Raft peers, autopilot) in go-metrics' display form and the Prometheus exposition text, `ronin-telemetry::metrics`, recorded against 2.0.7 | — (counters, samples, statsd and the `telemetry {}` block wait for measurements and the agent configuration doc) |
 
 ## Open Questions
 
@@ -2823,3 +2824,129 @@ Not in H16:
 - **Snapshots with what ronin does not model:** ACL tokens, keyring metadata, submissions and encrypted variables restore opaque and come back byte-identical in a save (Q106). A record kind ronin has never seen does not fail the restore.
 - **Big and hostile bodies:** a multi-megabyte snapshot restores; a body that is gzip of gigabytes is bounded only by memory (Q101); a tar with path tricks (`../meta.json`, links) is refused as an unexpected file.
 - **Autopilot body corners:** null for the whole body (`null`), duplicate keys, and durations like `1.5h` or `300` without a unit answer what Task 75 records; `duration::parse_go` (H14) is checked against those texts.
+
+## H17: Metrics
+
+Route from the public API docs (https://developer.hashicorp.com/nomad/api-docs/metrics) and the metric names from the public telemetry reference (https://developer.hashicorp.com/nomad/docs/reference/metrics). Everything else was observed black-box (CR-2) with `curl` against the `nomad-reference` compose service (`-dev`) on 2026-12-16; Task 81 turns that into a recording, and the recording wins where it differs.
+
+**What ronin has today:**
+- `ronin-telemetry` is an empty skeleton (layer 1). Spec 10 §2 asks for Nomad-compatible names with the `nomad.` prefix and `/v1/metrics`; spec 09 allows the `metrics` crates but does not require them.
+- The sources of the server gauges exist: `Broker::stats()` (`total_ready`, `total_unacked`, `total_pending`, `total_waiting`), `BlockedEvals::stats()` (`total_blocked`, `total_escaped`), `PlanQueue::len()`, `summary::job_status`, `ClusterStatus::servers()` and the autopilot health computation (H16).
+
+**Observed:**
+- `GET /v1/metrics`: 200 `application/json`, no index or leader headers, does not block (`?index=1000&wait=2s` answers at once). The body is go-metrics' display form with the top-level keys `Counters`, `Gauges`, `Points`, `PrecisionGauges`, `Samples` and `Timestamp`, in that order.
+  - `Timestamp` is the start of the current 10-second interval in Go's `time.String` form: `2026-12-16 09:36:30 +0000 UTC`.
+  - `Gauges`: `{Labels, Name, Value}` sorted by `Name`; `Value` is a float. Server gauges carry `Labels: {"host": <node name>}`; the client gauges add node labels.
+  - `Counters` and `Samples`: `{Count, Labels, Max, Mean, Min, Name, Rate, Stddev, Sum}`; `Rate` is `Sum` per second of the 10-second interval (`Sum 0.79`, `Rate 0.079`).
+  - `Points` and `PrecisionGauges` are `[]`.
+  - The server gauges of a fresh dev agent:
+    - `nomad.nomad.broker.total_{ready,unacked,pending,waiting,cancelable}`, `nomad.nomad.blocked_evals.total_{blocked,escaped,quota_limit}`, `nomad.nomad.job_status.{pending,running,dead}`, `nomad.nomad.plan.queue_depth`, all `0`;
+    - `nomad.raft.peers` `1`, `nomad.nomad.autopilot.healthy` `1`, `nomad.nomad.autopilot.failure_tolerance` `0`;
+    - besides these, `nomad.nomad.agent.http.connections`, `nomad.runtime.*` (Go runtime), `nomad.raft.*` internals, `nomad.memberlist.*`, `nomad.serf.*`, RPC counters, FSM and leader samples, and the client's `nomad.client.*`.
+- `?format=prometheus` (lower case only: `PROMETHEUS` and `format=` answer JSON):
+  - 200 `Content-Type: text/plain; version=0.0.4; charset=utf-8; escaping=underscores`.
+  - Each family is `# HELP <name> <name>`, `# TYPE <name> gauge|counter|summary`, then `<name>{host="nomad-reference"} <value>`; names have `_` for `.`.
+  - Families are sorted by name. Besides `nomad_*`, the Go client's `go_*` and `process_*` families are present.
+  - `nomad_raft_peers` did not show up in the text form while the JSON had `nomad.raft.peers` (Task 75's way: the recording decides).
+- `PUT` and `POST` are 405 `Invalid method`. `pretty` indents the JSON.
+
+Not in H17:
+- statsd/dogstatsd sinks, the `telemetry {}` agent block (`prometheus_metrics`, prefixes, retention) and `disable_hostname`: they need the agent configuration protocol doc;
+- counters and samples: ronin measures no RPC, FSM or leader timings yet;
+- the client gauges (Phase 2), `nomad.runtime.*` and the Go client's `go_*` families (Go runtime specific), and `nomad.nomad.agent.http.connections`;
+- OpenTelemetry tracing.
+
+### H17 Open Questions
+
+- **Q107 (the gauges ronin reports, provisional):**
+  - The dev agent reports the server gauges listed under Observed, from its leader and state at the time of the request. The reference emits them periodically; a read sees the last emission.
+  - `broker.total_cancelable` is the evaluations the blocked tracker holds as duplicates to cancel. `blocked_evals.total_quota_limit` is always 0 (quotas are Enterprise). `job_status.*` counts the jobs by `summary::job_status` across all namespaces.
+  - `raft.peers` is the cluster's voter count. The `autopilot.*` gauges are the H16 health's values (healthy `1`/`0`).
+  - Every gauge has `Labels: {"host": <node name>}`.
+- **Q108 (the JSON form, recorded):**
+  - The top-level keys are in the recorded order. `Counters`, `Samples`, `Points` and `PrecisionGauges` are `[]` (provisional for the first two). `Gauges` are sorted by name and `Value` is a JSON float (`0.0`).
+  - `Timestamp` is the request time truncated to 10 seconds, in Go's `time.String` form in UTC.
+- **Q109 (the Prometheus form, recorded):**
+  - The recorded content type. One family per gauge, as `# HELP n n` / `# TYPE n gauge` / `n{host="<node>"} <value>`, sorted by name. Values are integers when whole, else the shortest round-trip decimal; label values are escaped as the exposition format says (`\\`, `\"`, `\n`).
+  - The families are the gauges of Q107 that the recording shows in the text form, and no `go_*` or `process_*` families.
+- **Q110 (the route, recorded):**
+  - `format=prometheus` (exact) answers text, anything else JSON.
+  - No index or leader headers, no blocking. `PUT`/`POST` are the 405. `pretty` applies to the JSON form only.
+
+### H17 Interfaces
+
+- **`ronin-telemetry::metrics`** (new): `Gauge { name: String, labels: BTreeMap<String, String>, value: f64 }`; `Summary { timestamp: jiff::Timestamp, gauges: Vec<Gauge> }`; `Summary::to_json(&self) -> serde_json::Value`; `Summary::to_prometheus(&self) -> String`; `pub const PROMETHEUS_CONTENT_TYPE: &str`; `pub fn interval_start(now: jiff::Timestamp) -> jiff::Timestamp` (10 s); `pub fn go_time_string(t: jiff::Timestamp) -> String`.
+- **`ronin-server::metrics`** (new): `pub fn server_gauges(leader: &Leader, state: &State) -> Vec<(&'static str, f64)>` (name, value) for the broker, blocked, plan queue and job status gauges; the route adds `raft.peers` and the `autopilot.*` gauges from `ClusterStatus::servers()`.
+- **`ronin-http::metrics`** (new): `metrics` (GET); `MetricsQuery { format: Option<String> }`. The autopilot health computation moves into a shared `autopilot::health_of(servers: &[RaftServer]) -> (bool, usize)` (healthy, failure tolerance).
+- **`xtask fixtures`:** `Step.metrics: Vec<String>` (name prefixes). For such a step, the body is recorded as `{"metrics": {...}}`:
+  - for JSON, the top-level keys in order, whether `Timestamp` has the recorded form, and for each gauge whose name starts with a prefix, its label keys and value (`host` values volatile);
+  - for the Prometheus text, each matching family's `TYPE`, its sample's label keys and value.
+
+### Task 81: Record metrics
+
+**Files:**
+- Modify `xtask/src/fixtures.rs` (`metrics` summary).
+- Create `fixtures/api/scenarios/metrics.toml` (dev reference, client-free answers only, replayed): JSON, `pretty`, `format=prometheus`, `PROMETHEUS`, `format=`, `index`/`wait`, `PUT`, `POST`. The prefixes are those of Q107.
+- Test `xtask/src/fixtures.rs`.
+
+- [ ] **Step 1: write the xtask test** `metrics_are_summarised`, with a JSON body and a Prometheus text body as recorded above. Assert:
+  - the keys and their order;
+  - `timestamp_ok` true for `2026-12-16 09:36:30 +0000 UTC` and false for an RFC 3339 time;
+  - only the prefixed gauges, with `host` as a label key and their values;
+  - the Prometheus families with type, label keys and value;
+  - a body that is neither JSON nor exposition text is `{"metrics": {"error": true}}`.
+
+  Run `./dev cargo nextest run -p xtask` → FAIL.
+- [ ] **Step 2: implement.** Run → PASS. Write the scenario, record it twice and diff, then compare the recording with Observed and correct Q107–Q110 where it differs (including `nomad_raft_peers`).
+- [ ] **Step 3:** add a "Metrics" section to `docs/protocol/http-api.md` and a row to the covered routes.
+- [ ] **Step 4: commit** `feat(fixtures): metrics scenario`.
+
+### Task 82: The metrics model and its two forms
+
+**Files:** Create `crates/ronin-telemetry/src/metrics.rs`; modify `crates/ronin-telemetry/{Cargo.toml,src/lib.rs}`. Test `crates/ronin-telemetry/tests/metrics.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `json_as_recorded`: the key order; gauges sorted and with float values (`0.0` serializes as `0.0`); empty lists.
+  - `go_time_string_and_interval`: `2026-12-16T09:36:37Z` gives `2026-12-16 09:36:30 +0000 UTC`.
+  - `prometheus_as_recorded`: the content type, `# HELP`/`# TYPE` lines, families sorted by name, `0` and `1` as integers, `0.5` and `1e21` as the shortest decimal, label escaping of `"`, `\` and a newline.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q108, Q109) without new dependencies beyond `serde_json` and `jiff`. Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: the metrics model and its JSON and Prometheus forms`.
+
+### Task 83: Server gauges and the route
+
+**Files:**
+- Create `crates/ronin-server/src/metrics.rs` and `crates/ronin-http/src/metrics.rs`.
+- Modify `crates/ronin-http/src/{lib.rs,autopilot.rs}` (`health_of`) and `crates/ronin-http/Cargo.toml` (`ronin-telemetry`).
+- Test `crates/ronin-server/tests/metrics.rs`, `crates/ronin-http/tests/metrics.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `server_gauges_follow_the_leader`: a ready and an unacked evaluation, a blocked one and a duplicate, two jobs (running, dead) and a queued plan give those counts.
+  - `metrics_match_the_recording`: replay `metrics.toml` against a writable API with one server and node name `nomad-reference`, summarised as the recorder does. This is a port of the summary in the test helpers, like `recorder_normalize`.
+  - `metrics_do_not_block` and `the_refused_metrics_methods`.
+  - `a_leaderless_api_reports_no_leader_gauges`: an `Api` without a leader omits the broker, blocked and plan gauges (provisional) and keeps `job_status` and `raft.peers`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q107, Q110). Run → PASS, gates.
+- [ ] **Step 3: commit** `feat: /v1/metrics`.
+
+### Task 84: Replay and close
+
+**Files:** Modify `devenv/scripts/compat-api.sh` (`metrics` joins the defaults). Test `crates/ronin/tests/agent.rs`.
+
+- [ ] **Step 1:** write `metrics_over_a_socket`: register a job through the API; `job_status.pending` or `running` counts it, `broker.total_*` reflect its evaluation, and the Prometheus form has the same values. Run → PASS.
+- [ ] **Step 2:** run:
+  - `./dev compat-api` (9 scenarios);
+  - all gates and the coverage baseline;
+  - mutants on the new modules with `CARGO_TARGET_DIR` unset;
+  - task-done with `./dev cargo nextest run`.
+- [ ] **Step 3: commit** `test: metrics against the dev agent`.
+
+### H17 Review Focus
+
+- **Label values from the node name:** a host name with `"`, `\` or a newline must not break the Prometheus text (escaped as the exposition format requires) or the JSON.
+- **Metrics while the leader is busy:** the route takes the leader lock briefly for the stats. A metrics scrape every few seconds must not stall plan application or the broker (no state walk under the leader lock).
+- **Large clusters:** `job_status` counts walk all jobs once per scrape, not once per gauge, and never under the leader lock.
+- **Clock edges:** a request at `…:59.999` truncates into its own interval; the `Timestamp` is UTC whatever the host's zone.
+- **Unknown query parameters** (`format=Prometheus`, `format=text`, repeated `format`) answer JSON as recorded, never a 400.
