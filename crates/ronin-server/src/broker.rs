@@ -462,26 +462,38 @@ impl Broker {
         std::mem::take(&mut self.failed)
     }
 
-    /// Counts by state.
+    /// Counts by state, with the ready and unacked counts by scheduler type.
     #[must_use]
     pub fn stats(&self) -> BrokerStats {
+        let mut stats = self.totals();
+        for t in self.evals.values() {
+            let unacked = match t.state {
+                State::Ready => false,
+                State::Unacked { .. } => true,
+                State::Waiting { .. } | State::Pending => continue,
+            };
+            let counts = stats.by_scheduler.entry(t.eval.r#type.clone()).or_default();
+            if unacked {
+                counts.1 += 1;
+            } else {
+                counts.0 += 1;
+            }
+        }
+        stats
+    }
+
+    /// Counts by state only (`by_scheduler` stays empty): no allocation,
+    /// for callers under the leader lock such as the metrics route.
+    #[must_use]
+    pub fn totals(&self) -> BrokerStats {
         let mut stats = BrokerStats::default();
         for t in self.evals.values() {
-            let (total, per_type) = match t.state {
-                State::Waiting { .. } => (&mut stats.total_waiting, None),
-                State::Pending => (&mut stats.total_pending, None),
-                State::Ready => (&mut stats.total_ready, Some(false)),
-                State::Unacked { .. } => (&mut stats.total_unacked, Some(true)),
-            };
-            *total += 1;
-            if let Some(unacked) = per_type {
-                let counts = stats.by_scheduler.entry(t.eval.r#type.clone()).or_default();
-                if unacked {
-                    counts.1 += 1;
-                } else {
-                    counts.0 += 1;
-                }
-            }
+            *match t.state {
+                State::Waiting { .. } => &mut stats.total_waiting,
+                State::Pending => &mut stats.total_pending,
+                State::Ready => &mut stats.total_ready,
+                State::Unacked { .. } => &mut stats.total_unacked,
+            } += 1;
         }
         stats
     }

@@ -3,7 +3,7 @@
 //! recorded scenario `metrics.toml`; jobs HTTP API plan H17, Q107).
 //!
 //! [`leader_gauges`] reads the leader's queues and is cheap enough for its
-//! lock; [`job_status_gauges`] walks the jobs once and takes no lock.
+//! lock (counts only, no allocation per evaluation); [`job_status_gauges`] walks the jobs once and takes no lock.
 
 use ronin_state::State;
 
@@ -14,7 +14,7 @@ use crate::Leader;
 /// cancel; `blocked_evals.total_quota_limit` is 0 (quotas are Enterprise).
 #[must_use]
 pub fn leader_gauges(leader: &Leader) -> Vec<(&'static str, f64)> {
-    let broker = leader.broker().stats();
+    let broker = leader.broker().totals();
     let blocked = leader.blocked().stats();
     let count = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
     vec![

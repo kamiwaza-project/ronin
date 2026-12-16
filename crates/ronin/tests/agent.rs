@@ -1349,9 +1349,13 @@ async fn metrics_over_a_socket() {
         ),
         "{text}"
     );
-    assert!(
-        body(&text).contains("nomad_nomad_job_status_pending{host=\"metrics-node\"} 1\n"),
-        "{text}"
-    );
+    // The text form has the same values as the JSON form.
+    for line in [
+        "nomad_nomad_job_status_pending{host=\"metrics-node\"} 1\n",
+        "nomad_nomad_blocked_evals_total_blocked{host=\"metrics-node\"} 1\n",
+        "nomad_raft_peers{host=\"metrics-node\"} 1\n",
+    ] {
+        assert!(body(&text).contains(line), "{line} in {text}");
+    }
     agent.stop().await.unwrap();
 }

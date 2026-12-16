@@ -189,11 +189,25 @@ async fn a_leaderless_api_reports_no_leader_gauges() {
         .map(|g| g["Name"].as_str().unwrap())
         .collect();
     assert!(
-        !names
-            .iter()
-            .any(|n| n.contains(".broker.") || n.contains("plan.queue")),
+        !names.iter().any(|n| n.contains(".broker.")
+            || n.contains(".blocked_evals.")
+            || n.contains("plan.queue")),
         "{names:?}"
     );
     assert!(names.contains(&"nomad.nomad.job_status.running"));
     assert!(names.contains(&"nomad.raft.peers"));
+}
+
+// req: API-009 (`/v1/metrics` never blocks: `index` and `wait` are ignored,
+// so a long wait answers at once; plan Q110, H17 review)
+#[tokio::test]
+async fn metrics_ignore_a_blocking_wait() {
+    let response = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        common::get(api(), "/v1/metrics?index=1000&wait=5s"),
+    )
+    .await
+    .expect("the metrics route does not block");
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("x-nomad-index").is_none());
 }

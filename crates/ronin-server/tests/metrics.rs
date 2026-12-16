@@ -77,6 +77,25 @@ fn leader_gauges_follow_the_leader() {
     assert_eq!(g["nomad.nomad.blocked_evals.total_escaped"], 0.0);
     assert_eq!(g["nomad.nomad.blocked_evals.total_quota_limit"], 0.0);
     assert_eq!(g["nomad.nomad.plan.queue_depth"], 1.0);
+
+    // Distinct counts, so no two broker gauges can be swapped unnoticed
+    // (H17 review): unacked 1, ready 2, waiting 3, pending 4.
+    l.eval_committed(eval("r", "job-r", "pending"), 5);
+    for (i, id) in ["w1", "w2", "w3"].into_iter().enumerate() {
+        let waiting = Evaluation {
+            wait: 60_000_000_000,
+            ..eval(id, &format!("job-{id}"), "pending")
+        };
+        l.eval_committed(waiting, 6 + i as u64);
+    }
+    for (i, id) in ["p1", "p2", "p3", "p4"].into_iter().enumerate() {
+        l.eval_committed(eval(id, &delivery.eval.job_id, "pending"), 9 + i as u64);
+    }
+    let g = gauges(leader_gauges(&l));
+    assert_eq!(g["nomad.nomad.broker.total_unacked"], 1.0);
+    assert_eq!(g["nomad.nomad.broker.total_ready"], 2.0);
+    assert_eq!(g["nomad.nomad.broker.total_waiting"], 3.0);
+    assert_eq!(g["nomad.nomad.broker.total_pending"], 4.0);
 }
 
 // req: API-009 (the job status gauges count the stored statuses in every

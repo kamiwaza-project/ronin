@@ -316,6 +316,46 @@ fn stats_count_every_state() {
     );
 }
 
+// req: spec 05 §3 (eval broker metrics: the totals the metrics route reads
+// under the leader lock, without the per-scheduler map; H17 review)
+#[test]
+fn totals_count_every_state_without_the_per_scheduler_map() {
+    let (mut b, _) = broker();
+    for job in ["u1", "u2", "u3", "u4"] {
+        b.enqueue(eval(job, "service", job, 50));
+    }
+    for _ in 0..4 {
+        let _ = b.dequeue(&["service"]).unwrap();
+    }
+    b.enqueue(eval("p1", "service", "u1", 50));
+    b.enqueue(eval("p2", "service", "u1", 50));
+    for job in ["r1", "r2", "r3"] {
+        b.enqueue(eval(job, "batch", job, 50));
+    }
+    b.enqueue(Evaluation {
+        wait: 1,
+        ..eval("w", "batch", "w", 50)
+    });
+    let totals = b.totals();
+    assert_eq!(
+        totals,
+        BrokerStats {
+            total_waiting: 1,
+            total_pending: 2,
+            total_ready: 3,
+            total_unacked: 4,
+            by_scheduler: BTreeMap::new(),
+        }
+    );
+    assert_eq!(
+        BrokerStats {
+            by_scheduler: BTreeMap::new(),
+            ..b.stats()
+        },
+        totals
+    );
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Enqueue { job: u8, priority: i64, wait: bool },

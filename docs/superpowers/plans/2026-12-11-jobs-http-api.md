@@ -2860,7 +2860,7 @@ Not in H17:
 
 - **Q107 (the gauges ronin reports, provisional):**
   - The dev agent reports the server gauges listed under Observed, from its leader and state at the time of the request. The reference emits them periodically; a read sees the last emission.
-  - `broker.total_cancelable` is the evaluations the blocked tracker holds as duplicates to cancel. `blocked_evals.total_quota_limit` is always 0 (quotas are Enterprise). `job_status.*` counts the jobs by `summary::job_status` across all namespaces.
+  - `broker.total_cancelable` is the evaluations the blocked tracker holds as duplicates to cancel. `blocked_evals.total_quota_limit` is always 0 (quotas are Enterprise). `job_status.*` counts the jobs across all namespaces by their stored `Status`, which `summary::refresh` keeps current on every commit (so the scrape does no per-job allocation or evaluation lookups; H17 review).
   - `raft.peers` is the cluster's voter count. The `autopilot.*` gauges are the H16 health's values (healthy `1`/`0`).
   - Every gauge has `Labels: {"host": <node name>}`.
 - **Q108 (the JSON form, recorded):**
