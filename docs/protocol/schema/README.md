@@ -20,6 +20,8 @@ type = "time.Time"        # Go type expression
 omitempty = true          # left out when zero
 # embedded = true         # anonymous field: its fields are inlined into the parent
 # skip = true             # codec:"-": never on the wire
+# only = "json"           # present in one format only ("json" or "msgpack")
+# omitempty_in = "json"   # with omitempty: only this format leaves it out when zero
 ```
 
 Nomad's codec reads only `codec` struct tags (its `MsgpackHandle` sets `TypeInfos` to `codec`), so `json` tags have no wire effect. The HTTP API encodes the same types with the same tags as JSON.
@@ -30,3 +32,4 @@ Nomad's codec reads only `codec` struct tags (its `MsgpackHandle` sets `TypeInfo
 - A field absent from an object is omitempty (Go writes every other field).
 - A key not in the base schema is a field added after 1.6.5; its type comes from non-zero captures or the public documentation.
 - Fields only ever seen with non-zero values keep the base schema's tag until a capture shows them zero.
+- A field that one format leaves out and the other sends zero gets `omitempty_in` for the format that leaves it out. The JSON variables API is such a case: it leaves out `Lock` (unlocked) and `Items` (lock renew and release), while msgpack `Variables.Read` replies carry both.

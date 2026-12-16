@@ -44,8 +44,23 @@ pub struct Field {
     /// Present in one format only: `"json"` for fields the HTTP API adds,
     /// `"msgpack"` for fields the HTTP API leaves out.
     pub only: Option<String>,
+    /// With `omitempty`: the one format (`"json"` or `"msgpack"`) that
+    /// leaves the field out when zero; the other always sends it.
+    pub omitempty_in: Option<String>,
     /// Why the overlay has this entry.
     pub evidence: Option<String>,
+}
+
+impl Field {
+    /// Whether `format` leaves the field out when zero.
+    #[must_use]
+    pub fn omitempty_for(&self, format: Format) -> bool {
+        self.omitempty
+            && !matches!(
+                (self.omitempty_in.as_deref(), format),
+                (Some("json"), Format::Msgpack) | (Some("msgpack"), Format::Json)
+            )
+    }
 }
 
 /// A change to a base field.
@@ -54,6 +69,8 @@ pub struct Field {
 pub struct Change {
     /// New omitempty flag.
     pub omitempty: Option<bool>,
+    /// New format scope of omitempty (see [`Field::omitempty_in`]).
+    pub omitempty_in: Option<String>,
     /// New Go type.
     #[serde(rename = "type")]
     pub ty: Option<String>,
@@ -98,7 +115,8 @@ impl Schema {
     /// Loads the base schema and applies the overlay.
     ///
     /// # Errors
-    /// Fails on unreadable files or overlay entries that patch unknown types or fields.
+    /// Fails on unreadable files, overlay entries that patch unknown types or
+    /// fields, and an `omitempty_in` that names no format.
     pub fn load(base: &Path, overlay: Option<&Path>) -> Result<Self> {
         let read = |p: &Path| -> Result<SchemaFile> {
             let text =
@@ -108,10 +126,12 @@ impl Schema {
         let mut schema = Schema {
             types: read(base)?.types,
         };
-        let Some(overlay) = overlay else {
-            return Ok(schema);
-        };
-        for (name, patch) in read(overlay)?.types {
+        for (name, patch) in overlay
+            .map(read)
+            .transpose()?
+            .into_iter()
+            .flat_map(|o| o.types)
+        {
             if patch.fields.is_some() || patch.underlying.is_some() {
                 schema.types.insert(name, patch);
                 continue;
@@ -130,12 +150,25 @@ impl Schema {
                 if let Some(o) = change.omitempty {
                     f.omitempty = o;
                 }
+                if let Some(o) = &change.omitempty_in {
+                    f.omitempty_in = Some(o.clone());
+                }
                 if let Some(t) = &change.ty {
                     f.ty.clone_from(t);
                 }
                 f.evidence = Some(change.evidence.clone());
             }
             fields.extend(patch.add.iter().cloned());
+        }
+        for (name, def) in &schema.types {
+            for f in def.fields.iter().flatten() {
+                if let Some(o) = f.omitempty_in.as_deref()
+                    && o != "json"
+                    && o != "msgpack"
+                {
+                    bail!("{name}: omitempty_in must be \"json\" or \"msgpack\", not {o:?}");
+                }
+            }
         }
         Ok(schema)
     }
@@ -430,12 +463,13 @@ impl<'a> Checker<'a> {
         };
         for f in fields.iter().filter(in_format) {
             let wire = f.wire.as_deref().unwrap_or_default();
+            let omitempty = f.omitempty_for(format);
             match present.get(wire) {
-                None if !f.omitempty => self.report("missing-field", ty, wire, at.to_owned()),
+                None if !omitempty => self.report("missing-field", ty, wire, at.to_owned()),
                 None => {}
                 Some(v) => {
                     let zero = v.is_zero() || (f.ty == "time.Time" && is_zero_time(v, format));
-                    if f.omitempty && zero {
+                    if omitempty && zero {
                         self.report("zero-omitempty", ty, wire, at.to_owned());
                     }
                     let ty_owned = f.ty.clone();
@@ -559,6 +593,7 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
                 continue;
             }
             match samples.json.get(&key) {
+                Some(ty) if ty == "-" => {}
                 Some(ty) => checker.check(ty, &Node::from_json(body), Format::Json, &key),
                 None => {
                     unmapped.insert(key);
@@ -830,6 +865,79 @@ fields = [{ name = "Ratio", wire = "Ratio", type = "float64" }]
         assert_eq!(f[0].0.detail, r#"b: string "x""#);
     }
 
+    #[test]
+    fn omitempty_in_one_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = schema(
+            &dir,
+            r#"
+[types.Inner]
+add = [
+  { name = "Lock", wire = "Lock", type = "interface{}", omitempty = true, omitempty_in = "json", evidence = "x" },
+  { name = "Seq", wire = "Seq", type = "uint64", omitempty = true, omitempty_in = "msgpack", evidence = "z" },
+]
+[types.Inner.change]
+Ok = { omitempty = true, omitempty_in = "json", evidence = "y" }
+"#,
+        )
+        .unwrap();
+        // A change scopes a base field's omitempty the same way; a field
+        // scoped to msgpack is the mirror image.
+        assert_eq!(
+            findings(&s, "Inner", &json(r#"{"Seq":0}"#), Format::Json),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            findings(&s, "Inner", &json("{}"), Format::Json),
+            ["missing-field Inner.Seq x1"]
+        );
+        assert_eq!(
+            findings(
+                &s,
+                "Inner",
+                &Node::from_msgpack(&Value::Map(vec![(Value::str("Lock"), Value::Nil)])),
+                Format::Msgpack
+            ),
+            ["missing-field Inner.Ok x1"]
+        );
+        // JSON leaves it out; msgpack sends it, nil included.
+        assert_eq!(
+            findings(&s, "Inner", &json(r#"{"Ok":true,"Seq":1}"#), Format::Json),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            findings(
+                &s,
+                "Inner",
+                &json(r#"{"Ok":true,"Seq":1,"Lock":null}"#),
+                Format::Json
+            ),
+            ["zero-omitempty Inner.Lock x1"]
+        );
+        let with = |lock: Option<Value>| {
+            let mut entries = vec![(Value::str("Ok"), Value::Bool(true))];
+            entries.extend(lock.map(|v| (Value::str("Lock"), v)));
+            Node::from_msgpack(&Value::Map(entries))
+        };
+        assert_eq!(
+            findings(&s, "Inner", &with(Some(Value::Nil)), Format::Msgpack),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            findings(&s, "Inner", &with(None), Format::Msgpack),
+            ["missing-field Inner.Lock x1"]
+        );
+        // Only "json" and "msgpack" name a format.
+        let bad = schema(
+            &dir,
+            r#"
+[types.Inner]
+add = [{ name = "Lock", wire = "Lock", type = "bool", omitempty = true, omitempty_in = "xml", evidence = "x" }]
+"#,
+        );
+        assert!(bad.unwrap_err().to_string().contains("omitempty_in"));
+    }
+
     /// A copy of `xtask/tests/data/schema-tree` (shared with the CLI tests).
     fn test_tree() -> tempfile::TempDir {
         fn copy(from: &Path, to: &Path) {
@@ -899,6 +1007,7 @@ fields = [{ name = "Ratio", wire = "Ratio", type = "float64" }]
                     embedded: true,
                     skip: false,
                     only: None,
+                    omitempty_in: None,
                     evidence: None,
                 }]),
                 ..TypeDef::default()

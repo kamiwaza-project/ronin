@@ -210,7 +210,10 @@ fn emit_struct(
     for (wire, ident, ty, f) in &rows {
         let mut notes = vec![format!("Wire key `{wire}`, Go type `{}`", f.ty)];
         if f.omitempty {
-            notes.push("omitted when zero".into());
+            notes.push(match &f.omitempty_in {
+                Some(format) => format!("omitted when zero in {format}"),
+                None => "omitted when zero".into(),
+            });
         }
         if let Some(only) = &f.only {
             notes.push(format!("{only} only"));
@@ -221,7 +224,11 @@ fn emit_struct(
     }
     w!(out, "}}\n");
 
-    let needs_format = rows.iter().any(|(.., f)| f.only.is_some());
+    let conditions: Vec<Option<String>> = rows
+        .iter()
+        .map(|(_, ident, _, f)| write_condition(ident, f))
+        .collect();
+    let needs_format = conditions.iter().flatten().any(|c| c.contains("json"));
     w!(out, "impl Serialize for {name} {{");
     w!(
         out,
@@ -236,21 +243,15 @@ fn emit_struct(
         "        let {st} = s.serialize_struct({name:?}, {})?;",
         rows.len()
     );
-    for (wire, ident, _, f) in &rows {
-        let mut conds = Vec::new();
-        match f.only.as_deref() {
-            Some("json") => conds.push("json".to_owned()),
-            Some("msgpack") => conds.push("!json".to_owned()),
-            _ => {}
-        }
-        if f.omitempty {
-            conds.push(format!("!self.{ident}.is_go_zero()"));
-        }
+    for ((wire, ident, ..), condition) in rows.iter().zip(conditions) {
         let write = format!("st.serialize_field({wire:?}, &self.{ident})?;");
-        if conds.is_empty() {
-            w!(out, "        {write}");
-        } else {
-            w!(out, "        if {} {{ {write} }}", conds.join(" && "));
+        match condition {
+            None => {
+                w!(out, "        {write}");
+            }
+            Some(cond) => {
+                w!(out, "        if {cond} {{ {write} }}");
+            }
         }
     }
     w!(out, "        st.end()\n    }}\n}}\n");
@@ -271,6 +272,32 @@ fn emit_struct(
     }
     w!(out, "}}\n");
     Ok(())
+}
+
+/// When `Serialize` writes the field: its format (`only`) and, for
+/// omitempty, a non-zero value in the formats that leave it out.
+fn write_condition(ident: &str, f: &Field) -> Option<String> {
+    let mut conds = Vec::new();
+    match f.only.as_deref() {
+        Some("json") => conds.push("json".to_owned()),
+        Some("msgpack") => conds.push("!json".to_owned()),
+        _ => {}
+    }
+    if f.omitempty {
+        let nonzero = format!("!self.{ident}.is_go_zero()");
+        conds.push(match f.omitempty_in.as_deref() {
+            Some("json") => format!("(!json || {nonzero})"),
+            Some("msgpack") => format!("(json || {nonzero})"),
+            _ => nonzero,
+        });
+    }
+    let joined = conds.join(" && ");
+    match conds.len() {
+        0 => None,
+        // A lone scoped condition needs no parentheses.
+        1 if joined.starts_with('(') => Some(joined[1..joined.len() - 1].to_owned()),
+        _ => Some(joined),
+    }
 }
 
 /// Renders the generated module (unformatted).
@@ -469,6 +496,66 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .starts_with("rustfmt:")
+        );
+    }
+
+    #[test]
+    fn omitempty_in_one_format_serializes_per_format() {
+        let field = |wire: &str, omitempty_in: Option<&str>| Field {
+            name: Some(wire.into()),
+            wire: Some(wire.into()),
+            ty: "interface{}".into(),
+            omitempty: true,
+            embedded: false,
+            skip: false,
+            only: None,
+            omitempty_in: omitempty_in.map(Into::into),
+            evidence: None,
+        };
+        let (lock, items) = (field("Lock", Some("json")), field("Items", Some("msgpack")));
+        let schema = Schema::default();
+        let mut out = String::new();
+        emit_struct(&mut out, &Mapper::new(&schema), "V", None, &[&lock, &items]).unwrap();
+        assert!(out.contains("let json = s.is_human_readable();"), "{out}");
+        assert!(
+            out.contains(
+                r#"if !json || !self.lock.is_go_zero() { st.serialize_field("Lock", &self.lock)?; }"#
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                r#"if json || !self.items.is_go_zero() { st.serialize_field("Items", &self.items)?; }"#
+            ),
+            "{out}"
+        );
+        assert!(out.contains("omitted when zero in json"), "{out}");
+        // Plain omitempty does not ask for the format.
+        let mut plain = String::new();
+        let count = Field {
+            omitempty_in: None,
+            ..field("Count", None)
+        };
+        emit_struct(&mut plain, &Mapper::new(&schema), "P", None, &[&count]).unwrap();
+        assert!(!plain.contains("is_human_readable"), "{plain}");
+        // Combined with `only`, the scoped condition keeps its precedence.
+        let both = Field {
+            only: Some("json".into()),
+            ..field("Both", Some("json"))
+        };
+        assert_eq!(
+            write_condition("both", &both).unwrap(),
+            "json && (!json || !self.both.is_go_zero())"
+        );
+        assert_eq!(
+            write_condition(
+                "x",
+                &Field {
+                    omitempty: false,
+                    ..field("X", None)
+                }
+            ),
+            None
         );
     }
 

@@ -15,5 +15,6 @@
  {"name": "bad2", "response": {"status": 200, "body": {"Zzz": "set"}}},
  {"name": "missing", "response": {"status": 404, "body": "not found"}},
  {"name": "text", "response": {"status": 200, "body": "plain"}},
- {"name": "other", "response": {"status": 200, "body": {}}}
+ {"name": "other", "response": {"status": 200, "body": {}}},
+ {"name": "opaque", "response": {"status": 200, "body": {"raw": "outside the schema"}}}
 ]}
