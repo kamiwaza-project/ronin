@@ -305,3 +305,27 @@ async fn duplicate_keys_and_null_follow_go() {
     assert_eq!(read["LastContactThreshold"], "3s");
     assert_eq!(read["CleanupDeadServers"], true);
 }
+
+// req: API-009 (a cluster without a voter is unhealthy and tolerates no
+// failure; one voter is healthy and tolerates none, three tolerate one;
+// plan Q105, Q107)
+#[test]
+fn health_counts_voters() {
+    let server = |voter| ronin_http::RaftServer {
+        id: String::new(),
+        name: String::new(),
+        address: String::new(),
+        leader: false,
+        voter,
+        term: 0,
+        stable_since: jiff::Timestamp::UNIX_EPOCH,
+    };
+    let health = ronin_http::autopilot::health_of;
+    assert_eq!(health(&[]), (false, 0));
+    assert_eq!(health(&[server(false)]), (false, 0));
+    assert_eq!(health(&[server(true)]), (true, 0));
+    assert_eq!(
+        health(&[server(true), server(true), server(true)]),
+        (true, 1)
+    );
+}

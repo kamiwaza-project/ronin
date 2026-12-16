@@ -1299,3 +1299,59 @@ async fn snapshot_routes_over_a_socket() {
     assert_eq!(raft["Index"], 0);
     agent.stop().await.unwrap();
 }
+
+// req: API-009 (over a socket: a job registered without a node is pending
+// and its evaluation blocked, and both forms of `/v1/metrics` say so with
+// the agent's node name; plan Q107–Q110)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_over_a_socket() {
+    let args = AgentArgs {
+        node: Some("metrics-node".into()),
+        ..dev()
+    };
+    let agent = DevAgent::start(&args, 0, rng()).await.unwrap();
+    let (addr, reader) = (agent.http_addr, agent.log().reader());
+    call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    until(&reader, "an evaluation blocks", |s| {
+        s.evals().any(|e| e.status == "blocked")
+    })
+    .await;
+    let gauge = |v: &serde_json::Value, name: &str| {
+        v["Gauges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["Name"] == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .clone()
+    };
+    let json = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let v = call(addr, "GET", "/v1/metrics", "").await;
+            if gauge(&v, "nomad.nomad.blocked_evals.total_blocked")["Value"] == 1.0 {
+                return v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the leader tracks the blocked evaluation");
+    assert_eq!(gauge(&json, "nomad.nomad.job_status.pending")["Value"], 1.0);
+    assert_eq!(gauge(&json, "nomad.raft.peers")["Value"], 1.0);
+    assert_eq!(
+        gauge(&json, "nomad.raft.peers")["Labels"]["host"],
+        "metrics-node"
+    );
+    let text = request(addr, "GET", "/v1/metrics?format=prometheus", "").await;
+    assert!(
+        text.to_ascii_lowercase().contains(
+            "content-type: text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        ),
+        "{text}"
+    );
+    assert!(
+        body(&text).contains("nomad_nomad_job_status_pending{host=\"metrics-node\"} 1\n"),
+        "{text}"
+    );
+    agent.stop().await.unwrap();
+}
