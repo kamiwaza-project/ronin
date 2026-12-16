@@ -39,6 +39,7 @@ pub mod periodic;
 pub mod plan_request;
 pub mod runtime;
 pub mod scheduler;
+pub mod snapshot;
 pub mod summary;
 pub mod variables;
 pub mod view;

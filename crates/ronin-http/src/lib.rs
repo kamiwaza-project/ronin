@@ -34,6 +34,7 @@ pub mod operator;
 pub mod raft;
 pub mod reads;
 pub mod response;
+pub mod snapshot;
 pub mod status;
 pub mod variables;
 pub mod writes;
@@ -222,6 +223,7 @@ fn operator_and_agent_routes() -> Router<Api> {
                 .delete(conventions::invalid_method_not_found),
         )
         .route("/v1/operator/autopilot/health", get(autopilot::health))
+        .route("/v1/operator/snapshot", get(snapshot::save))
         .route(
             "/v1/operator/raft/configuration",
             get(raft::configuration).put(conventions::bare_method_not_allowed),

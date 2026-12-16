@@ -241,6 +241,15 @@ pub async fn compress(request: Request, next: Next) -> Response {
     let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
     let body = off_worker(move || compressed(coding, &bytes)).await;
     parts.headers.remove(CONTENT_LENGTH);
+    // A gzipped snapshot loses its type (recorded `save-gzip`, plan Q100).
+    if parts
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        == Some(crate::snapshot::SNAPSHOT_TYPE)
+    {
+        parts.headers.remove(CONTENT_TYPE);
+    }
     parts
         .headers
         .insert(CONTENT_ENCODING, HeaderValue::from_static(coding.name()));

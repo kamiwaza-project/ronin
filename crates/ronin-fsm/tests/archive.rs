@@ -186,7 +186,7 @@ fn rejects_broken_archives() {
     let (meta, state) = (meta_json(1), [0x80u8]);
     let good_sums = sums(&meta, &state);
 
-    assert!(matches!(err(b"not gzip"), ArchiveError::Io(_)));
+    assert!(matches!(err(b"not gzip"), ArchiveError::Gzip(_)));
 
     for (missing, files) in [
         (
@@ -311,4 +311,52 @@ fn write_errors_are_reported() {
     let state: Vec<u8> = (0..200_000u32).map(|i| (i * 7919 % 251) as u8).collect();
     let e = write_archive(FailingWriter, &meta, &state, 0).unwrap_err();
     assert_eq!(e.to_string(), "snapshot archive: disk full");
+}
+
+/// `data` gzipped.
+fn gz(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+// req: SNAP-001 (a restore tells a body that is not gzip from gzip that is
+// not a tar, as the reference's texts do; plan Q101)
+#[test]
+fn archive_errors_tell_gzip_from_tar() {
+    use std::io::ErrorKind;
+    let gzip_kind = |input: &[u8]| match read_archive(input).unwrap_err() {
+        ArchiveError::Gzip(e) => e.kind(),
+        other => panic!("not a gzip error: {other}"),
+    };
+    assert_eq!(gzip_kind(b""), ErrorKind::UnexpectedEof);
+    assert_eq!(gzip_kind(b"garbage"), ErrorKind::UnexpectedEof);
+    assert_ne!(
+        gzip_kind(b"this is not a snapshot archive, only text"),
+        ErrorKind::UnexpectedEof
+    );
+    // Gzip that holds no tar: too short for a tar header, or not one.
+    for text in [&b"hello\n"[..], &[b'x'; 1024][..]] {
+        assert!(
+            matches!(
+                read_archive(gz(text).as_slice()).unwrap_err(),
+                ArchiveError::Tar(_)
+            ),
+            "{}",
+            text.len()
+        );
+    }
+    // An empty tar (its end-of-archive blocks only) holds no entry.
+    assert!(matches!(
+        read_archive(gz(&[0; 1024]).as_slice()).unwrap_err(),
+        ArchiveError::Tar(_)
+    ));
+    // A cut archive fails in gzip, never as a missing file.
+    let whole = captured();
+    let cut = &whole[..whole.len() / 2];
+    assert!(matches!(
+        read_archive(cut).unwrap_err(),
+        ArchiveError::Gzip(_)
+    ));
 }

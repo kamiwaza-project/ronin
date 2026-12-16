@@ -7,8 +7,10 @@
 //! Reading checks every entry against `SHA256SUMS` and `Size` against
 //! `state.bin`, and rejects archives with missing, extra or duplicate files.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
+use std::rc::Rc;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use flate2::Compression;
@@ -137,9 +139,15 @@ pub struct Archive {
 /// A snapshot archive that cannot be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
-    /// Reading or writing failed, or the input is not gzip/tar.
+    /// Writing failed.
     #[error("snapshot archive: {0}")]
     Io(#[from] std::io::Error),
+    /// The input is not gzip, or its gzip stream is cut or corrupt.
+    #[error("snapshot archive: gzip: {0}")]
+    Gzip(std::io::Error),
+    /// The gzip stream does not hold a tar archive, or the tar is cut.
+    #[error("snapshot archive: tar: {0}")]
+    Tar(std::io::Error),
     /// A required file is missing.
     #[error("snapshot archive has no {0}")]
     Missing(&'static str),
@@ -254,10 +262,24 @@ pub fn write_archive<W: Write>(
 /// a file, has extra files, fails a checksum, or has invalid metadata.
 pub fn read_archive<R: Read>(input: R) -> Result<Archive, ArchiveError> {
     let mut files: [Option<Vec<u8>>; 3] = [None, None, None];
-    let mut tar = tar::Archive::new(GzDecoder::new(input));
-    for entry in tar.entries()? {
-        let mut entry = entry?;
-        let name = entry.path()?.to_string_lossy().into_owned();
+    let gzip_failed = Rc::new(Cell::new(false));
+    let mut tar = tar::Archive::new(Watched {
+        inner: GzDecoder::new(input),
+        failed: Rc::clone(&gzip_failed),
+    });
+    // An error while reading is gzip's if the decoder failed, else tar's.
+    let fail = |e: std::io::Error| {
+        if gzip_failed.get() {
+            ArchiveError::Gzip(e)
+        } else {
+            ArchiveError::Tar(e)
+        }
+    };
+    let mut entries = 0_usize;
+    for entry in tar.entries().map_err(fail)? {
+        let mut entry = entry.map_err(fail)?;
+        entries += 1;
+        let name = entry.path().map_err(fail)?.to_string_lossy().into_owned();
         let (slot, name) = match name.as_str() {
             META => (&mut files[0], META),
             STATE => (&mut files[1], STATE),
@@ -268,8 +290,12 @@ pub fn read_archive<R: Read>(input: R) -> Result<Archive, ArchiveError> {
             return Err(ArchiveError::Duplicate(name));
         }
         let mut data = Vec::new();
-        entry.read_to_end(&mut data)?;
+        entry.read_to_end(&mut data).map_err(fail)?;
         *slot = Some(data);
+    }
+    if entries == 0 {
+        // Gzip that holds no tar entry at all: a cut or empty tar.
+        return Err(ArchiveError::Tar(std::io::ErrorKind::UnexpectedEof.into()));
     }
     let [meta_json, state, sums] = files;
     let meta_json = meta_json.ok_or(ArchiveError::Missing(META))?;
@@ -288,6 +314,20 @@ pub fn read_archive<R: Read>(input: R) -> Result<Archive, ArchiveError> {
         });
     }
     Ok(Archive { meta, state })
+}
+
+/// A reader that notes whether its gzip decoder failed, so that
+/// [`read_archive`] can tell a body that is not gzip from gzip that holds
+/// no tar (the reference words them differently, plan Q101).
+struct Watched<R> {
+    inner: GzDecoder<R>,
+    failed: Rc<Cell<bool>>,
+}
+
+impl<R: Read> Read for Watched<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|_| self.failed.set(true))
+    }
 }
 
 fn verify_sums(sums: &[u8], meta_json: &[u8], state: &[u8]) -> Result<(), ArchiveError> {

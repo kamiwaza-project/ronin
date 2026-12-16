@@ -461,6 +461,11 @@ pub async fn get(api: Api, uri: &str) -> Response {
         .unwrap()
 }
 
+/// The raw body of `r`.
+pub async fn bytes(r: Response) -> Vec<u8> {
+    r.into_body().collect().await.unwrap().to_bytes().to_vec()
+}
+
 /// The body of `r`.
 pub async fn text(r: Response) -> String {
     String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()

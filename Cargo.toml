@@ -22,6 +22,7 @@ ronin-codec = { path = "crates/ronin-codec" }
 ronin-structs = { path = "crates/ronin-structs" }
 ronin-state = { path = "crates/ronin-state" }
 ronin-scheduler = { path = "crates/ronin-scheduler" }
+ronin-fsm = { path = "crates/ronin-fsm" }
 ronin-server = { path = "crates/ronin-server" }
 ronin-jobspec = { path = "crates/ronin-jobspec" }
 ronin-http = { path = "crates/ronin-http" }
