@@ -54,6 +54,9 @@ pub trait Log: Send + Sync + Debug {
     }
 }
 
+/// Why a restore failed when its decoding task panicked.
+pub const RESTORE_PANICKED: &str = "the snapshot decoding panicked";
+
 /// Why a log without a store refuses a restore.
 pub const NO_SNAPSHOTS: &str = "this log takes no snapshots";
 
@@ -193,45 +196,55 @@ impl Log for LocalLog {
         Box::pin(async move { self.commit(write) })
     }
 
-    /// Under the store's lock: reads the archive, replaces the state at the
-    /// index above both the log's and the snapshot's (the tables keep the
-    /// snapshot's indexes), lets the leader start over on it, then writes
-    /// what the snapshot lacks: the scheduler configuration when it has
-    /// none, and the autopilot configuration, never in a snapshot (plan
-    /// Q101). A failure before the state is replaced changes nothing.
+    /// Reads and decodes the archive on a blocking thread, off the store's
+    /// lock (H16 review minor). Then, under the lock: installs the state at
+    /// the index above both the log's and the snapshot's (the tables keep
+    /// the snapshot's indexes), lets the leader start over on it, and
+    /// writes what the snapshot lacks: the scheduler configuration when it
+    /// has none, and the autopilot configuration, never in a snapshot (plan
+    /// Q101). A failure before the state is installed changes nothing; once
+    /// it is, the restore stands even if the log halts before those writes.
     fn restore(&self, archive: Vec<u8>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         Box::pin(async move {
-            let archive = ronin_fsm::archive::read_archive(archive.as_slice())
-                .map_err(ronin_fsm::ArchiveStateError::from)?;
+            let (meta_index, decoded) = tokio::task::spawn_blocking(move || {
+                let archive = ronin_fsm::archive::read_archive(archive.as_slice())
+                    .map_err(ronin_fsm::ArchiveStateError::from)?;
+                let decoded = StateStore::decode_snapshot(&archive.state)
+                    .map_err(ronin_fsm::ArchiveStateError::from)?;
+                Ok::<_, RestoreError>((archive.meta.index, decoded))
+            })
+            .await
+            .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;
             let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(reason) = self.halt.borrow().clone() {
                 return Err(LogError::Halted(reason).into());
             }
-            let index = store.reader().snapshot().index().max(archive.meta.index) + 1;
+            let index = store.reader().snapshot().index().max(meta_index) + 1;
             let state = store
-                .restore(index, &archive.state)
+                .install(index, decoded)
                 .map_err(ronin_fsm::ArchiveStateError::from)?;
             self.handle.with(|leader| {
                 if leader.is_leader() {
                     leader.establish(&state);
                 }
             });
+            let mut missing = Vec::new();
             if state.scheduler_config().is_none() {
-                self.commit_locked(
-                    &mut store,
-                    Write::SchedulerConfig {
-                        config: Box::new(ronin_scheduler::select::nomad_defaults()),
-                        cas: None,
-                    },
-                )?;
-            }
-            self.commit_locked(
-                &mut store,
-                Write::AutopilotConfig {
-                    config: Box::default(),
+                missing.push(Write::SchedulerConfig {
+                    config: Box::new(ronin_scheduler::select::nomad_defaults()),
                     cas: None,
-                },
-            )?;
+                });
+            }
+            missing.push(Write::AutopilotConfig {
+                config: Box::default(),
+                cas: None,
+            });
+            // The state is installed: a write the log refuses now (it
+            // halted meanwhile) does not undo the restore.
+            let written = missing
+                .into_iter()
+                .try_for_each(|write| self.commit_locked(&mut store, write).map(drop));
+            drop(written);
             Ok(index)
         })
     }

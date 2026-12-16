@@ -5,8 +5,8 @@
 //! `GET /v1/operator/autopilot/configuration` answers the bare
 //! configuration without index headers; it does not block.
 //!
-//! `PUT` replaces the whole configuration (a field left out or `null` is
-//! its zero value, a `null` body writes all zeros) and answers the bare
+//! `PUT` replaces the whole configuration (a field left out is its zero
+//! value, `null` leaves it as it is, a `null` body writes all zeros) and answers the bare
 //! `true`, or `false` when `cas` names another `ModifyIndex` (the write
 //! still takes an index). The body is read as Go's decoder reads it
 //! ([`crate::gojson`]): type errors first, naming the field as the body
@@ -107,6 +107,11 @@ fn config_body(raw: &[u8]) -> Result<AutopilotConfig, String> {
             continue;
         };
         check_scalar(node, key, go_type)?;
+        // `null` has no effect on a value field: an earlier duplicate's
+        // value stays (public Go docs, encoding/json Unmarshal).
+        if matches!(node, Node::Null) {
+            continue;
+        }
         let number = || match node {
             Node::Number(n) => n.parse::<u64>().unwrap_or_default(),
             _ => 0,

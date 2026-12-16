@@ -354,3 +354,43 @@ async fn a_log_without_snapshots_refuses_a_restore() {
         "failed to restore from snapshot: the log halted: this log takes no snapshots"
     );
 }
+
+// req: SNAP-001 (H16 review minor: a snapshot of several megabytes, beyond
+// axum's default 2 MB body limit, restores through the route; plan Q101)
+#[tokio::test]
+async fn a_multi_megabyte_snapshot_restores() {
+    use ronin_fsm::archive::{Configuration, SnapshotMeta};
+    let mut big = ronin_state::StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut big);
+    let mut txn = big.next_txn();
+    // Descriptions that do not compress: a simple generator's hex.
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in 0..1500 {
+        let description: String = (0..4096)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from_digit(u32::try_from(x % 16).unwrap(), 16).unwrap()
+            })
+            .collect();
+        txn.upsert_eval(ronin_structs::Evaluation {
+            id: format!("{i:08}-0000-0000-0000-000000000000"),
+            namespace: "default".into(),
+            status: "complete".into(),
+            status_description: description,
+            ..Default::default()
+        });
+    }
+    txn.commit();
+    let state = big.reader().snapshot();
+    let meta = SnapshotMeta::new(1, state.index(), 0, Configuration::default(), 1);
+    let archive = ronin_server::snapshot::save(&state, &meta, 0).unwrap();
+    assert!(archive.len() > 2 * 1024 * 1024, "{} bytes", archive.len());
+    let (api, _log) = common::writable_api_with_pools();
+    let r = common::send_raw(api.clone(), "PUT", SNAPSHOT, &archive).await;
+    assert_eq!(r.status(), 200, "{}", common::text(r).await);
+    let r = common::get(api, "/v1/evaluations?per_page=1").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["x-nomad-index"], "2");
+}

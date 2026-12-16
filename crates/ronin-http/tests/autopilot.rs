@@ -281,3 +281,27 @@ async fn null_numbers_and_refused_writes() {
     let r = common::send_raw(common::api(&store), "PUT", CONFIG, b"{}").await;
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+// req: API-003 (H16 review minor: a `null` has no effect on a field Go
+// decodes into a value, so a duplicate key followed by `null` keeps the
+// first value; later duplicates win otherwise (public Go docs,
+// https://pkg.go.dev/encoding/json#Unmarshal); plan Q104)
+#[tokio::test]
+async fn duplicate_keys_and_null_follow_go() {
+    let (api, _log) = common::writable_api_with_pools();
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        CONFIG,
+        br#"{"MaxTrailingLogs": 5, "MaxTrailingLogs": null, "MinQuorum": 1, "minquorum": 2,
+            "LastContactThreshold": "3s", "LastContactThreshold": null,
+            "CleanupDeadServers": true, "CleanupDeadServers": null}"#,
+    )
+    .await;
+    assert_eq!(text(r).await, "true");
+    let read = common::json_of(get(api, CONFIG).await).await;
+    assert_eq!(read["MaxTrailingLogs"], 5);
+    assert_eq!(read["MinQuorum"], 2);
+    assert_eq!(read["LastContactThreshold"], "3s");
+    assert_eq!(read["CleanupDeadServers"], true);
+}

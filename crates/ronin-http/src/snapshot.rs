@@ -121,7 +121,9 @@ fn restore_error(e: &RestoreError, empty: bool) -> String {
 pub async fn restore(State(api): State<Api>, body: Bytes) -> Result<Response, ApiError> {
     let empty = body.is_empty();
     api.log
-        .restore(body.to_vec())
+        // Without a copy where the body's buffer is its own (H16 review
+        // minor).
+        .restore(Vec::from(body))
         .await
         .map_err(|e| ApiError::Refused(restore_error(&e, empty)))?;
     Ok(Response::new(Body::empty()))

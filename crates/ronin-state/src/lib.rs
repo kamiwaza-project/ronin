@@ -28,6 +28,6 @@ mod watch;
 
 pub use snapshot::SnapshotError;
 pub use state::State;
-pub use store::{Error, Snapshot, StateReader, StateStore, Txn};
+pub use store::{Decoded, Error, Snapshot, StateReader, StateStore, Txn};
 pub use table::Table;
 pub use watch::{KEY_BUCKETS, Watch, WatchKey, WatchSet};

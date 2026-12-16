@@ -221,3 +221,49 @@ fn write_errors_are_reported() {
     assert!(matches!(err, SnapshotError::Io(_)));
     assert_eq!(err.to_string(), "writing the snapshot: disk full");
 }
+
+// req: SNAP-001 (H16 review minor: a snapshot decodes without the store,
+// off its lock, and installs at an index chosen later: tables without an
+// index record take that index, the snapshot's own records stay)
+#[test]
+fn a_decoded_snapshot_installs_at_a_later_index() {
+    use ronin_state::{StateStore, Table};
+    let mut source = StateStore::new();
+    let mut txn = source.txn(4).unwrap();
+    txn.upsert_eval(ronin_structs::Evaluation {
+        id: "e".into(),
+        ..Default::default()
+    });
+    txn.commit();
+    let mut bin = Vec::new();
+    source.reader().snapshot().write_snapshot(&mut bin).unwrap();
+    // The same records without their index records.
+    let decoded = StateStore::decode_snapshot(&bin).unwrap();
+    let mut store = StateStore::new();
+    let s = store.install(9, decoded).unwrap();
+    assert_eq!(s.index(), 9);
+    assert_eq!(s.restored_at(), 9);
+    assert_eq!(s.table_index(Table::Evals), 4, "the snapshot's record");
+    assert!(s.eval("e").is_some());
+    assert!(matches!(
+        store.install(0, StateStore::decode_snapshot(&bin).unwrap()),
+        Err(ronin_state::SnapshotError::ZeroIndex)
+    ));
+    // A table with data but no index record takes the install's index.
+    let records: Vec<u8> = {
+        let mut out = vec![0x80];
+        out.push(3); // an evaluation record, no index record
+        out.extend(
+            ronin_codec::to_vec(&ronin_structs::Evaluation {
+                id: "f".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        out
+    };
+    let s = StateStore::new()
+        .install(12, StateStore::decode_snapshot(&records).unwrap())
+        .unwrap();
+    assert_eq!(s.table_index(Table::Evals), 12);
+}

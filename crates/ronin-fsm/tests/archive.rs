@@ -360,3 +360,60 @@ fn archive_errors_tell_gzip_from_tar() {
         ArchiveError::Gzip(_)
     ));
 }
+
+/// A gzip tar whose entries carry raw names and types (the `tar` builder
+/// refuses `..` in paths).
+fn targz_raw(entries: &[(&[u8], tar::EntryType, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, kind, data) in entries {
+        let mut h = tar::Header::new_ustar();
+        h.as_old_mut().name[..name.len()].copy_from_slice(name);
+        h.set_size(data.len() as u64);
+        h.set_mode(0o600);
+        h.set_entry_type(*kind);
+        if *kind == tar::EntryType::Symlink || *kind == tar::EntryType::Link {
+            h.set_link_name("state.bin").unwrap();
+        }
+        h.set_cksum();
+        tar.append(&h, *data).unwrap();
+    }
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, &tar.into_inner().unwrap()).unwrap();
+    gz.finish().unwrap()
+}
+
+// req: SNAP-001 (H16 review minor: names that only resolve to an archive
+// file, and links named like one, are refused; plan Review Focus "Big and
+// hostile bodies")
+#[test]
+fn path_tricks_and_links_are_refused() {
+    let (meta, state) = (meta_json(1), [0x80u8]);
+    let good_sums = sums(&meta, &state);
+    let regular = tar::EntryType::Regular;
+    for (trick, kind) in [
+        (&b"../meta.json"[..], regular),
+        (&b"./meta.json"[..], regular),
+        (&b"/meta.json"[..], regular),
+        (&b"meta.json"[..], tar::EntryType::Symlink),
+        (&b"meta.json"[..], tar::EntryType::Link),
+    ] {
+        let data: &[u8] = if kind == regular { &meta } else { b"" };
+        let a = targz_raw(&[
+            (trick, kind, data),
+            (b"state.bin", regular, &state),
+            (b"SHA256SUMS", regular, good_sums.as_bytes()),
+        ]);
+        assert!(
+            read_archive(a.as_slice()).is_err(),
+            "{} {kind:?}",
+            String::from_utf8_lossy(trick)
+        );
+    }
+    // The same files without tricks read.
+    let a = targz_raw(&[
+        (b"meta.json", regular, &meta),
+        (b"state.bin", regular, &state),
+        (b"SHA256SUMS", regular, good_sums.as_bytes()),
+    ]);
+    assert!(read_archive(a.as_slice()).is_ok());
+}

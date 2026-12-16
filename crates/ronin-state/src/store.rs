@@ -65,6 +65,15 @@ impl Shared {
     }
 }
 
+/// The index a decoded snapshot's tables carry until
+/// [`StateStore::install`] gives them the real one.
+const UNINSTALLED: u64 = u64::MAX;
+
+/// A snapshot's state, decoded by [`StateStore::decode_snapshot`] and not
+/// yet installed.
+#[derive(Debug, Clone)]
+pub struct Decoded(State);
+
 /// The state store: one writer (the FSM) and any number of [`StateReader`]s.
 ///
 /// The store holds the current [`State`] behind an atomic pointer. A write
@@ -128,25 +137,33 @@ impl StateStore {
     }
 
     /// Replaces the whole state with the `state.bin` of a snapshot taken at
-    /// Raft index `index` (SNAP-001), and wakes every watch.
-    ///
-    /// Record types the store does not model are kept and written back by
-    /// [`State::write_snapshot`]. Table indexes come from the snapshot's index
-    /// records; a table with data but no index record gets `index`. On error
-    /// the store is unchanged.
+    /// Raft index `index` (SNAP-001), and wakes every watch:
+    /// [`StateStore::decode_snapshot`], then [`StateStore::install`].
     ///
     /// # Errors
     /// [`SnapshotError::ZeroIndex`] for index 0; [`SnapshotError::Header`] or
-    /// [`SnapshotError::Record`] for malformed input.
+    /// [`SnapshotError::Record`] for malformed input. On error the store is
+    /// unchanged.
     pub fn restore(&mut self, index: u64, state_bin: &[u8]) -> Result<Snapshot, SnapshotError> {
-        if index == 0 {
-            return Err(SnapshotError::ZeroIndex);
-        }
+        self.install(index, Self::decode_snapshot(state_bin)?)
+    }
+
+    /// Decodes the `state.bin` of a snapshot without a store, so that a
+    /// caller can do it off its locks (H16 review minor). Record types the
+    /// store does not model are kept and written back by
+    /// [`State::write_snapshot`]. Table indexes come from the snapshot's
+    /// index records; a table with data but no index record takes the index
+    /// [`StateStore::install`] is given.
+    ///
+    /// # Errors
+    /// [`SnapshotError::Header`] or [`SnapshotError::Record`] for malformed
+    /// input.
+    pub fn decode_snapshot(state_bin: &[u8]) -> Result<Decoded, SnapshotError> {
         let mut scratch = StateStore::new();
         let mut txn = Txn {
             store: &mut scratch,
             state: State::default(),
-            index,
+            index: UNINSTALLED,
             touched: BTreeSet::new(),
         };
         let mut table_index = Vec::new();
@@ -163,7 +180,30 @@ impl StateStore {
                 }
             }
         }
-        let mut state = txn.state;
+        Ok(Decoded(txn.state))
+    }
+
+    /// Replaces the whole state with `decoded` at Raft index `index`, and
+    /// wakes every watch.
+    ///
+    /// # Errors
+    /// [`SnapshotError::ZeroIndex`] for index 0; the store is then unchanged.
+    pub fn install(&mut self, index: u64, decoded: Decoded) -> Result<Snapshot, SnapshotError> {
+        if index == 0 {
+            return Err(SnapshotError::ZeroIndex);
+        }
+        let mut state = decoded.0;
+        let installed = |v: &u64| if *v == UNINSTALLED { index } else { *v };
+        state.table_index = state
+            .table_index
+            .iter()
+            .map(|(k, v)| (*k, installed(v)))
+            .collect();
+        state.bucket_index = state
+            .bucket_index
+            .iter()
+            .map(|(k, v)| (*k, installed(v)))
+            .collect();
         state.index = index;
         state.restored_at = index;
         let state = Arc::new(state);
