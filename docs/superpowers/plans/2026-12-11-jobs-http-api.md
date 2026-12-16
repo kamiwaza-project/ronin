@@ -2847,7 +2847,7 @@ Route from the public API docs (https://developer.hashicorp.com/nomad/api-docs/m
   - 200 `Content-Type: text/plain; version=0.0.4; charset=utf-8; escaping=underscores`.
   - Each family is `# HELP <name> <name>`, `# TYPE <name> gauge|counter|summary`, then `<name>{host="nomad-reference"} <value>`; names have `_` for `.`.
   - Families are sorted by name. Besides `nomad_*`, the Go client's `go_*` and `process_*` families are present.
-  - `nomad_raft_peers` did not show up in the text form while the JSON had `nomad.raft.peers` (Task 75's way: the recording decides).
+  - `nomad_raft_peers` did not show up in the text form while the JSON had `nomad.raft.peers`; Task 81's recording decides which families ronin writes.
 - `PUT` and `POST` are 405 `Invalid method`. `pretty` indents the JSON.
 
 Not in H17:
@@ -2876,7 +2876,7 @@ Not in H17:
 ### H17 Interfaces
 
 - **`ronin-telemetry::metrics`** (new): `Gauge { name: String, labels: BTreeMap<String, String>, value: f64 }`; `Summary { timestamp: jiff::Timestamp, gauges: Vec<Gauge> }`; `Summary::to_json(&self) -> serde_json::Value`; `Summary::to_prometheus(&self) -> String`; `pub const PROMETHEUS_CONTENT_TYPE: &str`; `pub fn interval_start(now: jiff::Timestamp) -> jiff::Timestamp` (10 s); `pub fn go_time_string(t: jiff::Timestamp) -> String`.
-- **`ronin-server::metrics`** (new): `pub fn server_gauges(leader: &Leader, state: &State) -> Vec<(&'static str, f64)>` (name, value) for the broker, blocked, plan queue and job status gauges; the route adds `raft.peers` and the `autopilot.*` gauges from `ClusterStatus::servers()`.
+- **`ronin-server::metrics`** (new): `pub fn leader_gauges(leader: &Leader) -> Vec<(&'static str, f64)>` (the broker, blocked and plan queue gauges; read under the leader lock, no state walk) and `pub fn job_status_gauges(state: &State) -> Vec<(&'static str, f64)>` (one pass over the jobs, outside any lock). The route adds `raft.peers` and the `autopilot.*` gauges from `ClusterStatus::servers()`.
 - **`ronin-http::metrics`** (new): `metrics` (GET); `MetricsQuery { format: Option<String> }`. The autopilot health computation moves into a shared `autopilot::health_of(servers: &[RaftServer]) -> (bool, usize)` (healthy, failure tolerance).
 - **`xtask fixtures`:** `Step.metrics: Vec<String>` (name prefixes). For such a step, the body is recorded as `{"metrics": {...}}`:
   - for JSON, the top-level keys in order, whether `Timestamp` has the recorded form, and for each gauge whose name starts with a prefix, its label keys and value (`host` values volatile);
@@ -2922,7 +2922,8 @@ Not in H17:
 - Test `crates/ronin-server/tests/metrics.rs`, `crates/ronin-http/tests/metrics.rs`.
 
 - [ ] **Step 1: write the tests:**
-  - `server_gauges_follow_the_leader`: a ready and an unacked evaluation, a blocked one and a duplicate, two jobs (running, dead) and a queued plan give those counts.
+  - `leader_gauges_follow_the_leader`: a ready and an unacked evaluation, a blocked one and a duplicate, and a queued plan give those counts.
+  - `job_status_gauges_count_every_namespace`: jobs that are pending, running and dead, in two namespaces, give those counts.
   - `metrics_match_the_recording`: replay `metrics.toml` against a writable API with one server and node name `nomad-reference`, summarised as the recorder does. This is a port of the summary in the test helpers, like `recorder_normalize`.
   - `metrics_do_not_block` and `the_refused_metrics_methods`.
   - `a_leaderless_api_reports_no_leader_gauges`: an `Api` without a leader omits the broker, blocked and plan gauges (provisional) and keeps `job_status` and `raft.peers`.
