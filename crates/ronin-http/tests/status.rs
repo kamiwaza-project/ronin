@@ -21,6 +21,7 @@ fn api(leader: &str, peers: &[&str]) -> ronin_http::Api {
         cluster: Arc::new(StaticCluster {
             leader: leader.to_owned(),
             peers: peers.iter().map(|p| (*p).to_owned()).collect(),
+            ..Default::default()
         }),
         ..common::api(&store)
     }

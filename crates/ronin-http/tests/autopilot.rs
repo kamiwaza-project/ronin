@@ -256,3 +256,28 @@ async fn no_autopilot_config_is_not_found() {
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(text(r).await, "autopilot config not found");
 }
+
+// req: API-009 (a null number is zero; a write the log refuses is the
+// refusal, nothing stored; plan Q104)
+#[tokio::test]
+async fn null_numbers_and_refused_writes() {
+    let (api, _log) = common::writable_api_with_pools();
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        CONFIG,
+        br#"{"MaxTrailingLogs": null, "MinQuorum": 3}"#,
+    )
+    .await;
+    assert_eq!(text(r).await, "true");
+    let read = common::json_of(get(api, CONFIG).await).await;
+    assert_eq!(
+        (read["MaxTrailingLogs"].clone(), read["MinQuorum"].clone()),
+        (0.into(), 3.into())
+    );
+    // A read-only log refuses every write.
+    let mut store = ronin_state::StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let r = common::send_raw(common::api(&store), "PUT", CONFIG, b"{}").await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}

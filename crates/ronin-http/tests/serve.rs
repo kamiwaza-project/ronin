@@ -24,6 +24,7 @@ fn api() -> ronin_http::Api {
         cluster: Arc::new(StaticCluster {
             leader: "127.0.0.1:4647".into(),
             peers: vec![],
+            ..Default::default()
         }),
         ..common::api(&store)
     }

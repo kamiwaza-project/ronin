@@ -446,6 +446,7 @@ pub fn api(store: &StateStore) -> Api {
         cluster: Arc::new(ronin_http::StaticCluster {
             leader: SOME_ADDR.into(),
             peers: vec![SOME_ADDR.into()],
+            ..Default::default()
         }),
         leader: None,
         agent: std::sync::Arc::default(),

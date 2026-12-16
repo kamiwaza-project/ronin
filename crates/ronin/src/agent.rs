@@ -22,7 +22,7 @@ use ronin_cli::AgentArgs;
 use std::time::Duration;
 
 use ronin_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
-use ronin_http::{AgentInfo, Api, StaticCluster, serve};
+use ronin_http::{AgentInfo, Api, RaftServer, StaticCluster, serve};
 use ronin_server::log::{LocalLog, Log};
 use ronin_server::scheduler::SchedulerProcessor;
 use ronin_server::{
@@ -44,6 +44,29 @@ pub const DEV_BIND: &str = "127.0.0.1";
 pub const DEFAULT_REGION: &str = "global";
 /// The datacenter when none is given (configuration docs).
 pub const DEFAULT_DATACENTER: &str = "dc1";
+
+/// The dev agent's cluster: itself, its one Raft server, leading in term 1
+/// since now on `clock` (plan Q102).
+fn dev_cluster(
+    agent: &AgentInfo,
+    region: &str,
+    leader: String,
+    clock: &dyn Clock,
+) -> StaticCluster {
+    StaticCluster {
+        leader: leader.clone(),
+        peers: vec![leader.clone()],
+        servers: vec![RaftServer {
+            id: agent.agent_id.clone(),
+            name: format!("{}.{region}", agent.node_name),
+            address: leader,
+            leader: true,
+            voter: true,
+            term: 1,
+            stable_since: clock.now(),
+        }],
+    }
+}
 
 /// What the agent routes report about this agent (plan Q98).
 fn agent_info(args: &AgentArgs, http_addr: SocketAddr, agent_id: String) -> AgentInfo {
@@ -197,16 +220,14 @@ impl DevAgent {
             supervisor.child("workers"),
         );
         let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
+        let cluster = Arc::new(dev_cluster(&agent, &region, leader, &*clock));
         let api = Api {
             log: Arc::clone(&log) as Arc<dyn Log>,
             region,
             clock: Arc::clone(&clock),
             rng,
             ids,
-            cluster: Arc::new(StaticCluster {
-                leader: leader.clone(),
-                peers: vec![leader],
-            }),
+            cluster,
             leader: Some(leader_handle),
             agent,
         };

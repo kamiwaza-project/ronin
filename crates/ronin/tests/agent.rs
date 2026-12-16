@@ -1171,3 +1171,32 @@ fn the_host_name_command_is_read() {
     assert_eq!(name, String::from_utf8(want).unwrap().trim());
     assert_ne!(name, "");
 }
+
+// req: API-009 (the dev agent is its one Raft server: its ID is the
+// agent's `Tags.id`, its address the leader's; plan Q102)
+#[tokio::test]
+async fn the_dev_agent_is_its_one_raft_server() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let r = request(agent.http_addr, "GET", "/v1/agent/members", "").await;
+    let members: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    let r = request(
+        agent.http_addr,
+        "GET",
+        "/v1/operator/raft/configuration",
+        "",
+    )
+    .await;
+    let raft: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    let server = &raft["Servers"][0];
+    assert_eq!(raft["Servers"].as_array().unwrap().len(), 1);
+    assert_eq!(server["ID"], members["Members"][0]["Tags"]["id"]);
+    assert_eq!(server["Address"], "127.0.0.1:4647");
+    assert_eq!(server["Node"], members["Members"][0]["Name"]);
+    assert_eq!(server["Leader"], true);
+    let r = request(agent.http_addr, "GET", "/v1/operator/autopilot/health", "").await;
+    let health: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    assert_eq!(health["Leader"], server["ID"]);
+    assert_eq!(health["Servers"][0]["LastTerm"], 1);
+    assert_eq!(health["Voters"][0], server["ID"]);
+    agent.stop().await.unwrap();
+}

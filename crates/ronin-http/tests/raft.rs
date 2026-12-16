@@ -1,0 +1,407 @@
+//! The Raft routes and autopilot health (recorded scenario `raft.toml`;
+//! jobs HTTP API plan H16, Q102, Q103, Q105).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+mod common;
+
+use std::sync::Arc;
+
+use common::text;
+use ronin_http::{RaftServer, StaticCluster};
+use ronin_state::StateStore;
+use serde_json::Value;
+
+const SCENARIO: &str = "raft";
+const SERVER_ID: &str = "45cb11f6-1dfe-0d41-e125-7e7f6045803e";
+const SERVER_ADDR: &str = "10.89.5.2:4647";
+
+/// An API over a bootstrapped store whose cluster is one server, as a
+/// dev agent's (plan Q102).
+fn api() -> ronin_http::Api {
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    ronin_http::Api {
+        cluster: Arc::new(StaticCluster {
+            leader: SERVER_ADDR.into(),
+            peers: vec![SERVER_ADDR.into()],
+            servers: vec![RaftServer {
+                id: SERVER_ID.into(),
+                name: "nomad-reference.global".into(),
+                address: SERVER_ADDR.into(),
+                leader: true,
+                voter: true,
+                term: 2,
+                stable_since: jiff::Timestamp::from_second(1_797_407_213).unwrap(),
+            }],
+        }),
+        ..common::api(&store)
+    }
+}
+
+/// What the recorder makes of a value (`raft.toml`'s `[normalize]`): UUIDs
+/// become `<uuid:N>` in order of first sight, `ip:port` `<addr>`, the
+/// volatile keys `<volatile>`, a `StableSince` `<time>`.
+struct Recorder {
+    uuids: Vec<String>,
+}
+
+impl Recorder {
+    fn normalize(&mut self, v: &Value, key: &str) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), self.normalize(x, k)))
+                    .collect(),
+            ),
+            Value::Array(a) => Value::Array(a.iter().map(|x| self.normalize(x, key)).collect()),
+            _ if ["Node", "Name", "LastTerm", "LastIndex"].contains(&key) => {
+                Value::from("<volatile>")
+            }
+            Value::String(_) if key == "StableSince" => Value::from("<time>"),
+            Value::String(s) => Value::from(self.text(s)),
+            other => other.clone(),
+        }
+    }
+
+    /// `s` with its UUIDs and addresses replaced.
+    fn text(&mut self, s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while !rest.is_empty() {
+            if let Some(uuid) = rest.get(..36).filter(|c| is_uuid(c)) {
+                if !self.uuids.iter().any(|u| u == uuid) {
+                    self.uuids.push(uuid.to_owned());
+                }
+                let n = self.uuids.iter().position(|u| u == uuid).unwrap() + 1;
+                out.push_str("<uuid:");
+                out.push_str(&n.to_string());
+                out.push('>');
+                rest = &rest[36..];
+            } else if let Some(len) = addr_len(rest) {
+                out.push_str("<addr>");
+                rest = &rest[len..];
+            } else {
+                let c = rest.chars().next().unwrap();
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        out
+    }
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.bytes().enumerate().all(|(i, b)| {
+        if [8, 13, 18, 23].contains(&i) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
+}
+
+/// The length of an `a.b.c.d:port` at the start of `s`.
+fn addr_len(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    for part in 0..5 {
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start || i - start > if part == 4 { 5 } else { 3 } {
+            return None;
+        }
+        if part < 4 {
+            let sep = if part == 3 { b':' } else { b'.' };
+            if bytes.get(i) != Some(&sep) {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    Some(i)
+}
+
+/// The `step` table of `raft.toml`.
+fn scenario_step(step: &str) -> toml::Value {
+    let text = std::fs::read_to_string(format!(
+        "{}/../../fixtures/api/scenarios/{SCENARIO}.toml",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let scenario: toml::Value = toml::from_str(&text).unwrap();
+    scenario["step"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"].as_str() == Some(step))
+        .unwrap_or_else(|| panic!("no step {step}"))
+        .clone()
+}
+
+/// Sends each step's request as the scenario writes it (`${id}` and
+/// `${addr}` the server's) and asserts the normalized answer as recorded.
+async fn replay(api: &ronin_http::Api, steps: &[&str]) {
+    let mut recorder = Recorder { uuids: Vec::new() };
+    for step in steps {
+        let s = scenario_step(step);
+        let path = s["path"]
+            .as_str()
+            .unwrap()
+            .replace("${id}", SERVER_ID)
+            .replace("${addr}", SERVER_ADDR);
+        let method = s
+            .get("method")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("GET");
+        let body = s
+            .get("body")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let r = common::send_raw(api.clone(), method, &path, body.as_bytes()).await;
+        let want = common::recorded(SCENARIO, step);
+        let status = u64::from(r.status().as_u16());
+        let headers: Vec<Option<String>> = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+            .iter()
+            .map(|name| {
+                r.headers()
+                    .get(*name)
+                    .map(|v| v.to_str().unwrap().to_owned())
+            })
+            .collect();
+        let body = text(r).await;
+        assert_eq!(
+            status,
+            want["status"].as_u64().unwrap(),
+            "{step}: status ({body})"
+        );
+        for (name, got) in ["content-type", "x-nomad-index", "x-nomad-knownleader"]
+            .iter()
+            .zip(headers)
+        {
+            let expected = want["headers"]
+                .get(*name)
+                .map(|v| v.as_str().unwrap().to_owned());
+            assert_eq!(got, expected, "{step}: header {name}");
+        }
+        let got = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({ "text": body }))
+        };
+        assert_eq!(recorder.normalize(&got, ""), want["body"], "{step}: body");
+    }
+}
+
+// req: API-009 (the Raft configuration as recorded: the one server, index
+// 0, no index headers; `stale`, `index` and `wait` change nothing; plan
+// Q102, Q103)
+#[tokio::test]
+async fn raft_configuration_as_recorded() {
+    replay(&api(), &["raft-configuration", "raft-configuration-stale"]).await;
+}
+
+// req: API-009 (peer removal as recorded: every error, and removing the one
+// server is the recorded 500 that changes nothing; plan Q103)
+#[tokio::test]
+async fn peer_removal_as_recorded() {
+    replay(
+        &api(),
+        &[
+            "raft-configuration",
+            "peer-none",
+            "peer-address",
+            "peer-id-and-address",
+            "peer-unknown",
+            "peer-self",
+            "raft-after-peer-self",
+        ],
+    )
+    .await;
+}
+
+// req: API-009 (leadership transfer as recorded: the errors, Go's UUID
+// parse, IDs compared exactly, and a transfer to itself a Noop by ID and
+// by address; plan Q103)
+#[tokio::test]
+async fn leadership_transfer_as_recorded() {
+    replay(
+        &api(),
+        &[
+            "raft-configuration",
+            "transfer-none",
+            "transfer-both",
+            "transfer-short-id",
+            "transfer-bad-uuid",
+            "transfer-unknown-id",
+            "transfer-unknown-address",
+            "transfer-self-id",
+            "transfer-self-address",
+        ],
+    )
+    .await;
+    // Upper case is another ID (observed with `curl`).
+    let r = common::send_raw(
+        api(),
+        "PUT",
+        &format!(
+            "/v1/operator/raft/transfer-leadership?id={}",
+            SERVER_ID.to_uppercase()
+        ),
+        b"",
+    )
+    .await;
+    assert_eq!(r.status(), 400);
+    assert_eq!(
+        text(r).await,
+        format!(
+            "id \"{}\" was not found in the Raft configuration",
+            SERVER_ID.to_uppercase()
+        )
+    );
+}
+
+// req: API-009 (autopilot health as recorded: the one healthy voter, its
+// last index and stable time; `stale` changes nothing; `autopilot/state`
+// is the empty 404; plan Q105)
+#[tokio::test]
+async fn autopilot_health_as_recorded() {
+    let api = api();
+    replay(
+        &api,
+        &[
+            "raft-configuration",
+            "autopilot-health",
+            "autopilot-health-stale",
+            "autopilot-state",
+        ],
+    )
+    .await;
+    // The values the normalization hides.
+    let v = common::json_of(common::get(api, "/v1/operator/autopilot/health").await).await;
+    let server = &v["Servers"][0];
+    assert_eq!(server["Name"], "nomad-reference.global");
+    assert_eq!(server["LastTerm"], 2);
+    assert_eq!(server["LastIndex"], 1);
+    assert_eq!(server["StableSince"], "2026-12-16T07:46:53Z");
+    assert_eq!(server["Version"], "2.0.7");
+}
+
+// req: API-004 (the refused methods as recorded: the bare 405, the 404
+// `Invalid method` and the 405 `Invalid method`; plan Q103)
+#[tokio::test]
+async fn the_refused_raft_methods_as_recorded() {
+    replay(
+        &api(),
+        &[
+            "raft-configuration-put",
+            "peer-get",
+            "peer-post",
+            "peer-put",
+            "transfer-get",
+        ],
+    )
+    .await;
+}
+
+/// A cluster of two voters: the recorded server leading, and `follower`.
+fn two_servers(leading: bool) -> ronin_http::Api {
+    let base = api();
+    let mut servers = base.cluster.servers();
+    servers[0].leader = leading;
+    servers.push(RaftServer {
+        id: "00000000-0000-0000-0000-00000000000f".into(),
+        name: "follower.global".into(),
+        address: "10.89.5.3:4647".into(),
+        leader: false,
+        voter: true,
+        term: 2,
+        stable_since: jiff::Timestamp::UNIX_EPOCH,
+    });
+    ronin_http::Api {
+        cluster: Arc::new(StaticCluster {
+            servers,
+            ..StaticCluster::default()
+        }),
+        ..base
+    }
+}
+
+// req: API-009 (what needs a Raft cluster is refused, not faked: removing
+// a server that leaves a voter, a transfer to another server, a transfer
+// without a leader; provisional, plan Q103)
+#[tokio::test]
+async fn changes_that_need_raft_are_refused() {
+    let needs_raft = "ronin: changing the Raft configuration needs a Raft cluster";
+    for (api, method, uri) in [
+        (
+            two_servers(true),
+            "DELETE",
+            format!("/v1/operator/raft/peer?id={SERVER_ID}"),
+        ),
+        (
+            two_servers(true),
+            "PUT",
+            "/v1/operator/raft/transfer-leadership?address=10.89.5.3:4647".to_owned(),
+        ),
+        (
+            two_servers(false),
+            "PUT",
+            format!("/v1/operator/raft/transfer-leadership?id={SERVER_ID}"),
+        ),
+    ] {
+        let r = common::send_raw(api, method, &uri, b"").await;
+        assert_eq!(r.status(), 500, "{uri}");
+        assert_eq!(text(r).await, needs_raft, "{uri}");
+    }
+    // Two voters tolerate no failure; three would tolerate one.
+    let v = common::json_of(common::get(two_servers(true), "/v1/operator/autopilot/health").await)
+        .await;
+    assert_eq!(v["FailureTolerance"], 0);
+    assert_eq!(v["Voters"].as_array().unwrap().len(), 2);
+    let v = common::json_of(common::get(two_servers(false), "/v1/operator/autopilot/health").await)
+        .await;
+    assert_eq!(v["Leader"], "");
+}
+
+// req: API-003 (IDs that are not UUIDs, in the parser's words: the
+// recorded hex error names the first bad byte as Go's `%#U` does; the
+// misplaced dash is provisional; plan Q103)
+#[tokio::test]
+async fn ids_that_are_not_uuids() {
+    for (id, want) in [
+        (
+            "45cb11f6x1dfe-0d41-e125-7e7f6045803e",
+            "uuid is improperly formatted",
+        ),
+        (
+            "%275cb11f6-1dfe-0d41-e125-7e7f6045803e",
+            "encoding/hex: invalid byte: U+0027 '\\''",
+        ),
+        (
+            "%5C5cb11f6-1dfe-0d41-e125-7e7f6045803e",
+            "encoding/hex: invalid byte: U+005C '\\\\'",
+        ),
+        (
+            "%015cb11f6-1dfe-0d41-e125-7e7f6045803e",
+            "encoding/hex: invalid byte: U+0001 '\\x01'",
+        ),
+    ] {
+        let r = common::send_raw(
+            api(),
+            "PUT",
+            &format!("/v1/operator/raft/transfer-leadership?id={id}"),
+            b"",
+        )
+        .await;
+        assert_eq!(r.status(), 400, "{id}");
+        assert_eq!(text(r).await, format!("id must be a uuid: {want}"), "{id}");
+    }
+}

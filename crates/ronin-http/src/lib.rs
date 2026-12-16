@@ -31,6 +31,7 @@ pub mod namespaces;
 pub mod node_pools;
 pub mod nodes;
 pub mod operator;
+pub mod raft;
 pub mod reads;
 pub mod response;
 pub mod status;
@@ -115,13 +116,35 @@ impl Api {
     }
 }
 
-/// The cluster's leader and servers, as the status routes report them
-/// (plan Q17); the agent implements it over Raft.
+/// One server of the Raft configuration, as the Raft and autopilot routes
+/// report it (plan Q102).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RaftServer {
+    /// The server's ID (the agent ID).
+    pub id: String,
+    /// `<node name>.<region>`.
+    pub name: String,
+    /// Its RPC address, `host:port`.
+    pub address: String,
+    /// Whether it leads.
+    pub leader: bool,
+    /// Whether it votes.
+    pub voter: bool,
+    /// The Raft term it last saw.
+    pub term: u64,
+    /// Since when it is stable (autopilot's `StableSince`).
+    pub stable_since: jiff::Timestamp,
+}
+
+/// The cluster's leader and servers: the one place the routes learn them
+/// (plan Q17, Q102); the agent implements it over Raft.
 pub trait ClusterStatus: Send + Sync + Debug {
     /// The leader's RPC address, `""` when there is no leader.
     fn leader(&self) -> String;
     /// The servers' RPC addresses.
     fn peers(&self) -> Vec<String>;
+    /// The servers of the Raft configuration.
+    fn servers(&self) -> Vec<RaftServer>;
 }
 
 /// A [`ClusterStatus`] that does not change.
@@ -131,6 +154,8 @@ pub struct StaticCluster {
     pub leader: String,
     /// The servers' RPC addresses.
     pub peers: Vec<String>,
+    /// The servers of the Raft configuration.
+    pub servers: Vec<RaftServer>,
 }
 
 impl ClusterStatus for StaticCluster {
@@ -140,6 +165,10 @@ impl ClusterStatus for StaticCluster {
 
     fn peers(&self) -> Vec<String> {
         self.peers.clone()
+    }
+
+    fn servers(&self) -> Vec<RaftServer> {
+        self.servers.clone()
     }
 }
 
@@ -191,6 +220,22 @@ fn operator_and_agent_routes() -> Router<Api> {
                 .put(autopilot::set_configuration)
                 .post(conventions::invalid_method_not_found)
                 .delete(conventions::invalid_method_not_found),
+        )
+        .route("/v1/operator/autopilot/health", get(autopilot::health))
+        .route(
+            "/v1/operator/raft/configuration",
+            get(raft::configuration).put(conventions::bare_method_not_allowed),
+        )
+        .route(
+            "/v1/operator/raft/peer",
+            axum::routing::delete(raft::remove_peer)
+                .get(conventions::invalid_method_not_found)
+                .post(conventions::invalid_method_not_found)
+                .put(conventions::invalid_method_not_found),
+        )
+        .route(
+            "/v1/operator/raft/transfer-leadership",
+            put(raft::transfer_leadership).post(raft::transfer_leadership),
         )
         .route("/v1/regions", get(agent::regions))
         .route("/v1/agent/health", get(agent::health))

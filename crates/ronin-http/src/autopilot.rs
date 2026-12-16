@@ -13,6 +13,9 @@
 //! spells it, then the durations as `time.ParseDuration` reads them; every
 //! error behind the lead `Error parsing autopilot config: `. `POST` and
 //! `DELETE` are the 404 `Invalid method`.
+//!
+//! `GET /v1/operator/autopilot/health` reports the servers of
+//! [`crate::ClusterStatus::servers`], all healthy (Q105).
 
 use axum::Json;
 use axum::body::Bytes;
@@ -160,4 +163,75 @@ pub async fn set_configuration(
         .await
         .map_err(|e| refused(&api, &e))?;
     Ok(Json(applied.updated.unwrap_or(true)).into_response())
+}
+
+/// One server's health (recorded `autopilot-health`).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ServerHealth<'a> {
+    last_contact: &'static str,
+    #[serde(rename = "ID")]
+    id: &'a str,
+    name: &'a str,
+    address: &'a str,
+    serf_status: &'static str,
+    version: &'static str,
+    leader: bool,
+    last_term: u64,
+    last_index: u64,
+    healthy: bool,
+    voter: bool,
+    stable_since: String,
+}
+
+/// The health answer (recorded `autopilot-health`).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Health<'a> {
+    failure_tolerance: usize,
+    healthy: bool,
+    leader: &'a str,
+    servers: Vec<ServerHealth<'a>>,
+    voters: Vec<&'a str>,
+}
+
+/// `GET /v1/operator/autopilot/health`: every server healthy and alive,
+/// last in contact now, at the state's index; the failure tolerance is the
+/// voters beyond a quorum (plan Q105; provisional beyond one server).
+pub async fn health(State(api): State<Api>) -> Response {
+    let servers = api.cluster.servers();
+    let index = api.log.reader().snapshot().index();
+    let voters: Vec<&str> = servers
+        .iter()
+        .filter(|s| s.voter)
+        .map(|s| s.id.as_str())
+        .collect();
+    let quorum = voters.len() / 2 + 1;
+    Json(Health {
+        failure_tolerance: voters.len().saturating_sub(quorum),
+        healthy: true,
+        leader: servers
+            .iter()
+            .find(|s| s.leader)
+            .map_or("", |s| s.id.as_str()),
+        servers: servers
+            .iter()
+            .map(|s| ServerHealth {
+                last_contact: "0s",
+                id: &s.id,
+                name: &s.name,
+                address: &s.address,
+                serf_status: "alive",
+                version: crate::agent::COMPAT_VERSION,
+                leader: s.leader,
+                last_term: s.term,
+                last_index: index,
+                healthy: true,
+                voter: s.voter,
+                stable_since: s.stable_since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            })
+            .collect(),
+        voters,
+    })
+    .into_response()
 }

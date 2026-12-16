@@ -340,6 +340,20 @@ pub async fn invalid_method_not_found() -> Response {
     refused
 }
 
+/// The bare 405 with an empty body some operator routes answer (recorded
+/// `raft-configuration-put`; plan Q103).
+pub async fn bare_method_not_allowed() -> Response {
+    let mut refused = Response::new(Body::empty());
+    *refused.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    refused.extensions_mut().insert(Deliberate);
+    refused
+}
+
+/// Marks a 405 a handler answers on purpose, which
+/// [`protocol_and_methods`] keeps as it is.
+#[derive(Debug, Clone, Copy)]
+struct Deliberate;
+
 /// On a matched path (a route layer): adds [`HEADER_PROTOCOL`] and refuses
 /// `HEAD` (which axum would answer from `GET`) and every method the path
 /// does not take with [`invalid_method`] (Q53, Q54; recorded steps
@@ -352,7 +366,9 @@ pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
         invalid_method()
     } else {
         let response = next.run(request).await;
-        if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+        if response.status() == StatusCode::METHOD_NOT_ALLOWED
+            && response.extensions().get::<Deliberate>().is_none()
+        {
             invalid_method()
         } else {
             response
