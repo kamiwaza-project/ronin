@@ -7,14 +7,21 @@
 //! as `application/x-gzip` with `Digest: sha-256=<base64>`, no index
 //! headers; `stale` and the blocking parameters are ignored. The dev agent
 //! snapshots like a server without `-dev` (Q99).
+//!
+//! `PUT` and `POST` restore the archive in the body, of any size, through
+//! the log ([`ronin_server::log::Log::restore`]), and answer 200 with an
+//! empty body. A failure is 500 with the reference's text where it was
+//! recorded, else ronin's own behind the same lead (Q101).
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use base64::Engine as _;
-use ronin_fsm::archive::{Configuration, Server, SnapshotMeta};
+use ronin_fsm::ArchiveStateError;
+use ronin_fsm::archive::{ArchiveError, Configuration, Server, SnapshotMeta};
+use ronin_server::snapshot::RestoreError;
 use sha2::Digest as _;
 
 use crate::Api;
@@ -74,4 +81,48 @@ pub async fn save(State(api): State<Api>) -> Result<Response, ApiError> {
         HeaderValue::from_str(&digest).unwrap_or(HeaderValue::from_static("sha-256=")),
     );
     Ok(response)
+}
+
+/// The lead of every restore error (recorded `restore-*`).
+pub const ERR_RESTORE: &str = "failed to restore from snapshot";
+
+/// The text of a failed restore, as the reference words it where recorded
+/// (`restore-*` steps; plan Q101); `empty` is whether the body was.
+fn restore_error(e: &RestoreError, empty: bool) -> String {
+    const DECOMPRESS: &str = "failed to decompress snapshot";
+    const READ: &str = "failed to read snapshot file";
+    const INTEGRITY: &str = "failed checking integrity of snapshot";
+    let reason = match e {
+        RestoreError::Archive(ArchiveStateError::Archive(a)) => match a {
+            ArchiveError::Gzip(_) if empty => format!("{DECOMPRESS}: EOF"),
+            ArchiveError::Gzip(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
+                format!("{DECOMPRESS}: unexpected EOF")
+            }
+            ArchiveError::Gzip(_) => format!("{DECOMPRESS}: gzip: invalid header"),
+            ArchiveError::Tar(_) => format!("{READ}: failed reading snapshot: unexpected EOF"),
+            ArchiveError::Checksum(name) => {
+                format!("{READ}: {INTEGRITY}: hash check failed for \"{name}\"")
+            }
+            // The recorded text names the first file the sums would list.
+            ArchiveError::Missing("SHA256SUMS") => {
+                format!("{READ}: {INTEGRITY}: file missing for \"meta.json\"")
+            }
+            other => other.to_string(),
+        },
+        other => other.to_string(),
+    };
+    format!("{ERR_RESTORE}: {reason}")
+}
+
+/// `PUT`/`POST /v1/operator/snapshot` (module docs).
+///
+/// # Errors
+/// [`ApiError::Refused`] (500) with the restore's error text.
+pub async fn restore(State(api): State<Api>, body: Bytes) -> Result<Response, ApiError> {
+    let empty = body.is_empty();
+    api.log
+        .restore(body.to_vec())
+        .await
+        .map_err(|e| ApiError::Refused(restore_error(&e, empty)))?;
+    Ok(Response::new(Body::empty()))
 }

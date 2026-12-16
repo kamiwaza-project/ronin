@@ -38,6 +38,25 @@ async fn request(addr: std::net::SocketAddr, method: &str, path: &str, body: &st
     out
 }
 
+/// `request` with a binary body; the answer's head and body as text.
+async fn request_bytes(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> String {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn body(response: &str) -> &str {
     response.split_once("\r\n\r\n").unwrap().1
 }
@@ -1198,5 +1217,29 @@ async fn the_dev_agent_is_its_one_raft_server() {
     assert_eq!(health["Leader"], server["ID"]);
     assert_eq!(health["Servers"][0]["LastTerm"], 1);
     assert_eq!(health["Voters"][0], server["ID"]);
+    agent.stop().await.unwrap();
+}
+
+// req: SNAP-001, BQ-1 (a blocking read waiting on the jobs answers once a
+// restore commits, at the restored table's index; plan Q101)
+#[tokio::test]
+async fn restore_wakes_blocking_queries() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let waiting =
+        tokio::spawn(async move { request(addr, "GET", "/v1/jobs?index=1&wait=30s", "").await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let snap = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+    ))
+    .unwrap();
+    let r = request_bytes(addr, "PUT", "/v1/operator/snapshot", &snap).await;
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("woken by the restore")
+        .unwrap();
+    assert!(r.to_ascii_lowercase().contains("x-nomad-index: 46"), "{r}");
     agent.stop().await.unwrap();
 }

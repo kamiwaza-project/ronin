@@ -137,3 +137,173 @@ async fn the_save_names_the_cluster() {
     assert_eq!(meta.configuration.servers[1].id, "bb");
     assert_eq!(meta.configuration.servers[0].suffrage, 0);
 }
+
+/// The steps of `snapshot.toml`, in order.
+fn scenario_steps() -> Vec<toml::Value> {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/scenarios/snapshot.toml"
+    ))
+    .unwrap();
+    let scenario: toml::Value = toml::from_str(&text).unwrap();
+    scenario["step"].as_array().unwrap().clone()
+}
+
+/// Sends `step`'s request as the scenario writes it.
+async fn send_step(api: &ronin_http::Api, step: &toml::Value) -> axum::response::Response {
+    let method = step
+        .get("method")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("GET");
+    let path = step["path"].as_str().unwrap();
+    let body = match (step.get("body"), step.get("body_file")) {
+        (Some(b), _) => b.as_str().unwrap().as_bytes().to_vec(),
+        (None, Some(f)) => std::fs::read(format!(
+            "{}/../../{}",
+            env!("CARGO_MANIFEST_DIR"),
+            f.as_str().unwrap()
+        ))
+        .unwrap(),
+        (None, None) => Vec::new(),
+    };
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(headers) = step.get("headers").and_then(toml::Value::as_table) {
+        for (k, v) in headers {
+            request = request.header(k.as_str(), v.as_str().unwrap());
+        }
+    }
+    ronin_http::router(api.clone())
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap()
+}
+
+/// The recording of `step`'s answer: status, the kept headers, the body as
+/// the recorder writes it.
+async fn as_recording(step: &toml::Value, r: axum::response::Response) -> Value {
+    let status = r.status().as_u16();
+    let mut headers = serde_json::Map::new();
+    for name in ["content-type", "x-nomad-index", "x-nomad-knownleader"] {
+        if let Some(v) = r.headers().get(name) {
+            headers.insert(name.into(), Value::from(v.to_str().unwrap()));
+        }
+    }
+    let digest = r
+        .headers()
+        .get("digest")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let encoding = r
+        .headers()
+        .get("content-encoding")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let mut bytes = common::bytes(r).await;
+    if encoding.is_some() {
+        let mut inner = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_slice())
+            .read_to_end(&mut inner)
+            .unwrap();
+        bytes = inner;
+    }
+    let mut body = if step.get("archive").is_some() {
+        summary(&bytes, digest.as_deref())
+    } else if bytes.is_empty() {
+        Value::Null
+    } else {
+        let text = String::from_utf8(bytes).unwrap();
+        serde_json::from_str(&text).unwrap_or_else(|_| json!({ "text": text }))
+    };
+    if let Some(coding) = encoding {
+        body = json!({"encoding": coding, "body": body});
+    }
+    json!({"status": status, "headers": headers, "body": body})
+}
+
+/// Replays the scenario's steps from `first` on against a fresh writable
+/// API with one server, normalizes the answers as the recorder does and
+/// compares each with the recording.
+async fn replay_from(first: &str) {
+    let (base, _log) = common::writable_api_with_pools();
+    let api = ronin_http::Api {
+        cluster: std::sync::Arc::new(ronin_http::StaticCluster {
+            servers: vec![ronin_http::RaftServer {
+                id: "bbeafe8b-6928-ef5d-1003-4ae27c3828d5".into(),
+                name: "ronin.global".into(),
+                address: "127.0.0.1:4647".into(),
+                leader: true,
+                voter: true,
+                term: 1,
+                stable_since: jiff::Timestamp::UNIX_EPOCH,
+            }],
+            leader: "127.0.0.1:4647".into(),
+            peers: vec!["127.0.0.1:4647".into()],
+        }),
+        ..base
+    };
+    let recorded = common::recording("snapshot");
+    let mut steps = Vec::new();
+    let mut started = false;
+    for step in scenario_steps() {
+        let name = step["name"].as_str().unwrap().to_owned();
+        started |= name == first;
+        let want = recorded["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name.as_str())
+            .unwrap()
+            .clone();
+        let r = send_step(&api, &step).await;
+        if started {
+            steps.push(json!({
+                "name": name,
+                "request": want["request"],
+                "response": as_recording(&step, r).await,
+            }));
+        }
+    }
+    let mut got = json!({"scenario": "snapshot", "steps": steps});
+    common::recorder_normalize(
+        &mut got,
+        &[
+            "x-nomad-index",
+            "Index",
+            "CreateIndex",
+            "ModifyIndex",
+            "JobModifyIndex",
+            "AllocModifyIndex",
+            "SnapshotIndex",
+            "JobCreateIndex",
+            "ConfigurationIndex",
+        ],
+        &["Node", "Hash"],
+        &[],
+    );
+    for step in got["steps"].as_array().unwrap() {
+        let want = recorded["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == step["name"])
+            .unwrap();
+        let name = step["name"].as_str().unwrap();
+        let (want, got) = (&want["response"], &step["response"]);
+        assert_eq!(got["status"], want["status"], "{name}: status");
+        assert_eq!(got["headers"], want["headers"], "{name}: headers");
+        assert_eq!(got["body"], want["body"], "{name}: body");
+    }
+}
+
+// req: SNAP-001, API-003 (the restore errors as recorded: each text with
+// its lead, all 500s, nothing restored; plan Q101)
+#[tokio::test]
+async fn restore_errors_as_recorded() {
+    replay_from("restore-empty").await;
+}
+
+// req: SNAP-001, API-009 (restoring the 2.0.7 capture snapshot by PUT and
+// by POST serves what it holds as the reference does, the autopilot
+// configuration written anew after each restore; plan Q101, Q106)
+#[tokio::test]
+async fn the_capture_snapshot_restores_as_recorded() {
+    replay_from("jobs-before").await;
+}

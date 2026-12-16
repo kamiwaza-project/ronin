@@ -588,3 +588,101 @@ pub async fn post_raw(api: &Api, uri: &str, body: &str) -> Response {
         .await
         .unwrap()
 }
+
+/// What `cargo xtask fixtures record` makes of `recording` under a
+/// scenario's `[normalize]` rules (a port of its normaliser): indexes by
+/// rank, UUIDs by first sight, addresses, volatile and time keys.
+pub fn recorder_normalize(
+    recording: &mut Value,
+    index_keys: &[&str],
+    volatile_keys: &[&str],
+    time_keys: &[&str],
+) {
+    fn index_value(v: &Value) -> Option<u64> {
+        match v {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s.parse().ok(),
+            _ => None,
+        }
+    }
+    fn collect(v: &Value, keys: &[&str], out: &mut std::collections::BTreeSet<u64>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    if keys.contains(&k.as_str())
+                        && let Some(n) = index_value(x).filter(|n| *n > 0)
+                    {
+                        out.insert(n);
+                    }
+                    collect(x, keys, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| collect(x, keys, out)),
+            _ => {}
+        }
+    }
+    struct Walk<'a> {
+        index_keys: &'a [&'a str],
+        volatile_keys: &'a [&'a str],
+        time_keys: &'a [&'a str],
+        ranks: std::collections::HashMap<u64, usize>,
+        uuids: std::collections::HashMap<String, usize>,
+        uuid: regex::Regex,
+        addr: regex::Regex,
+    }
+    impl Walk<'_> {
+        fn value(&mut self, key: Option<&str>, v: &mut Value) {
+            if let Some(key) = key {
+                if self.volatile_keys.contains(&key) {
+                    *v = Value::String("<volatile>".into());
+                    return;
+                }
+                let set = index_value(v).is_some_and(|n| n > 0)
+                    || matches!(v, Value::String(s) if !s.is_empty() && s != "0");
+                if self.time_keys.contains(&key) && set {
+                    *v = Value::String("<time>".into());
+                    return;
+                }
+                if self.index_keys.contains(&key)
+                    && let Some(rank) = index_value(v).and_then(|n| self.ranks.get(&n))
+                {
+                    *v = Value::String(format!("<index:{rank}>"));
+                    return;
+                }
+            }
+            match v {
+                Value::String(s) => {
+                    let uuids = &mut self.uuids;
+                    let out = self.uuid.replace_all(s, |c: &regex::Captures<'_>| {
+                        let next = uuids.len() + 1;
+                        let n = *uuids.entry(c[0].to_ascii_lowercase()).or_insert(next);
+                        format!("<uuid:{n}>")
+                    });
+                    *s = self.addr.replace_all(&out, "<addr>").into_owned();
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| self.value(None, x)),
+                Value::Object(m) => {
+                    for (k, x) in m.iter_mut() {
+                        self.value(Some(k.as_str()), x);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut indexes = std::collections::BTreeSet::new();
+    collect(recording, index_keys, &mut indexes);
+    let mut walk = Walk {
+        index_keys,
+        volatile_keys,
+        time_keys,
+        ranks: indexes.into_iter().zip(1..).collect(),
+        uuids: std::collections::HashMap::new(),
+        uuid: regex::Regex::new(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        )
+        .unwrap(),
+        addr: regex::Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b").unwrap(),
+    };
+    walk.value(None, recording);
+}

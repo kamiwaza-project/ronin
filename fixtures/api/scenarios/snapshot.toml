@@ -13,8 +13,9 @@ profile = "reference-server"
 headers = ["content-type", "x-nomad-index", "x-nomad-knownleader"]
 index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex", "SnapshotIndex", "JobCreateIndex", "ConfigurationIndex"]
 addresses = true
-# The server's own name and ID differ by design.
-volatile_keys = ["Node"]
+# The server's own name differs by design; pool and namespace hashes are
+# ronin's own (plan Q73).
+volatile_keys = ["Node", "Hash"]
 
 [[step]]
 name = "save"

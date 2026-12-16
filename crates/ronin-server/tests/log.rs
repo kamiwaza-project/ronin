@@ -247,3 +247,139 @@ async fn a_server_task_that_ends_halts_the_log() {
         );
     }
 }
+
+/// A snapshot archive of `store`'s committed state.
+fn archive_of(store: &StateStore) -> Vec<u8> {
+    use ronin_fsm::archive::{Configuration, SnapshotMeta};
+    let state = store.reader().snapshot();
+    let meta = SnapshotMeta::new(1, state.index(), 0, Configuration::default(), 1);
+    ronin_server::snapshot::save(&state, &meta, 0).unwrap()
+}
+
+/// The 2.0.7 capture snapshot.
+fn captured() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+    ))
+    .unwrap()
+}
+
+// req: SNAP-001 (a restore lands above both the log's index and the
+// snapshot's; the tables keep the snapshot's indexes; plan Q101)
+#[tokio::test]
+async fn a_restore_takes_the_next_index() {
+    use ronin_state::Table;
+    // A snapshot at index 2 with one evaluation.
+    let mut older = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut older);
+    let mut txn = older.next_txn();
+    txn.upsert_eval(eval("old"));
+    txn.commit();
+    let older = archive_of(&older);
+    // A log already at index 5.
+    let (log, _) = crate::log();
+    for id in ["a", "b", "c", "d", "e"] {
+        log.write(drain_eval(id)).await.unwrap();
+    }
+    assert_eq!(log.reader().snapshot().index(), 5);
+    let index = log.restore(older).await.unwrap();
+    assert_eq!(index, 6);
+    let state = log.reader().snapshot();
+    assert!(state.index() > 6, "the missing configurations follow");
+    assert_eq!(state.table_index(Table::Evals), 2);
+    assert!(state.eval("old").is_some());
+    assert!(state.eval("a").is_none(), "the state is the snapshot's");
+    // A snapshot ahead of the log: the restore lands above it.
+    let (log, _) = crate::log();
+    let index = log.restore(captured()).await.unwrap();
+    assert_eq!(index, 47);
+    // The capture's own table index (its job list answers 46, the
+    // summaries' index).
+    assert_eq!(log.reader().snapshot().table_index(Table::Jobs), 44);
+}
+
+// req: SNAP-001 (what a snapshot lacks is written after it: the scheduler
+// configuration when missing, the autopilot configuration always; plan
+// Q101, H15 ruling)
+#[tokio::test]
+async fn a_restore_writes_the_missing_configurations() {
+    // No scheduler configuration in the snapshot.
+    let mut bare = StateStore::new();
+    let mut txn = bare.next_txn();
+    txn.upsert_eval(eval("x"));
+    txn.commit();
+    let (log, _) = crate::log();
+    let index = log.restore(archive_of(&bare)).await.unwrap();
+    let state = log.reader().snapshot();
+    let sched = state.scheduler_config().unwrap();
+    assert_eq!(sched.scheduler_algorithm, "binpack");
+    assert!(sched.preemption_config.system_scheduler_enabled);
+    assert!(sched.create_index > index);
+    let auto = state.autopilot_config().unwrap();
+    assert!(auto.create_index > index);
+    assert_eq!(auto.max_trailing_logs, 250);
+    // A snapshot with one keeps it; autopilot is written anew all the same.
+    let mut full = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut full);
+    let (log, _) = crate::log();
+    let index = log.restore(archive_of(&full)).await.unwrap();
+    let state = log.reader().snapshot();
+    assert_eq!(state.scheduler_config().unwrap().create_index, 1);
+    assert_eq!(state.autopilot_config().unwrap().create_index, index + 1);
+}
+
+// req: SNAP-001, FSM-2 (the leader starts over on the restored state: a
+// pending evaluation of the snapshot is queued; a delivery from before the
+// restore cannot be acked; plan Q101)
+#[tokio::test]
+async fn the_leader_starts_over_after_a_restore() {
+    let (log, handle) = crate::log();
+    handle.with(|l| l.establish(&log.reader().snapshot()));
+    log.write(drain_eval("before")).await.unwrap();
+    let delivery = handle
+        .with(|l| l.broker_mut().dequeue(&["service"]))
+        .expect("queued");
+    let mut snap = StateStore::new();
+    let mut txn = snap.next_txn();
+    txn.upsert_eval(eval("restored"));
+    txn.commit();
+    log.restore(archive_of(&snap)).await.unwrap();
+    assert!(
+        handle
+            .with(|l| l.ack(&delivery.eval.id, &delivery.token))
+            .is_err()
+    );
+    let next = handle
+        .with(|l| l.broker_mut().dequeue(&["service"]))
+        .expect("the snapshot's evaluation");
+    assert_eq!(next.eval.id, "restored");
+}
+
+// req: SNAP-001 (a restore that fails changes nothing; plan Q101)
+#[tokio::test]
+async fn a_failed_restore_changes_nothing() {
+    use ronin_server::snapshot::RestoreError;
+    let (log, _) = crate::log();
+    log.write(drain_eval("a")).await.unwrap();
+    let before = log.reader().snapshot();
+    for bad in [Vec::new(), b"garbage".to_vec(), captured()[..100].to_vec()] {
+        assert!(matches!(
+            log.restore(bad).await.unwrap_err(),
+            RestoreError::Archive(_)
+        ));
+    }
+    // A state.bin that does not decode.
+    let mut bad_state = archive_of(&StateStore::new());
+    bad_state.truncate(10);
+    assert!(log.restore(bad_state).await.is_err());
+    let after = log.reader().snapshot();
+    assert_eq!(after.index(), before.index());
+    assert!(after.eval("a").is_some());
+    // A halted log takes no restore.
+    log.halt("stop");
+    assert!(matches!(
+        log.restore(captured()).await.unwrap_err(),
+        RestoreError::Log(_)
+    ));
+}

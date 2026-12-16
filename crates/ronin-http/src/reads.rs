@@ -76,7 +76,8 @@ pub async fn job(
 }
 
 /// `GET /v1/job/:job_id/versions`: the stored versions, newest first, and
-/// with `diffs` how each differs (plan Q10).
+/// with `diffs` how each differs (plan Q10), at the newest version's
+/// `ModifyIndex`.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when no version is stored.
@@ -100,6 +101,14 @@ pub async fn versions(
             });
         }
         versions.reverse();
+        // The index is the job's newest version's, not the table's
+        // (recorded `snapshot.toml` `job-versions`, after a restore where
+        // the two differ; plan H16).
+        let index = versions
+            .iter()
+            .map(|v| v.modify_index)
+            .max()
+            .unwrap_or(index);
         let diffs = q.diffs.then(|| match q.diff_version {
             Some(base) => {
                 let base = versions.iter().find(|v| v.version == base);

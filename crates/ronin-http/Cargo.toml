@@ -28,6 +28,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net"] }
 
 [dev-dependencies]
+regex.workspace = true
 tar.workspace = true
 http-body-util = "0.1.5"
 ronin-testkit.workspace = true

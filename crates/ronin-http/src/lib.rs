@@ -223,7 +223,14 @@ fn operator_and_agent_routes() -> Router<Api> {
                 .delete(conventions::invalid_method_not_found),
         )
         .route("/v1/operator/autopilot/health", get(autopilot::health))
-        .route("/v1/operator/snapshot", get(snapshot::save))
+        .route(
+            "/v1/operator/snapshot",
+            get(snapshot::save)
+                .put(snapshot::restore)
+                .post(snapshot::restore)
+                // A snapshot is as big as the state (plan Q101).
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route(
             "/v1/operator/raft/configuration",
             get(raft::configuration).put(conventions::bare_method_not_allowed),

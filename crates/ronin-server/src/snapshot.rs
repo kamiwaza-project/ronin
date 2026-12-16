@@ -5,6 +5,8 @@
 //! ([`crate::log::Log::restore`]), which owns the store.
 
 use ronin_fsm::ArchiveStateError;
+
+use crate::log::LogError;
 use ronin_fsm::archive::{SnapshotMeta, write_archive};
 use ronin_state::Snapshot;
 
@@ -22,4 +24,15 @@ pub fn save(
     let mut bin = Vec::new();
     state.write_snapshot(&mut bin)?;
     Ok(write_archive(Vec::new(), meta, &bin, mtime)?)
+}
+
+/// Why a restore changed nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreError {
+    /// The archive, or the state in it, is not valid.
+    #[error(transparent)]
+    Archive(#[from] ArchiveStateError),
+    /// The log takes no restore (it halted, or takes no snapshots).
+    #[error(transparent)]
+    Log(#[from] LogError),
 }

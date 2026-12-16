@@ -474,11 +474,28 @@ async fn each_read_reports_its_tables() {
         index_after("/v1/job/nope", |t, s| t.upsert_job(job_of(s))).await,
         "10"
     );
-    // Versions: the versions table only.
+    // Versions: the newest version's ModifyIndex, as recorded after a
+    // restore (`snapshot.toml` `job-versions`, plan H16); a write stores
+    // the version at its own index.
     let versions = &format!("{job}/versions");
     assert_eq!(
-        index_after(versions, |t, s| t.upsert_job_version(job_of(s))).await,
+        index_after(versions, |t, s| t.upsert_job_version(ronin_structs::Job {
+            version: 9,
+            modify_index: 10,
+            ..job_of(s)
+        }))
+        .await,
         "10"
+    );
+    // A version of another job moves the table, not this answer.
+    assert_eq!(
+        index_after(versions, |t, s| t.upsert_job_version(ronin_structs::Job {
+            id: "other".into(),
+            modify_index: 10,
+            ..job_of(s)
+        }))
+        .await,
+        "2"
     );
     assert_eq!(
         index_after(versions, |t, s| t.upsert_job(job_of(s))).await,

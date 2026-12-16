@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::LeaderHandle;
 use crate::commit::{self, Applied, CommitError, Write};
+use crate::snapshot::RestoreError;
 use crate::worker::BoxFuture;
 
 /// Why a write was not committed.
@@ -45,7 +46,16 @@ pub trait Log: Send + Sync + Debug {
     fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>>;
     /// The committed state.
     fn reader(&self) -> StateReader;
+    /// Replaces the state with the snapshot archive `archive`; returns the
+    /// restore's index (plan Q101). A log that takes no snapshots refuses.
+    fn restore(&self, archive: Vec<u8>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+        drop(archive);
+        Box::pin(async { Err(LogError::Halted(NO_SNAPSHOTS.into()).into()) })
+    }
 }
+
+/// Why a log without a store refuses a restore.
+pub const NO_SNAPSHOTS: &str = "this log takes no snapshots";
 
 /// The in-memory log of a dev agent. See the module docs.
 #[derive(Debug)]
@@ -122,6 +132,15 @@ impl LocalLog {
     /// Applies, commits and reports `write` (module docs).
     fn commit(&self, write: Write) -> Result<(u64, Applied), LogError> {
         let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        self.commit_locked(&mut store, write)
+    }
+
+    /// [`LocalLog::commit`] with the store already locked.
+    fn commit_locked(
+        &self,
+        store: &mut StateStore,
+        write: Write,
+    ) -> Result<(u64, Applied), LogError> {
         if let Some(reason) = self.halt.borrow().clone() {
             return Err(LogError::Halted(reason));
         }
@@ -165,6 +184,49 @@ impl LocalLog {
 impl Log for LocalLog {
     fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
         Box::pin(async move { self.commit(write) })
+    }
+
+    /// Under the store's lock: reads the archive, replaces the state at the
+    /// index above both the log's and the snapshot's (the tables keep the
+    /// snapshot's indexes), lets the leader start over on it, then writes
+    /// what the snapshot lacks: the scheduler configuration when it has
+    /// none, and the autopilot configuration, never in a snapshot (plan
+    /// Q101). A failure before the state is replaced changes nothing.
+    fn restore(&self, archive: Vec<u8>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+        Box::pin(async move {
+            let archive = ronin_fsm::archive::read_archive(archive.as_slice())
+                .map_err(ronin_fsm::ArchiveStateError::from)?;
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(reason) = self.halt.borrow().clone() {
+                return Err(LogError::Halted(reason).into());
+            }
+            let index = store.reader().snapshot().index().max(archive.meta.index) + 1;
+            let state = store
+                .restore(index, &archive.state)
+                .map_err(ronin_fsm::ArchiveStateError::from)?;
+            self.handle.with(|leader| {
+                if leader.is_leader() {
+                    leader.establish(&state);
+                }
+            });
+            if state.scheduler_config().is_none() {
+                self.commit_locked(
+                    &mut store,
+                    Write::SchedulerConfig {
+                        config: Box::new(ronin_scheduler::select::nomad_defaults()),
+                        cas: None,
+                    },
+                )?;
+            }
+            self.commit_locked(
+                &mut store,
+                Write::AutopilotConfig {
+                    config: Box::default(),
+                    cas: None,
+                },
+            )?;
+            Ok(index)
+        })
     }
 
     fn reader(&self) -> StateReader {

@@ -1999,6 +1999,7 @@ dependencies = [
  "http-body-util",
  "indexmap",
  "jiff",
+ "regex",
  "ronin-core",
  "ronin-fsm",
  "ronin-jobspec",
