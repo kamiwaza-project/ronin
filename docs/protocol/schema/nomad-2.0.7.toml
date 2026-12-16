@@ -245,7 +245,9 @@ add = [{ name = "Paused", wire = "Paused", type = "string", evidence = "TaskStat
 add = [{ name = "Once", wire = "Once", type = "bool", evidence = "templates: bool; job features sets once = true" }]
 
 [types.VariableDecrypted]
-add = [{ name = "Lock", wire = "Lock", type = "interface{}", evidence = "nil in all captures (locks were released before capture)" }]
+add = [{ name = "Lock", wire = "Lock", type = "interface{}", omitempty = true, omitempty_in = "json", evidence = "nil but present in the msgpack captures (Variables.Read response); in the JSON API an object of ID and Go duration strings TTL, LockDelay while locked (variables/acquire), absent from 14 samples otherwise (variables/create); opaque until a msgpack capture shows it set" }]
+[types.VariableDecrypted.change]
+Items = { omitempty = true, omitempty_in = "json", evidence = "absent from 3 JSON samples, e.g. variables/renew, variables/release; present in every msgpack capture" }
 
 [types.VariableEncrypted]
 add = [{ name = "Lock", wire = "Lock", type = "interface{}", evidence = "nil in all captures (locks were released before capture)" }]

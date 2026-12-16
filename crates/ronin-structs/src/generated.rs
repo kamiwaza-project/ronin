@@ -8977,10 +8977,10 @@ pub struct VariableDecrypted {
     /// Wire key `CreateTime`, Go type `int64`.
     #[serde(rename = "CreateTime")]
     pub create_time: i64,
-    /// Wire key `Items`, Go type `VariableItems`.
+    /// Wire key `Items`, Go type `VariableItems`; omitted when zero in json.
     #[serde(rename = "Items")]
     pub items: VariableItems,
-    /// Wire key `Lock`, Go type `interface{}`.
+    /// Wire key `Lock`, Go type `interface{}`; omitted when zero in json.
     #[serde(rename = "Lock")]
     pub lock: Opaque,
     /// Wire key `ModifyIndex`, Go type `uint64`.
@@ -8999,11 +8999,16 @@ pub struct VariableDecrypted {
 
 impl Serialize for VariableDecrypted {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let json = s.is_human_readable();
         let mut st = s.serialize_struct("VariableDecrypted", 8)?;
         st.serialize_field("CreateIndex", &self.create_index)?;
         st.serialize_field("CreateTime", &self.create_time)?;
-        st.serialize_field("Items", &self.items)?;
-        st.serialize_field("Lock", &self.lock)?;
+        if !json || !self.items.is_go_zero() {
+            st.serialize_field("Items", &self.items)?;
+        }
+        if !json || !self.lock.is_go_zero() {
+            st.serialize_field("Lock", &self.lock)?;
+        }
         st.serialize_field("ModifyIndex", &self.modify_index)?;
         st.serialize_field("ModifyTime", &self.modify_time)?;
         st.serialize_field("Namespace", &self.namespace)?;
