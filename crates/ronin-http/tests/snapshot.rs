@@ -307,3 +307,50 @@ async fn restore_errors_as_recorded() {
 async fn the_capture_snapshot_restores_as_recorded() {
     replay_from("jobs-before").await;
 }
+
+// req: SNAP-002, BQ-1 (final review of H16: a blocking read waiting above
+// what an older snapshot holds answers when the restore commits, at the
+// restored table's index; plan Review Focus "Restoring an older snapshot")
+#[tokio::test]
+async fn restoring_an_older_snapshot_wakes_blocking_reads() {
+    let (api, _log) = common::writable_api_with_pools();
+    // The pools at index 1, saved.
+    let older = common::bytes(common::get(api.clone(), SNAPSHOT).await).await;
+    // A pool written at 2; a read waits above it.
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/node/pools",
+        br#"{"Name": "extra"}"#,
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let waiting = tokio::spawn({
+        let api = api.clone();
+        async move { common::get(api, "/v1/node/pools?index=2&wait=30s").await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let r = common::send_raw(api, "PUT", SNAPSHOT, &older).await;
+    assert_eq!(r.status(), 200);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("answers at the restore")
+        .unwrap();
+    assert_eq!(r.headers()["x-nomad-index"], "1");
+    let pools = common::json_of(r).await;
+    assert_eq!(pools.as_array().unwrap().len(), 2, "the restored pools");
+}
+
+// req: SNAP-001 (a log that takes no snapshots refuses a restore, behind
+// the recorded lead; plan Q101)
+#[tokio::test]
+async fn a_log_without_snapshots_refuses_a_restore() {
+    let mut store = ronin_state::StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let r = common::send_raw(common::api(&store), "PUT", SNAPSHOT, b"x").await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(
+        common::text(r).await,
+        "failed to restore from snapshot: the log halted: this log takes no snapshots"
+    );
+}

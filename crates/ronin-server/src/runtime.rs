@@ -172,6 +172,21 @@ impl LeaderHandle {
         }
     }
 
+    /// [`LeaderHandle::next_outbox`] with the leader generation the writes
+    /// were taken in ([`Leader::generation`]).
+    pub async fn next_outbox_of_generation(&self) -> (Outbox, u64) {
+        loop {
+            let notified = self.inner.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let (outbox, generation) = self.lock().take_outbox_of_generation();
+            if !outbox.is_empty() {
+                return (outbox, generation);
+            }
+            notified.await;
+        }
+    }
+
     /// Takes the outbox without waking anyone: taking writes changes
     /// nothing a waiting task looks for.
     fn read_outbox(&self) -> Outbox {

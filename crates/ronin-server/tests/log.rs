@@ -383,3 +383,45 @@ async fn a_failed_restore_changes_nothing() {
         RestoreError::Log(_)
     ));
 }
+
+// req: SNAP-001, FSM-2 (final review of H16: writes the leader queued
+// before a restore are never committed onto the restored state; a batch
+// carries the leader generation it was taken in, and every establish, a
+// restore's included, starts a new one)
+#[tokio::test]
+async fn a_restore_drops_the_writes_queued_before_it() {
+    let (log, handle) = crate::log();
+    handle.with(|l| l.establish(&log.reader().snapshot()));
+    let before = handle.read(Leader::generation);
+    // A write queued before the restore, taken by the outbox loop but not
+    // yet committed (the window of the review's finding).
+    log.write(drain_eval("queued")).await.unwrap();
+    let delivery = handle
+        .with(|l| l.broker_mut().dequeue(&["service"]))
+        .expect("queued");
+    handle
+        .with(|l| {
+            l.submit_evals(
+                &delivery.token,
+                ronin_server::eval_writes::EvalWrites {
+                    update: delivery.eval.as_ref().clone(),
+                    create: vec![eval("stale")],
+                },
+            )
+        })
+        .unwrap();
+    let mut snap = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut snap);
+    log.restore(archive_of(&snap)).await.unwrap();
+    assert_ne!(handle.read(Leader::generation), before);
+    // The loop commits only batches of the current generation.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let looped = tokio::spawn(Arc::clone(&log).run_outbox(stop.clone()));
+    log.write(drain_eval("fresh")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    stop.cancel();
+    looped.await.unwrap().unwrap();
+    let state = log.reader().snapshot();
+    assert!(state.eval("stale").is_none());
+    assert!(state.eval("fresh").is_some());
+}

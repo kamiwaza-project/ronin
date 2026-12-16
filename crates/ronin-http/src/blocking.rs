@@ -116,11 +116,8 @@ async fn block(
     if seen == 0 {
         return read(&state);
     }
-    if read_index(&state, tables) > seen {
-        let answer = read(&state);
-        if answers_after(&answer, seen) {
-            return answer;
-        }
+    if let Some(answer) = answer_after(&state, tables, seen, read) {
+        return answer;
     }
     let bound = u64::try_from(wait.as_nanos() / 16).unwrap_or(u64::MAX);
     let jitter = Duration::from_nanos(below(&*api.rng, bound).unwrap_or(0));
@@ -137,13 +134,32 @@ async fn block(
             () = &mut deadline => return read(&reader.snapshot()),
         }
         state = reader.snapshot();
-        if read_index(&state, tables) > seen {
-            let answer = read(&state);
-            if answers_after(&answer, seen) {
-                return answer;
-            }
+        if let Some(answer) = answer_after(&state, tables, seen, read) {
+            return answer;
         }
     }
+}
+
+/// The answer of `read` on `state` if it is news to a reader that saw
+/// `seen`: its tables moved past it and the answer's own index did too,
+/// or a snapshot restore came after it, which may have taken any table
+/// back to a lower index (final review of H16).
+fn answer_after(
+    state: &Snapshot,
+    tables: &[Table],
+    seen: u64,
+    read: &(dyn Fn(&Snapshot) -> Result<Response, ApiError> + Sync),
+) -> Option<Result<Response, ApiError>> {
+    if state.restored_at() > seen {
+        return Some(read(state));
+    }
+    if read_index(state, tables) > seen {
+        let answer = read(state);
+        if answers_after(&answer, seen) {
+            return Some(answer);
+        }
+    }
+    None
 }
 
 /// Whether `answer` carries an index above `seen`: a read that answers at

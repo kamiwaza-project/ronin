@@ -168,13 +168,20 @@ impl LocalLog {
     /// [`LogError::Halted`] once the log halted, or the write that failed.
     pub async fn run_outbox(self: Arc<Self>, stop: CancellationToken) -> Result<(), LogError> {
         loop {
-            let outbox = tokio::select! {
+            let (outbox, generation) = tokio::select! {
                 () = stop.cancelled() => return Ok(()),
                 reason = self.halted() => return Err(LogError::Halted(reason)),
-                outbox = self.handle.next_outbox() => outbox,
+                taken = self.handle.next_outbox_of_generation() => taken,
             };
-            for write in commit::writes_of(outbox, &*self.ids) {
-                self.commit(write)
+            // Under the store's lock, so no restore comes between: a batch
+            // taken before the leader started over (a restore's establish)
+            // is dropped, its tickets already resolved (final review of
+            // H16).
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let current = self.handle.read(crate::Leader::generation) == generation;
+            let writes = commit::writes_of(outbox, &*self.ids);
+            for write in writes.into_iter().filter(|_| current) {
+                self.commit_locked(&mut store, write)
                     .inspect_err(|e| self.halt(e.to_string()))?;
             }
         }

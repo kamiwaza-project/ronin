@@ -220,6 +220,9 @@ pub struct Leader {
     deferred: BTreeMap<String, Arc<Evaluation>>,
     /// Raft index of the state the leader was established from.
     established_at: u64,
+    /// Counts [`Leader::establish`] calls: writes taken from the outbox in
+    /// an earlier generation are not committed (final review of H16).
+    generation: u64,
     plans: PlanQueue,
     /// The applied plan waiting for its commit.
     in_flight: Option<(Ticket, PlanResult)>,
@@ -256,6 +259,7 @@ impl Leader {
             expired: Vec::new(),
             deferred: BTreeMap::new(),
             established_at: 0,
+            generation: 0,
             plans: PlanQueue::default(),
             in_flight: None,
             evals_in_flight: HashSet::new(),
@@ -286,6 +290,7 @@ impl Leader {
         self.gc.set_enabled(true);
         self.deployments.set_enabled(true);
         self.established_at = state.index();
+        self.generation += 1;
         for node in state.nodes() {
             match node.status.as_str() {
                 NODE_READY | NODE_INITIALIZING => self.heartbeats.await_failover(&node.id),
@@ -657,6 +662,18 @@ impl Leader {
     /// [`PeriodicDispatcher::abandon`].
     pub fn abandon_launch(&mut self, launch: &Launch) {
         self.periodic.abandon(launch);
+    }
+
+    /// The leader's generation: it moves on every [`Leader::establish`],
+    /// a restore's included.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Takes the writes for the log, with the generation they belong to.
+    pub fn take_outbox_of_generation(&mut self) -> (Outbox, u64) {
+        (self.take_outbox(), self.generation)
     }
 
     /// Takes the Raft writes collected so far.

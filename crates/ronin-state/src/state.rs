@@ -373,6 +373,14 @@ impl State {
         self.scheduler_config.as_ref()
     }
 
+    /// The index of the snapshot restore this state descends from, 0 if
+    /// none: a blocking read that saw an earlier index answers after it,
+    /// whatever its tables' indexes (final review of H16).
+    #[must_use]
+    pub fn restored_at(&self) -> u64 {
+        self.restored_at
+    }
+
     /// The autopilot configuration, once one is written (plan Q104).
     #[must_use]
     pub fn autopilot_config(&self) -> Option<&Arc<AutopilotConfig>> {
