@@ -109,8 +109,8 @@
       "branch": null
     },
     "ronin-telemetry": {
-      "line": null,
-      "branch": null
+      "line": 100.0,
+      "branch": 100.0
     },
     "ronin-template": {
       "line": null,
@@ -129,8 +129,8 @@
       "branch": null
     },
     "xtask": {
-      "line": 99.33,
-      "branch": 96.61
+      "line": 99.35,
+      "branch": 96.81
     }
   }
 }

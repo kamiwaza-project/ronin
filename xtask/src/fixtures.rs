@@ -1108,6 +1108,27 @@ mod tests {
             summarise_metrics(b"<html>", &prefixes),
             json!({"metrics": {"error": true}})
         );
+        for odd in [&b"[1]"[..], &[0xff, 0xfe][..]] {
+            assert_eq!(
+                summarise_metrics(odd, &prefixes),
+                json!({"metrics": {"error": true}})
+            );
+        }
+        // A family without labels, read once; a TYPE line without a kind.
+        let bare = b"# TYPE broken
+# TYPE nomad_raft_peers gauge
+
+nomad_raft_peers 1
+nomad_raft_peers{a=\"b\"} 2
+nomad_raft_peersx
+";
+        assert_eq!(
+            summarise_metrics(bare, &prefixes)["metrics"]["families"],
+            json!({
+                "nomad_raft_peers": {"type": "gauge", "labels": [], "value": 1.0},
+                "nomad_raft_peersx": {"type": null, "labels": [], "value": null},
+            })
+        );
 
         // Through a recording.
         let s = scenario(

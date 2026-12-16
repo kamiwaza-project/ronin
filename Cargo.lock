@@ -2133,6 +2133,10 @@ version = "0.1.0"
 [[package]]
 name = "ronin-telemetry"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+]
 
 [[package]]
 name = "ronin-template"
