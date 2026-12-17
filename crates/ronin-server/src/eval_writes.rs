@@ -8,7 +8,9 @@
 //! with `PreviousEval` pointing back and the original's `BlockedEval`
 //! pointing forward, carrying the class eligibility; both carry the
 //! snapshot index the run planned on, so the blocked evaluation is
-//! released only by changes after it. Each follow-up time creates a
+//! released only by changes after it. A run writes the blocked evaluation
+//! on its own ([`blocked_eval`]) before its plan, and the completion
+//! ([`eval_writes`]) last (jobs HTTP API plan Q117, recorded). Each follow-up time creates a
 //! `pending` evaluation with `WaitUntil` and `PreviousEval`; these are
 //! committed with the plan whose allocations point to them
 //! ([`followup_evals`]), so a lost evaluation write cannot orphan them.
@@ -19,11 +21,12 @@
 //! The follow-ups' `TriggeredBy` strings are not documented; they are
 //! provisional and kept in the constants below (plan Q34).
 
+use indexmap::IndexMap;
 use ronin_core::IdGen;
 use ronin_scheduler::plan::{Outcome, Plan};
 use ronin_state::State;
-use ronin_structs::Evaluation;
 use ronin_structs::go::GoTime;
+use ronin_structs::{AllocMetric, Evaluation};
 
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 
@@ -54,13 +57,27 @@ pub const DESC_BLOCKED: &str = "created to place remaining allocations";
 
 const NANOS: i64 = 1_000_000_000;
 
-/// The evaluation writes of one run.
+/// One evaluation write of a run (jobs HTTP API plan Q117): its blocked
+/// evaluation on its own (`update` is `None`), or its completion.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EvalWrites {
-    /// The evaluation, with its outcome.
-    pub update: Evaluation,
-    /// The blocked evaluation, if any.
+    /// The run's evaluation, with its outcome.
+    pub update: Option<Evaluation>,
+    /// Evaluations written with it: the run's blocked evaluation, or one
+    /// it no longer needs, canceled.
     pub create: Vec<Evaluation>,
+}
+
+impl EvalWrites {
+    /// The ID of the run's evaluation these writes belong to: the
+    /// update's, else what the first created evaluation follows.
+    #[must_use]
+    pub fn eval_id(&self) -> Option<&str> {
+        self.update
+            .as_ref()
+            .map(|u| u.id.as_str())
+            .or_else(|| self.create.first().map(|c| c.previous_eval.as_str()))
+    }
 }
 
 /// An ID for each follow-up of `outcome`, with the allocations that wait
@@ -74,47 +91,68 @@ pub fn followup_ids(outcome: &Outcome, ids: &dyn IdGen) -> Vec<(String, Vec<Stri
         .collect()
 }
 
-/// The writes for `eval` after a run with `outcome` on the state at
-/// `snapshot_index`: the evaluation's update and, when placements failed,
-/// the blocked evaluation. Both carry `snapshot_index`, so the blocked
-/// evaluation waits for capacity changes after it.
-#[must_use]
-pub fn eval_writes(
-    eval: &Evaluation,
-    outcome: &Outcome,
-    snapshot_index: u64,
-    ids: &dyn IdGen,
-    now: i64,
-) -> EvalWrites {
-    let mut update = eval.clone();
-    outcome.status.as_str().clone_into(&mut update.status);
-    update
-        .status_description
-        .clone_from(&outcome.status_description);
-    update.failed_tg_allocs = (!outcome.failed_tg_allocs.is_empty()).then(|| {
+/// The failed placements of `outcome` as an evaluation carries them: null
+/// when none failed.
+fn failed_tg_allocs(outcome: &Outcome) -> Option<IndexMap<String, Option<AllocMetric>>> {
+    (!outcome.failed_tg_allocs.is_empty()).then(|| {
         outcome
             .failed_tg_allocs
             .iter()
             .map(|(g, m)| (g.clone(), Some(m.clone())))
             .collect()
-    });
+    })
+}
+
+/// The blocked evaluation `id` of `eval` after a run with `outcome` on
+/// the state at `snapshot_index`, when placements failed (recorded:
+/// `events.json`, index 3): `blocked`, with the run's failed placements
+/// and snapshot index, so it waits for capacity changes after it.
+#[must_use]
+pub fn blocked_eval(
+    eval: &Evaluation,
+    outcome: &Outcome,
+    id: &str,
+    snapshot_index: u64,
+    now: i64,
+) -> Option<Evaluation> {
+    outcome.blocked.as_ref().map(|b| Evaluation {
+        id: id.to_owned(),
+        status_description: DESC_BLOCKED.to_owned(),
+        failed_tg_allocs: failed_tg_allocs(outcome),
+        class_eligibility: Some(b.class_eligibility.clone()),
+        escaped_computed_class: b.escaped_computed_class,
+        snapshot_index,
+        ..child(eval, EVAL_BLOCKED, TRIGGER_QUEUED_ALLOCS, now)
+    })
+}
+
+/// The completion of `eval` after a run with `outcome` on the state at
+/// `snapshot_index`: its status, failed placements, queued allocations,
+/// snapshot index, `deployment_id` and `BlockedEval` (`blocked_id`, the
+/// blocked evaluation written before it).
+#[must_use]
+pub fn eval_writes(
+    eval: &Evaluation,
+    outcome: &Outcome,
+    snapshot_index: u64,
+    blocked_id: Option<&str>,
+    deployment_id: &str,
+    now: i64,
+) -> Evaluation {
+    let mut update = eval.clone();
+    outcome.status.as_str().clone_into(&mut update.status);
+    update
+        .status_description
+        .clone_from(&outcome.status_description);
+    update.failed_tg_allocs = failed_tg_allocs(outcome);
     update.queued_allocations = Some(outcome.queued.clone());
     update.snapshot_index = snapshot_index;
+    deployment_id.clone_into(&mut update.deployment_id);
+    blocked_id
+        .unwrap_or_default()
+        .clone_into(&mut update.blocked_eval);
     update.modify_time = now;
-    let mut create = Vec::new();
-    if let Some(b) = &outcome.blocked {
-        let blocked = Evaluation {
-            id: ids.generate().to_string(),
-            status_description: DESC_BLOCKED.to_owned(),
-            class_eligibility: Some(b.class_eligibility.clone()),
-            escaped_computed_class: b.escaped_computed_class,
-            snapshot_index,
-            ..child(eval, EVAL_BLOCKED, TRIGGER_QUEUED_ALLOCS, now)
-        };
-        update.blocked_eval.clone_from(&blocked.id);
-        create.push(blocked);
-    }
-    EvalWrites { update, create }
+    update
 }
 
 /// The follow-up evaluations of `outcome` for `eval` of a `job_type` job,

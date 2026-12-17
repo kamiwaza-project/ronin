@@ -165,7 +165,7 @@ fn commit(
         }
     }
     if let Some(w) = evals {
-        for e in std::iter::once(&w.update).chain(&w.create) {
+        for e in w.update.iter().chain(&w.create) {
             let mut e = e.clone();
             if e.create_index == 0 {
                 e.create_index = index;
@@ -354,6 +354,14 @@ async fn an_evaluation_places_its_job_end_to_end() {
         Some(IndexMap::from([("g".to_string(), 0)]))
     );
     assert_eq!(sink.plans.lock().unwrap().len(), 1);
+    // No blocked evaluation, so no ID is drawn for one: the allocations
+    // have the first IDs.
+    let mut ids: Vec<String> = allocs.iter().map(|a| a.id.clone()).collect();
+    ids.sort();
+    let first: Vec<String> = (1..=2)
+        .map(|n| uuid::Uuid::from_u128(n).to_string())
+        .collect();
+    assert_eq!(ids, first);
 }
 
 // req: STS-4 (a rejected node is planned again on fresh state)
@@ -607,7 +615,7 @@ async fn workers_schedule_through_the_leader() {
                     commit(&mut st, index, None, Some(w));
                     h.with(|l| {
                         l.committed(*t, index);
-                        for e in std::iter::once(&w.update).chain(&w.create) {
+                        for e in w.update.iter().chain(&w.create) {
                             l.eval_committed(e.clone(), index);
                         }
                     });
@@ -926,4 +934,185 @@ async fn the_worker_uses_the_stored_preemption() {
         evicted.push(o1.desired_status == "evict");
     }
     assert_eq!(evicted, [false, true]);
+}
+
+#[path = "support/stack.rs"]
+mod stack;
+
+/// A sink that answers its first plan in its own way, and passes the rest
+/// on to the leader.
+struct FirstPlan {
+    inner: Arc<dyn PlanSink>,
+    reader: Mutex<Option<ronin_state::StateReader>>,
+    /// The first answer: a refresh at the latest index, else a failure.
+    refresh: bool,
+    plans: Mutex<usize>,
+}
+
+impl fmt::Debug for FirstPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FirstPlan")
+    }
+}
+
+impl PlanSink for FirstPlan {
+    fn submit(&self, plan: PlanRequest) -> BoxFuture<'_, Result<(PlanResult, u64), ProcessError>> {
+        let first = {
+            let mut n = self.plans.lock().unwrap();
+            *n += 1;
+            *n == 1
+        };
+        if !first {
+            return self.inner.submit(plan);
+        }
+        let answer = if self.refresh {
+            let index = self
+                .reader
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .index();
+            let result = PlanResult {
+                committed: PlanRequest::default(),
+                rejected: vec![("n1".into(), "cpu".into())],
+                refresh_index: Some(index),
+            };
+            Ok((result, index))
+        } else {
+            Err(ProcessError("lost".into()))
+        };
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn write_evals<'a>(
+        &'a self,
+        token: &'a str,
+        writes: EvalWrites,
+    ) -> BoxFuture<'a, Result<u64, ProcessError>> {
+        self.inner.write_evals(token, writes)
+    }
+}
+
+/// The stack with a [`FirstPlan`] sink.
+async fn first_plan(refresh: bool) -> (stack::Stack, Arc<FirstPlan>) {
+    let mut sink = None;
+    let s = stack::start(|inner| {
+        let wrapped = Arc::new(FirstPlan {
+            inner,
+            reader: Mutex::new(None),
+            refresh,
+            plans: Mutex::new(0),
+        });
+        sink = Some(Arc::clone(&wrapped));
+        wrapped
+    })
+    .await;
+    let sink = sink.unwrap();
+    *sink.reader.lock().unwrap() = Some(s.log_reader());
+    (s, sink)
+}
+
+// req: SCH-001 (a plan refreshed and rerun keeps the run's one blocked
+// evaluation; Q117)
+#[tokio::test]
+async fn a_refreshed_plan_keeps_one_blocked_eval() {
+    let (s, sink) = first_plan(true).await;
+    s.register("e-reg").await;
+    stack::until("complete", || {
+        s.state()
+            .eval("e-reg")
+            .is_some_and(|e| e.status == "complete")
+    })
+    .await;
+    assert_eq!(*sink.plans.lock().unwrap(), 2, "refreshed, then committed");
+    let state = s.state();
+    let mine: Vec<_> = state
+        .evals()
+        .filter(|e| e.previous_eval == "e-reg")
+        .collect();
+    assert_eq!(mine.len(), 1, "{mine:#?}");
+    assert_eq!(state.eval("e-reg").unwrap().blocked_eval, mine[0].id);
+    s.stop().await;
+}
+
+// req: SCH-001 (a run given up after its blocked write is redelivered:
+// one blocked evaluation of the job stays live, the other is cancelled
+// by the duplicate rule; Q117)
+#[tokio::test]
+async fn a_redelivered_eval_leaves_one_blocked_eval_live() {
+    let (s, sink) = first_plan(false).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    assert_eq!(*sink.plans.lock().unwrap(), 2, "failed, then committed");
+    let state = s.state();
+    let e = state.eval("e-reg").unwrap();
+    assert_eq!(e.status, "complete");
+    let mine: Vec<_> = state
+        .evals()
+        .filter(|b| b.previous_eval == "e-reg")
+        .collect();
+    assert_eq!(mine.len(), 2, "one per run: {mine:#?}");
+    let given_up = mine.iter().find(|b| b.id != e.blocked_eval).unwrap();
+    assert_eq!(given_up.status, "canceled");
+    let live = s.evals_with("blocked");
+    assert_eq!(live.len(), 1, "{live:#?}");
+    let tracked = s
+        .handle
+        .read(|l| l.blocked().get("default", "cf").map(|b| b.id.clone()));
+    assert_eq!(tracked.as_deref(), Some(live[0].id.as_str()));
+    s.stop().await;
+}
+
+// req: SCH-001 (a rerun that places everything cancels the blocked
+// evaluation an earlier attempt wrote, with the completion; Q117)
+#[tokio::test]
+async fn a_rerun_that_places_everything_cancels_its_blocked_eval() {
+    let sink = Sink::new(
+        store(&["n1"], Some(job("service", 2, 600)), vec![]),
+        Mode::Ahead,
+    );
+    let clock = FakeClock::default();
+    let p = processor(&sink, &clock);
+    let snapshot = sink.snapshot();
+    let task = tokio::spawn(async move { p.process(delivery(eval("pending")), snapshot).await });
+    settle_until("waiting", || clock.pending_sleepers() == 1).await;
+    clock.advance(Duration::from_secs(1));
+    {
+        let mut st = sink.store.lock().unwrap();
+        let i = Sink::next_index(&st);
+        let mut txn = st.txn(i).unwrap();
+        txn.upsert_node(node("n2"));
+        txn.commit();
+    }
+    task.await.unwrap().unwrap();
+    let writes = sink.writes.lock().unwrap().clone();
+    let [first, last] = writes.as_slice() else {
+        panic!("{writes:#?}")
+    };
+    // The blocked evaluation alone, then the completion, which no longer
+    // points to it and cancels it.
+    assert_eq!(first.update, None);
+    let [blocked] = first.create.as_slice() else {
+        panic!("{first:#?}")
+    };
+    assert_eq!(blocked.status, "blocked");
+    let done = last.update.as_ref().unwrap();
+    assert_eq!(
+        (done.status.as_str(), done.blocked_eval.as_str()),
+        ("complete", "")
+    );
+    let [canceled] = last.create.as_slice() else {
+        panic!("{last:#?}")
+    };
+    assert_eq!(
+        (canceled.id.as_str(), canceled.status.as_str()),
+        (blocked.id.as_str(), "canceled")
+    );
+    assert_eq!(
+        (blocked.modify_time, canceled.modify_time),
+        (NOW, NOW + SECOND)
+    );
+    assert_eq!(job_allocs(&sink.snapshot()).len(), 2);
 }

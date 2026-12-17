@@ -176,6 +176,12 @@ impl BlockedEvals {
         self.blocked.get(&(namespace.to_owned(), job_id.to_owned()))
     }
 
+    /// Adds `eval`, replaced before it was tracked, to the duplicates the
+    /// leader cancels.
+    pub fn discard(&mut self, eval: impl Into<Arc<Evaluation>>) {
+        self.duplicates.push(eval.into());
+    }
+
     /// Takes the evaluations replaced by a newer one of the same job. The
     /// leader cancels them.
     pub fn take_duplicates(&mut self) -> Vec<Arc<Evaluation>> {

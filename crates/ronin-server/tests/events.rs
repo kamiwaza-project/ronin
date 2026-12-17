@@ -860,3 +860,160 @@ async fn close_ends_every_subscription() {
     broker.close();
     assert!(unread.next().await.is_none());
 }
+
+#[path = "support/stack.rs"]
+mod stack;
+
+/// An event as `(Topic, Type, ID, Status)`.
+type Rec = (String, String, String, String);
+
+/// The run's own frames among `frames`: those of its evaluations `ids`
+/// and its plans, without the job's events (Task 94 pins those) and
+/// without the deployment watcher's evaluations (Task 93 removes them);
+/// each as its index and `(Topic, Type, ID, Status)`.
+fn run_frames(frames: &[Value], ids: &[&str]) -> Vec<(u64, Vec<Rec>)> {
+    frames
+        .iter()
+        .filter_map(|f| {
+            let events: Vec<_> = stack::events(f)
+                .into_iter()
+                .filter(|(topic, kind, p)| {
+                    *kind == "PlanResult"
+                        || (*topic == "Evaluation" && ids.contains(&p["ID"].as_str().unwrap()))
+                })
+                .map(|(topic, kind, p)| {
+                    let field = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
+                    (
+                        topic.to_owned(),
+                        kind.to_owned(),
+                        field("ID"),
+                        field("Status"),
+                    )
+                })
+                .collect();
+            (!events.is_empty()).then(|| (f["Index"].as_u64().unwrap(), events))
+        })
+        .collect()
+}
+
+/// Whether `frames` hold evaluation `id` with `status`.
+fn has_eval(frames: &[Value], id: &str, status: &str) -> bool {
+    frames
+        .iter()
+        .flat_map(stack::events)
+        .any(|(topic, _, p)| topic == "Evaluation" && p["ID"] == id && p["Status"] == status)
+}
+
+fn rec(topic: &str, kind: &str, id: &str, status: &str) -> Rec {
+    (topic.into(), kind.into(), id.into(), status.into())
+}
+
+// req: API-007 (a run that cannot place writes its blocked evaluation on
+// its own, then the plan with its evaluation, then the completion; Q117,
+// recorded `from-register`, indexes 3 to 5)
+#[tokio::test]
+async fn an_unplaceable_register_writes_as_recorded() {
+    let mut s = stack::start(|sink| sink).await;
+    let reg = s.register("e-reg").await;
+    let frames = s.frames_until(|f| has_eval(f, "e-reg", "complete")).await;
+    let completion = s.state().eval("e-reg").unwrap().clone();
+    let blocked = completion.blocked_eval.clone();
+    assert!(!blocked.is_empty(), "{completion:?}");
+    let deployment = s
+        .state()
+        .deployments_by_job("default", "cf")
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    let after: Vec<Value> = frames
+        .into_iter()
+        .filter(|f| f["Index"].as_u64().unwrap() > reg)
+        .collect();
+    let got = run_frames(&after, &["e-reg", &blocked]);
+    assert_eq!(
+        got[..2],
+        [
+            (
+                reg + 1,
+                vec![rec("Evaluation", "EvaluationUpdated", &blocked, "blocked")]
+            ),
+            (
+                reg + 2,
+                vec![
+                    rec("Deployment", "PlanResult", &deployment, "running"),
+                    rec("Evaluation", "PlanResult", "e-reg", "pending"),
+                ]
+            ),
+        ],
+        "{after:#?}"
+    );
+    let (at, last) = &got[2];
+    assert!(*at > reg + 2);
+    assert_eq!(
+        last,
+        &[rec("Evaluation", "EvaluationUpdated", "e-reg", "complete")]
+    );
+    assert_eq!(got.len(), 3, "{got:#?}");
+    // The plan's evaluation: unchanged but for its `ModifyIndex`.
+    let plan = after.iter().find(|f| f["Index"] == reg + 2).unwrap();
+    let planned = stack::events(plan)
+        .into_iter()
+        .find(|(topic, ..)| *topic == "Evaluation")
+        .unwrap()
+        .2
+        .clone();
+    assert_eq!(planned["ModifyIndex"], reg + 2);
+    assert_eq!(planned["CreateIndex"], reg);
+    assert!(
+        planned.get("BlockedEval").is_none_or(|b| b == ""),
+        "{planned}"
+    );
+    // The blocked evaluation, recorded at 3: on the run's snapshot, with
+    // the failed placements.
+    let b = s.state().eval(&blocked).unwrap().clone();
+    assert_eq!((b.previous_eval.as_str(), b.snapshot_index), ("e-reg", reg));
+    assert!(b.failed_tg_allocs.as_ref().unwrap().contains_key("g"));
+    assert_eq!(completion.snapshot_index, reg);
+    s.stop().await;
+}
+
+// req: API-007 (a plan that changes nothing writes no `PlanResult`; the
+// earlier blocked evaluation is cancelled after the completion; Q117,
+// recorded `from-evaluate`, indexes 8 to 11)
+#[tokio::test]
+async fn an_empty_plan_writes_no_plan_result() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    let earlier = s
+        .handle
+        .read(|l| l.blocked().get("default", "cf").map(|b| b.id.clone()))
+        .unwrap();
+    let at = s.evaluate("e-eval").await;
+    let frames = s.frames_until(|f| has_eval(f, &earlier, "canceled")).await;
+    let blocked = s.state().eval("e-eval").unwrap().blocked_eval.clone();
+    let mine: Vec<Value> = frames
+        .into_iter()
+        .filter(|f| f["Index"].as_u64().unwrap() >= at)
+        .collect();
+    let got: Vec<_> = run_frames(&mine, &["e-eval", &blocked, &earlier])
+        .into_iter()
+        .map(|(_, events)| events)
+        .collect();
+    assert_eq!(
+        got,
+        [
+            vec![rec(
+                "Evaluation",
+                "AllocationUpdateDesiredStatus",
+                "e-eval",
+                "pending"
+            )],
+            vec![rec("Evaluation", "EvaluationUpdated", &blocked, "blocked")],
+            vec![rec("Evaluation", "EvaluationUpdated", "e-eval", "complete")],
+            vec![rec("Evaluation", "EvaluationUpdated", &earlier, "canceled")],
+        ]
+    );
+    s.stop().await;
+}

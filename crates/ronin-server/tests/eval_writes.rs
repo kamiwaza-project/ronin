@@ -12,8 +12,8 @@
 use indexmap::IndexMap;
 use ronin_scheduler::plan::{Blocked, EvalStatus, FollowUp, Outcome};
 use ronin_server::eval_writes::{
-    TRIGGER_QUEUED_ALLOCS, TRIGGER_RESCHEDULE_LATER, TRIGGER_ROLLING_UPDATE, eval_writes,
-    followup_evals, followup_ids,
+    EvalWrites, TRIGGER_QUEUED_ALLOCS, TRIGGER_RESCHEDULE_LATER, TRIGGER_ROLLING_UPDATE,
+    blocked_eval, eval_writes, followup_evals, followup_ids,
 };
 use ronin_structs::go::GoTime;
 use ronin_structs::{AllocMetric, Evaluation};
@@ -54,11 +54,10 @@ fn complete() -> Outcome {
 // req: SCH-001 (a run that placed everything completes its evaluation)
 #[test]
 fn a_complete_run_updates_only_the_evaluation() {
-    let ids = SeqIdGen::default();
-    let w = eval_writes(&evaluation(), &complete(), 33, &ids, NOW);
-    assert!(w.create.is_empty());
-    let u = &w.update;
+    assert_eq!(blocked_eval(&evaluation(), &complete(), "b", 33, NOW), None);
+    let u = &eval_writes(&evaluation(), &complete(), 33, None, "d1", NOW);
     assert_eq!(u.id, "e1");
+    assert_eq!(u.deployment_id, "d1");
     assert_eq!(u.status, "complete");
     assert_eq!(u.status_description, "");
     assert_eq!(u.failed_tg_allocs, None);
@@ -74,7 +73,6 @@ fn a_complete_run_updates_only_the_evaluation() {
 // req: SCH-001 (blocked evaluations, evaluations API sample)
 #[test]
 fn failed_placements_create_a_blocked_evaluation() {
-    let ids = SeqIdGen::default();
     let metric = AllocMetric {
         nodes_evaluated: 3,
         nodes_exhausted: 3,
@@ -89,18 +87,16 @@ fn failed_placements_create_a_blocked_evaluation() {
         }),
         ..complete()
     };
-    let w = eval_writes(&evaluation(), &outcome, 33, &ids, NOW);
-    let [b] = w.create.as_slice() else {
-        panic!("{:?}", w.create)
-    };
-    assert_eq!(b.id, id(1));
-    assert_eq!(w.update.blocked_eval, id(1));
-    assert_eq!(w.update.status, "complete");
-    assert_eq!(
-        w.update.failed_tg_allocs,
-        Some(IndexMap::from([("g".to_string(), Some(metric))]))
-    );
-    assert_eq!(w.update.queued_allocations.as_ref().unwrap()["g"], 2);
+    let b = &blocked_eval(&evaluation(), &outcome, "b1", 33, NOW).unwrap();
+    let u = eval_writes(&evaluation(), &outcome, 33, Some("b1"), "", NOW);
+    assert_eq!(b.id, "b1");
+    assert_eq!(u.blocked_eval, "b1");
+    assert_eq!(u.status, "complete");
+    let failed = Some(IndexMap::from([("g".to_string(), Some(metric))]));
+    assert_eq!(u.failed_tg_allocs, failed);
+    // The blocked evaluation carries the same failed placements (recorded).
+    assert_eq!(b.failed_tg_allocs, failed);
+    assert_eq!(u.queued_allocations.as_ref().unwrap()["g"], 2);
     assert_eq!(b.status, "blocked");
     assert_eq!(b.triggered_by, TRIGGER_QUEUED_ALLOCS);
     assert_eq!(TRIGGER_QUEUED_ALLOCS, "queued-allocs");
@@ -162,8 +158,7 @@ fn followups_wait_until_their_time() {
     );
     assert_eq!((f.create_time, f.modify_time), (NOW, NOW));
     // The evaluation's own writes no longer create them.
-    let w = eval_writes(&evaluation(), &outcome, 33, &ids, NOW);
-    assert!(w.create.is_empty());
+    assert_eq!(blocked_eval(&evaluation(), &outcome, "b", 33, NOW), None);
 }
 
 // req: SCH-001 (system updates in batches, plan Q25 and Q34)
@@ -189,7 +184,6 @@ fn system_followups_are_rolling_updates() {
 // req: SCH-001 (blocked evaluations wait for changes after their snapshot)
 #[test]
 fn writes_carry_the_snapshot_index() {
-    let ids = SeqIdGen::default();
     let outcome = Outcome {
         blocked: Some(Blocked {
             class_eligibility: IndexMap::new(),
@@ -197,9 +191,34 @@ fn writes_carry_the_snapshot_index() {
         }),
         ..complete()
     };
-    let w = eval_writes(&evaluation(), &outcome, 33, &ids, NOW);
-    assert_eq!(w.update.snapshot_index, 33);
-    assert_eq!(w.create[0].snapshot_index, 33);
+    let u = eval_writes(&evaluation(), &outcome, 33, Some("b"), "", NOW);
+    assert_eq!(u.snapshot_index, 33);
+    let b = blocked_eval(&evaluation(), &outcome, "b", 33, NOW).unwrap();
+    assert_eq!(b.snapshot_index, 33);
+}
+
+// req: SCH-001 (a write names the run's evaluation: the update's, else
+// what its blocked evaluation follows; Q117)
+#[test]
+fn writes_name_their_evaluation() {
+    let blocked = Evaluation {
+        previous_eval: "e1".into(),
+        ..Default::default()
+    };
+    let alone = EvalWrites {
+        update: None,
+        create: vec![blocked.clone()],
+    };
+    assert_eq!(alone.eval_id(), Some("e1"));
+    let both = EvalWrites {
+        update: Some(Evaluation {
+            id: "e2".into(),
+            ..Default::default()
+        }),
+        create: vec![blocked],
+    };
+    assert_eq!(both.eval_id(), Some("e2"));
+    assert_eq!(EvalWrites::default().eval_id(), None);
 }
 
 // req: SCH-003 (preempted jobs are evaluated again, plan Q50)

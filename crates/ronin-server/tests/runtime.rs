@@ -558,7 +558,7 @@ mod plans {
                 h.write_evals(
                     &token,
                     EvalWrites {
-                        update: pending("e1"),
+                        update: Some(pending("e1")),
                         create: vec![],
                     },
                 )
@@ -592,7 +592,7 @@ mod plans {
                 h.write_evals(
                     &token,
                     EvalWrites {
-                        update: pending("e1"),
+                        update: Some(pending("e1")),
                         create: vec![],
                     },
                 )

@@ -442,7 +442,7 @@ mod plans {
             .submit_evals(
                 &token,
                 EvalWrites {
-                    update: eval("e1", "e1", "complete"),
+                    update: Some(eval("e1", "e1", "complete")),
                     create: vec![],
                 },
             )
@@ -472,7 +472,7 @@ mod plans {
             l.submit_evals(
                 "t",
                 EvalWrites {
-                    update: eval("e1", "web", "complete"),
+                    update: Some(eval("e1", "web", "complete")),
                     create: vec![],
                 }
             ),
@@ -536,7 +536,7 @@ mod deliveries {
         assert_eq!(l.submit_plan(plan("e1", "stale")), Err(Refused::Stale));
         assert_eq!(l.submit_plan(plan("other", &token)), Err(Refused::Stale));
         let w = EvalWrites {
-            update: eval("e1", "e1", "complete"),
+            update: Some(eval("e1", "e1", "complete")),
             create: vec![],
         };
         assert_eq!(l.submit_evals("stale", w.clone()), Err(Refused::Stale));
@@ -571,7 +571,7 @@ mod deliveries {
             .submit_evals(
                 &t2,
                 EvalWrites {
-                    update: eval("e2", "e2", "complete"),
+                    update: Some(eval("e2", "e2", "complete")),
                     create: vec![],
                 },
             )
@@ -605,4 +605,139 @@ fn the_leader_follows_pause_eval_broker() {
         l.state_committed(&s);
         assert_eq!(l.broker().paused(), pause, "at {index}");
     }
+}
+
+/// The blocked evaluation `id` of a run of `parent`.
+fn follows(id: &str, parent: &str, snapshot: u64) -> Evaluation {
+    Evaluation {
+        previous_eval: parent.into(),
+        ..blocked(id, "web", snapshot, "a")
+    }
+}
+
+/// A leader holding a delivery of `p`, an evaluation of `web`.
+fn running_p() -> Leader {
+    let (mut l, _) = leader();
+    l.establish(&state(vec![]));
+    l.eval_committed(eval("p", "web", "pending"), 11);
+    l.broker_mut().dequeue(ALL).unwrap();
+    l
+}
+
+fn tracked(l: &Leader) -> Option<String> {
+    l.blocked().get("default", "web").map(|b| b.id.clone())
+}
+
+fn cancels(l: &mut Leader) -> Vec<String> {
+    l.take_outbox()
+        .cancel
+        .iter()
+        .map(|e| e.id.clone())
+        .collect()
+}
+
+// req: spec 05 §3 (a run's blocked evaluation waits for the run's end, so
+// the one it replaces is cancelled after the completion; Q117)
+#[test]
+fn a_blocked_evaluation_waits_for_its_run() {
+    let mut l = running_p();
+    l.eval_committed(follows("old", "q", 1), 11);
+    assert_eq!(tracked(&l).as_deref(), Some("old"));
+    l.eval_committed(follows("b", "p", 5), 12);
+    assert_eq!(tracked(&l).as_deref(), Some("old"), "held while p runs");
+    assert!(cancels(&mut l).is_empty());
+    l.eval_committed(
+        Evaluation {
+            blocked_eval: "b".into(),
+            ..eval("p", "web", "complete")
+        },
+        13,
+    );
+    assert_eq!(tracked(&l).as_deref(), Some("b"));
+    assert_eq!(cancels(&mut l), ["old"]);
+}
+
+// req: spec 05 §3 (a run given up after its blocked write: the blocked
+// evaluation its evaluation names is tracked, the others cancelled; Q117)
+#[test]
+fn the_named_blocked_evaluation_is_kept() {
+    let mut l = running_p();
+    l.eval_committed(follows("b1", "p", 5), 12);
+    // Rewritten by a rerun of the same run: held once.
+    l.eval_committed(follows("b1", "p", 6), 13);
+    l.eval_committed(follows("b2", "p", 7), 14);
+    l.eval_committed(
+        Evaluation {
+            blocked_eval: "b2".into(),
+            ..eval("p", "web", "complete")
+        },
+        15,
+    );
+    assert_eq!(tracked(&l).as_deref(), Some("b2"));
+    assert_eq!(cancels(&mut l), ["b1"]);
+    assert_eq!(l.blocked().stats().total_blocked, 1);
+}
+
+// req: spec 05 §3 (an evaluation that ends naming none: what its runs
+// blocked is tracked, the newest kept; Q117)
+#[test]
+fn a_run_that_names_none_tracks_what_it_blocked() {
+    let mut l = running_p();
+    l.eval_committed(follows("b1", "p", 5), 12);
+    l.eval_committed(follows("b2", "p", 7), 13);
+    l.eval_committed(eval("p", "web", "failed"), 14);
+    assert_eq!(tracked(&l).as_deref(), Some("b2"));
+    assert_eq!(cancels(&mut l), ["b1"]);
+}
+
+// req: spec 05 §3 (a held blocked evaluation that ends first is dropped;
+// Q117)
+#[test]
+fn a_held_blocked_evaluation_that_ends_is_dropped() {
+    let mut l = running_p();
+    l.eval_committed(follows("b", "p", 5), 12);
+    l.eval_committed(
+        Evaluation {
+            previous_eval: "p".into(),
+            ..eval("b", "web", "canceled")
+        },
+        13,
+    );
+    l.eval_committed(
+        Evaluation {
+            blocked_eval: "b".into(),
+            ..eval("p", "web", "complete")
+        },
+        14,
+    );
+    assert_eq!(tracked(&l), None);
+    assert!(cancels(&mut l).is_empty());
+}
+
+// req: spec 05 §3 (a blocked evaluation whose run is over, or that follows
+// nothing, is tracked at once)
+#[test]
+fn a_blocked_evaluation_of_no_running_evaluation_is_tracked() {
+    let mut l = running_p();
+    l.eval_committed(follows("b", "", 5), 12);
+    assert_eq!(tracked(&l).as_deref(), Some("b"));
+    l.eval_committed(follows("c", "gone", 6), 13);
+    assert_eq!(tracked(&l).as_deref(), Some("c"));
+}
+
+// req: spec 03 §3 (revoke drops what is held)
+#[test]
+fn revoking_drops_held_blocked_evaluations() {
+    let mut l = running_p();
+    l.eval_committed(follows("b", "p", 5), 12);
+    l.revoke();
+    l.establish(&state(vec![]));
+    l.eval_committed(
+        Evaluation {
+            blocked_eval: "b".into(),
+            ..eval("p", "web", "complete")
+        },
+        13,
+    );
+    assert_eq!(tracked(&l), None);
 }

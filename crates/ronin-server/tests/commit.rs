@@ -108,6 +108,52 @@ fn ticket() -> ronin_server::applier::Ticket {
     queue.ticket()
 }
 
+// req: STS-4 (a committed plan carries its evaluation as the state has
+// it, at the plan's index, without reporting it; Q117, recorded
+// `events.json` index 4)
+#[test]
+fn a_plan_rewrites_its_evaluation() {
+    let mut store = store();
+    let result = PlanResult {
+        committed: PlanRequest {
+            eval_id: "e1".into(),
+            deployment: Some(Deployment {
+                id: "d1".into(),
+                namespace: "default".into(),
+                job_id: "web".into(),
+                status: "running".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let applied = commit(&mut store, Write::Plan(ticket(), result));
+    let s = store.reader().snapshot();
+    let e1 = s.eval("e1").unwrap();
+    assert_eq!(
+        e1.as_ref(),
+        &Evaluation {
+            modify_index: 10,
+            ..eval("e1", "pending", 3)
+        }
+    );
+    assert!(applied.evals.is_empty(), "{:?}", applied.evals);
+    // An evaluation the state does not have is not written.
+    let result = PlanResult {
+        committed: PlanRequest {
+            eval_id: "nope".into(),
+            evals: vec![eval("f1", "pending", 0)],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut txn = store.txn(11).unwrap();
+    apply(&mut txn, Write::Plan(ticket(), result), NOW).unwrap();
+    txn.commit();
+    assert!(store.reader().snapshot().eval("nope").is_none());
+}
+
 // req: STS-4 (a committed plan places, stops and writes its deployment and
 // evaluations, each stamped with the write's index)
 #[test]
@@ -240,10 +286,10 @@ fn a_desired_transition_moves_alloc_modify_index() {
 fn eval_writes_update_and_create() {
     let mut store = store();
     let writes = EvalWrites {
-        update: Evaluation {
+        update: Some(Evaluation {
             create_index: 0,
             ..eval("e1", "complete", 3)
-        },
+        }),
         create: vec![eval("b1", "blocked", 0)],
     };
     let t = ticket();

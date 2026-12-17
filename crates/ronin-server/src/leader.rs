@@ -18,7 +18,11 @@
 //!
 //! - [`Leader::eval_committed`] routes an evaluation by its status. Reports
 //!   at or below the index [`Leader::establish`] started from are already in
-//!   its state and are ignored;
+//!   its state and are ignored. A blocked evaluation committed while a
+//!   worker holds the evaluation it follows waits for that evaluation to
+//!   end: then the one it names in `BlockedEval` is tracked and the others
+//!   (from runs given up) are cancelled, so a replaced blocked evaluation
+//!   is cancelled after the run's completion (jobs HTTP API plan Q117);
 //! - [`Leader::node_committed`] releases the blocked evaluations a ready,
 //!   eligible node may help;
 //! - [`Leader::unblock`] does the same for any capacity change of a class;
@@ -218,6 +222,9 @@ pub struct Leader {
     expired: Vec<Expired>,
     /// Released while unacked in the broker; enqueued again after the ack.
     deferred: BTreeMap<String, Arc<Evaluation>>,
+    /// Blocked evaluations committed while a worker held the evaluation
+    /// they follow, by its ID: tracked once it ends (Q117).
+    held: HashMap<String, Vec<Arc<Evaluation>>>,
     /// Raft index of the state the leader was established from.
     established_at: u64,
     /// Counts [`Leader::establish`] calls: writes taken from the outbox in
@@ -258,6 +265,7 @@ impl Leader {
             clock: Arc::clone(env.clock()),
             expired: Vec::new(),
             deferred: BTreeMap::new(),
+            held: HashMap::new(),
             established_at: 0,
             generation: 0,
             plans: PlanQueue::default(),
@@ -334,6 +342,7 @@ impl Leader {
         self.deployments.set_enabled(false);
         self.expired.clear();
         self.deferred.clear();
+        self.held.clear();
         self.established_at = 0;
         self.plans.clear();
         self.in_flight = None;
@@ -374,7 +383,7 @@ impl Leader {
         if !self.is_leader() {
             return Err(Refused::NotLeader);
         }
-        if !self.holds(&writes.update.id, token) {
+        if !writes.eval_id().is_some_and(|id| self.holds(id, token)) {
             return Err(Refused::Stale);
         }
         let ticket = self.plans.ticket();
@@ -476,11 +485,13 @@ impl Leader {
             EVAL_PENDING => {
                 self.broker.enqueue(eval);
             }
-            EVAL_BLOCKED => {
-                if let Some(released) = self.blocked.block(eval) {
-                    self.release(released);
-                }
+            EVAL_BLOCKED if self.broker.outstanding(&eval.previous_eval).is_some() => {
+                // Its run is still going: it waits for the run's end.
+                let held = self.held.entry(eval.previous_eval.clone()).or_default();
+                held.retain(|h| h.id != eval.id);
+                held.push(eval);
             }
+            EVAL_BLOCKED => self.block(eval),
             _ => {
                 self.deferred.remove(&eval.id);
                 if self
@@ -490,6 +501,37 @@ impl Leader {
                 {
                     self.blocked.untrack(&eval.namespace, &eval.job_id);
                 }
+                for held in self.held.values_mut() {
+                    held.retain(|h| h.id != eval.id);
+                }
+                self.held.retain(|_, held| !held.is_empty());
+                self.end_run(&eval);
+            }
+        }
+    }
+
+    /// Tracks a blocked evaluation, or releases it at once if it missed a
+    /// change it can use.
+    fn block(&mut self, eval: Arc<Evaluation>) {
+        if let Some(released) = self.blocked.block(eval) {
+            self.release(released);
+        }
+    }
+
+    /// `eval` ended: the blocked evaluations its runs wrote are tracked.
+    /// When it names its blocked evaluation, the others (from runs that
+    /// were given up) are cancelled; otherwise all are tracked, in the
+    /// order written, and the tracker keeps the newest (Q117).
+    fn end_run(&mut self, eval: &Evaluation) {
+        let Some(held) = self.held.remove(&eval.id) else {
+            return;
+        };
+        let named = held.iter().any(|h| h.id == eval.blocked_eval);
+        for h in held {
+            if named && h.id != eval.blocked_eval {
+                self.blocked.discard(h);
+            } else {
+                self.block(h);
             }
         }
     }

@@ -411,7 +411,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             applied.tickets.push(ticket);
         }
         Write::Evals(ticket, writes) => {
-            for e in std::iter::once(writes.update).chain(writes.create) {
+            for e in writes.update.into_iter().chain(writes.create) {
                 applied.evals.push(eval(txn, e));
             }
             applied.tickets.push(ticket);
@@ -709,6 +709,16 @@ fn plan(
     }
     for e in request.evals {
         applied.evals.push(eval(txn, e));
+    }
+    // The plan's evaluation, as the state has it: only its `ModifyIndex`
+    // moves (jobs HTTP API plan Q117, recorded). Not reported to the
+    // leader: the worker still holds it.
+    if let Some(e) = txn
+        .state()
+        .eval(&request.eval_id)
+        .map(|e| e.as_ref().clone())
+    {
+        eval(txn, e);
     }
 }
 

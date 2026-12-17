@@ -9,15 +9,20 @@
 //!    job's latest deployment and the documented default scheduler
 //!    configuration (`nomad_defaults`, plan Q49) plus the job's node pool
 //!    (the configuration is not in the state yet);
-//! 2. turns the plan into allocations ([`materialize`]) and, when there is
+//! 2. when placements failed, writes the run's blocked evaluation on its
+//!    own ([`blocked_eval`]); its ID is fixed for the run, so a rerun
+//!    rewrites it (jobs HTTP API plan Q117);
+//! 3. turns the plan into allocations ([`materialize`]) and, when there is
 //!    something to write, submits it to a [`PlanSink`] (the leader's plan
-//!    queue) and waits for the commit;
-//! 3. when the applier rejected part of the plan, waits until its state
+//!    queue) and waits for the commit, which carries the evaluation;
+//! 4. when the applier rejected part of the plan, waits until its state
 //!    reaches the result's `refresh_index` (at most [`REFRESH_WAIT`]) and
 //!    starts over, at most [`MAX_PLANS`] plans in all; then fails;
-//! 4. writes the evaluation's outcome ([`eval_writes`]). Follow-up
-//!    evaluations go with the plan whose allocations point to them, and so
-//!    do the evaluations of the jobs it preempts.
+//! 5. writes the evaluation's completion ([`eval_writes`]), naming the
+//!    blocked evaluation; one an earlier attempt wrote and the last no
+//!    longer needs is canceled with it. Follow-up evaluations go with the
+//!    plan whose allocations point to them, and so do the evaluations of
+//!    the jobs it preempts.
 //!
 //! Plans and evaluation writes carry the delivery's token: the leader takes
 //! them only from the evaluation's current delivery.
@@ -39,7 +44,10 @@ use ronin_state::{Snapshot, State, StateReader, Table, WatchSet};
 use ronin_structs::{Evaluation, Job};
 
 use crate::applier::PlanResult;
-use crate::eval_writes::{EvalWrites, eval_writes, followup_evals, followup_ids, preemption_evals};
+use crate::commit::EVAL_CANCELED;
+use crate::eval_writes::{
+    EvalWrites, blocked_eval, eval_writes, followup_evals, followup_ids, preemption_evals,
+};
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 use crate::plan_request::{PlanRequest, materialize};
 use crate::view::StateView;
@@ -136,6 +144,8 @@ impl SchedulerProcessor {
 
     async fn run(&self, delivery: &Delivery, mut snapshot: Snapshot) -> Result<(), ProcessError> {
         let token = delivery.token.as_str();
+        // The run's one blocked evaluation: a rerun rewrites it (Q117).
+        let mut blocked: Option<Evaluation> = None;
         for _ in 0..MAX_PLANS {
             // The state's copy decides, not the broker's: the evaluation may
             // have ended while it waited.
@@ -152,6 +162,24 @@ impl SchedulerProcessor {
                     return self.fail(&eval, token, &kind, now).await;
                 }
             };
+            // First the blocked evaluation, on its own (Q117).
+            let id = match &blocked {
+                Some(b) => b.id.clone(),
+                None if outcome.blocked.is_some() => self.ids.generate().to_string(),
+                None => String::new(),
+            };
+            if let Some(b) = blocked_eval(&eval, &outcome, &id, snapshot.index(), now) {
+                self.sink
+                    .write_evals(
+                        token,
+                        EvalWrites {
+                            update: None,
+                            create: vec![b.clone()],
+                        },
+                    )
+                    .await?;
+                blocked = Some(b);
+            }
             let kind = job
                 .as_ref()
                 .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
@@ -170,6 +198,7 @@ impl SchedulerProcessor {
             request
                 .evals
                 .extend(preemption_evals(&plan, &snapshot, &*self.ids, now));
+            // Then the plan, which commits the evaluation with it.
             if !request.is_empty() {
                 let (result, _) = self.sink.submit(request).await?;
                 if let Some(refresh) = result.refresh_index {
@@ -177,8 +206,35 @@ impl SchedulerProcessor {
                     continue;
                 }
             }
-            let writes = eval_writes(&eval, &outcome, snapshot.index(), &*self.ids, now);
-            self.sink.write_evals(token, writes).await?;
+            // Last the completion. A blocked evaluation an earlier attempt
+            // wrote that this one no longer needs is canceled with it.
+            let needed = outcome.blocked.is_some();
+            let update = eval_writes(
+                &eval,
+                &outcome,
+                snapshot.index(),
+                blocked.as_ref().filter(|_| needed).map(|b| b.id.as_str()),
+                &eval.deployment_id,
+                now,
+            );
+            let create = blocked
+                .filter(|_| !needed)
+                .map(|b| Evaluation {
+                    status: EVAL_CANCELED.to_owned(),
+                    modify_time: now,
+                    ..b
+                })
+                .into_iter()
+                .collect();
+            self.sink
+                .write_evals(
+                    token,
+                    EvalWrites {
+                        update: Some(update),
+                        create,
+                    },
+                )
+                .await?;
             return Ok(());
         }
         Err(ProcessError(format!(
@@ -216,7 +272,7 @@ impl SchedulerProcessor {
             .write_evals(
                 token,
                 EvalWrites {
-                    update,
+                    update: Some(update),
                     create: Vec::new(),
                 },
             )

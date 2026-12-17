@@ -409,7 +409,7 @@ async fn a_restore_drops_the_writes_queued_before_it() {
             l.submit_evals(
                 &delivery.token,
                 ronin_server::eval_writes::EvalWrites {
-                    update: delivery.eval.as_ref().clone(),
+                    update: Some(delivery.eval.as_ref().clone()),
                     create: vec![eval("stale")],
                 },
             )
