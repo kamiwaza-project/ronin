@@ -3154,7 +3154,7 @@ pub struct Evaluation {
     /// Wire key `NodeModifyIndex`, Go type `uint64`; omitted when zero.
     #[serde(rename = "NodeModifyIndex")]
     pub node_modify_index: u64,
-    /// Wire key `PlanAnnotations`, Go type `*PlanAnnotations`.
+    /// Wire key `PlanAnnotations`, Go type `*PlanAnnotations`; omitted when zero.
     #[serde(rename = "PlanAnnotations")]
     pub plan_annotations: Option<Box<PlanAnnotations>>,
     /// Wire key `PreviousEval`, Go type `string`; omitted when zero.
@@ -3163,7 +3163,7 @@ pub struct Evaluation {
     /// Wire key `Priority`, Go type `int`.
     #[serde(rename = "Priority")]
     pub priority: i64,
-    /// Wire key `QueuedAllocations`, Go type `map[string]int`.
+    /// Wire key `QueuedAllocations`, Go type `map[string]int`; omitted when zero.
     #[serde(rename = "QueuedAllocations")]
     pub queued_allocations: Option<IndexMap<String, i64>>,
     /// Wire key `QuotaLimitReached`, Go type `string`; omitted when zero.
@@ -3172,7 +3172,7 @@ pub struct Evaluation {
     /// Wire key `RelatedEvals`, Go type `[]*EvaluationStub`; omitted when zero.
     #[serde(rename = "RelatedEvals")]
     pub related_evals: Option<Vec<EvaluationStub>>,
-    /// Wire key `SnapshotIndex`, Go type `uint64`.
+    /// Wire key `SnapshotIndex`, Go type `uint64`; omitted when zero.
     #[serde(rename = "SnapshotIndex")]
     pub snapshot_index: u64,
     /// Wire key `Status`, Go type `string`.
@@ -3238,19 +3238,25 @@ impl Serialize for Evaluation {
         if !self.node_modify_index.is_go_zero() {
             st.serialize_field("NodeModifyIndex", &self.node_modify_index)?;
         }
-        st.serialize_field("PlanAnnotations", &self.plan_annotations)?;
+        if !self.plan_annotations.is_go_zero() {
+            st.serialize_field("PlanAnnotations", &self.plan_annotations)?;
+        }
         if !self.previous_eval.is_go_zero() {
             st.serialize_field("PreviousEval", &self.previous_eval)?;
         }
         st.serialize_field("Priority", &self.priority)?;
-        st.serialize_field("QueuedAllocations", &self.queued_allocations)?;
+        if !self.queued_allocations.is_go_zero() {
+            st.serialize_field("QueuedAllocations", &self.queued_allocations)?;
+        }
         if !self.quota_limit_reached.is_go_zero() {
             st.serialize_field("QuotaLimitReached", &self.quota_limit_reached)?;
         }
         if !self.related_evals.is_go_zero() {
             st.serialize_field("RelatedEvals", &self.related_evals)?;
         }
-        st.serialize_field("SnapshotIndex", &self.snapshot_index)?;
+        if !self.snapshot_index.is_go_zero() {
+            st.serialize_field("SnapshotIndex", &self.snapshot_index)?;
+        }
         st.serialize_field("Status", &self.status)?;
         if !self.status_description.is_go_zero() {
             st.serialize_field("StatusDescription", &self.status_description)?;

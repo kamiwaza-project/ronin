@@ -67,7 +67,9 @@ NodeID = { omitempty = true, evidence = "absent from 17 samples, e.g. snapshot 3
 NodeModifyIndex = { omitempty = true, evidence = "absent from 17 samples, e.g. snapshot 3" }
 PreviousEval = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 QuotaLimitReached = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+QueuedAllocations = { omitempty = true, evidence = "absent from the pending and blocked evaluations of events/from-register" }
 RelatedEvals = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+SnapshotIndex = { omitempty = true, evidence = "absent from the pending evaluations of events/from-register (zero)" }
 StatusDescription = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 Wait = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 WaitUntil = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
@@ -135,7 +137,7 @@ add = [
 ]
 
 [types.Evaluation]
-add = [{ name = "PlanAnnotations", wire = "PlanAnnotations", type = "*PlanAnnotations", evidence = "snapshot 3 and GET /v1/evaluation: map {DesiredTGUpdates, PreemptedAllocs}" }]
+add = [{ name = "PlanAnnotations", wire = "PlanAnnotations", type = "*PlanAnnotations", omitempty = true, evidence = "snapshot 3 and GET /v1/evaluation: map {DesiredTGUpdates, PreemptedAllocs}; absent (nil) from the pending and blocked evaluations of events/from-register" }]
 
 # IdentityClaims embeds go-jose's jwt.Claims (Apache-2.0: Issuer, Subject, Audience,
 # Expiry, NotBefore, IssuedAt, ID) and nil-able claim groups whose promoted fields the
