@@ -2970,7 +2970,7 @@ The roadmap (spec 11) puts the event stream in Phase 3; the user chose it as H18
   - `GET /v1/event/stream` answers 200 with `Content-Type: application/json`, `Cache-Control: no-cache`, `Vary: Accept-Encoding` and `Connection: close`. There is no `Content-Length`, no chunking (the body runs until the connection closes) and no index or leader headers.
   - The body is newline-delimited JSON. The first line is `{}`. After that a `{}` heartbeat is sent every 30 s from when the connection opened (at 30.01 s and 60.01 s), whether or not frames came in between.
   - `Accept-Encoding: gzip` does not compress the stream, and `pretty` does not indent it.
-  - `PUT`, `POST` and `DELETE` are the 405 `Invalid method`. `HEAD` too, but the answer never ends.
+  - `PUT`, `POST` and `DELETE` are the 405 `Invalid method`. `HEAD` too, with `Content-Length: 14` (Task 88; Q115).
 - **A frame:** a line `{"Events":[…],"Index":n}`. An event is `{"FilterKeys","Index","Key","Namespace","Payload","Topic","Type"}`, with keys in that order.
   - Every event of a frame has the frame's `Index`.
   - Mostly one frame per Raft index. A job registration or deregistration gives two frames at the same index: the `Job` event's frame, then the `Evaluation` event's frame.
@@ -3060,11 +3060,12 @@ Not in H18:
     - a periodic job gets `Periodic.TimeZone: "UTC"` and a parameterized one `ParameterizedJob.Payload: "optional"` in the reference, and a dispatched child keeps its parent's `ParameterizedJob`; ronin leaves the first two empty and the child's `ParameterizedJob` `null`;
     - the reference answers a variable write and delete with `Vary: Origin`, and periodic force, dispatch and stable without `KnownLeader`, `LastContact` and `NextToken` (stable also without `JobModifyIndex`); ronin sends `Vary: Accept-Encoding` and the query meta;
     - a new pool's `Hash` differs; `node_pools.toml` treats it as volatile, and `events.toml` should too at its next recording (not ronin's fault).
-  - Fixed in Task 89: pending and blocked evaluations leave out zero `SnapshotIndex` and unset `PlanAnnotations` and `QueuedAllocations` (schema overlay), and a deployment cancelled because its job is stopped (or gone, provisional) says `Cancelled because job is stopped` (`DESC_DEPLOYMENT_JOB_STOPPED`, recorded here and in `snapshot.toml`).
+  - Fixed in Task 89: a pending evaluation leaves out its zero `SnapshotIndex` (a blocked one carries it), and pending and blocked evaluations leave out unset `PlanAnnotations` and `QueuedAllocations` (schema overlay), and a deployment cancelled because its job is stopped (or gone, provisional) says `Cancelled because job is stopped` (`DESC_DEPLOYMENT_JOB_STOPPED`, recorded here and in `snapshot.toml`).
 - **Q114 (the buffer, provisional):**
   - The dev agent keeps the last 100 frames (the docs' `event_buffer_size` default, counted in frames as the observed 101 suggests).
   - A subscriber that falls more than the buffer behind skips to the oldest buffered frame and goes on from there, without an error.
   - Snapshot restores keep the buffer.
+  - Stopping the dev agent, also after its log halts, closes the broker: every open stream ends at once, without its unread frames, so the server's graceful shutdown does not wait for it forever (ronin's choice; fix wave after the H18 review).
 - **Q115 (filters, recorded; Task 88 observed the edge cases with `curl` against the 2.0.7 reference on 2026-12-16):**
   - `index`, `topic` and `namespace` behave as observed.
   - `index` parses as Go's `strconv.Atoi` does: an optional sign, then decimal digits. The error text is `Unable to parse index: strconv.Atoi: parsing "<value>": invalid syntax`, or `…: value out of range` past `i64`.
@@ -3077,7 +3078,7 @@ Not in H18:
     - `index=` is 0 and `namespace=` is `default`;
     - of a repeated `index` or `namespace`, the first decides (`index=1&index=abc` is 200, `index=abc&index=1` is 400);
     - `topic=` and `topic=Job:` match nothing, and `topic=*:` matches the evaluations without a deployment (their `FilterKeys` hold `""`). These follow from the plain rule.
-  - Checks run in this order: the method, then `index`, then the topics, then the broker (Q116).
+  - Checks run in this order: the method, then `index`, then the topics, then the broker (provisional, ronin's choice; Q116).
   - Error answers follow the shared conventions: every 400 and 405 has `X-Nomad-Protocol` and `Vary`, and a 400 is compressed under `Accept-Encoding: gzip`. The 200 stream has neither (Q111).
   - `HEAD` and `OPTIONS` are the 405 `Invalid method`, like `PUT`, `POST` and `DELETE`.
 - **Q116 (without a broker, provisional):** an `Api` whose log has no event broker answers 500 `event broker is not enabled`.
@@ -3094,7 +3095,7 @@ Not in H18:
   - `pub struct Tag` is what a write emits (a type per topic, and whether the job and evaluation split). It is built by `pub fn tag(write: &Write) -> Tag`, which encodes Q113.
   - `pub fn frames(tag: &Tag, index: u64, changes: &[Change]) -> Vec<Frame>`
   - `pub const BUFFER_FRAMES: usize = 100`
-  - `pub struct EventBroker`: `new(capacity: usize)`, `publish(&self, frames: Vec<Frame>)` and `subscribe(&self, index: u64) -> Subscription`. `Subscription::next(&mut self) -> Option<Arc<Frame>>` is async and returns `None` only when the broker is dropped. A broker is shared as `Arc<EventBroker>`.
+  - `pub struct EventBroker`: `new(capacity: usize)`, `publish(&self, frames: Vec<Frame>)`, `subscribe(&self, index: u64) -> Subscription` and `close(&self)` (Q114: the dev agent's stop). `Subscription::next(&mut self) -> Option<Arc<Frame>>` is async and returns `None` only when the broker is closed or dropped. A broker is shared as `Arc<EventBroker>`.
 - **`ronin-server::log`:**
   - `Log::events(&self) -> Option<Arc<EventBroker>>` defaults to `None`.
   - `LocalLog` owns a broker of `BUFFER_FRAMES`. `commit_locked` takes `tag(&write)` before `apply`, then `txn.changes()` before `commit`, and publishes the frames after the commit, under the store's lock.
