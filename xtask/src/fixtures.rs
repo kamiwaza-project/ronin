@@ -159,7 +159,7 @@ pub struct Step {
     /// for captured values that differ between runs (an index in a token).
     #[serde(default)]
     pub path_template: bool,
-    /// Read the answer as a stream of lines (`GET` only).
+    /// Read the answer as a stream of lines (`GET` only, without `wait`).
     pub stream: Option<StreamRead>,
 }
 
@@ -757,6 +757,9 @@ pub fn record(scenario: &Scenario, base_url: &str, transport: &dyn Transport) ->
         let body = request_body(step, &scenario.root, &vars)?;
         let url = format!("{}{path}", base_url.trim_end_matches('/'));
         let exchange = match &step.stream {
+            Some(_) if step.wait.is_some() => {
+                bail!("step {:?}: a stream step cannot wait", step.name)
+            }
             Some(read) if step.method == "GET" => transport.stream(&url, &headers, read)?,
             Some(_) => bail!("step {:?}: a stream step only sends GET", step.name),
             None => send_until(step, transport, &url, &headers, body.as_deref())?,
@@ -2120,6 +2123,17 @@ raw = true
             "name = \"e\"\n[[step]]\nname = \"post\"\nmethod = \"POST\"\npath = \"/v1/event/stream\"\nstream = { timeout_ms = 1000 }\n",
         );
         assert!(record(&post, "http://x", &Fake::new(vec![])).is_err());
+    }
+
+    // req: API-007 (a stream step with a `wait` is refused rather than the
+    // wait silently ignored)
+    #[test]
+    fn a_stream_step_cannot_wait() {
+        let s = scenario(
+            "name = \"e\"\n[[step]]\nname = \"waits\"\npath = \"/v1/event/stream\"\nstream = { timeout_ms = 1000 }\nwait = { pointer = \"/Index\", equals = 1 }\n",
+        );
+        let err = record(&s, "http://x", &Fake::new(vec![])).unwrap_err();
+        assert_eq!(err.to_string(), "step \"waits\": a stream step cannot wait");
     }
 
     /// Gives `data`, then fails with `kind`.
