@@ -974,6 +974,39 @@ mod dispatch {
         assert_eq!(summary["Children"]["Pending"], 1);
     }
 
+    // req: API-001 (a dispatched child is no parameterized parent: it is
+    // listed as not parameterized and cannot be dispatched from, Q120)
+    #[tokio::test]
+    async fn a_dispatched_child_is_no_parent() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &param("optional", &[])).await;
+        let got = dispatched(&api, "/v1/job/param/dispatch", &json!({})).await;
+        let id = got["DispatchedJobID"].as_str().unwrap().to_owned();
+        let list = ok(&api, "GET", "/v1/jobs", &Value::Null).await;
+        let flag = |id: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["ID"] == id)
+                .unwrap()["ParameterizedJob"]
+                .clone()
+        };
+        assert_eq!(flag("param"), json!(true));
+        assert_eq!(flag(&id), json!(false));
+        let encoded = id.replace('/', "%2F");
+        let (status, text) = status_and_text(
+            &api,
+            "POST",
+            &format!("/v1/job/{encoded}/dispatch"),
+            &json!({}),
+        )
+        .await;
+        assert_eq!(
+            (status, text.as_str()),
+            (StatusCode::BAD_REQUEST, "job is not parameterized")
+        );
+    }
+
     // req: API-003 (dispatch errors: missing job 404; the route's 400s)
     #[tokio::test]
     async fn dispatch_of_a_missing_job_is_404() {

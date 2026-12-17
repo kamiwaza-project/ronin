@@ -80,6 +80,7 @@ pub fn dispatched_child(
     let config = parent
         .parameterized_job
         .as_deref()
+        .filter(|_| !parent.dispatched)
         .ok_or(DispatchError::NotParameterized)?;
     if parent.stop {
         return Err(DispatchError::Stopped);

@@ -207,6 +207,13 @@ fn a_non_parameterized_or_stopped_parent_is_refused() {
         dispatched_child(&plain, &request(b"", &[]), NOW, "1"),
         Err(DispatchError::NotParameterized)
     );
+    let p = parent("", &[], &[]);
+    let child = dispatched_child(&p, &request(b"", &[]), NOW, "1").unwrap();
+    assert_eq!(
+        dispatched_child(&child, &request(b"", &[]), NOW, "2"),
+        Err(DispatchError::NotParameterized),
+        "a dispatched child is not dispatched from"
+    );
     let stopped = Job {
         stop: true,
         ..parent("", &[], &[])

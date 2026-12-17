@@ -179,7 +179,7 @@ pub fn job_stub(job: &Job, summary: Option<&JobSummary>, meta: bool) -> JobListS
         name: job.name.clone(),
         namespace: job.namespace.clone(),
         node_pool: job.node_pool.clone(),
-        parameterized_job: job.parameterized_job.is_some(),
+        parameterized_job: job.parameterized_job.is_some() && !job.dispatched,
         parent_id: job.parent_id.clone(),
         periodic: job.periodic.is_some(),
         priority: job.priority,
