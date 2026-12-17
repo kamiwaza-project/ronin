@@ -3305,6 +3305,7 @@ Not in H19:
     - When the evaluation ends: the blocked evaluation it names in `BlockedEval` is tracked and the other held ones (from runs given up) are cancelled as replaced. A `complete` evaluation that names none placed everything: its run cancelled the ones in its snapshot, and the leader cancels any other held one. A `failed` or `canceled` evaluation decides nothing: all held ones are tracked in the order written, and the tracker keeps the newest.
     - Capacity released while a blocked evaluation is held is not lost: the tracker remembers the change, and the held evaluation is released as soon as it is tracked.
     - Held blocked evaluations are not in `nomad.nomad.blocked_evals.total_blocked` while their run lasts, so the gauge under-counts for that time.
+    - An evaluation is ended once. A write that would end, or write again, an evaluation the state already has `complete`, `canceled` or `failed` skips it: a stale blocked evaluation cancelled both as replaced and by a run's completion keeps the first cancel's description, and no second event is sent (provisional).
 - **Q118 (the watcher's evaluations, recorded where observed):**
   - A deployment the watcher sees for the first time is not evaluated unless it already has healthy allocations (provisional; recorded only for a new deployment with none). This includes a leader's takeover: a deployment without healthy allocations is not evaluated then either (provisional).
   - A resumed deployment is evaluated in the same write as its status change (recorded).
@@ -3317,7 +3318,7 @@ Not in H19:
     - `pending` with a pending or blocked evaluation and none of these;
     - `dead` after it ran (as before).
   - A stopped job keeps its status while a `job-deregister` evaluation of it is pending, and is `dead` after (recorded). Meanwhile it counts as live, so deleting its namespace or node pool is refused until that evaluation ends (indefinitely while the broker is paused), and garbage collection and `prohibit_overlap` treat it as live (provisional).
-  - A deployment that turns terminal on its own write does not recompute its job's status; the job's next write does (provisional).
+  - A deployment that turns terminal on its own write recomputes its job's status in that write (provisional). Its creation and its other status changes do not (recorded: the plan that creates it, 4, leaves the job `pending`).
   - To record when the reference is up:
     - a service job without an `update` block (no deployment) that cannot be placed;
     - a paused deployment's job;

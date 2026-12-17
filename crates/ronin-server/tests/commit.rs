@@ -345,6 +345,85 @@ fn cancel_and_failed_write_their_status() {
     );
 }
 
+// req: STS-4 (an evaluation canceled twice, once by its replacement and
+// once by a run's completion, keeps the first cancel: its description
+// and a single write; plan Q117)
+#[test]
+fn a_second_cancel_of_an_ended_evaluation_is_skipped() {
+    let mut store = store();
+    let successful = "evaluation \"e1\" successful";
+    let mut txn = store.txn(4).unwrap();
+    txn.upsert_eval(Evaluation {
+        status_description: successful.into(),
+        ..eval("b1", EVAL_CANCELED, 4)
+    });
+    txn.upsert_eval(eval("b2", "blocked", 4));
+    txn.commit();
+    // The replacement's cancel comes second: b1 is skipped, b2 written.
+    let applied = commit(
+        &mut store,
+        Write::Cancel(vec![
+            Arc::new(eval("b1", "blocked", 4)),
+            Arc::new(eval("b2", "blocked", 4)),
+        ]),
+    );
+    let ids: Vec<&str> = applied.evals.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["b2"]);
+    let s = store.reader().snapshot();
+    let b1 = s.eval("b1").unwrap();
+    assert_eq!(
+        (b1.modify_index, b1.status_description.as_str()),
+        (4, successful)
+    );
+    // The run's cancel comes second: b2 keeps the duplicate text, the
+    // run's own evaluation and a blocked one it creates are written.
+    let mut txn = store.txn(11).unwrap();
+    let applied = apply(
+        &mut txn,
+        Write::Evals(
+            ticket(),
+            EvalWrites {
+                update: Some(eval("e1", "complete", 3)),
+                create: vec![
+                    Evaluation {
+                        status_description: successful.into(),
+                        ..eval("b2", EVAL_CANCELED, 4)
+                    },
+                    eval("b3", "blocked", 0),
+                ],
+            },
+        ),
+        NOW,
+    )
+    .unwrap();
+    txn.commit();
+    let ids: Vec<&str> = applied.evals.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["b3", "e1"]);
+    let s = store.reader().snapshot();
+    let b2 = s.eval("b2").unwrap();
+    assert_eq!(
+        (b2.modify_index, b2.status_description.as_str()),
+        (10, "existing blocked evaluation exists for job \"web\"")
+    );
+    // A pending one is ended once too: failed after complete is skipped.
+    let applied = {
+        let mut txn = store.txn(12).unwrap();
+        let a = apply(
+            &mut txn,
+            Write::Failed(vec![Arc::new(eval("e1", "pending", 3))]),
+            NOW,
+        )
+        .unwrap();
+        txn.commit();
+        a
+    };
+    assert!(applied.evals.is_empty());
+    assert_eq!(
+        store.reader().snapshot().eval("e1").unwrap().status,
+        "complete"
+    );
+}
+
 fn leader() -> Leader {
     let env = Env::new(
         Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
@@ -1211,6 +1290,64 @@ mod outbox_parts {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    // req: STS-4 (a deployment that ends on its own write refreshes its
+    // job's status; other deployment updates leave it; plan Q119)
+    #[test]
+    fn a_deployment_that_ends_refreshes_its_job() {
+        let mut store = store();
+        with(&mut store, |t| {
+            // Nothing else keeps the job running: its allocation and its
+            // evaluation have ended. The stale status shows a refresh.
+            t.upsert_alloc(Allocation {
+                client_status: "complete".into(),
+                desired_status: "stop".into(),
+                ..alloc("a0", 3)
+            });
+            t.upsert_eval(eval("e1", "complete", 3));
+            t.upsert_job(Job {
+                status: "pending".into(),
+                ..job()
+            });
+        });
+        let update = |status: &str, modify_index| DeploymentUpdate {
+            id: "d0".into(),
+            modify_index,
+            status: status.into(),
+            status_description: String::new(),
+            promote: vec![],
+            restarted: vec![],
+            revert_to: None,
+            stable: false,
+        };
+        let applied = commit(
+            &mut store,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![update("paused", 3)],
+                ..Default::default()
+            }),
+        );
+        assert!(applied.jobs.is_empty(), "a pause does not refresh the job");
+        let job_status = |store: &StateStore| {
+            let s = store.reader().snapshot();
+            s.job("default", "web").unwrap().status.clone()
+        };
+        assert_eq!(job_status(&store), "pending");
+        let mut txn = store.txn(11).unwrap();
+        let applied = apply(
+            &mut txn,
+            Write::Deployments(DeploymentWrites {
+                updates: vec![update("failed", 10)],
+                ..Default::default()
+            }),
+            NOW,
+        )
+        .unwrap();
+        txn.commit();
+        assert_eq!(job_status(&store), "dead");
+        assert_eq!(applied.jobs.len(), 1);
+        assert_eq!(applied.jobs[0].modify_index, 11);
     }
 }
 

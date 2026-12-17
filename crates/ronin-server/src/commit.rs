@@ -29,7 +29,7 @@ use ronin_structs::{
 
 use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
-use crate::deployments::{DEPLOYMENT_RUNNING, DeploymentWrites};
+use crate::deployments::{DEPLOYMENT_RUNNING, DeploymentWrites, TERMINAL as DEPLOYMENT_TERMINAL};
 use crate::dispatch::{DispatchRequest, dispatched_child};
 use crate::drainer::DrainWrites;
 use crate::eval_writes::EvalWrites;
@@ -39,7 +39,7 @@ use crate::eval_writes::{
 };
 use crate::gc::GcPlan;
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
-use crate::leader::{EVAL_PENDING, NODE_ELIGIBLE, Outbox};
+use crate::leader::{EVAL_COMPLETE, EVAL_PENDING, NODE_ELIGIBLE, Outbox};
 use crate::namespaces;
 use crate::node_pools;
 use crate::periodic::Launch;
@@ -414,7 +414,15 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         Write::Evals(ticket, writes) => {
             // The created (or canceled) evaluations first, as recorded
             // (`events.json`, index 30; jobs HTTP API plan Q117).
-            for e in writes.create.into_iter().chain(writes.update) {
+            // One the state has ended meanwhile is skipped: a stale
+            // blocked one a newer blocked one replaced keeps that first
+            // cancel, its description, and is written once.
+            let created = writes
+                .create
+                .into_iter()
+                .filter(|e| !ended(txn.state(), &e.id))
+                .collect::<Vec<_>>();
+            for e in created.into_iter().chain(writes.update) {
                 applied.evals.push(eval(txn, e));
             }
             applied.tickets.push(ticket);
@@ -789,7 +797,9 @@ fn created(existing: Option<u64>, index: u64) -> u64 {
     existing.unwrap_or(index)
 }
 
-/// Writes `evals` with `status`, as the state has them.
+/// Writes `evals` with `status`, as the state has them; those the state
+/// has ended already (a run's completion canceled them in the meantime)
+/// are skipped, so each keeps the description it ended with.
 fn end(
     txn: &mut Txn<'_>,
     evals: &[Arc<Evaluation>],
@@ -797,17 +807,31 @@ fn end(
     now: i64,
     describe: impl Fn(&mut Evaluation),
 ) -> Vec<Arc<Evaluation>> {
-    let mut ended = Vec::with_capacity(evals.len());
+    let mut written = Vec::with_capacity(evals.len());
     for e in evals {
+        if ended(txn.state(), &e.id) {
+            continue;
+        }
         let mut e = Evaluation {
             status: status.to_owned(),
             modify_time: now,
             ..latest(txn.state(), e)
         };
         describe(&mut e);
-        ended.push(eval(txn, e));
+        written.push(eval(txn, e));
     }
-    ended
+    written
+}
+
+/// Whether the state has evaluation `id` ended: complete, canceled or
+/// failed.
+fn ended(state: &State, id: &str) -> bool {
+    state.eval(id).is_some_and(|e| {
+        matches!(
+            e.status.as_str(),
+            EVAL_COMPLETE | EVAL_CANCELED | EVAL_FAILED
+        )
+    })
 }
 
 /// Status description of a blocked evaluation replaced by a newer one of
@@ -1401,6 +1425,14 @@ fn deployments(
         else {
             continue;
         };
+        // A deployment that ends on its own write refreshes its job's
+        // status (plan Q119: an active deployment keeps the job running);
+        // its creation and other updates do not (`events.json`, index 4).
+        if !DEPLOYMENT_TERMINAL.contains(&d.status.as_str())
+            && DEPLOYMENT_TERMINAL.contains(&u.status.as_str())
+        {
+            allocs_written.push((d.namespace.clone(), d.job_id.clone()));
+        }
         let mut d = Deployment {
             status: u.status,
             status_description: u.status_description,

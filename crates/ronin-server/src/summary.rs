@@ -21,10 +21,11 @@
 //!   of it is pending, and is `dead` after (`events.json`, indexes 28 and
 //!   30), also when that evaluation fails;
 //! - the status is recomputed with the summary: on a write that touches
-//!   the job, its evaluations or its allocations, not on a deployment's
-//!   own write (the plan that creates the deployment at index 4 leaves
-//!   the job `pending`; the completion at 5 makes it `running`). The
-//!   job's current version carries its status.
+//!   the job, its evaluations or its allocations, or that ends one of its
+//!   deployments (provisional), not on a deployment's other writes (the
+//!   plan that creates the deployment at index 4 leaves the job
+//!   `pending`; the completion at 5 makes it `running`). The job's
+//!   current version carries its status.
 
 use std::sync::Arc;
 
