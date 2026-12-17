@@ -483,3 +483,17 @@ async fn a_failed_write_publishes_nothing() {
     let next = tokio::time::timeout(Duration::from_secs(60), sub.next()).await;
     assert!(next.is_err(), "{next:?}");
 }
+
+// req: API-007 (closing the log's events ends its subscriptions, and
+// commits go on; Q114: the agent's stop)
+#[tokio::test(start_paused = true)]
+async fn close_events_ends_the_subscriptions() {
+    let (log, _) = log();
+    let broker = log.events().expect("a broker");
+    let mut sub = broker.subscribe(0);
+    log.close_events();
+    let next = tokio::time::timeout(Duration::from_secs(1), sub.next()).await;
+    assert!(matches!(next, Ok(None)), "{next:?}");
+    assert!(broker.subscribe(0).next().await.is_none());
+    log.write(register("default")).await.unwrap();
+}

@@ -339,6 +339,8 @@ struct Buffer {
     next: u64,
     /// How many frames it keeps, at least 1.
     capacity: usize,
+    /// Set by [`EventBroker::close`]: every subscription ends.
+    closed: bool,
 }
 
 impl Buffer {
@@ -375,7 +377,8 @@ impl Buffer {
 /// [`EventBroker::publish`] never waits for a subscriber: it appends under
 /// a short lock that readers hold only to clone a frame's `Arc`, and
 /// wakes the waiting subscriptions. A subscription that falls behind the
-/// buffer goes on at its oldest frame.
+/// buffer goes on at its oldest frame. [`EventBroker::close`] ends every
+/// subscription, so that open streams end when the agent stops.
 #[derive(Debug)]
 pub struct EventBroker {
     buffer: watch::Sender<Buffer>,
@@ -390,6 +393,7 @@ impl EventBroker {
                 frames: VecDeque::new(),
                 next: 0,
                 capacity: capacity.max(1),
+                closed: false,
             }),
         }
     }
@@ -420,6 +424,14 @@ impl EventBroker {
         Subscription { buffer, next }
     }
 
+    /// Ends every subscription, present and future: their
+    /// [`Subscription::next`] returns `None` from now on, without the
+    /// frames they have not read. Publishing goes on into the buffer.
+    pub fn close(&self) {
+        self.buffer
+            .send_if_modified(|buffer| !std::mem::replace(&mut buffer.closed, true));
+    }
+
     /// How many subscriptions are alive.
     #[must_use]
     pub fn subscribers(&self) -> usize {
@@ -438,11 +450,15 @@ pub struct Subscription {
 impl Subscription {
     /// The next frame, waiting for one to be published. One that left the
     /// buffer is skipped: it goes on at the oldest buffered frame (Q114).
-    /// `None` once the broker is dropped and every frame it held is read.
+    /// `None` once the broker is closed, or dropped and every frame it held
+    /// is read. Cancel-safe: dropped while it waits, it loses no frame.
     pub async fn next(&mut self) -> Option<Arc<Frame>> {
         loop {
             {
                 let buffer = self.buffer.borrow_and_update();
+                if buffer.closed {
+                    return None;
+                }
                 self.next = self.next.max(buffer.oldest());
                 if let Some(frame) = buffer.get(self.next) {
                     self.next = self.next.saturating_add(1);

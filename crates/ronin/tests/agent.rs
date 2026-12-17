@@ -1397,6 +1397,13 @@ impl LineReader {
         (head, reader)
     }
 
+    /// Reads until the server closes the connection; whatever comes is
+    /// dropped.
+    async fn ends(&mut self) {
+        let mut data = [0; 4096];
+        while self.s.read(&mut data).await.unwrap() > 0 {}
+    }
+
     /// The next line of the body, without its newline.
     async fn line(&mut self) -> String {
         use tokio::io::AsyncBufReadExt as _;
@@ -1433,14 +1440,22 @@ async fn events_over_a_socket() {
     let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
     let addr = agent.http_addr;
     let broker = agent.log().events().expect("the dev agent has a broker");
-    let (head, mut lines) = LineReader::open(addr, "/v1/event/stream?topic=Job").await;
+    let (head, mut lines) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        LineReader::open(addr, "/v1/event/stream?topic=Job"),
+    )
+    .await
+    .expect("the answer's head within 5 s");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(
         head.to_ascii_lowercase()
             .contains("content-type: application/json"),
         "{head}"
     );
-    assert_eq!(lines.line().await, "{}");
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), lines.line())
+        .await
+        .expect("the first line within 5 s");
+    assert_eq!(first, "{}");
     let registered = call(
         addr,
         "PUT",
@@ -1484,4 +1499,58 @@ async fn events_over_a_socket() {
     .await;
     assert!(second["EvalID"].is_string(), "{second}");
     agent.stop().await.unwrap();
+}
+
+/// A dev agent with an open event stream past its first `{}`.
+async fn agent_with_a_stream() -> (DevAgent, LineReader) {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let (head, mut lines) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        LineReader::open(agent.http_addr, "/v1/event/stream"),
+    )
+    .await
+    .expect("the answer's head within 5 s");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), lines.line())
+        .await
+        .expect("the first line within 5 s");
+    assert_eq!(first, "{}");
+    (agent, lines)
+}
+
+// req: API-007, ARC-1 (an open event stream does not hold the agent's
+// shutdown: stopping ends the stream, and the connection closes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_ends_open_event_streams() {
+    let (agent, mut lines) = agent_with_a_stream().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), agent.stop())
+        .await
+        .expect("the agent stops within 5 s")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), lines.ends())
+        .await
+        .expect("the stream's connection closes");
+}
+
+// req: API-007, ARC-1 (a halted log ends the agent with an event stream
+// open: the stream ends too)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_halted_log_ends_open_event_streams() {
+    let (agent, mut lines) = agent_with_a_stream().await;
+    agent.local_log().halt("boom");
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ronin::agent::serve_until(
+            agent,
+            Box::pin(std::future::pending()),
+            Box::pin(std::future::pending()),
+        ),
+    )
+    .await
+    .expect("the agent ends within 5 s");
+    let err = ended.unwrap_err().to_string();
+    assert!(err.contains("boom"), "{err}");
+    tokio::time::timeout(std::time::Duration::from_secs(5), lines.ends())
+        .await
+        .expect("the stream's connection closes");
 }

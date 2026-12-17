@@ -833,3 +833,30 @@ async fn a_reader_keeps_its_place_as_frames_leave() {
         keyed(&[(2, "k2"), (3, "k3"), (4, "k4")])
     );
 }
+
+// req: API-007 (closing the broker ends every subscription, a waiting one
+// at once and a later one from the start, so streams end on shutdown)
+#[tokio::test(start_paused = true)]
+async fn close_ends_every_subscription() {
+    let broker = Arc::new(EventBroker::new(3));
+    broker.publish(vec![frame(1, "k1")]);
+    let mut waiting = broker.subscribe(0);
+    assert_eq!(ready(&mut waiting).await, keyed(&[(1, "k1")]));
+    let mut unread = broker.subscribe(0);
+    let waiter = tokio::spawn(async move { waiting.next().await.map(|f| f.index) });
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert!(!waiter.is_finished());
+    broker.close();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+        .await
+        .expect("woken by the close")
+        .unwrap();
+    assert_eq!(ended, None);
+    // Unread frames are not sent, and nothing after the close either.
+    assert!(unread.next().await.is_none());
+    broker.publish(vec![frame(2, "k2")]);
+    assert!(broker.subscribe(0).next().await.is_none());
+    // A second close changes nothing.
+    broker.close();
+    assert!(unread.next().await.is_none());
+}

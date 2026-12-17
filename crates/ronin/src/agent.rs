@@ -259,12 +259,15 @@ impl DevAgent {
         Arc::clone(&self.log)
     }
 
-    /// Stops the agent once requests in flight have finished.
+    /// Stops the agent once requests in flight have finished. Open event
+    /// streams end first: their bodies never finish on their own, and the
+    /// server waits for every answer in flight.
     ///
     /// # Errors
     /// When the server failed.
     pub async fn stop(self) -> anyhow::Result<()> {
         let _ = self.stop.send(());
+        self.log.close_events();
         let served = self
             .server
             .await

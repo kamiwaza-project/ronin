@@ -534,3 +534,19 @@ async fn no_broker_is_a_500() {
         (StatusCode::BAD_REQUEST, atoi("x", "invalid syntax"))
     );
 }
+
+// req: API-007 (a closed broker ends an open stream's body, so the server's
+// graceful shutdown does not wait for it forever)
+#[tokio::test]
+async fn a_closed_broker_ends_the_stream() {
+    let (api, log) = writable_api();
+    let broker = log.events().unwrap();
+    let mut body = open(&api, "/v1/event/stream").await.into_body();
+    assert_eq!(line(&mut body).await, "{}");
+    broker.close();
+    let end = tokio::time::timeout(Duration::from_secs(5), body.frame())
+        .await
+        .expect("the body ends");
+    assert!(end.is_none(), "no more lines");
+    assert_eq!(broker.subscribers(), 0);
+}

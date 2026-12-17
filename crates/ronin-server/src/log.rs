@@ -104,6 +104,12 @@ impl LocalLog {
         }
     }
 
+    /// Closes its event broker: every open event stream ends, and later
+    /// ones end at once (Q114: the agent's stop). Commits go on.
+    pub fn close_events(&self) {
+        self.events.close();
+    }
+
     /// Halts the log for `reason`; the first reason stays.
     pub fn halt(&self, reason: impl Into<String>) {
         let reason = reason.into();
