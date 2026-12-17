@@ -752,7 +752,7 @@ This is the first run of the agent and the first end-to-end `compat-api` check. 
   - `DELETE /v1/job/:id` writes a new version with `Stop: true` and a `job-deregister` evaluation.
   - `?purge=true` deletes the job, its versions and its summary instead; its evaluation is also `job-deregister`.
   - A job that is not there is a 404 `job not found`.
-- **Q26 (evaluate):** `POST /v1/job/:id/evaluate` writes a `job-register` evaluation with the job's own `JobModifyIndex` (recorded). `EvalOptions.ForceReschedule` marks the job's failed allocations with `DesiredTransition.ForceReschedule: true` in the same write (provisional). A missing job is a 404 `job not found`.
+- **Q26 (evaluate; revised by Q121 in H19):** `POST /v1/job/:id/evaluate` writes a `job-register` evaluation with the job's `ModifyIndex` as its `JobModifyIndex` (recorded; Q121). `EvalOptions.ForceReschedule` marks the job's failed allocations with `DesiredTransition.ForceReschedule: true` in the same write (provisional). A missing job is a 404 `job not found`.
 - **Q27 (eligibility):**
   - Only `eligible` and `ineligible` are allowed. Anything else is a 500 with the recorded text.
   - The node's `SchedulingEligibility` changes, and the answer is the recorded zeros (`EvalCreateIndex: 0`, `EvalIDs: null`, `NodeModifyIndex: 0`) with `Index` = the write's index.
@@ -3053,15 +3053,17 @@ Not in H18:
     - nodes the timers mark down or disconnected are `NodeRegistration`;
     - garbage collection and snapshot restores emit nothing.
   - Only the topics `Job`, `Evaluation`, `Allocation`, `Deployment`, `Node`, `NodePool` and `Variable` exist in ronin. Namespaces, configurations, job versions and summaries emit nothing.
-  - (Task 89, the `events` replay against the dev agent) The types ronin gives each write agree with the recording. The frames differ because the dev agent's scheduler writes a different sequence for a job it cannot place, so `events` stays out of the compat-api defaults until a scheduler milestone fixes these (ronin is wrong in each but the last; the recording is `fixtures/api/recorded/events.json`):
-    - the reference writes the blocked evaluation on its own (`EvaluationUpdated`) before the plan, its plan rewrites the evaluation (`PlanResult` carries it, still `pending`), and the evaluation completes in a third write; ronin's plan carries only the deployment, and the completed and the blocked evaluation share one write;
-    - ronin's deployment watcher writes an evaluation for the new deployment (`DeploymentStatusUpdate`, `deployment-watcher`), and then cancels the duplicate blocked evaluation; the reference writes neither;
-    - the reference's job is `running` once its evaluation completes with a blocked evaluation and a running deployment, and still `running` in its stop's `JobDeregistered` frame; ronin's Q30 keeps it `pending`, and makes it `dead` at the stop;
-    - the reference's `FailedTGAllocs` metric names the pool (`NodePool: "empty"`), has `NodesAvailable: {}` and `ScoreMetaData: null`; ronin's has `""`, `null` and `[]`;
-    - the reference's watcher evaluations have times and no `JobModifyIndex`; ronin's have zero times and the job's index;
-    - a periodic job gets `Periodic.TimeZone: "UTC"` and a parameterized one `ParameterizedJob.Payload: "optional"` in the reference, and a dispatched child keeps its parent's `ParameterizedJob`; ronin leaves the first two empty and the child's `ParameterizedJob` `null`;
-    - the reference answers a variable write and delete with `Vary: Origin`, and periodic force, dispatch and stable without `KnownLeader`, `LastContact` and `NextToken` (stable also without `JobModifyIndex`); ronin sends `Vary: Accept-Encoding` and the query meta;
-    - a new pool's `Hash` differs; `node_pools.toml` treats it as volatile, and `events.toml` should too at its next recording (not ronin's fault).
+  - (Task 89, the `events` replay against the dev agent) The types ronin gives each write agree with the recording. The frames differed because the dev agent's scheduler wrote a different sequence for a job it cannot place, so `events` stayed out of the compat-api defaults until H19 (the recording is `fixtures/api/recorded/events.json`). Fixed in H19, item by item:
+    - the blocked evaluation on its own (`EvaluationUpdated`) before the plan, the plan carrying the evaluation (`PlanResult`, still `pending`), the completion in a third write: Task 91 (Q117);
+    - no watcher evaluation for the new deployment: Task 93 (Q118); the duplicate blocked evaluation's cancel now says `existing blocked evaluation exists for job "cf"`, and the stop cancels the job's blocked evaluation in its completion's write: Task 96 (Q117);
+    - the job `running` once its evaluation completes with a blocked evaluation and a running deployment, and still `running` in its stop's `JobDeregistered` frame: Task 94 (Q119);
+    - the `FailedTGAllocs` metric with `NodePool`, `NodesAvailable: {}` and `ScoreMetaData: null`: Task 92;
+    - watcher evaluations with times and no `JobModifyIndex`: Task 93 (Q118);
+    - `Periodic.TimeZone: "UTC"`, `ParameterizedJob.Payload: "optional"`, and a dispatched child keeping its parent's `ParameterizedJob`: Task 95 (Q120); the child's `Payload` `"AA=="` without a payload: Task 96 (Q120);
+    - `Vary: Origin` on variable writes, and periodic force, dispatch and stable answering only the recorded keys: Task 95 (Q121);
+    - `evaluate`'s `JobModifyIndex`, the job's `ModifyIndex` (found by the Task 96 replay once the job turned `running`): Task 96 (Q121);
+    - a new pool's `Hash` differs (not ronin's fault); `events.toml` lists it in `volatile_keys`, as `node_pools.toml` does.
+  - Since Task 96, `./dev compat-api events` replays with 0 violations, and `events` is among the compat-api defaults (10 scenarios).
   - Fixed in Task 89: a pending evaluation leaves out its zero `SnapshotIndex` (a blocked one carries it), and pending and blocked evaluations leave out unset `PlanAnnotations` and `QueuedAllocations` (schema overlay), and a deployment cancelled because its job is stopped (or gone, provisional) says `Cancelled because job is stopped` (`DESC_DEPLOYMENT_JOB_STOPPED`, recorded here and in `snapshot.toml`).
 - **Q114 (the buffer, provisional):**
   - The dev agent keeps the last 100 frames (the docs' `event_buffer_size` default, counted in frames as the observed 101 suggests).
@@ -3291,31 +3293,46 @@ Not in H19:
   - A run that cannot place everything writes its blocked evaluation on its own first.
   - Then, if the plan changes anything, `PlanResult` commits the plan together with the run's evaluation unchanged except for its `ModifyIndex`.
   - Last comes the completion: the evaluation with its outcome and `BlockedEval`.
-  - A plan that is refreshed and rerun (the `MAX_PLANS` loop) keeps the run's one blocked evaluation. Its ID is fixed for the run, and a rerun rewrites the same evaluation (provisional; unobserved).
-  - The completion carries `DeploymentID`: the ID of the job's latest deployment after the plan, terminal or not. It is recorded for a new deployment (5), an existing one (10), a watcher evaluation (23) and a stop that cancelled it (30). The purge's completion (32), and children without a deployment (15, 19), carry none (provisional: a purged job's deployment counts as gone).
+  - A run that places everything cancels its job's blocked evaluations in the completion's write, before the completion, with `StatusDescription` `evaluation "<the run's evaluation>" successful` (recorded: the stop, 30). The run does it, from its snapshot, not the commit (Task 96): the text names the run's evaluation and its outcome, which the run has; the broker runs one evaluation of a job at a time, so no other blocked evaluation of the job is written between the run's snapshot and its completion; and the commit stays a plain write. The run's own evaluation, when it was itself blocked and released, is not among them.
+  - A blocked evaluation replaced by a newer one of its job is cancelled in a later write, after the completion, with `StatusDescription` `existing blocked evaluation exists for job "<job>"` (recorded: 11, 24). Both texts quote the ID as Go's `%q` does; ronin quotes with Rust's `{:?}`, which differs only for control characters (provisional).
+  - The completion carries `DeploymentID`: the ID of the job's latest deployment after the plan, terminal or not. It is recorded for a new deployment (5), an existing one (10), a watcher evaluation (23) and a stop that cancelled it (30). The purge's completion (32), and children without a deployment (15, 19), carry none (provisional: a purged job's deployment counts as gone, so a watcher evaluation of a purged job carries none either).
+  - The plan's new deployment has `ModifyTime` 0 (recorded, 4). Every later status update stamps it with the write's time: recorded for pause, resume and the stop's cancel (20, 21, 29); provisional for promotion, success and failure.
+  - A stop's completion counts every group with all counts 0 (recorded, 30); `job plan` of a stopped job answers the same zero-count groups (provisional).
+  - Provisional, unobserved (Tasks 91 and 96):
+    - A plan that is refreshed and rerun (the `MAX_PLANS` loop) keeps the run's one blocked evaluation. Its ID is fixed for the run, and a rerun rewrites the same evaluation.
+    - A rerun that no longer blocks cancels the earlier attempt's blocked evaluation in the completion's write, as above.
+    - A blocked evaluation committed while its evaluation is outstanding in the broker (a worker holds it) is held by the leader, not tracked, until that evaluation ends. Held-ness depends on the broker: a blocked evaluation whose evaluation is not outstanding is tracked at once.
+    - When the evaluation ends: the blocked evaluation it names in `BlockedEval` is tracked and the other held ones (from runs given up) are cancelled as replaced. A `complete` evaluation that names none placed everything: its run cancelled the ones in its snapshot, and the leader cancels any other held one. A `failed` or `canceled` evaluation decides nothing: all held ones are tracked in the order written, and the tracker keeps the newest.
+    - Capacity released while a blocked evaluation is held is not lost: the tracker remembers the change, and the held evaluation is released as soon as it is tracked.
+    - Held blocked evaluations are not in `nomad.nomad.blocked_evals.total_blocked` while their run lasts, so the gauge under-counts for that time.
 - **Q118 (the watcher's evaluations, recorded where observed):**
-  - A deployment the watcher sees for the first time is not evaluated unless it already has healthy allocations (provisional; recorded only for a new deployment with none).
+  - A deployment the watcher sees for the first time is not evaluated unless it already has healthy allocations (provisional; recorded only for a new deployment with none). This includes a leader's takeover: a deployment without healthy allocations is not evaluated then either (provisional).
   - A resumed deployment is evaluated in the same write as its status change (recorded).
-  - A watcher evaluation carries `CreateTime` and `ModifyTime` (the write's time) and no `JobModifyIndex` (zero, left out).
+  - A watcher evaluation carries `CreateTime` and `ModifyTime` (the write's time) and no `JobModifyIndex` (zero, left out). Recorded for the resume (21); every other watcher evaluation (health, promotion, failure by hand) is stamped the same way (provisional).
+  - Pause and resume set every group's `RequireProgressBy` to the write's time plus the group's `ProgressDeadline` (provisional: recorded only as set, from the pause on, with times normalized; 20, 21).
 - **Q119 (job status; revises Q30; provisional):**
   - A job that is not stopped is:
     - `running` with a non-terminal allocation, or as a periodic or parameterized parent (as before);
     - `running` with a non-terminal deployment (`running`, `paused`, `pending`; recorded for `running`);
     - `pending` with a pending or blocked evaluation and none of these;
     - `dead` after it ran (as before).
-  - A stopped job keeps its status while a `job-deregister` evaluation of it is pending, and is `dead` after (recorded).
+  - A stopped job keeps its status while a `job-deregister` evaluation of it is pending, and is `dead` after (recorded). Meanwhile it counts as live, so deleting its namespace or node pool is refused until that evaluation ends (indefinitely while the broker is paused), and garbage collection and `prohibit_overlap` treat it as live (provisional).
+  - A deployment that turns terminal on its own write does not recompute its job's status; the job's next write does (provisional).
   - To record when the reference is up:
     - a service job without an `update` block (no deployment) that cannot be placed;
     - a paused deployment's job;
-    - a stop whose evaluation is still pending at a read.
+    - a stop whose evaluation is still pending at a read;
+    - deleting the namespace or node pool of a stopped job whose `job-deregister` evaluation is still pending (the broker paused).
 - **Q120 (defaults and children, recorded):**
   - Registration fills `Periodic.TimeZone` with `"UTC"` when it is empty and `ParameterizedJob.Payload` with `"optional"` when it is empty. An explicit value stays.
-  - A dispatched child keeps its parent's `ParameterizedJob`.
+  - A dispatched child keeps its parent's `ParameterizedJob`. It is still no parameterized parent (provisional, ronin's earlier answers kept): dispatching from it is refused (`job is not parameterized`), and the job list stub says `ParameterizedJob: false` for it.
   - Schedules still read an empty time zone as UTC, so restored jobs without it behave the same.
+  - A child dispatched without a payload stores `Payload` `"AA=="`, one zero byte (recorded, 17). ronin reads it as the snappy block format's encoding of an empty input and stores every payload in that format, as one literal per 64 KiB (Task 96, provisional): a real compressor may store a compressible payload in fewer bytes. To record: a dispatch with a payload.
 - **Q121 (answers, recorded):**
-  - `PUT` and `DELETE /v1/var/:path` answer `Vary: Origin` in place of `Vary: Accept-Encoding`. Whether they compress is unrecorded, so they keep compressing.
+  - `PUT` and `DELETE /v1/var/:path` answer `Vary: Origin` in place of `Vary: Accept-Encoding`. Whether they compress is unrecorded, so they keep compressing. Their error answers say `Vary: Origin` too, except the trailing-slash redirect and the 413 for an oversized body, which answer before the route (provisional; only successes are recorded).
   - Periodic force, dispatch and stable answer only `X-Nomad-Index` from the query meta.
-  - Stable's body is `{"Index"}`.
+  - The bodies have only the recorded keys: force `{EvalCreateIndex, EvalID, Index}`, dispatch `{DispatchedJobID, EvalCreateIndex, EvalID, Index, JobCreateIndex}`, stable `{"Index"}` (recorded, steps `force`, `dispatch`, `stable`). The other unrecorded write answers keep Q46's meta fields (provisional).
+  - `evaluate` writes its evaluation with the job's `ModifyIndex` as `JobModifyIndex`, and answers it (recorded: `events.json` 8, after the job turned `running` at 5; `evaluations.json` `force-evaluate`). This revises Q26.
 
 ### H19 Interfaces
 
