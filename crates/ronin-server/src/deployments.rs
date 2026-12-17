@@ -46,17 +46,21 @@
 //! - an allocation becoming healthy creates an evaluation of the job
 //!   (`deployment-watcher`, as in the docs' `eval list` sample) so the
 //!   schedulers place the next batch; so do a promotion, a failure by
-//!   hand, and every running deployment when a leader takes over, since
-//!   it may have missed a change. An evaluation whose update turns out
-//!   stale only makes the schedulers look once more;
+//!   hand, and a running deployment the watcher sees for the first time
+//!   with healthy allocations (as when a leader takes over, since it may
+//!   have missed a change; plan Q118, provisional). An evaluation whose
+//!   update turns out stale only makes the schedulers look once more;
 //! - a group with no allocation yet has no progress deadline.
 //!
 //! Recorded against the 2.0.7 reference (`deployments.toml`, jobs HTTP API
 //! plan Q67–Q69):
 //!
 //! - pausing sets `paused`, "Deployment is paused", with no evaluation;
-//!   resuming sets `running`, "Deployment is running", with an evaluation,
-//!   and restarts every group's progress deadline (provisional). A paused
+//!   resuming sets `running`, "Deployment is running", with an evaluation
+//!   in the same write. Both set every group's progress deadline
+//!   (`RequireProgressBy`) from their time: recorded set from the pause on
+//!   (`events.json` indexes 20, 21 and 29) where the new deployment had
+//!   none (4); restarting it at each is provisional. A paused
 //!   deployment does not move: [`DeploymentWatcher::update`] passes it
 //!   over (provisional, after the public `deployment pause` docs);
 //! - a promotion names every group with waiting canaries, or the named
@@ -66,6 +70,12 @@
 //! - promote, pause, fail and set health refuse a terminal deployment
 //!   (`successful`, `failed`, `cancelled`) with `can't {action} terminal
 //!   deployment`; they work on a paused one.
+//!
+//! A deployment the watcher sees for the first time without healthy
+//! allocations is not evaluated (`events.json`: none for the deployment
+//! created at index 4). A watcher evaluation carries no `JobModifyIndex`
+//! (zero, left out) and takes the write's time as its `CreateTime` and
+//! `ModifyTime` (recorded at index 21; plan Q118).
 //!
 //! Unblocking multiregion deployments waits for multiregion. Cancelling a
 //! deployment for a newer job version is the schedulers' part.
@@ -462,15 +472,18 @@ impl DeploymentWatcher {
     }
 
     /// Creates an evaluation when the deployment has more healthy
-    /// allocations than last seen (or is new to this leader).
+    /// allocations than last seen, none when it is new to the watcher
+    /// (plan Q118).
     fn follow_health(&mut self, state: &State, d: &Deployment, groups: &[Group<'_>]) {
         let healthy: usize = groups.iter().map(Group::healthy).sum();
         let seen = self.healthy_seen.insert(d.id.clone(), healthy);
-        if seen.is_none_or(|n| healthy > n) {
+        if healthy > seen.unwrap_or(0) {
             self.evaluate(state, d);
         }
     }
 
+    /// A `deployment-watcher` evaluation of the deployment's job, without
+    /// `JobModifyIndex`; the write stamps its times (recorded).
     fn evaluate(&mut self, state: &State, d: &Deployment) {
         let job = state.job(&d.namespace, &d.job_id);
         self.writes.evals.push(Arc::new(Evaluation {
@@ -481,7 +494,6 @@ impl DeploymentWatcher {
             priority: job.map_or(d.eval_priority, |j| j.priority),
             r#type: job.map_or_else(String::new, |j| j.r#type.clone()),
             triggered_by: TRIGGER_DEPLOYMENT_WATCHER.to_owned(),
-            job_modify_index: job.map_or(0, |j| j.job_modify_index),
             status: EVAL_PENDING.to_owned(),
             ..Default::default()
         }));
@@ -588,8 +600,8 @@ impl DeploymentWatcher {
     }
 
     /// Pauses the deployment, or resumes it (`deployment pause`, recorded):
-    /// a resume restarts each group's progress deadline and asks the
-    /// schedulers to look again.
+    /// both set each group's progress deadline from now; a resume also
+    /// asks the schedulers to look again.
     ///
     /// # Errors
     /// See [`DeploymentError`].
@@ -600,26 +612,26 @@ impl DeploymentWatcher {
         pause: bool,
     ) -> Result<DeploymentUpdate, DeploymentError> {
         let d = self.active(state, id, "pause")?;
-        if pause {
-            let update = status(d, DEPLOYMENT_PAUSED, DESC_PAUSED.to_owned());
-            self.ask(update.clone());
-            return Ok(update);
-        }
         let now = self.clock.now();
-        let update = DeploymentUpdate {
-            restarted: groups(state, d)
-                .iter()
-                .filter_map(|g| {
-                    g.restarted(now).map(|by| Promotion {
-                        group: g.name.to_owned(),
-                        require_progress_by: Some(by),
-                    })
+        let restarted = groups(state, d)
+            .iter()
+            .filter_map(|g| {
+                g.restarted(now).map(|by| Promotion {
+                    group: g.name.to_owned(),
+                    require_progress_by: Some(by),
                 })
-                .collect(),
-            ..status(d, DEPLOYMENT_RUNNING, DESC_RESUMED.to_owned())
+            })
+            .collect();
+        let to = if pause {
+            status(d, DEPLOYMENT_PAUSED, DESC_PAUSED.to_owned())
+        } else {
+            status(d, DEPLOYMENT_RUNNING, DESC_RESUMED.to_owned())
         };
+        let update = DeploymentUpdate { restarted, ..to };
         self.ask(update.clone());
-        self.evaluate(state, d);
+        if !pause {
+            self.evaluate(state, d);
+        }
         Ok(update)
     }
 

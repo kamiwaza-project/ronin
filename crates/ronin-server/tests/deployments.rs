@@ -172,8 +172,14 @@ fn newly_healthy_allocations_ask_the_schedulers_for_the_next_batch() {
             vec![job(2, false, 3)],
         )
     };
-    // A leader taking over looks once.
+    // A deployment seen first without healthy allocations is not
+    // evaluated (Q118).
     w.update(&s(vec![alloc("a1", "web", None)]));
+    assert_eq!(
+        w.take().evals,
+        [] as [std::sync::Arc<ronin_structs::Evaluation>; 0]
+    );
+    w.update(&s(vec![healthy_at("a1", "web", 1)]));
     let evals = w.take().evals;
     assert_eq!(evals.len(), 1);
     let e = &evals[0];
@@ -189,15 +195,7 @@ fn newly_healthy_allocations_ask_the_schedulers_for_the_next_batch() {
         ("web", "d1", "deployment-watcher", "service", 60, "pending")
     );
     assert!(!e.id.is_empty(), "an evaluation has an ID");
-    assert_eq!((e.namespace.as_str(), e.job_modify_index), ("default", 20));
-
-    w.update(&s(vec![alloc("a1", "web", None)]));
-    assert_eq!(
-        w.take().evals,
-        [] as [std::sync::Arc<ronin_structs::Evaluation>; 0]
-    );
-    w.update(&s(vec![healthy_at("a1", "web", 1)]));
-    assert_eq!(w.take().evals.len(), 1);
+    assert_eq!(e.namespace, "default");
     w.update(&s(vec![healthy_at("a1", "web", 1)]));
     assert_eq!(
         w.take().evals,
@@ -669,7 +667,7 @@ fn the_leader_watches_deployments_while_it_leads() {
     l.establish(&s);
     assert!(l.deployments().enabled());
     let out = l.take_outbox();
-    assert_eq!(out.deployments.evals.len(), 1);
+    assert_eq!(out.deployments.evals.len(), 0, "nothing healthy yet (Q118)");
 
     // The progress deadline runs out through the timers.
     clock.advance(Duration::from_mins(10));
@@ -1127,4 +1125,82 @@ fn each_promoted_group_restarts_its_own_progress_deadline() {
             },
         ]
     );
+}
+
+// req: spec 05 §3 (plan Q118, recorded `events` index 4: a deployment new
+// to the watcher without healthy allocations is not evaluated)
+#[test]
+fn a_new_deployment_without_health_is_not_evaluated() {
+    let (mut w, _) = watcher();
+    let none = state(deployment(vec![("web", group(1))]), vec![], vec![]);
+    w.update(&none);
+    assert_eq!(w.take().evals, [] as [Arc<ronin_structs::Evaluation>; 0]);
+    let unhealthy = state(
+        deployment(vec![("web", group(2))]),
+        vec![alloc("a1", "web", None), alloc("a2", "web", Some(false))],
+        vec![job(2, false, 2)],
+    );
+    let (mut w, _) = watcher();
+    w.update(&unhealthy);
+    assert_eq!(w.take().evals, [] as [Arc<ronin_structs::Evaluation>; 0]);
+}
+
+// req: spec 05 §3 (plan Q118, provisional: a deployment first seen with a
+// healthy allocation, as by a leader taking over, is evaluated; the
+// evaluation has no `JobModifyIndex` and leaves its times to the write,
+// recorded `events` index 21)
+#[test]
+fn a_new_deployment_with_health_is_evaluated() {
+    let (mut w, _) = watcher();
+    let s = state(
+        deployment(vec![("web", group(2))]),
+        vec![healthy_at("a1", "web", 1), alloc("a2", "web", None)],
+        vec![job(2, false, 2)],
+    );
+    w.update(&s);
+    let evals = w.take().evals;
+    assert_eq!(evals.len(), 1, "{evals:?}");
+    let e = &evals[0];
+    assert_eq!(
+        (e.deployment_id.as_str(), e.triggered_by.as_str()),
+        ("d1", "deployment-watcher")
+    );
+    assert_eq!(e.job_modify_index, 0);
+    assert_eq!((e.create_time, e.modify_time), (0, 0));
+    w.update(&s);
+    assert_eq!(
+        w.take().evals,
+        [] as [Arc<ronin_structs::Evaluation>; 0],
+        "seen once"
+    );
+}
+
+// req: spec 05 §3 (recorded `events` index 20: a pause sets each group's
+// progress deadline, as a resume does; provisional: from the pause's time)
+#[test]
+fn a_pause_sets_the_progress_deadline() {
+    let (mut w, clock) = watcher();
+    let s = state(
+        deployment(vec![
+            ("web", group(1)),
+            (
+                "none",
+                DeploymentState {
+                    progress_deadline: 0,
+                    ..group(1)
+                },
+            ),
+        ]),
+        vec![],
+        vec![],
+    );
+    let u = w.pause(&s, "d1", true).unwrap();
+    assert_eq!(
+        u.restarted,
+        [Promotion {
+            group: "web".into(),
+            require_progress_by: Some(clock.now() + Duration::from_mins(10)),
+        }]
+    );
+    assert_eq!(u.promote, []);
 }

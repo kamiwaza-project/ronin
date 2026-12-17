@@ -1403,8 +1403,14 @@ fn deployments(
         allocs_written.push((a.namespace.clone(), a.job_id.clone()));
         alloc(txn, a);
     }
+    // The watcher's evaluations take the write's time (recorded).
     for e in writes.evals {
-        applied.evals.push(eval(txn, e.as_ref().clone()));
+        let e = Evaluation {
+            create_time: now,
+            modify_time: now,
+            ..e.as_ref().clone()
+        };
+        applied.evals.push(eval(txn, e));
     }
 }
 

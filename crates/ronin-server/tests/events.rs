@@ -868,9 +868,8 @@ mod stack;
 type Rec = (String, String, String, String);
 
 /// The run's own frames among `frames`: those of its evaluations `ids`
-/// and its plans, without the job's events (Task 94 pins those) and
-/// without the deployment watcher's evaluations (Task 93 removes them);
-/// each as its index and `(Topic, Type, ID, Status)`.
+/// and its plans, without the job's events (Task 94 pins those); each as
+/// its index and `(Topic, Type, ID, Status)`.
 fn run_frames(frames: &[Value], ids: &[&str]) -> Vec<(u64, Vec<Rec>)> {
     frames
         .iter()
@@ -948,11 +947,15 @@ async fn an_unplaceable_register_writes_as_recorded() {
         ],
         "{after:#?}"
     );
-    let (at, last) = &got[2];
-    assert!(*at > reg + 2);
+    // The completion follows at once: the watcher does not evaluate the
+    // new deployment (Q118, recorded at 5).
     assert_eq!(
-        last,
-        &[rec("Evaluation", "EvaluationUpdated", "e-reg", "complete")]
+        got[2],
+        (
+            reg + 3,
+            vec![rec("Evaluation", "EvaluationUpdated", "e-reg", "complete")]
+        ),
+        "{after:#?}"
     );
     assert_eq!(got.len(), 3, "{got:#?}");
     // The plan's evaluation: unchanged but for its `ModifyIndex`.
@@ -1195,5 +1198,143 @@ async fn a_status_change_stamps_the_deployment() {
         "{paused}"
     );
     assert!(paused["ModifyTime"].as_i64().unwrap() > 0);
+    s.stop().await;
+}
+
+/// The `deployment-watcher` evaluations in `frames`, as their payloads.
+fn watcher_evals(frames: &[Value]) -> Vec<Value> {
+    frames
+        .iter()
+        .flat_map(stack::events)
+        .filter(|(t, _, p)| *t == "Evaluation" && p["TriggeredBy"] == "deployment-watcher")
+        .map(|(.., p)| p.clone())
+        .collect()
+}
+
+// req: API-007 (the watcher does not evaluate a deployment it sees for the
+// first time without healthy allocations; Q118, recorded `from-register`:
+// no watcher evaluation from index 4 on)
+#[tokio::test]
+async fn a_new_deployment_without_health_is_not_evaluated() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    let frames = s.frames_until(|f| has_eval(f, "e-reg", "complete")).await;
+    s.settle().await;
+    assert!(
+        s.state()
+            .deployments_by_job("default", "cf")
+            .next()
+            .is_some()
+    );
+    assert_eq!(watcher_evals(&frames), [] as [Value; 0]);
+    let watcher: Vec<_> = s
+        .state()
+        .evals()
+        .filter(|e| e.triggered_by == "deployment-watcher")
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(watcher, [] as [String; 0]);
+    s.stop().await;
+}
+
+// req: API-007 (a resume writes the running deployment and a pending
+// watcher evaluation in one write; the evaluation has the write's time,
+// the deployment and no `JobModifyIndex`; Q118, recorded `from-pause`,
+// index 21)
+#[tokio::test]
+async fn a_resumed_deployment_is_evaluated_in_its_write() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    let id = s
+        .state()
+        .deployments_by_job("default", "cf")
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    let paused = s.pause(true).await;
+    let resumed = s.pause(false).await;
+    assert_eq!(resumed, paused + 1);
+    let frames = s
+        .frames_until(|f| f.iter().any(|x| x["Index"] == resumed))
+        .await;
+    s.settle().await;
+    let frame = frames.iter().find(|f| f["Index"] == resumed).unwrap();
+    let events = stack::events(frame);
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|(t, k, p)| (*t, *k, p["Status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("Deployment", "DeploymentStatusUpdate", "running"),
+            ("Evaluation", "DeploymentStatusUpdate", "pending"),
+        ]
+    );
+    let d = events[0].2;
+    let e = events[1].2;
+    assert_eq!(e["TriggeredBy"], "deployment-watcher");
+    assert_eq!(e["DeploymentID"], id.as_str());
+    let at = d["ModifyTime"].as_i64().unwrap();
+    assert!(at > 0, "{d}");
+    assert_eq!(
+        (e["CreateTime"].as_i64(), e["ModifyTime"].as_i64()),
+        (Some(at), Some(at))
+    );
+    assert!(e.get("JobModifyIndex").is_none(), "{e}");
+    // The recorded evaluation leaves the same keys out.
+    let recorded = recorded_eval("<index:21>", "pending");
+    let keys = |v: &Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(e), keys(&recorded));
+    // The only watcher evaluation of the run is the resume's.
+    let watcher: Vec<_> = s
+        .state()
+        .evals()
+        .filter(|e| e.triggered_by == "deployment-watcher")
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(watcher, [e["ID"].as_str().unwrap().to_owned()]);
+    s.stop().await;
+}
+
+/// The progress deadline of group `g` in a deployment payload.
+fn require_progress_by(d: &Value) -> &Value {
+    &d["TaskGroups"]["g"]["RequireProgressBy"]
+}
+
+// req: API-007 (a pause sets the group's progress deadline, which the
+// resume and the stop's cancel keep set; recorded `from-pause` and
+// `from-stop`, indexes 4, 20, 21 and 29)
+#[tokio::test]
+async fn a_pause_sets_the_progress_deadline() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    let d = s
+        .state()
+        .deployments_by_job("default", "cf")
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    let created = serde_json::to_value(s.state().deployment(&d).unwrap().as_ref()).unwrap();
+    assert_eq!(*require_progress_by(&created), Value::Null);
+    s.pause(true).await;
+    s.pause(false).await;
+    s.settle().await;
+    s.deregister("e-stop", false).await;
+    let frames = s.frames_until(|f| has_eval(f, "e-stop", "complete")).await;
+    for status in ["paused", "running", "cancelled"] {
+        let p = payload(&frames, "Deployment", &d, status);
+        let by = require_progress_by(&p);
+        assert!(by.is_string(), "{status}: {p}");
+        assert_ne!(by, "0001-01-01T00:00:00Z", "{status}: {p}");
+    }
     s.stop().await;
 }

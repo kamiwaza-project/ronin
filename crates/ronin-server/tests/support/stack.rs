@@ -156,6 +156,33 @@ impl Stack {
         self.log.write(write).await.unwrap().0
     }
 
+    /// Pauses `cf`'s deployment, or resumes it, as the route does: the
+    /// watcher's queued writes first, then the request's own in one
+    /// write; returns that write's index.
+    pub async fn pause(&self, pause: bool) -> u64 {
+        let id = self
+            .state()
+            .deployments_by_job("default", "cf")
+            .next()
+            .unwrap()
+            .id
+            .clone();
+        let queued = self.handle.with(Leader::take_deployment_writes);
+        if !queued.is_empty() {
+            self.log.write(Write::Deployments(queued)).await.unwrap();
+        }
+        let state = self.state();
+        let (queued, own) = self.handle.with(|l| {
+            let queued = l.take_deployment_writes();
+            l.pause_deployment(&state, &id, pause).unwrap();
+            (queued, l.take_deployment_writes())
+        });
+        if !queued.is_empty() {
+            self.log.write(Write::Deployments(queued)).await.unwrap();
+        }
+        self.log.write(Write::Deployments(own)).await.unwrap().0
+    }
+
     /// The frames from here on, until `done` holds for them.
     pub async fn frames_until(&mut self, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
         let mut got = Vec::new();
