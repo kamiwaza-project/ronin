@@ -121,8 +121,9 @@ pub const DESC_PAUSED: &str = "Deployment is paused";
 /// The description of a resumed or promoted deployment (recorded).
 pub const DESC_RESUMED: &str = "Deployment is running";
 
-/// The statuses of a deployment that has ended.
-const TERMINAL: [&str; 3] = [DEPLOYMENT_SUCCESSFUL, DEPLOYMENT_FAILED, "cancelled"];
+/// The statuses of a deployment that has ended; any other is active (a
+/// job's status counts it, plan Q119).
+pub const TERMINAL: [&str; 3] = [DEPLOYMENT_SUCCESSFUL, DEPLOYMENT_FAILED, "cancelled"];
 
 /// A change to a deployment, to apply only if it is still at
 /// `modify_index`.

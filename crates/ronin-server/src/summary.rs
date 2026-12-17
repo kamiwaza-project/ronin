@@ -1,20 +1,30 @@
 //! Job summaries and job status, kept on every commit (STS-2; jobs HTTP
-//! API plan Q29, Q30).
+//! API plan Q29, Q119, which revises Q30).
 //!
 //! **Provisional** (no protocol doc describes them; the recordings show
-//! one job with one running allocation):
+//! one job with one running allocation, and `events.json` a job that
+//! cannot be placed):
 //!
 //! - a group's allocations are counted by client status: `pending` as
 //!   `Starting`, then `Running`, `Complete`, `Failed`, `Lost`, `Unknown`;
 //!   `Queued` is the group's `QueuedAllocations` in the job's newest
 //!   evaluation. `Children` counts the jobs whose parent this is, by
 //!   status, and is always present (zeros), as recorded;
-//! - a job is `dead` when stopped; `running` when it is a periodic or
-//!   parameterized parent or has a non-terminal allocation; `pending`
-//!   while an evaluation is pending or blocked or nothing ran yet; `dead`
-//!   once all its allocations are terminal, and still `dead` (or, from
-//!   `running`, now `dead`) once they are collected. The job's current
-//!   version carries its status.
+//! - a job that is not stopped is `running` when it is a periodic or
+//!   parameterized parent, has a non-terminal allocation or has an
+//!   active (non-terminal) deployment (`events.json`, index 5: a blocked
+//!   job whose deployment runs); `pending` while an evaluation is pending
+//!   or blocked or nothing ran yet; `dead` once all its allocations are
+//!   terminal, and still `dead` (or, from `running`, now `dead`) once they
+//!   are collected;
+//! - a stopped job keeps its status while a `job-deregister` evaluation
+//!   of it is pending, and is `dead` after (`events.json`, indexes 28 and
+//!   30), also when that evaluation fails;
+//! - the status is recomputed with the summary: on a write that touches
+//!   the job, its evaluations or its allocations, not on a deployment's
+//!   own write (the plan that creates the deployment at index 4 leaves
+//!   the job `pending`; the completion at 5 makes it `running`). The
+//!   job's current version carries its status.
 
 use std::sync::Arc;
 
@@ -23,6 +33,8 @@ use ronin_scheduler::alloc::CLIENT_TERMINAL;
 use ronin_state::{State, Txn};
 use ronin_structs::{Job, JobChildrenSummary, JobSummary, TaskGroupSummary};
 
+use crate::deployments::TERMINAL as DEPLOYMENT_TERMINAL;
+use crate::eval_writes::TRIGGER_JOB_DEREGISTER;
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 
 /// Job status: waiting to run.
@@ -92,15 +104,28 @@ pub fn job_summary(state: &State, job: &Job, index: u64) -> JobSummary {
 #[must_use]
 pub fn job_status(state: &State, job: &Job) -> &'static str {
     if job.stop {
-        return JOB_DEAD;
+        let stopping = state
+            .evals_by_job(&job.namespace, &job.id)
+            .any(|e| e.status == EVAL_PENDING && e.triggered_by == TRIGGER_JOB_DEREGISTER);
+        return match job.status.as_str() {
+            JOB_PENDING if stopping => JOB_PENDING,
+            JOB_RUNNING if stopping => JOB_RUNNING,
+            _ => JOB_DEAD,
+        };
     }
     if job.periodic.is_some() || job.parameterized_job.is_some() {
         return JOB_RUNNING;
     }
     let allocs: Vec<_> = state.allocs_by_job(&job.namespace, &job.id).collect();
+    let deploying = || {
+        state
+            .deployments_by_job(&job.namespace, &job.id)
+            .any(|d| !DEPLOYMENT_TERMINAL.contains(&d.status.as_str()))
+    };
     if allocs
         .iter()
         .any(|a| !CLIENT_TERMINAL.contains(&a.client_status.as_str()))
+        || deploying()
     {
         return JOB_RUNNING;
     }

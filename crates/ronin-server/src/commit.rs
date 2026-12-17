@@ -588,7 +588,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
 }
 
 /// Refreshes every job whose allocations or evaluations changed, its
-/// summary and status (plan Q29, Q30), then their parents, whose Children
+/// summary and status (plan Q29, Q119), then their parents, whose Children
 /// count the refreshed statuses; `before` is the state before the write,
 /// for the parents of removed jobs.
 fn refresh_touched(
@@ -918,7 +918,12 @@ fn drains(
 
 /// Registers `job` at the write's index: version stored with it, status
 /// `pending`, submitted `now`; returns it as written.
-fn register_job(txn: &mut Txn<'_>, mut job: Job, now: i64) -> Arc<Job> {
+fn register_job(txn: &mut Txn<'_>, job: Job, now: i64) -> Arc<Job> {
+    register_job_as(txn, job, JOB_PENDING, now)
+}
+
+/// [`register_job`] with `status`.
+fn register_job_as(txn: &mut Txn<'_>, mut job: Job, status: &str, now: i64) -> Arc<Job> {
     let index = txn.index();
     job.create_index = created(
         txn.state()
@@ -928,7 +933,7 @@ fn register_job(txn: &mut Txn<'_>, mut job: Job, now: i64) -> Arc<Job> {
     );
     job.modify_index = index;
     job.job_modify_index = index;
-    JOB_PENDING.clone_into(&mut job.status);
+    status.clone_into(&mut job.status);
     job.submit_time = now;
     let job = Arc::new(job);
     txn.upsert_job_version(Arc::clone(&job));
@@ -1168,12 +1173,16 @@ fn deregister(
             ..job_eval(eval_id, &stored, TRIGGER_JOB_DEREGISTER, now)
         }
     } else {
+        // The stopped job keeps its status until its evaluation ends (plan
+        // Q119, recorded `events.json` index 28); a parent, with none, is
+        // dead at once (the commit's refresh).
+        let status = stored.status.clone();
         let job = Job {
             version: stored.version + 1,
             stop: true,
             ..stored
         };
-        let job = register_job(txn, job, now);
+        let job = register_job_as(txn, job, &status, now);
         let e = job_eval(eval_id, &job, TRIGGER_JOB_DEREGISTER, now);
         applied.jobs.push(job);
         e

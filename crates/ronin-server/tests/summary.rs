@@ -1,5 +1,5 @@
 //! Job summaries and job status kept on commit (jobs HTTP API plan Q29,
-//! Q30, Task 19).
+//! Q30, Task 19; Q119, Task 94).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,8 +17,13 @@ use ronin_server::plan_request::PlanRequest;
 use ronin_server::summary::{job_status, job_summary, refresh};
 use ronin_state::StateStore;
 use ronin_structs::{
-    Allocation, Evaluation, Job, JobChildrenSummary, PeriodicConfig, TaskGroup, TaskGroupSummary,
+    Allocation, Deployment, Evaluation, Job, JobChildrenSummary, PeriodicConfig, TaskGroup,
+    TaskGroupSummary,
 };
+use serde_json::Value;
+
+#[path = "support/stack.rs"]
+mod stack;
 
 fn job(groups: &[&str]) -> Job {
     Job {
@@ -272,6 +277,261 @@ fn status_follows_allocations_and_evaluations() {
         status(vec![alloc("a", "g", "running")], vec![], stopped),
         "dead"
     );
+}
+
+/// `web`'s deployment `d` with `status`.
+fn deployment(status: &str) -> Deployment {
+    Deployment {
+        id: "d".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        status: status.into(),
+        ..Default::default()
+    }
+}
+
+/// The status of `web` with a blocked evaluation and its deployment at
+/// `status`.
+fn blocked_with(status: &str) -> &'static str {
+    let mut store = store_with(job(&["g"]), vec![], vec![eval("b", "blocked", 1, &[])]);
+    let mut txn = store.txn(2).unwrap();
+    txn.upsert_deployment(deployment(status));
+    txn.commit();
+    let s = store.reader().snapshot();
+    job_status(&s, s.job("default", "web").unwrap())
+}
+
+/// The `Job` events in `frame`, as `(Type, Status)`.
+fn job_events(frame: &Value) -> Vec<(String, String)> {
+    stack::events(frame)
+        .into_iter()
+        .filter(|(topic, ..)| *topic == "Job")
+        .map(|(_, kind, p)| (kind.to_owned(), p["Status"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+/// The frame at `index` in `frames`.
+fn at(frames: &[Value], index: u64) -> &Value {
+    frames
+        .iter()
+        .find(|f| f["Index"] == index)
+        .unwrap_or_else(|| panic!("no frame {index}: {frames:#?}"))
+}
+
+/// Whether `frames` hold evaluation `id` with `status`.
+fn has_eval(frames: &[Value], id: &str, status: &str) -> bool {
+    frames
+        .iter()
+        .flat_map(stack::events)
+        .any(|(topic, _, p)| topic == "Evaluation" && p["ID"] == id && p["Status"] == status)
+}
+
+// req: STS-2 (a job that cannot be placed but whose deployment runs is
+// `running` from its evaluation's completion, whose write carries the
+// `Job` event; plan Q119, recorded `events.json` indexes 3 to 5)
+#[tokio::test]
+async fn blocked_with_a_running_deployment_is_running() {
+    let mut s = stack::start(|sink| sink).await;
+    let reg = s.register("e-reg").await;
+    let frames = s.frames_until(|f| has_eval(f, "e-reg", "complete")).await;
+    assert_eq!(
+        job_events(at(&frames, reg)),
+        [("JobRegistered".to_owned(), "pending".to_owned())]
+    );
+    // The blocked evaluation (3) and the plan with the deployment (4)
+    // leave the job as it was.
+    assert!(job_events(at(&frames, reg + 1)).is_empty(), "{frames:#?}");
+    assert!(job_events(at(&frames, reg + 2)).is_empty(), "{frames:#?}");
+    assert_eq!(
+        job_events(at(&frames, reg + 3)),
+        [("EvaluationUpdated".to_owned(), "running".to_owned())]
+    );
+    let state = s.state();
+    let cf = state.job("default", "cf").unwrap();
+    assert_eq!((cf.status.as_str(), cf.modify_index), ("running", reg + 3));
+    assert_eq!(s.evals_with("blocked").len(), 1);
+    s.stop().await;
+}
+
+// req: STS-2 (a batch child without a deployment stays `pending` while
+// its evaluation is blocked: no `Job` event at its completion; plan Q119,
+// recorded `events.json` indexes 15 and 19)
+#[tokio::test]
+async fn blocked_without_a_deployment_is_pending() {
+    use ronin_server::commit::Write;
+    use ronin_server::dispatch::DispatchRequest;
+    use ronin_server::log::Log;
+    use ronin_structs::ParameterizedJobConfig;
+    let mut s = stack::start(|sink| sink).await;
+    let mut parent = stack::cf();
+    parent.id = "pj".into();
+    parent.name = "pj".into();
+    parent.r#type = "batch".into();
+    parent.parameterized_job = Some(Box::new(ParameterizedJobConfig {
+        payload: "optional".into(),
+        ..Default::default()
+    }));
+    for g in parent.task_groups.iter_mut().flatten() {
+        g.update = None;
+    }
+    let write = Write::Register {
+        job: Box::new(parent),
+        eval_id: None,
+    };
+    s.log.write(write).await.unwrap();
+    let dispatch = Write::Dispatch {
+        namespace: "default".into(),
+        parent_id: "pj".into(),
+        request: DispatchRequest::default(),
+        now_unix: 1,
+        suffix: "x".into(),
+        eval_id: "e-child".into(),
+    };
+    let (index, _) = s.log.write(dispatch).await.unwrap();
+    let frames = s.frames_until(|f| has_eval(f, "e-child", "complete")).await;
+    let state = s.state();
+    let child = state
+        .jobs()
+        .find(|j| j.parent_id == "pj")
+        .unwrap()
+        .as_ref()
+        .clone();
+    assert_eq!(child.status, "pending");
+    assert_eq!(child.modify_index, index, "never rewritten");
+    let blocked = state.eval("e-child").unwrap().blocked_eval.clone();
+    assert_eq!(state.eval(&blocked).unwrap().status, "blocked");
+    assert!(
+        state
+            .deployments_by_job("default", &child.id)
+            .next()
+            .is_none()
+    );
+    let completion = frames
+        .iter()
+        .find(|f| has_eval(std::slice::from_ref(f), "e-child", "complete"))
+        .unwrap();
+    assert!(job_events(completion).is_empty(), "{completion:#}");
+    s.stop().await;
+}
+
+// req: STS-2 (a paused deployment is active: its blocked job stays
+// `running`; plan Q119, provisional)
+#[test]
+fn a_paused_deployment_keeps_running() {
+    assert_eq!(blocked_with("running"), "running");
+    assert_eq!(blocked_with("paused"), "running");
+    assert_eq!(blocked_with("pending"), "running");
+}
+
+// req: STS-2 (a deployment that ended does not keep a blocked job
+// `running`; plan Q119)
+#[test]
+fn a_terminal_deployment_does_not_count() {
+    assert_eq!(blocked_with("failed"), "pending");
+    assert_eq!(blocked_with("cancelled"), "pending");
+    assert_eq!(blocked_with("successful"), "pending");
+}
+
+// req: STS-2 (a stopped job keeps its status while its `job-deregister`
+// evaluation is pending, and is `dead` at its completion; plan Q119,
+// recorded `events.json` indexes 28 to 30)
+#[tokio::test]
+async fn a_stop_keeps_the_status_until_its_evaluation_ends() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    assert_eq!(s.state().job("default", "cf").unwrap().status, "running");
+    let stop = s.deregister("e-stop", false).await;
+    let frames = s.frames_until(|f| has_eval(f, "e-stop", "complete")).await;
+    let deregistered = stack::events(at(&frames, stop))
+        .into_iter()
+        .find(|(topic, ..)| *topic == "Job")
+        .unwrap()
+        .2
+        .clone();
+    assert_eq!(
+        (&deregistered["Stop"], &deregistered["Status"]),
+        (&Value::Bool(true), &Value::from("running"))
+    );
+    let completion = frames
+        .iter()
+        .find(|f| has_eval(std::slice::from_ref(f), "e-stop", "complete"))
+        .unwrap();
+    let done = completion["Index"].as_u64().unwrap();
+    for f in frames.iter().filter(|f| {
+        let i = f["Index"].as_u64().unwrap();
+        i > stop && i < done
+    }) {
+        assert!(job_events(f).is_empty(), "{f:#}");
+    }
+    assert_eq!(
+        job_events(completion),
+        [("EvaluationUpdated".to_owned(), "dead".to_owned())]
+    );
+    assert_eq!(s.state().job("default", "cf").unwrap().status, "dead");
+    s.stop().await;
+}
+
+// req: STS-2 (a stop whose evaluation fails does not keep the job
+// `running`: it is `dead`; plan Q119)
+#[test]
+fn a_stop_whose_evaluation_fails_is_dead() {
+    let running = Job {
+        status: "running".into(),
+        ..job(&["g"])
+    };
+    let mut store = store_with(running, vec![], vec![eval("b", "blocked", 1, &[])]);
+    let mut txn = store.txn(2).unwrap();
+    txn.upsert_deployment(deployment("running"));
+    txn.commit();
+    let mut txn = store.txn(3).unwrap();
+    let write = Write::Deregister {
+        namespace: "default".into(),
+        job_id: "web".into(),
+        purge: false,
+        eval_id: "stop".into(),
+    };
+    let applied = apply(&mut txn, write, 0).unwrap();
+    txn.commit();
+    let s = store.reader().snapshot();
+    let j = s.job("default", "web").unwrap();
+    assert_eq!((j.stop, j.status.as_str()), (true, "running"));
+    assert_eq!(applied.jobs[0].status, "running", "as written");
+    let stop = s.eval("stop").unwrap().clone();
+    let mut txn = store.txn(4).unwrap();
+    let applied = apply(&mut txn, Write::Failed(vec![stop]), 0).unwrap();
+    txn.commit();
+    let s = store.reader().snapshot();
+    let j = s.job("default", "web").unwrap();
+    assert_eq!((j.status.as_str(), j.modify_index), ("dead", 4));
+    assert_eq!(applied.jobs.len(), 1, "reported");
+}
+
+// req: STS-2 (only a pending `job-deregister` evaluation keeps a stopped
+// job's status, and only a `pending` or `running` one; plan Q119)
+#[test]
+fn only_a_pending_deregister_keeps_a_stopped_status() {
+    let status = |was: &str, trigger: &str, eval_status: &str| {
+        let stopped = Job {
+            stop: true,
+            status: was.into(),
+            ..job(&["g"])
+        };
+        let e = Evaluation {
+            triggered_by: trigger.into(),
+            ..eval("e", eval_status, 1, &[])
+        };
+        let store = store_with(stopped, vec![alloc("a", "g", "running")], vec![e]);
+        let s = store.reader().snapshot();
+        job_status(&s, s.job("default", "web").unwrap())
+    };
+    assert_eq!(status("running", "job-deregister", "pending"), "running");
+    assert_eq!(status("pending", "job-deregister", "pending"), "pending");
+    assert_eq!(status("dead", "job-deregister", "pending"), "dead");
+    assert_eq!(status("", "job-deregister", "pending"), "dead");
+    assert_eq!(status("running", "job-deregister", "blocked"), "dead");
+    assert_eq!(status("running", "job-deregister", "complete"), "dead");
+    assert_eq!(status("running", "job-register", "pending"), "dead");
 }
 
 // req: STS-2 (a commit refreshes the summary and status of the jobs it

@@ -286,10 +286,14 @@ fn a_revert_needs_the_namespace() {
         },
     )
     .unwrap();
+    // The stopped job holds its namespace until its evaluation ends (plan
+    // Q119).
+    let stop = store.reader().snapshot().eval("e").unwrap().clone();
+    write(&mut store, Write::Cancel(vec![stop])).unwrap();
     assert_eq!(
         store.reader().snapshot().job("dev", "j").unwrap().status,
         "dead",
-        "a stopped job does not hold its namespace"
+        "a stopped job does not hold its namespace once its evaluation ended"
     );
     delete(&mut store, "dev").unwrap();
     let reverted = write(

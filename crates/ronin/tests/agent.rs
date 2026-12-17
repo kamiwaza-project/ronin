@@ -580,7 +580,8 @@ async fn a_stop_racing_its_registration_wins() {
 }
 
 // req: ARC-1 (without a node the evaluation completes with its failed
-// placements, and a blocked evaluation waits for capacity)
+// placements, and a blocked evaluation waits for capacity; the job's
+// deployment keeps it running, plan Q119)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_without_nodes_blocks() {
     let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
@@ -601,9 +602,13 @@ async fn a_job_without_nodes_blocks() {
     );
     assert_eq!(s.allocs_by_job("default", "fixture-jobs").count(), 0);
     let job = call(addr, "GET", "/v1/job/fixture-jobs", "").await;
+    assert!(
+        s.deployments_by_job("default", "fixture-jobs")
+            .any(|d| d.status == "running")
+    );
     assert_eq!(
-        job["Status"], "pending",
-        "a blocked evaluation keeps it pending"
+        job["Status"], "running",
+        "blocked, with a running deployment (plan Q119)"
     );
     agent.stop().await.unwrap();
 }
@@ -1300,8 +1305,8 @@ async fn snapshot_routes_over_a_socket() {
     agent.stop().await.unwrap();
 }
 
-// req: API-009 (over a socket: a job registered without a node is pending
-// and its evaluation blocked, and both forms of `/v1/metrics` say so with
+// req: API-009 (over a socket: a job registered without a node has its
+// evaluation blocked and, with its deployment, is running (plan Q119), and both forms of `/v1/metrics` say so with
 // the agent's node name; plan Q107–Q110)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_over_a_socket() {
@@ -1328,15 +1333,20 @@ async fn metrics_over_a_socket() {
     let json = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let v = call(addr, "GET", "/v1/metrics", "").await;
-            if gauge(&v, "nomad.nomad.blocked_evals.total_blocked")["Value"] == 1.0 {
+            // The blocked evaluation is written before the completion
+            // that makes the job running (plan Q117, Q119).
+            if gauge(&v, "nomad.nomad.blocked_evals.total_blocked")["Value"] == 1.0
+                && gauge(&v, "nomad.nomad.job_status.running")["Value"] == 1.0
+            {
                 return v;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the leader tracks the blocked evaluation");
-    assert_eq!(gauge(&json, "nomad.nomad.job_status.pending")["Value"], 1.0);
+    .expect("the leader tracks the blocked evaluation, the job runs");
+    assert_eq!(gauge(&json, "nomad.nomad.job_status.running")["Value"], 1.0);
+    assert_eq!(gauge(&json, "nomad.nomad.job_status.pending")["Value"], 0.0);
     assert_eq!(gauge(&json, "nomad.raft.peers")["Value"], 1.0);
     assert_eq!(
         gauge(&json, "nomad.raft.peers")["Labels"]["host"],
@@ -1351,7 +1361,7 @@ async fn metrics_over_a_socket() {
     );
     // The text form has the same values as the JSON form.
     for line in [
-        "nomad_nomad_job_status_pending{host=\"metrics-node\"} 1\n",
+        "nomad_nomad_job_status_running{host=\"metrics-node\"} 1\n",
         "nomad_nomad_blocked_evals_total_blocked{host=\"metrics-node\"} 1\n",
         "nomad_raft_peers{host=\"metrics-node\"} 1\n",
     ] {

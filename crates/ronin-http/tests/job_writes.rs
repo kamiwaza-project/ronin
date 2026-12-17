@@ -270,24 +270,51 @@ async fn the_recorded_stop_answer() {
     );
 }
 
-// req: API-002 (a stop writes a stopped version, read back as recorded,
-// with a job-deregister evaluation)
+// req: API-002 (a stop writes a stopped version with a job-deregister
+// evaluation; the job keeps its status until that evaluation completes,
+// then reads back as recorded: `dead` at the completion's index, after
+// its `JobModifyIndex`; plan Q119)
 #[tokio::test]
 async fn stop_writes_a_stopped_version() {
     let (api, log) = registered().await;
     let answer =
         json_of(send(api.clone(), "DELETE", "/v1/job/fixture-jobs", &Value::Null).await).await;
-    let job = json_of(send(api, "GET", "/v1/job/fixture-jobs", &Value::Null).await).await;
+    let read = || async {
+        json_of(send(api.clone(), "GET", "/v1/job/fixture-jobs", &Value::Null).await).await
+    };
+    let stopping = read().await;
+    assert_eq!(
+        (&stopping["Stop"], &stopping["Status"]),
+        (&json!(true), &json!("pending")),
+        "never scheduled, still pending while its evaluation is"
+    );
+    let s = log.reader().snapshot();
+    let eval = s
+        .eval(answer["EvalID"].as_str().unwrap())
+        .unwrap()
+        .as_ref()
+        .clone();
+    assert_eq!(eval.triggered_by, "job-deregister");
+    assert_eq!(eval.job_modify_index, answer["Index"].as_u64().unwrap());
+    // The recorded scenario reads the job once the evaluation completed.
+    let complete = ronin_structs::Evaluation {
+        status: "complete".into(),
+        ..eval
+    };
+    let (done, _) = log
+        .write(ronin_server::commit::Write::Evaluations(vec![Arc::new(
+            complete,
+        )]))
+        .await
+        .unwrap();
+    let job = read().await;
     let want = &recorded("jobs", "read-stopped")["body"];
     assert_eq!(
         (&job["Version"], &job["Stop"], &job["Status"]),
         (&want["Version"], &want["Stop"], &want["Status"])
     );
     assert_eq!(job["JobModifyIndex"], answer["Index"]);
-    let s = log.reader().snapshot();
-    let eval = s.eval(answer["EvalID"].as_str().unwrap()).unwrap();
-    assert_eq!(eval.triggered_by, "job-deregister");
-    assert_eq!(eval.job_modify_index, answer["Index"].as_u64().unwrap());
+    assert_eq!(job["ModifyIndex"], done);
 }
 
 // req: API-002 (the recorded purge answer)

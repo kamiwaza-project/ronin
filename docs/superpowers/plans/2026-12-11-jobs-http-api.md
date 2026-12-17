@@ -764,7 +764,8 @@ This is the first run of the agent and the first end-to-end `compat-api` check. 
   - `Queued` is the group's `QueuedAllocations` in the job's newest evaluation.
   - A periodic or parameterized parent counts its children by status in `Children` (`Pending`, `Running`, `Dead`).
   - The summary is created with the job and deleted with a purge.
-- **Q30 (job status, provisional):**
+- **Q30 (job status, provisional; revised by Q119 in H19):**
+  - Q119 replaces the stop and blocked rules below: a job with a non-terminal deployment is `running`, and a stopped job keeps its status while its `job-deregister` evaluation is pending.
   - A job is `dead` when it is stopped or has no non-terminal allocation and no pending or blocked evaluation, after it ran.
   - It is `running` while any allocation is non-terminal.
   - It is `pending` otherwise.
