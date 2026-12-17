@@ -22,8 +22,9 @@ time_keys = [
   "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StatusUpdatedAt", "RequireProgressBy",
   "LaunchTime",
 ]
-# A placement's measured duration.
-volatile_keys = ["AllocationTime"]
+# A placement's measured duration; the reference hashes a pool in a way not
+# visible from outside.
+volatile_keys = ["AllocationTime", "Hash"]
 # The children's IDs carry their launch time.
 volatile_patterns = ['periodic-\d+', 'dispatch-\d+-[0-9a-f]{8}']
 addresses = true

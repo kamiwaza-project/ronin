@@ -88,7 +88,7 @@ for name in "$@"; do
     cargo xtask fixtures record --target "http://$addr" --out "$out" \
         "fixtures/api/scenarios/$name.toml" || status=1
     stop_agent
-    cargo xtask fixtures diff "fixtures/api/recorded/$name.json" "$out/$name.json" || status=1
+    cargo xtask fixtures diff --scenario "fixtures/api/scenarios/$name.toml" "fixtures/api/recorded/$name.json" "$out/$name.json" || status=1
 done
 trap - EXIT INT TERM
 

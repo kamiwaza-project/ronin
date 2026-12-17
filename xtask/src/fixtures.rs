@@ -954,6 +954,7 @@ impl Normalizer<'_> {
 
 /// Normalises a recording in place.
 pub fn normalize(recording: &mut Value, rules: &Normalize) {
+    order_stream_events(recording);
     let index_keys: BTreeSet<&str> = rules.index_keys.iter().map(String::as_str).collect();
     let mut indexes = BTreeSet::new();
     collect_indexes(recording, &index_keys, &mut indexes);
@@ -966,6 +967,43 @@ pub fn normalize(recording: &mut Value, rules: &Normalize) {
         uuids: HashMap::new(),
     };
     normalizer.value(None, recording);
+}
+
+/// Orders the events of each stream frame by their payload with UUIDs
+/// masked, so that UUIDs first seen in one frame are numbered by what their
+/// events say, not by the raw order of random IDs. The sort is stable and
+/// runs before UUIDs are numbered; `sort_events` orders by the numbered keys
+/// afterwards.
+fn order_stream_events(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if let Some(frames) = map.get_mut("stream").and_then(Value::as_array_mut) {
+                for frame in frames {
+                    if let Some(events) = frame.get_mut("Events").and_then(Value::as_array_mut) {
+                        events.sort_by_cached_key(|e| {
+                            UUID.replace_all(&e.to_string(), "<uuid>").into_owned()
+                        });
+                    }
+                }
+            }
+            map.values_mut().for_each(order_stream_events);
+        }
+        Value::Array(items) => items.iter_mut().for_each(order_stream_events),
+        _ => {}
+    }
+}
+
+/// Differences between a recording and a replay, both normalised with the
+/// scenario's current rules first. Normalisation leaves placeholders
+/// (`<uuid:n>`, `<time>`, `<index:n>`, `<volatile>`) as they are, so a
+/// recording made before a rule existed compares as one made after it.
+#[must_use]
+pub fn compare(recorded: &Value, replayed: &Value, rules: &Normalize) -> Vec<String> {
+    let mut recorded = recorded.clone();
+    let mut replayed = replayed.clone();
+    normalize(&mut recorded, rules);
+    normalize(&mut replayed, rules);
+    diff(&recorded, &replayed)
 }
 
 fn escape_pointer(key: &str) -> String {
@@ -1715,6 +1753,65 @@ path = "/"
             v,
             json!([{"I": "<index:3>"}, {"I": "<index:1>"}, {"I": "<index:2>"}, {"I": "<index:3>"}, {"I": true}])
         );
+    }
+
+    // req: CR-2 (a recording made before a volatile rule existed still
+    // compares equal to a replay normalised under it)
+    #[test]
+    fn replay_normalizes_the_recorded_side() {
+        let rules = Normalize {
+            volatile_keys: vec!["Hash".into()],
+            ..Normalize::default()
+        };
+        let recorded = json!({"Pool": {"Hash": "abc123", "Name": "p"}});
+        let replayed = json!({"Pool": {"Hash": "<volatile>", "Name": "p"}});
+        assert_eq!(compare(&recorded, &replayed, &rules), Vec::<String>::new());
+        assert_eq!(
+            compare(
+                &recorded,
+                &json!({"Pool": {"Hash": "x", "Name": "q"}}),
+                &rules
+            )
+            .len(),
+            1
+        );
+    }
+
+    // req: CR-2 (normalisation is idempotent on its own placeholders)
+    #[test]
+    fn normalizing_twice_changes_nothing() {
+        let rules = Normalize {
+            time_keys: vec!["T".into()],
+            index_keys: vec!["I".into()],
+            volatile_keys: vec!["V".into()],
+            ..Normalize::default()
+        };
+        let mut v = json!({"T": 5, "I": 7, "V": "x", "U": UUID_A, "W": UUID_B, "J": 9, "path": format!("/x/{UUID_A}")});
+        normalize(&mut v, &rules);
+        let once = v.clone();
+        normalize(&mut v, &rules);
+        assert_eq!(v, once);
+    }
+
+    // req: API-007 (UUIDs first seen in one frame are numbered by their
+    // events' payloads, not by the raw order)
+    #[test]
+    fn uuids_first_seen_in_one_frame_number_by_payload() {
+        let frame = |first: &str, second: &str| {
+            json!({"steps": [{"response": {"body": {"stream": [{"Events": [
+                {"Topic": "Evaluation", "Type": "EvaluationUpdated", "Key": first, "Payload": {"Status": if first == UUID_A { "blocked" } else { "pending" }}},
+                {"Topic": "Evaluation", "Type": "EvaluationUpdated", "Key": second, "Payload": {"Status": if second == UUID_A { "blocked" } else { "pending" }}},
+            ], "Index": 3}]}}}]})
+        };
+        let mut forward = frame(UUID_A, UUID_B);
+        let mut reversed = frame(UUID_B, UUID_A);
+        normalize(&mut forward, &Normalize::default());
+        normalize(&mut reversed, &Normalize::default());
+        assert_eq!(forward, reversed);
+        let events = &forward["steps"][0]["response"]["body"]["stream"][0]["Events"];
+        assert_eq!(events[0]["Payload"]["Status"], "blocked");
+        assert_eq!(events[0]["Key"], "<uuid:1>");
+        assert_eq!(events[1]["Key"], "<uuid:2>");
     }
 
     #[test]

@@ -147,6 +147,9 @@ enum FixturesCommand {
         expected: PathBuf,
         /// The actual recording (e.g. from ronin).
         actual: PathBuf,
+        /// A scenario file: both sides are normalised with its rules first.
+        #[arg(long)]
+        scenario: Option<PathBuf>,
     },
 }
 
@@ -350,11 +353,20 @@ fn fixtures_command(command: FixturesCommand, root: &Path, out: &mut dyn Write) 
             }
             Ok(())
         }
-        FixturesCommand::Diff { expected, actual } => {
-            let differences = fixtures::diff(
-                &fixtures::read(&root.join(expected))?,
-                &fixtures::read(&root.join(actual))?,
-            );
+        FixturesCommand::Diff {
+            expected,
+            actual,
+            scenario,
+        } => {
+            let expected = fixtures::read(&root.join(expected))?;
+            let actual = fixtures::read(&root.join(actual))?;
+            let differences = match scenario {
+                Some(path) => {
+                    let scenario = fixtures::Scenario::load(&root.join(path))?;
+                    fixtures::compare(&expected, &actual, &scenario.normalize)
+                }
+                None => fixtures::diff(&expected, &actual),
+            };
             report_violations(out, "fixtures diff", &differences)
         }
     }

@@ -177,6 +177,30 @@ fn records_over_http_and_diffs_recordings() {
         ));
 }
 
+// req: CR-2 (diff with a scenario normalises both sides with its rules)
+#[test]
+fn diff_with_a_scenario_normalizes_both_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("s.toml"),
+        "name = \"s\"\n[normalize]\nvolatile_keys = [\"Hash\"]\n[[step]]\nname = \"a\"\npath = \"/\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("old.json"), r#"{"Hash": "raw"}"#).unwrap();
+    std::fs::write(dir.path().join("new.json"), r#"{"Hash": "<volatile>"}"#).unwrap();
+    let run = |extra: &[&str]| {
+        xtask()
+            .arg("--root")
+            .arg(dir.path())
+            .args(["fixtures", "diff"])
+            .args(extra)
+            .args(["old.json", "new.json"])
+            .assert()
+    };
+    run(&["--scenario", "s.toml"]).success();
+    run(&[]).code(1);
+}
+
 #[test]
 fn unreachable_targets_fail_cleanly() {
     let dir = tempfile::tempdir().unwrap();
