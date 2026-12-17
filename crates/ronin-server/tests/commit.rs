@@ -15,7 +15,8 @@ use indexmap::IndexMap;
 use ronin_core::Env;
 use ronin_server::applier::PlanResult;
 use ronin_server::commit::{
-    Applied, DESC_DEPLOYMENT_CANCELLED, EVAL_CANCELED, EVAL_FAILED, Write, apply, report, writes_of,
+    Applied, DESC_DEPLOYMENT_CANCELLED, DESC_DEPLOYMENT_JOB_STOPPED, EVAL_CANCELED, EVAL_FAILED,
+    Write, apply, report, writes_of,
 };
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
@@ -183,6 +184,40 @@ fn a_plan_places_and_stops() {
     assert_eq!(applied.tickets, [t]);
     assert_eq!(applied.evals.len(), 1);
     assert_eq!(s.index(), 10);
+}
+
+// req: STS-4 (a deployment cancelled because its job is stopped or gone
+// says so, as recorded in `events.toml` step `from-stop` and
+// `snapshot.toml`; jobs HTTP API Task 89)
+#[test]
+fn a_stopped_jobs_deployment_is_cancelled_as_stopped() {
+    for stop in [true, false] {
+        let mut store = store();
+        let mut txn = store.txn(5).unwrap();
+        if stop {
+            txn.upsert_job(Arc::new(Job {
+                stop: true,
+                ..job()
+            }));
+        } else {
+            txn.delete_job("default", "web");
+        }
+        txn.commit();
+        let result = PlanResult {
+            committed: PlanRequest {
+                cancel_deployment: Some("d0".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        commit(&mut store, Write::Plan(ticket(), result));
+        let d0 = store.reader().snapshot().deployment("d0").unwrap().clone();
+        assert_eq!(
+            (d0.status.as_str(), d0.status_description.as_str()),
+            ("cancelled", DESC_DEPLOYMENT_JOB_STOPPED),
+            "stopped: {stop}"
+        );
+    }
 }
 
 // req: STS-4 (a desired transition is a desired change)

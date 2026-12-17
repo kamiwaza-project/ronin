@@ -62,9 +62,13 @@ pub const EVAL_FAILED: &str = "failed";
 /// Deployment status of a cancelled deployment (as the scheduler's
 /// terminal statuses spell it).
 pub const DEPLOYMENT_CANCELLED: &str = "cancelled";
-/// Description of a deployment the scheduler cancelled (provisional;
-/// scheduler plan Q41).
+/// Description of a deployment the scheduler cancelled while its job
+/// runs (provisional; scheduler plan Q41).
 pub const DESC_DEPLOYMENT_CANCELLED: &str = "Cancelled by the scheduler";
+/// Description of a deployment the scheduler cancelled because its job is
+/// stopped (recorded: `events.toml` step `from-stop`, `snapshot.toml`) or
+/// gone (provisional).
+pub const DESC_DEPLOYMENT_JOB_STOPPED: &str = "Cancelled because job is stopped";
 
 /// One write: the unit the log applies at one index.
 #[derive(Debug, Clone, PartialEq)]
@@ -685,11 +689,20 @@ fn plan(
     if let Some(id) = request.cancel_deployment
         && let Some(d) = txn.state().deployment(&id).map(|d| d.as_ref().clone())
     {
+        let stopped = txn
+            .state()
+            .job(&d.namespace, &d.job_id)
+            .is_none_or(|j| j.stop);
+        let description = if stopped {
+            DESC_DEPLOYMENT_JOB_STOPPED
+        } else {
+            DESC_DEPLOYMENT_CANCELLED
+        };
         deployment(
             txn,
             Deployment {
                 status: DEPLOYMENT_CANCELLED.to_owned(),
-                status_description: DESC_DEPLOYMENT_CANCELLED.to_owned(),
+                status_description: description.to_owned(),
                 ..d
             },
         );
