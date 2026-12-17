@@ -242,9 +242,11 @@ pub async fn compress(request: Request, next: Next) -> Response {
 /// `response` marked `Vary: Accept-Encoding` and, with a `coding`,
 /// compressed in full (what [`compress`] does to every answer).
 pub async fn compress_answer(coding: Option<Coding>, mut response: Response) -> Response {
+    // An answer that names its own `Vary` keeps it (variable writes, Q121).
     response
         .headers_mut()
-        .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
+        .entry(VARY)
+        .or_insert(HeaderValue::from_static("Accept-Encoding"));
     let Some(coding) = coding else {
         return response;
     };

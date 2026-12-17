@@ -853,3 +853,25 @@ async fn paths_as_the_reference_takes_them() {
     .await;
     assert_eq!(text(r).await, r#"time: invalid duration "a\x01""#);
 }
+
+// req: VAR-001 (writes and deletes vary on Origin, reads on
+// Accept-Encoding, recorded `events.json`, plan Q121)
+#[tokio::test]
+async fn variable_writes_vary_on_origin() {
+    let (api, _log) = common::writable_api_with_pools();
+    let vary = |r: &Response| r.headers()["vary"].to_str().unwrap().to_owned();
+    let put = common::send(
+        api.clone(),
+        "PUT",
+        "/v1/var/x",
+        &serde_json::json!({"Items": {"a": "b"}}),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::OK);
+    assert_eq!(vary(&put), "Origin");
+    let read = get(api.clone(), "/v1/var/x").await;
+    assert_eq!(vary(&read), "Accept-Encoding");
+    let del = common::send(api.clone(), "DELETE", "/v1/var/x", &Value::Null).await;
+    assert_eq!(del.status(), StatusCode::NO_CONTENT);
+    assert_eq!(vary(&del), "Origin");
+}

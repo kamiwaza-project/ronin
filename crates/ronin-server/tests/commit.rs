@@ -1792,6 +1792,37 @@ mod review_fixes {
             assert_eq!(got, Err(CommitError::Refused(err)));
         }
     }
+
+    // req: STS-4 (a dispatched child keeps its parent's block but is
+    // evaluated, stopped and evaluated again like any job, Q120)
+    #[test]
+    fn a_dispatched_child_is_evaluated() {
+        let block = Some(Box::new(ParameterizedJobConfig::default()));
+        for (child, evals) in [(true, 1), (false, 0)] {
+            let mut store = store();
+            let mut txn = store.txn(4).unwrap();
+            txn.upsert_job(Job {
+                parameterized_job: block.clone(),
+                dispatched: child,
+                parent_id: if child { "p".into() } else { String::new() },
+                ..job()
+            });
+            txn.commit();
+            let mut txn = store.txn(10).unwrap();
+            let applied = apply(
+                &mut txn,
+                Write::Deregister {
+                    namespace: "default".into(),
+                    job_id: "web".into(),
+                    purge: false,
+                    eval_id: "x1".into(),
+                },
+                NOW,
+            )
+            .unwrap();
+            assert_eq!(applied.evals.len(), evals, "child {child}");
+        }
+    }
 }
 
 mod deferred_minors {

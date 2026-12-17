@@ -185,21 +185,7 @@ mod revert_and_stable {
             &json!({"JobID": "web", "JobVersion": 1, "Stable": true}),
         )
         .await;
-        assert_eq!(
-            keys(&got),
-            [
-                "Index",
-                "JobModifyIndex",
-                "KnownLeader",
-                "LastContact",
-                "NextToken"
-            ]
-        );
-        assert_eq!(got["JobModifyIndex"], got["Index"]);
-        assert_eq!(
-            (&got["KnownLeader"], &got["LastContact"], &got["NextToken"]),
-            (&json!(false), &json!(0), &json!(""))
-        );
+        assert_eq!(keys(&got), ["Index"]);
         let job = ok(&api, "GET", "/v1/job/web", &Value::Null).await;
         assert_eq!(job["Stable"], true);
     }
@@ -669,17 +655,7 @@ mod periodic_force {
         let (api, log, _clock) = leading_api();
         ok(&api, "PUT", "/v1/jobs", &periodic("report", true)).await;
         let got = ok(&api, "POST", "/v1/job/report/periodic/force", &Value::Null).await;
-        assert_eq!(
-            keys(&got),
-            [
-                "EvalCreateIndex",
-                "EvalID",
-                "Index",
-                "KnownLeader",
-                "LastContact",
-                "NextToken"
-            ]
-        );
+        assert_eq!(keys(&got), ["EvalCreateIndex", "EvalID", "Index"]);
         assert_eq!(got["EvalCreateIndex"], got["Index"]);
         let s = log.reader().snapshot();
         let child = s.job("default", &format!("report/periodic-{NOW}")).unwrap();
@@ -839,10 +815,7 @@ mod dispatch {
                 "EvalCreateIndex",
                 "EvalID",
                 "Index",
-                "JobCreateIndex",
-                "KnownLeader",
-                "LastContact",
-                "NextToken"
+                "JobCreateIndex"
             ]
         );
         assert_eq!(
@@ -1088,5 +1061,53 @@ mod deferred_minors {
             (status, text.as_str()),
             (StatusCode::BAD_REQUEST, ERR_SCALE_NO_SUCH_GROUP)
         );
+    }
+}
+
+mod answers {
+    use super::*;
+
+    // req: API-001 (a stable answer is the index alone, as recorded)
+    // req: API-001 (force, dispatch and stable carry the index header and
+    // no leader or contact headers, Q121)
+    #[tokio::test]
+    async fn force_dispatch_and_stable_answer_only_the_index() {
+        let (api, _log, _clock) = common::leading_api();
+        let mut batch = web(1);
+        batch["Job"]["Type"] = json!("batch");
+        let mut periodic = batch.clone();
+        periodic["Job"]["ID"] = json!("p");
+        periodic["Job"]["Name"] = json!("p");
+        periodic["Job"]["Periodic"] = json!({"Enabled": true, "Spec": "@hourly"});
+        let mut param = batch.clone();
+        param["Job"]["ID"] = json!("d");
+        param["Job"]["Name"] = json!("d");
+        param["Job"]["ParameterizedJob"] = json!({});
+        for body in [&web(1), &periodic, &param] {
+            ok(&api, "PUT", "/v1/jobs", body).await;
+        }
+        for (uri, body) in [
+            ("/v1/job/p/periodic/force", Value::Null),
+            ("/v1/job/d/dispatch", json!({})),
+            (
+                "/v1/job/web/stable",
+                json!({"JobID": "web", "JobVersion": 0, "Stable": true}),
+            ),
+        ] {
+            let r = send(api.clone(), "POST", uri, &body).await;
+            assert_eq!(r.status(), StatusCode::OK, "{uri}");
+            for h in [
+                "x-nomad-knownleader",
+                "x-nomad-lastcontact",
+                "x-nomad-nexttoken",
+            ] {
+                assert!(r.headers().get(h).is_none(), "{uri} {h}");
+            }
+            assert!(r.headers().contains_key("x-nomad-index"), "{uri}");
+            let got = json_of(r).await;
+            if uri.ends_with("stable") {
+                assert_eq!(keys(&got), ["Index"]);
+            }
+        }
     }
 }

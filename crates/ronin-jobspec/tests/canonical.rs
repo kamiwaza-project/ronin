@@ -292,3 +292,41 @@ fn the_region_is_the_servers() {
     set["Region"] = json!("us");
     assert_eq!(canonicalize(&set, "eu").unwrap().region, "us");
 }
+
+// req: JS-004 (an empty periodic time zone is UTC, Q120)
+#[test]
+fn periodic_time_zone_defaults_to_utc() {
+    let mut raw = batch("batch");
+    raw["Periodic"] = json!({"Enabled": true, "Spec": "@hourly", "SpecType": "cron"});
+    assert_eq!(job(&raw).periodic.unwrap().time_zone, "UTC");
+    raw["Periodic"]["TimeZone"] = json!("");
+    assert_eq!(job(&raw).periodic.unwrap().time_zone, "UTC");
+    assert!(job(&batch("batch")).periodic.is_none());
+}
+
+// req: JS-004 (an explicit time zone stays, Q120)
+#[test]
+fn an_explicit_time_zone_stays() {
+    let mut raw = batch("batch");
+    raw["Periodic"] = json!({"Enabled": true, "Spec": "@hourly", "TimeZone": "Europe/Zurich"});
+    assert_eq!(job(&raw).periodic.unwrap().time_zone, "Europe/Zurich");
+}
+
+// req: JS-004 (an empty parameterized payload is optional, Q120)
+#[test]
+fn parameterized_payload_defaults_to_optional() {
+    let mut raw = batch("batch");
+    raw["ParameterizedJob"] = json!({});
+    assert_eq!(job(&raw).parameterized_job.unwrap().payload, "optional");
+    raw["ParameterizedJob"] = json!({"Payload": ""});
+    assert_eq!(job(&raw).parameterized_job.unwrap().payload, "optional");
+    assert!(job(&batch("batch")).parameterized_job.is_none());
+}
+
+// req: JS-004 (an explicit payload rule stays, Q120)
+#[test]
+fn an_explicit_payload_stays() {
+    let mut raw = batch("batch");
+    raw["ParameterizedJob"] = json!({"Payload": "required"});
+    assert_eq!(job(&raw).parameterized_job.unwrap().payload, "required");
+}

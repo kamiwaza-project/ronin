@@ -128,7 +128,6 @@ pub fn dispatched_child(
         name: id,
         parent_id: parent.id.clone(),
         dispatched: true,
-        parameterized_job: None,
         payload: has_payload.then(|| Bytes(request.payload.clone())),
         meta: (!meta.is_empty()).then_some(meta),
         dispatch_idempotency_token: request.idempotency_token.clone(),

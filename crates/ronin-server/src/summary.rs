@@ -113,7 +113,7 @@ pub fn job_status(state: &State, job: &Job) -> &'static str {
             _ => JOB_DEAD,
         };
     }
-    if job.periodic.is_some() || job.parameterized_job.is_some() {
+    if job.periodic.is_some() || (job.parameterized_job.is_some() && !job.dispatched) {
         return JOB_RUNNING;
     }
     let allocs: Vec<_> = state.allocs_by_job(&job.namespace, &job.id).collect();

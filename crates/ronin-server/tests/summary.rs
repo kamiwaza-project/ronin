@@ -737,3 +737,27 @@ mod drift {
         }
     }
 }
+
+// req: STS-2 (a dispatched child with its parent's block is no parent: it is
+// pending with a blocked evaluation, recorded `events.json` index 19, Q120)
+#[test]
+fn a_dispatched_child_is_not_a_parent() {
+    let block = Some(Box::new(ronin_structs::ParameterizedJobConfig::default()));
+    let child = Job {
+        id: "web".into(),
+        parent_id: "param".into(),
+        dispatched: true,
+        parameterized_job: block.clone(),
+        ..job(&["g"])
+    };
+    let store = store_with(child, vec![], vec![eval("b", "blocked", 1, &[])]);
+    let s = store.reader().snapshot();
+    assert_eq!(job_status(&s, s.job("default", "web").unwrap()), "pending");
+    let parent = Job {
+        parameterized_job: block,
+        ..job(&["g"])
+    };
+    let store = store_with(parent, vec![], vec![]);
+    let s = store.reader().snapshot();
+    assert_eq!(job_status(&s, s.job("default", "web").unwrap()), "running");
+}

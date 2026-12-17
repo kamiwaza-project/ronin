@@ -59,16 +59,16 @@ fn request(payload: &[u8], meta: &[(&str, &str)]) -> DispatchRequest {
 }
 
 // req: API-001 (the child's ID follows the docs sample; it is the
-// parent's spec, dispatched, without the parameterized block)
+// parent's spec, dispatched, with the parameterized block, Q120)
 #[test]
 fn the_child_follows_the_docs_id() {
-    let child =
-        dispatched_child(&parent("", &[], &[]), &request(b"", &[]), NOW, "81644024").unwrap();
+    let p = parent("", &[], &[]);
+    let child = dispatched_child(&p, &request(b"", &[]), NOW, "81644024").unwrap();
     assert_eq!(child.id, "example/dispatch-1767225600-81644024");
     assert_eq!(child.name, child.id);
     assert_eq!(child.parent_id, "example");
     assert!(child.dispatched);
-    assert!(child.parameterized_job.is_none());
+    assert_eq!(child.parameterized_job, p.parameterized_job);
     assert_eq!(
         (
             child.version,
@@ -223,4 +223,14 @@ fn a_non_parameterized_or_stopped_parent_is_refused() {
         DispatchError::Stopped.to_string(),
         "can't dispatch a stopped job"
     );
+}
+
+// req: API-001 (a dispatched child keeps its parent's block, Q120)
+#[test]
+fn a_dispatched_child_keeps_the_parameterized_block() {
+    let p = parent("optional", &[], &[]);
+    let child = dispatched_child(&p, &request(b"", &[]), 0, "abcd1234").unwrap();
+    assert_eq!(child.parameterized_job, p.parameterized_job);
+    assert!(child.dispatched);
+    assert_eq!(child.parent_id, p.id);
 }

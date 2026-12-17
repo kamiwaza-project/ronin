@@ -119,14 +119,6 @@ struct StableBody {
 pub struct JobStabilityResponse {
     /// The write's index.
     pub index: u64,
-    /// The write's index (plan Q40).
-    pub job_modify_index: u64,
-    /// Always false, as in the recorded write answers.
-    pub known_leader: bool,
-    /// Always 0.
-    pub last_contact: u64,
-    /// Always empty.
-    pub next_token: String,
 }
 
 /// `POST`/`PUT /v1/job/:job_id/stable`: marks a version stable or not
@@ -153,11 +145,7 @@ pub async fn stable(
         })
         .await
         .map_err(|e| refused(&api, &e))?;
-    let body = JobStabilityResponse {
-        index,
-        job_modify_index: index,
-        ..JobStabilityResponse::default()
-    };
+    let body = JobStabilityResponse { index };
     Ok(json_write(index, &body))
 }
 
@@ -444,12 +432,6 @@ pub struct PeriodicForceResponse {
     pub eval_id: String,
     /// The write's index.
     pub index: u64,
-    /// Always false, as in the recorded write answers.
-    pub known_leader: bool,
-    /// Always 0.
-    pub last_contact: u64,
-    /// Always empty.
-    pub next_token: String,
 }
 
 /// `POST`/`PUT /v1/job/:job_id/periodic/force`: launches a child of the
@@ -496,7 +478,6 @@ pub async fn periodic_force(
         eval_create_index: index,
         eval_id,
         index,
-        ..PeriodicForceResponse::default()
     };
     Ok(json_write(index, &body))
 }
@@ -536,12 +517,6 @@ pub struct JobDispatchResponse {
     pub index: u64,
     /// The child's `CreateIndex`.
     pub job_create_index: u64,
-    /// Always false, as in the recorded write answers.
-    pub known_leader: bool,
-    /// Always 0.
-    pub last_contact: u64,
-    /// Always empty.
-    pub next_token: String,
 }
 
 /// `POST`/`PUT /v1/job/:job_id/dispatch`: dispatches a child of the
@@ -620,7 +595,6 @@ async fn dispatched(
             eval_id,
             index,
             job_create_index: index,
-            ..JobDispatchResponse::default()
         },
         Err(LogError::Commit(CommitError::Duplicate { id, create_index })) => JobDispatchResponse {
             dispatched_job_id: id,

@@ -19,7 +19,7 @@
 
 use axum::body::to_bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_TYPE, VARY};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ronin_server::commit::{CommitError, VarConflict, VarOp, Write};
@@ -418,6 +418,15 @@ fn write_namespace(body: Option<String>, query: Option<String>) -> Result<String
     Ok(ns)
 }
 
+/// `response` marked `Vary: Origin`, as every variable write answers in
+/// place of `Vary: Accept-Encoding` (recorded `events.json`, plan Q121).
+fn vary_origin(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(VARY, HeaderValue::from_static("Origin"));
+    response
+}
+
 /// `PUT /v1/var/:path`: writes the variable (module docs).
 ///
 /// # Errors
@@ -439,7 +448,9 @@ pub async fn put(
             None,
         ));
     };
-    Ok(set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0))
+    Ok(vary_origin(
+        set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0),
+    ))
 }
 
 /// The lock operation a write's query names, if any.
@@ -636,7 +647,9 @@ pub async fn delete(
     if let Some(location) = collapsed(&request) {
         return Ok(redirect_to(request.method(), &location));
     }
-    Ok(remove(&api, path, q).await.unwrap_or_else(|r| *r.0))
+    Ok(vary_origin(
+        remove(&api, path, q).await.unwrap_or_else(|r| *r.0),
+    ))
 }
 
 async fn remove(api: &Api, path: String, q: VarWriteQuery) -> Result<Response, Refusal> {

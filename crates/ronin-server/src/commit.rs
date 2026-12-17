@@ -1062,7 +1062,7 @@ fn stored_job(txn: &Txn<'_>, (namespace, id): (&str, &str)) -> Result<Job, Commi
 /// Whether `job` is a periodic or parameterized parent (evaluated through
 /// its children).
 fn is_parent(job: &Job) -> bool {
-    job.periodic.is_some() || job.parameterized_job.is_some()
+    job.periodic.is_some() || (job.parameterized_job.is_some() && !job.dispatched)
 }
 
 /// The stored version `target` of the job `key`.
@@ -1165,7 +1165,7 @@ fn deregister(
     // A periodic or parameterized parent is never scheduled itself: its
     // removal writes no evaluation (recorded `purge-job`; a stop
     // likewise, provisional).
-    let parent = stored.periodic.is_some() || stored.parameterized_job.is_some();
+    let parent = is_parent(&stored);
     let e = if purge {
         remove_job(txn, key, applied);
         Evaluation {
@@ -1205,7 +1205,7 @@ fn evaluate(
     if job.periodic.is_some() {
         return Err(CommitError::Refused(ERR_EVALUATE_PERIODIC));
     }
-    if job.parameterized_job.is_some() {
+    if job.parameterized_job.is_some() && !job.dispatched {
         return Err(CommitError::Refused(ERR_EVALUATE_PARAMETERIZED));
     }
     if force_reschedule {

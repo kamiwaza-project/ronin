@@ -67,6 +67,8 @@ pub fn canonicalize(raw: &Value, region: &str) -> Result<Job, serde_json::Error>
                 &json!({"MaxParallel": 1, "Stagger": 30 * SECOND}),
             );
         }
+        fill_empty_string(j, "Periodic", "TimeZone", "UTC");
+        fill_empty_string(j, "ParameterizedJob", "Payload", "optional");
         for group in objects(j, "TaskGroups") {
             canonical_group(group, &kind, job_update.as_ref());
         }
@@ -193,6 +195,18 @@ fn strip_nulls(v: &mut Value) {
         }
         Value::Array(a) => a.iter_mut().for_each(strip_nulls),
         _ => {}
+    }
+}
+
+/// Sets `field` of the block `block` to `value` when the block is present
+/// and the field is missing, `null` or `""` (Q120).
+fn fill_empty_string(target: &mut Map<String, Value>, block: &str, field: &str, value: &str) {
+    if let Some(Value::Object(b)) = target.get_mut(block) {
+        let empty = matches!(b.get(field), None | Some(Value::Null))
+            || b.get(field).and_then(Value::as_str) == Some("");
+        if empty {
+            b.insert(field.to_owned(), json!(value));
+        }
     }
 }
 
