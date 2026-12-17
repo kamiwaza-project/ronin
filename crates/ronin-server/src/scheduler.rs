@@ -19,7 +19,8 @@
 //!    reaches the result's `refresh_index` (at most [`REFRESH_WAIT`]) and
 //!    starts over, at most [`MAX_PLANS`] plans in all; then fails;
 //! 5. writes the evaluation's completion ([`eval_writes`]), naming the
-//!    blocked evaluation; one an earlier attempt wrote and the last no
+//!    blocked evaluation and the job's deployment after the plan
+//!    (`completion_deployment`); one an earlier attempt wrote and the last no
 //!    longer needs is canceled with it. Follow-up evaluations go with the
 //!    plan whose allocations point to them, and so do the evaluations of
 //!    the jobs it preempts.
@@ -198,6 +199,9 @@ impl SchedulerProcessor {
             request
                 .evals
                 .extend(preemption_evals(&plan, &snapshot, &*self.ids, now));
+            // The deployment the completion names (Q117): the one the plan
+            // creates, else the job's latest.
+            let deployment_id = completion_deployment(&snapshot, job.as_deref(), &request);
             // Then the plan, which commits the evaluation with it.
             if !request.is_empty() {
                 let (result, _) = self.sink.submit(request).await?;
@@ -214,7 +218,7 @@ impl SchedulerProcessor {
                 &outcome,
                 snapshot.index(),
                 blocked.as_ref().filter(|_| needed).map(|b| b.id.as_str()),
-                &eval.deployment_id,
+                &deployment_id,
                 now,
             );
             let create = blocked
@@ -355,6 +359,28 @@ pub(crate) fn run_scheduler(
         now,
     };
     process(&StateView::new(state, region), &input, &AgentRandom(rng))
+}
+
+/// The deployment a completion names (jobs HTTP API plan Q117, recorded at
+/// `events.json` indexes 5, 10, 23 and 30): the one `request` creates,
+/// else the job's latest in `state` by `CreateIndex`, of any version,
+/// terminal or not. None for a purged job (index 32; provisional: its
+/// deployment counts as gone) or a job without one (15, 19).
+fn completion_deployment(state: &State, job: Option<&Job>, request: &PlanRequest) -> String {
+    let Some(job) = job else {
+        return String::new();
+    };
+    request
+        .deployment
+        .as_ref()
+        .map(|d| d.id.clone())
+        .or_else(|| {
+            state
+                .deployments_by_job(&job.namespace, &job.id)
+                .max_by_key(|d| d.create_index)
+                .map(|d| d.id.clone())
+        })
+        .unwrap_or_default()
 }
 
 /// `t` in Unix nanoseconds.

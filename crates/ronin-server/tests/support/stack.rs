@@ -144,6 +144,18 @@ impl Stack {
         self.log.write(write).await.unwrap().0
     }
 
+    /// Stops `cf`, or purges it with `purge`, with evaluation `eval_id`;
+    /// returns the write's index.
+    pub async fn deregister(&self, eval_id: &str, purge: bool) -> u64 {
+        let write = Write::Deregister {
+            namespace: "default".into(),
+            job_id: "cf".into(),
+            purge,
+            eval_id: eval_id.into(),
+        };
+        self.log.write(write).await.unwrap().0
+    }
+
     /// The frames from here on, until `done` holds for them.
     pub async fn frames_until(&mut self, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
         let mut got = Vec::new();

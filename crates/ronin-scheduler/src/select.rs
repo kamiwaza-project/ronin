@@ -341,12 +341,14 @@ pub fn select_tracked<V: ClusterView, H: BuildHasher>(
     }
     // Stable: a tie keeps the node checked first.
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    metric.score_meta_data = Some(
+    // Null, not empty, when no node was ranked (recorded: `events.json`
+    // and `followups.json`, `FailedTGAllocs`).
+    metric.score_meta_data = (!ranked.is_empty()).then(|| {
         ranked
             .iter()
             .map(|(p, total)| score_meta(p, *total))
-            .collect(),
-    );
+            .collect()
+    });
     let best = ranked.into_iter().next().map(|(p, _)| p);
     if best.is_some() || !params.preemption.allows(&job.r#type) {
         return best;
@@ -596,11 +598,12 @@ fn spread_counts<V: ClusterView>(
     counts
 }
 
-/// Adds the feasibility work of one selection to `into`; the pool and
-/// datacenter counts are this selection's.
+/// Adds the feasibility work of one selection to `into`; the pool, its
+/// count and the datacenter counts are this selection's.
 fn merge(into: &mut AllocMetric, from: &AllocMetric) {
     into.nodes_evaluated += from.nodes_evaluated;
     into.nodes_filtered += from.nodes_filtered;
+    into.node_pool.clone_from(&from.node_pool);
     into.nodes_in_pool = from.nodes_in_pool;
     into.nodes_available.clone_from(&from.nodes_available);
     for (field, from) in [

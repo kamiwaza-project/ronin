@@ -17,9 +17,14 @@
 //! and are ignored here; job validation rejects them.
 //!
 //! [`Feasibility::metric`] reports what was filtered in an
-//! [`AllocMetric`]: nodes evaluated and filtered, nodes in the pool,
-//! nodes available per datacenter, nodes filtered per node class by the
-//! cached checks, and nodes filtered per constraint.
+//! [`AllocMetric`]: the job's node pool, nodes evaluated and filtered,
+//! nodes in the pool, nodes available per datacenter (an empty map, not
+//! null, when there are none), nodes filtered per node class by the
+//! cached checks, and nodes filtered per constraint. A node outside the
+//! job's pool is not a candidate: it is neither evaluated nor filtered
+//! (recorded: `events.json`, `FailedTGAllocs.g` of a job in a pool without
+//! nodes, against a dev agent whose node is in `default`: `NodePool`
+//! `"empty"`, `NodesAvailable: {}`, every count 0).
 
 use std::collections::HashMap;
 
@@ -30,7 +35,8 @@ use ronin_structs::{AllocMetric, Constraint, Job, Node, TaskGroup};
 use crate::constraint::{Matcher, constraint_key};
 use crate::distinct::{Distinct, DistinctViolation, Proposed};
 use crate::filters::{
-    in_datacenters, in_pool, missing_driver, missing_host_volume, ready, undetected_driver,
+    in_datacenters, in_pool, job_pool, missing_driver, missing_host_volume, ready,
+    undetected_driver,
 };
 use crate::interp::is_unique;
 use crate::view::ClusterView;
@@ -100,7 +106,11 @@ impl<'a> Feasibility<'a> {
             classes: HashMap::new(),
             eligibility: IndexMap::new(),
             class_checks: 0,
-            metric: AllocMetric::default(),
+            metric: AllocMetric {
+                node_pool: job_pool(job).to_owned(),
+                nodes_available: Some(IndexMap::new()),
+                ..AllocMetric::default()
+            },
         }
     }
 
@@ -109,6 +119,10 @@ impl<'a> Feasibility<'a> {
     /// # Errors
     /// The first check the node fails.
     pub fn check(&mut self, node: &Node) -> Result<(), Filtered> {
+        // Not a candidate: not counted (module docs).
+        if !in_pool(self.job, node) {
+            return Err(Filtered::Pool);
+        }
         self.metric.nodes_evaluated += 1;
         let result = self.run(node);
         if let Err(why) = &result {

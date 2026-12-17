@@ -1017,3 +1017,183 @@ async fn an_empty_plan_writes_no_plan_result() {
     );
     s.stop().await;
 }
+
+/// The payload of the last event of `topic` for `id` with `status` in
+/// `frames`.
+fn payload(frames: &[Value], topic: &str, id: &str, status: &str) -> Value {
+    frames
+        .iter()
+        .flat_map(stack::events)
+        .filter(|(t, _, p)| *t == topic && p["ID"] == id && p["Status"] == status)
+        .map(|(.., p)| p.clone())
+        .next_back()
+        .unwrap_or_else(|| panic!("no {topic} {id} {status}: {frames:#?}"))
+}
+
+/// The recorded `from-register` evaluation event at `index` with `status`.
+fn recorded_eval(index: &str, status: &str) -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/recorded/events.json"
+    );
+    let d: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    d["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| {
+            s["response"]["body"]["stream"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter(|f| f["Index"] == index)
+        .flat_map(|f| f["Events"].as_array().into_iter().flatten())
+        .map(|e| &e["Payload"]["Evaluation"])
+        .find(|e| e["Status"] == status)
+        .unwrap()
+        .clone()
+}
+
+/// `FailedTGAllocs` without the measured `AllocationTime`.
+fn failed_tg_allocs(eval: &Value) -> Value {
+    let mut f = eval["FailedTGAllocs"].clone();
+    for m in f.as_object_mut().unwrap().values_mut() {
+        m.as_object_mut().unwrap().remove("AllocationTime");
+    }
+    f
+}
+
+// req: API-007 (the completion carries the plan's deployment, the run's
+// annotations, the queued allocations and the snapshot index; the blocked
+// evaluation the same failed placements; the new deployment has no
+// `ModifyTime`; Q117, recorded `from-register`, indexes 3 to 5)
+#[tokio::test]
+async fn the_completion_carries_deployment_and_annotations() {
+    let mut s = stack::start(|sink| sink).await;
+    let reg = s.register("e-reg").await;
+    let frames = s.frames_until(|f| has_eval(f, "e-reg", "complete")).await;
+    let deployment = s
+        .state()
+        .deployments_by_job("default", "cf")
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    let done = payload(&frames, "Evaluation", "e-reg", "complete");
+    let recorded = recorded_eval("<index:5>", "complete");
+    assert_eq!(done["DeploymentID"], deployment.id.as_str());
+    assert_eq!(done["PlanAnnotations"], recorded["PlanAnnotations"]);
+    assert_eq!(done["QueuedAllocations"], json!({"g": 1}));
+    assert_eq!(done["SnapshotIndex"], reg);
+    assert_eq!(failed_tg_allocs(&done), failed_tg_allocs(&recorded));
+    let blocked = done["BlockedEval"].as_str().unwrap();
+    let b = payload(&frames, "Evaluation", blocked, "blocked");
+    assert_eq!(failed_tg_allocs(&b), failed_tg_allocs(&done));
+    // The deployment as the plan wrote it.
+    let d = payload(&frames, "Deployment", &deployment.id, "running");
+    assert_eq!(d["ModifyTime"], 0);
+    assert!(d["CreateTime"].as_i64().unwrap() > 0);
+    s.stop().await;
+}
+
+// req: API-007 (a stop's completion names the deployment its plan
+// cancelled, which now has a `ModifyTime`; its groups' counts are all zero;
+// Q117, recorded `from-stop`, indexes 29 and 30)
+#[tokio::test]
+async fn a_stop_completion_carries_the_cancelled_deployment() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    let id = s
+        .state()
+        .deployments_by_job("default", "cf")
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    s.deregister("e-stop", false).await;
+    let frames = s.frames_until(|f| has_eval(f, "e-stop", "complete")).await;
+    let done = payload(&frames, "Evaluation", "e-stop", "complete");
+    let recorded = recorded_eval("<index:30>", "complete");
+    assert_eq!(done["DeploymentID"], id.as_str());
+    assert_eq!(done["PlanAnnotations"], recorded["PlanAnnotations"]);
+    assert_eq!(done["QueuedAllocations"], json!({"g": 0}));
+    assert!(done.get("FailedTGAllocs").is_none(), "{done}");
+    let d = payload(&frames, "Deployment", &id, "cancelled");
+    assert!(d["ModifyTime"].as_i64().unwrap() > 0, "{d}");
+    s.stop().await;
+}
+
+// req: API-007 (a purge's completion names no deployment and counts no
+// group; Q117, recorded `from-stop`, index 32)
+#[tokio::test]
+async fn a_purge_completion_has_no_deployment() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    s.deregister("e-stop", false).await;
+    s.settle().await;
+    assert!(
+        s.state()
+            .deployments_by_job("default", "cf")
+            .next()
+            .is_some()
+    );
+    s.deregister("e-purge", true).await;
+    let frames = s.frames_until(|f| has_eval(f, "e-purge", "complete")).await;
+    let done = payload(&frames, "Evaluation", "e-purge", "complete");
+    let recorded = recorded_eval("<index:32>", "complete");
+    assert!(done.get("DeploymentID").is_none(), "{done}");
+    assert!(done.get("QueuedAllocations").is_none(), "{done}");
+    assert_eq!(done["PlanAnnotations"], recorded["PlanAnnotations"]);
+    s.stop().await;
+}
+
+// req: API-007 (a deployment's `ModifyTime` is the time of its last status
+// change: pause and resume; recorded `from-pause`, indexes 20 and 21)
+#[tokio::test]
+async fn a_status_change_stamps_the_deployment() {
+    use ronin_server::deployments::DeploymentUpdate;
+    use ronin_server::log::Log;
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    let d = s
+        .state()
+        .deployments_by_job("default", "cf")
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    assert_eq!(d.modify_time, 0);
+    let update = DeploymentUpdate {
+        id: d.id.clone(),
+        modify_index: d.modify_index,
+        status: "paused".into(),
+        status_description: "Deployment is paused".into(),
+        promote: vec![],
+        restarted: vec![],
+        revert_to: None,
+        stable: false,
+    };
+    let write = Write::Deployments(DeploymentWrites {
+        updates: vec![update],
+        ..Default::default()
+    });
+    s.log.write(write).await.unwrap();
+    let frames = s
+        .frames_until(|f| {
+            f.iter()
+                .flat_map(stack::events)
+                .any(|(t, _, p)| t == "Deployment" && p["Status"] == "paused")
+        })
+        .await;
+    let paused = payload(&frames, "Deployment", &d.id, "paused");
+    assert!(
+        paused["ModifyTime"].as_i64().unwrap() >= d.create_time,
+        "{paused}"
+    );
+    assert!(paused["ModifyTime"].as_i64().unwrap() > 0);
+    s.stop().await;
+}

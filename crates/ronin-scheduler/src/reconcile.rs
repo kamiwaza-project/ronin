@@ -142,6 +142,12 @@ pub fn reconcile<V: ClusterView>(
         .collect();
     let active = deployment.filter(|d| !DEPLOYMENT_TERMINAL.contains(&d.status.as_str()));
     let Some(job) = job.filter(|j| !j.stop) else {
+        // A stopped job's groups are counted, all zero but their stops
+        // (recorded: `events.json`, index 30); a purged job has none
+        // (index 32).
+        for g in job.iter().flat_map(|j| j.task_groups.iter().flatten()) {
+            out.desired_mut(&g.name);
+        }
         out.cancel_deployment = active.map(|d| d.id.clone());
         for a in allocs.iter().filter(|a| is_live(a)) {
             out.stop(a, StopReason::JobStopped, false);

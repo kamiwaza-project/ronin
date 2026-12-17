@@ -246,6 +246,15 @@ fn unique_constraints_bypass_the_class_cache() {
     assert_eq!(f.check(&node("n3")), Ok(()));
 }
 
+/// The metric before any check: the job's pool, no datacenter counted.
+fn fresh() -> ronin_structs::AllocMetric {
+    ronin_structs::AllocMetric {
+        node_pool: "default".into(),
+        nodes_available: Some(IndexMap::new()),
+        ..Default::default()
+    }
+}
+
 // req: SCH-002 (placement metrics)
 #[test]
 fn metrics_count_evaluated_filtered_and_reasons() {
@@ -286,8 +295,11 @@ fn metrics_count_evaluated_filtered_and_reasons() {
     let results: Vec<bool> = nodes.iter().map(|n| f.check(n).is_ok()).collect();
     assert_eq!(results, [true, true, false, false, false, false]);
     let m = f.metric();
-    assert_eq!(m.nodes_evaluated, 6);
-    assert_eq!(m.nodes_filtered, 4);
+    // The node outside the job's pool is not a candidate: not counted
+    // (recorded: `events.json`, index 3).
+    assert_eq!(m.nodes_evaluated, 5);
+    assert_eq!(m.nodes_filtered, 3);
+    assert_eq!(m.node_pool, "default");
     assert_eq!(m.nodes_in_pool, 5);
     assert_eq!(
         m.nodes_available,
@@ -463,7 +475,7 @@ fn admits_rejects_a_failed_constraint() {
     let j = job(vec![]);
     let mut f = Feasibility::new(&v, &j, &g, &[]);
     assert!(!f.admits(&no_driver));
-    assert_eq!(f.metric(), &ronin_structs::AllocMetric::default());
+    assert_eq!(f.metric(), &fresh());
 }
 
 // req: SCH-002 (a running allocation's node still takes the job, plan Q28)
@@ -489,7 +501,7 @@ fn admits_leaves_the_metric_alone() {
     let j = job(vec![c("${attr.kernel.name}", "=", "windows")]);
     let mut f = Feasibility::new(&v, &j, &g, &[]);
     assert!(!f.admits(&node("n1")));
-    assert_eq!(f.metric(), &ronin_structs::AllocMetric::default());
+    assert_eq!(f.metric(), &fresh());
 }
 
 // req: SCH-002 (driver health is a readiness matter for running allocations)

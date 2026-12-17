@@ -407,7 +407,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
     let mut allocs_written: Vec<(String, String)> = Vec::new();
     match write {
         Write::Plan(ticket, result) => {
-            plan(txn, result, &mut applied, &mut allocs_written);
+            plan(txn, result, now, &mut applied, &mut allocs_written);
             applied.tickets.push(ticket);
         }
         Write::Evals(ticket, writes) => {
@@ -433,7 +433,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
         Write::Gc(plan) => collect(txn, &plan, &mut applied, &mut allocs_written),
         Write::Deployments(writes) => {
-            deployments(txn, writes, &mut applied, &mut allocs_written);
+            deployments(txn, writes, now, &mut applied, &mut allocs_written);
         }
         Write::UpsertNode(n) => {
             ensure_pool(txn, &n.node_pool);
@@ -666,6 +666,7 @@ fn planned_onto(current: &Allocation, planned: Allocation) -> Allocation {
 fn plan(
     txn: &mut Txn<'_>,
     result: PlanResult,
+    now: i64,
     applied: &mut Applied,
     allocs_written: &mut Vec<(String, String)>,
 ) {
@@ -703,6 +704,7 @@ fn plan(
             Deployment {
                 status: DEPLOYMENT_CANCELLED.to_owned(),
                 status_description: description.to_owned(),
+                modify_time: now,
                 ..d
             },
         );
@@ -1345,10 +1347,13 @@ fn collect(
 }
 
 /// Deployment changes (each only if the deployment is still at the index
-/// it was decided at), allocation health, and their evaluations.
+/// it was decided at, and stamped with `now` as its `ModifyTime`:
+/// recorded, `events.json` indexes 20, 21 and 29), allocation health, and
+/// their evaluations.
 fn deployments(
     txn: &mut Txn<'_>,
     writes: DeploymentWrites,
+    now: i64,
     applied: &mut Applied,
     allocs_written: &mut Vec<(String, String)>,
 ) {
@@ -1364,6 +1369,7 @@ fn deployments(
         let mut d = Deployment {
             status: u.status,
             status_description: u.status_description,
+            modify_time: now,
             ..d
         };
         let promoted = u.promote.iter().map(|p| (p, true));

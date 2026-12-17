@@ -140,6 +140,11 @@ pub struct Outcome {
     pub blocked: Option<Blocked>,
     /// Follow-up evaluations, in time order.
     pub followups: Vec<FollowUp>,
+    /// `PlanAnnotations`: what the run decided per group of the job
+    /// (`DesiredTGUpdates`) and the allocations it preempts. An
+    /// evaluation's completion carries them whether or not the plan was
+    /// asked to be annotated (recorded: `events.json`, index 5).
+    pub annotations: PlanAnnotations,
 }
 
 /// The `DesiredDescription` of a stopped allocation (plan Q19:

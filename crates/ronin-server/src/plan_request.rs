@@ -282,8 +282,9 @@ fn new_deployment(
                 .map(|(g, s)| (g.clone(), Some(s.clone())))
                 .collect(),
         ),
+        // `ModifyTime` stays 0 until its first status change (recorded:
+        // `events.json`, index 4 against 20, 21 and 29).
         create_time: now,
-        modify_time: now,
         ..Default::default()
     }
 }

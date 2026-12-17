@@ -470,7 +470,9 @@ fn a_new_deployment_tracks_its_placements() {
     assert_eq!(d.eval_priority, 50);
     assert_eq!(d.status, "running");
     assert_eq!(d.status_description, "Deployment is running");
-    assert_eq!((d.create_time, d.modify_time), (NOW, NOW));
+    // No `ModifyTime` before its first status change (recorded:
+    // `events.json`, index 4).
+    assert_eq!((d.create_time, d.modify_time), (NOW, 0));
     assert_eq!(
         d.task_groups.as_ref().unwrap()["g"]
             .as_ref()

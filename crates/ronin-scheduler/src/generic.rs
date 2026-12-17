@@ -114,6 +114,7 @@ pub fn process<V: ClusterView>(
         None => Placed::default(),
     };
     let stop = planned_stops(view, eval, &r, &deferred, &placed);
+    let annotations = annotations(view, &r, &placed.allocs);
     let outcome = Outcome {
         status: EvalStatus::Complete,
         status_description: String::new(),
@@ -124,6 +125,7 @@ pub fn process<V: ClusterView>(
         failed_tg_allocs: placed.failed,
         queued: placed.queued,
         followups: followups(&r),
+        annotations: annotations.clone(),
     };
     let plan = Plan {
         eval_id: eval.id.clone(),
@@ -131,9 +133,7 @@ pub fn process<V: ClusterView>(
         job_version: input.job.map(|j| j.version),
         all_at_once: input.job.is_some_and(|j| j.all_at_once),
         stop,
-        annotations: eval
-            .annotate_plan
-            .then(|| annotations(view, &r, &placed.allocs)),
+        annotations: eval.annotate_plan.then_some(annotations),
         place: placed.allocs,
         in_place: r.in_place,
         disconnect: r.disconnect,

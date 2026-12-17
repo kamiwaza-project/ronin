@@ -16,7 +16,7 @@ use ronin_server::eval_writes::{
     blocked_eval, eval_writes, followup_evals, followup_ids,
 };
 use ronin_structs::go::GoTime;
-use ronin_structs::{AllocMetric, Evaluation};
+use ronin_structs::{AllocMetric, DesiredUpdates, Evaluation, PlanAnnotations};
 use ronin_testkit::SeqIdGen;
 
 const NOW: i64 = 1_700_000_000_000_000_000;
@@ -48,6 +48,16 @@ fn complete() -> Outcome {
         queued: IndexMap::from([("g".to_string(), 0)]),
         blocked: None,
         followups: vec![],
+        annotations: PlanAnnotations {
+            desired_tg_updates: Some(IndexMap::from([(
+                "g".to_string(),
+                Some(DesiredUpdates {
+                    place: 1,
+                    ..Default::default()
+                }),
+            )])),
+            preempted_allocs: None,
+        },
     }
 }
 
@@ -66,6 +76,8 @@ fn a_complete_run_updates_only_the_evaluation() {
         Some(IndexMap::from([("g".to_string(), 0)]))
     );
     assert_eq!(u.blocked_eval, "");
+    // The run's annotations, asked for or not (recorded).
+    assert_eq!(u.plan_annotations.as_deref(), Some(&complete().annotations));
     assert_eq!(u.modify_time, NOW);
     assert_eq!(u.triggered_by, "job-register");
 }

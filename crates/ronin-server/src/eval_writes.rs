@@ -128,8 +128,9 @@ pub fn blocked_eval(
 
 /// The completion of `eval` after a run with `outcome` on the state at
 /// `snapshot_index`: its status, failed placements, queued allocations,
-/// snapshot index, `deployment_id` and `BlockedEval` (`blocked_id`, the
-/// blocked evaluation written before it).
+/// plan annotations, snapshot index, `deployment_id` and `BlockedEval`
+/// (`blocked_id`, the blocked evaluation written before it). Recorded:
+/// `events.json`, indexes 5, 10, 23, 30 and 32 (jobs HTTP API plan Q117).
 #[must_use]
 pub fn eval_writes(
     eval: &Evaluation,
@@ -146,6 +147,7 @@ pub fn eval_writes(
         .clone_from(&outcome.status_description);
     update.failed_tg_allocs = failed_tg_allocs(outcome);
     update.queued_allocations = Some(outcome.queued.clone());
+    update.plan_annotations = Some(Box::new(outcome.annotations.clone()));
     update.snapshot_index = snapshot_index;
     deployment_id.clone_into(&mut update.deployment_id);
     blocked_id

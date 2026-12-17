@@ -18,15 +18,20 @@ pub fn ready(node: &Node) -> bool {
         && node.drain_strategy.is_none()
 }
 
-/// Whether the node is in the job's node pool (`default` when unset).
+/// The job's node pool: `default` when unset.
 #[must_use]
-pub fn in_pool(job: &Job, node: &Node) -> bool {
-    let pool = if job.node_pool.is_empty() {
+pub fn job_pool(job: &Job) -> &str {
+    if job.node_pool.is_empty() {
         DEFAULT_POOL
     } else {
         job.node_pool.as_str()
-    };
-    node.node_pool == pool
+    }
+}
+
+/// Whether the node is in the job's node pool ([`job_pool`]).
+#[must_use]
+pub fn in_pool(job: &Job, node: &Node) -> bool {
+    node.node_pool == job_pool(job)
 }
 
 /// Whether `datacenter` matches one of the job's `patterns`, where `*`

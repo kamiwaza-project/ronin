@@ -641,3 +641,117 @@ fn input_with<'a>(e: &'a Evaluation, j: &'a Job) -> EvalInput<'a> {
         now: NOW,
     }
 }
+
+/// The recorded job `cf` (`fixtures/api/scenarios/events.toml`): one
+/// group `g` of one task, in the pool `empty`, which has no nodes.
+fn cf() -> Job {
+    Job {
+        id: "cf".into(),
+        node_pool: "empty".into(),
+        datacenters: Some(vec!["*".into()]),
+        ..job(vec![group("g", 1, 50)])
+    }
+}
+
+/// `events.json`'s blocked evaluation of `cf` (index 3).
+fn recorded_blocked() -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/recorded/events.json"
+    );
+    let d: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let step = d["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "from-register")
+        .unwrap();
+    step["response"]["body"]["stream"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["Events"].as_array().into_iter().flatten())
+        .map(|e| &e["Payload"]["Evaluation"])
+        .find(|e| e["Status"] == "blocked")
+        .unwrap()
+        .clone()
+}
+
+// req: SCH-001 (a failed placement's metric as recorded: the job's pool,
+// `NodesAvailable` empty, not null, `ScoreMetaData` null, every count 0;
+// the dev agent's node in `default` is not a candidate; `events.json`,
+// index 3)
+#[test]
+fn failed_placement_metric_serializes_as_recorded() {
+    let v = nodes(1);
+    let j = cf();
+    let mut e = eval("service");
+    e.job_id = "cf".into();
+    let (p, o) = run(&v, &e, Some(&j), None, 1).unwrap();
+    assert!(p.place.is_empty());
+    let mut got = serde_json::to_value(&o.failed_tg_allocs["g"]).unwrap();
+    let mut want = recorded_blocked()["FailedTGAllocs"]["g"].clone();
+    for m in [&mut got, &mut want] {
+        m.as_object_mut().unwrap().remove("AllocationTime");
+    }
+    assert_eq!(got, want);
+    // The job's pool when it names none: `default`; a node that was ranked
+    // gives `ScoreMetaData`.
+    let mut j = job(vec![group("g", 1, 50), group("h", 1, 5000)]);
+    j.node_pool = String::new();
+    let (_, o) = ok(&v, Some(&j));
+    let h = &o.failed_tg_allocs["h"];
+    assert_eq!(h.node_pool, "default");
+    assert_eq!(
+        h.nodes_available,
+        Some(IndexMap::from([("dc1".to_string(), 1)]))
+    );
+    assert_eq!((h.nodes_evaluated, h.nodes_in_pool), (1, 1));
+    assert_eq!(h.score_meta_data, None);
+    let (p, _) = ok(&v, Some(&job(vec![group("g", 1, 50)])));
+    assert_eq!(p.place[0].metric.score_meta_data.as_ref().unwrap().len(), 1);
+    assert_eq!(p.place[0].metric.node_pool, "default");
+}
+
+// req: SCH-006 (every run's outcome carries its annotations, asked for or
+// not: the groups' counts and no preempted allocations; a stopped job's
+// groups all zero, a purged job none; `events.json`, indexes 5, 30, 32)
+#[test]
+fn the_outcome_carries_the_annotations() {
+    let v = nodes(1);
+    let j = cf();
+    let (p, o) = ok(&v, Some(&j));
+    assert!(p.annotations.is_none());
+    let updates = o.annotations.desired_tg_updates.as_ref().unwrap();
+    assert_eq!(updates.keys().collect::<Vec<_>>(), ["g"]);
+    assert_eq!(
+        serde_json::to_value(&o.annotations).unwrap(),
+        serde_json::json!({
+            "DesiredTGUpdates": {"g": {
+                "Canary": 0, "DestructiveUpdate": 0, "Disconnect": 0, "Ignore": 0,
+                "InPlaceUpdate": 0, "Migrate": 0, "Place": 1, "Preemptions": 0,
+                "Reconnect": 0, "RescheduleLater": 0, "RescheduleNow": 0, "Stop": 0
+            }},
+            "PreemptedAllocs": null
+        })
+    );
+    // Asked for, the plan's are the same.
+    let mut e = eval("service");
+    e.annotate_plan = true;
+    let (p, o) = run(&v, &e, Some(&j), None, 1).unwrap();
+    assert_eq!(p.annotations.as_ref(), Some(&o.annotations));
+    // Stopped: the group, all zero.
+    let mut stopped = cf();
+    stopped.stop = true;
+    let (_, o) = ok(&v, Some(&stopped));
+    let g = o.annotations.desired_tg_updates.as_ref().unwrap()["g"]
+        .clone()
+        .unwrap();
+    assert_eq!(g, ronin_structs::DesiredUpdates::default());
+    assert_eq!(o.queued, IndexMap::from([("g".to_string(), 0)]));
+    // Purged: no group.
+    let (_, o) = ok(&v, None);
+    assert_eq!(o.annotations.desired_tg_updates, Some(IndexMap::new()));
+    assert_eq!(o.annotations.preempted_allocs, None);
+}
