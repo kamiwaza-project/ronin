@@ -54,6 +54,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H16 | Snapshot, Raft and autopilot routes | `/v1/operator/snapshot` save and restore in the dev agent (recorded against a 2.0.7 server without `-dev`, SNAP-001/002 through HTTP), `/v1/operator/raft/configuration`, `peer`, `transfer-leadership`, the autopilot configuration (stored, bootstrapped, written with `cas`) and health, all recorded against 2.0.7 | — (several servers and real transfers wait for Raft; encrypted variables for the keyring) |
 | H17 | Metrics | `/v1/metrics` as JSON and with `format=prometheus` (API-009): the server gauges (broker, blocked evaluations, plan queue, job status, Raft peers, autopilot) in go-metrics' display form and the Prometheus exposition text, `ronin-telemetry::metrics`, recorded against 2.0.7 | — (counters, samples, statsd and the `telemetry {}` block wait for measurements and the agent configuration doc) |
 | H18 | Event stream | `/v1/event/stream` (API-007): events from every committed write (a change journal in `Txn`), an event broker of 100 frames in the dev agent, the `index`, `topic` and `namespace` filters and 30-second heartbeats, recorded against 2.0.7 | — (ACL checks, the non-OSS topics, the buffer setting and client-driven events wait for Phase 2/3 and the agent configuration doc) |
+| H19 | Scheduler parity | the dev agent's writes for a job it cannot place match the recorded 2.0.7 sequence (the blocked evaluation on its own, the plan carrying the evaluation, the completion), the deployment watcher's evaluations, job status while blocked and while stopping, the periodic and parameterized defaults and the answers' headers; `events` joins the compat-api defaults | — (placements on real nodes, the client and Raft; the job-status rule stays provisional until the probes in Q119 are recorded) |
 
 ## Open Questions
 
@@ -3229,3 +3230,221 @@ Not in H18:
 - **Events and state agree:** a frame is published only after its commit, so a client that reads the object on receipt sees at least that index (Task 87, `the_log_publishes_after_commit`).
 - **Large payloads under the store's lock:** frames hold `Arc`s of the written objects. JSON encoding happens in the route, per subscriber, outside every lock.
 - **Writes with no events or new writes:** every `Write` variant is covered by `tag`. A new variant must not silently emit nothing (Task 86, `every_write_has_a_tag`, exhaustive).
+
+## H19: Scheduler parity
+
+The `events` scenario (H18, Task 85) recorded what Nomad 2.0.7's dev agent writes, index by index, for a job it cannot place (pool `empty`). The Task 89 replay found the dev agent writing a different sequence, so `events` stayed out of the compat-api defaults (Q113, "Task 89"). H19 makes the dev agent write the recorded sequence. The user chose it as H19 on 2026-12-17.
+
+The evidence is `fixtures/api/recorded/events.json`, which records every write as a frame with its payloads. No new recording is needed to start. The reference was down when this was planned, and the probes Q119 lists wait for it.
+
+**What ronin has today:**
+- `SchedulerProcessor::run` (`crates/ronin-server/src/scheduler.rs`) submits the plan, then makes one `write_evals` call. That call carries the completed evaluation and the blocked evaluation together (`eval_writes`, `crates/ronin-server/src/eval_writes.rs`).
+- `PlanResult` writes the plan's allocations and deployment, not its evaluation.
+- The deployment watcher (`crates/ronin-server/src/deployments.rs`) writes a `deployment-watcher` evaluation for a deployment it has not seen yet (`follow_health`: `seen.is_none_or(..)`). Its evaluations carry zero times and the job's `JobModifyIndex`.
+- `summary::job_status` (Q30) keeps a job `pending` while an evaluation is pending or blocked, and makes a stopped job `dead` at once.
+
+**Observed** (`events.json`; `<index:n>` as recorded):
+- **Register of `cf`** (service, `Count` 1, pool `empty`):
+  - At 2, the job and its `job-register` evaluation.
+  - At 3, the blocked evaluation on its own (`EvaluationUpdated`). It has status `blocked`, `TriggeredBy: queued-allocs`, `PreviousEval`, `SnapshotIndex` 2 and the same `FailedTGAllocs` as the completion.
+  - At 4, `PlanResult` with the new deployment (`running`) and the evaluation. The evaluation is still `pending`, and only its `ModifyIndex` changed.
+  - At 5, `EvaluationUpdated` with:
+    - the evaluation `complete`, with `BlockedEval`, `DeploymentID` (the plan's deployment), `PlanAnnotations.DesiredTGUpdates` (`g`: `Place` 1, all others 0, `PreemptedAllocs` null), `QueuedAllocations {"g":1}` and `SnapshotIndex` 2;
+    - the job, now `running`.
+- **`FailedTGAllocs.g`:** `NodePool` is the job's pool (`"empty"`), `NodesAvailable: {}`, `ScoreMetaData: null`, `Scores: null`, and the count fields are 0.
+- **Evaluate** (`cf` again, with the deployment already running):
+  - at 8, the new evaluation (`AllocationUpdateDesiredStatus`);
+  - at 9, its blocked evaluation;
+  - at 10, the completion;
+  - at 11, the earlier blocked evaluation (`<uuid:2>`) `canceled`.
+  
+  There is no `PlanResult`, because the plan changed nothing.
+- **A periodic child and a dispatched child** (batch, no deployment): the same three writes (evaluation, blocked, completion), with no `PlanResult`, and the child stays `pending` (no `Job` event at the completion).
+  - The parents have `Periodic.TimeZone: "UTC"` and `ParameterizedJob.Payload: "optional"` without having sent them.
+  - A dispatched child keeps its parent's `ParameterizedJob`.
+- **Pause and resume of `cf`'s deployment:**
+  - at 20, `paused`;
+  - at 21, `running` and a `pending` `deployment-watcher` evaluation in one write. The evaluation has `DeploymentID`, `CreateTime`/`ModifyTime` set and no `JobModifyIndex`;
+  - then, as for evaluate: at 22 blocked, at 23 complete, at 24 the previous blocked evaluation canceled.
+  
+  No watcher evaluation was written when the deployment was created at 4.
+- **Stop of `cf`:**
+  - at 28, `JobDeregistered`: the job has `Stop: true` and is still `running`, and its `job-deregister` evaluation;
+  - at 29, `PlanResult` with the deployment `cancelled` (`Cancelled because job is stopped`) and the evaluation;
+  - at 30, the blocked evaluation `canceled`, the deregister evaluation `complete` and the job `dead`.
+- **The answers:**
+  - A variable write or delete answers `Vary: Origin`.
+  - Periodic force, dispatch and stable answer `X-Nomad-Index` without `X-Nomad-KnownLeader`, `X-Nomad-LastContact` and the next-token header.
+  - Stable's body is `{"Index"}` only.
+
+Not in H19:
+- placements on real nodes, and the job statuses that follow from them (they need a client);
+- recording the Q119 probes (they need the reference);
+- compat-sched parity (it needs the protocol team's recordings).
+
+**Precondition for execution:** the dev container's disk had 286 MB free on 2026-12-17, with `rsmad-target` taking about 70 GB. Builds, `./dev cov` and `./dev compat-api` need it pruned first. That is the user's step.
+
+### H19 Open Questions
+
+- **Q117 (the order of a run's writes, recorded):**
+  - A run that cannot place everything writes its blocked evaluation on its own first.
+  - Then, if the plan changes anything, `PlanResult` commits the plan together with the run's evaluation unchanged except for its `ModifyIndex`.
+  - Last comes the completion: the evaluation with its outcome and `BlockedEval`.
+  - A plan that is refreshed and rerun (the `MAX_PLANS` loop) keeps the run's one blocked evaluation. Its ID is fixed for the run, and a rerun rewrites the same evaluation (provisional; unobserved).
+  - The completion carries `DeploymentID`: the ID of the job's latest deployment after the plan, terminal or not. It is recorded for a new deployment (5), an existing one (10), a watcher evaluation (23) and a stop that cancelled it (30). The purge's completion (32), and children without a deployment (15, 19), carry none (provisional: a purged job's deployment counts as gone).
+- **Q118 (the watcher's evaluations, recorded where observed):**
+  - A deployment the watcher sees for the first time is not evaluated unless it already has healthy allocations (provisional; recorded only for a new deployment with none).
+  - A resumed deployment is evaluated in the same write as its status change (recorded).
+  - A watcher evaluation carries `CreateTime` and `ModifyTime` (the write's time) and no `JobModifyIndex` (zero, left out).
+- **Q119 (job status; revises Q30; provisional):**
+  - A job that is not stopped is:
+    - `running` with a non-terminal allocation, or as a periodic or parameterized parent (as before);
+    - `running` with a non-terminal deployment (`running`, `paused`, `pending`; recorded for `running`);
+    - `pending` with a pending or blocked evaluation and none of these;
+    - `dead` after it ran (as before).
+  - A stopped job keeps its status while a `job-deregister` evaluation of it is pending, and is `dead` after (recorded).
+  - To record when the reference is up:
+    - a service job without an `update` block (no deployment) that cannot be placed;
+    - a paused deployment's job;
+    - a stop whose evaluation is still pending at a read.
+- **Q120 (defaults and children, recorded):**
+  - Registration fills `Periodic.TimeZone` with `"UTC"` when it is empty and `ParameterizedJob.Payload` with `"optional"` when it is empty. An explicit value stays.
+  - A dispatched child keeps its parent's `ParameterizedJob`.
+  - Schedules still read an empty time zone as UTC, so restored jobs without it behave the same.
+- **Q121 (answers, recorded):**
+  - `PUT` and `DELETE /v1/var/:path` answer `Vary: Origin` in place of `Vary: Accept-Encoding`. Whether they compress is unrecorded, so they keep compressing.
+  - Periodic force, dispatch and stable answer only `X-Nomad-Index` from the query meta.
+  - Stable's body is `{"Index"}`.
+
+### H19 Interfaces
+
+- `crates/ronin-server/src/eval_writes.rs`:
+  - `pub struct EvalWrites { pub update: Option<Evaluation>, pub create: Vec<Evaluation> }`: `update` becomes an `Option`, so a write can carry only the blocked evaluation.
+  - `pub fn blocked_eval(eval: &Evaluation, outcome: &Outcome, id: &str, snapshot_index: u64, now: i64) -> Option<Evaluation>`
+  - `pub fn eval_writes(eval: &Evaluation, outcome: &Outcome, snapshot_index: u64, blocked_id: Option<&str>, deployment_id: &str, now: i64) -> Evaluation`: the completion only.
+- `crates/ronin-server/src/plan_request.rs`: the plan request names its evaluation. `PlanResult`'s commit rewrites that evaluation at the plan's index when the request is not empty.
+- `crates/ronin-scheduler`: the failed-placement metric is serialized as recorded (`NodePool`, `NodesAvailable: {}`, `ScoreMetaData: null`), and the outcome carries `PlanAnnotations` (`DesiredTGUpdates`).
+- `crates/ronin-server/src/summary.rs`: `job_status` per Q119.
+- `xtask` fixtures:
+  - `pub fn compare(recorded: &Value, replayed: &Value, rules: &Normalize) -> Vec<String>` normalizes both sides with the scenario's current rules before diffing. Normalization is idempotent on recorded placeholders.
+  - Frame events tie-break on their payload with UUIDs masked, before UUIDs are numbered.
+
+### Task 90: Replay that holds still
+
+**Files:**
+- Modify `xtask/src/fixtures.rs` and `fixtures/api/scenarios/events.toml` (`NodePool` `Hash` in `volatile_keys`, as in `node_pools.toml`).
+
+- [ ] **Step 1: write the tests:**
+  - `replay_normalizes_the_recorded_side`: a recording holding a raw `Hash`, compared under rules that mark `Hash` volatile, shows no difference.
+  - `normalizing_twice_changes_nothing`: `normalize` applied to an already normalized recording (placeholders `<uuid:n>`, `<time>`, `<index:n>`, `<volatile>`) leaves it equal.
+  - `uuids_first_seen_in_one_frame_number_by_payload`: two events of one topic and type whose keys are new UUIDs, in either raw order, get the same `<uuid:n>` each.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** `compare` and the tie-break. Run → PASS, gates. `./dev compat-api` still passes its 9 defaults.
+- [ ] **Step 3: commit** `fix(xtask): replay normalizes both sides; frame order without raw UUIDs`.
+
+### Task 91: A run's writes in the recorded order
+
+**Files:**
+- Modify `crates/ronin-server/src/{scheduler.rs,eval_writes.rs,plan_request.rs,commit.rs}` and the sink the processor writes through.
+- Test `crates/ronin-server/tests/` (the scheduler-processor tests) and `crates/ronin-server/tests/events.rs`.
+
+- [ ] **Step 1: write the tests**, all against a `LocalLog` with an `empty` pool and the recorded `cf` job, reading frames from the broker:
+  - `an_unplaceable_register_writes_as_recorded`: the frames after the registration are:
+    - at +1, `Evaluation` `EvaluationUpdated` `blocked`;
+    - at +2, `PlanResult` with `Deployment` and `Evaluation` (`pending`, `ModifyIndex` = +2);
+    - at +3, `EvaluationUpdated`: the evaluation `complete` with `BlockedEval` = the blocked ID, and the `Job`.
+  - `an_empty_plan_writes_no_plan_result`: a second evaluate of `cf` gives blocked, complete, then the previous blocked `canceled`, with no `PlanResult` (Q117).
+  - `a_refreshed_plan_keeps_one_blocked_eval`: with a sink that answers the first submit with `refresh_index`, the run writes one blocked evaluation in total.
+  - `a_redelivered_eval_leaves_one_blocked_eval_live`: when a run is abandoned after its blocked write and its evaluation is redelivered, exactly one blocked evaluation of the job is live afterwards. The other is `canceled` by the leader's duplicate rule.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q117). Run → PASS, gates and mutants on the changed functions.
+- [ ] **Step 3: commit** `fix: a run writes its blocked evaluation, plan and completion as recorded`.
+
+### Task 92: The completion's content
+
+**Files:**
+- Modify `crates/ronin-scheduler` (the failed-placement metric and `DesiredTGUpdates`) and `crates/ronin-server/src/eval_writes.rs`.
+- Test the scheduler crate's metric tests and `crates/ronin-server/tests/events.rs`.
+
+- [ ] **Step 1: write the tests:**
+  - `failed_placement_metric_serializes_as_recorded`: the JSON of the `cf` metric equals `events.json`'s `FailedTGAllocs.g`, apart from `AllocationTime`.
+  - `the_completion_carries_deployment_and_annotations`: after the register, the completion has `DeploymentID` = the plan's deployment, `PlanAnnotations` = `{"DesiredTGUpdates": {"g": {…"Place": 1…}}, "PreemptedAllocs": null}`, `QueuedAllocations {"g": 1}` and `SnapshotIndex` = the registration's index. The blocked evaluation carries the same `FailedTGAllocs`.
+  - `a_stop_completion_carries_the_cancelled_deployment` (index 30), and `a_purge_completion_has_no_deployment` (index 32).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q117). Run → PASS, gates and mutants.
+- [ ] **Step 3: commit** `fix: the completion and the failed-placement metric as recorded`.
+
+### Task 93: The watcher's evaluations
+
+**Files:**
+- Modify `crates/ronin-server/src/deployments.rs`, and the 2.0.7 schema overlay if `JobModifyIndex` 0 is not yet left out (evidence: `events.json` index 21).
+- Test `crates/ronin-server/tests/` (the deployment-watcher tests).
+
+- [ ] **Step 1: write the tests:**
+  - `a_new_deployment_without_health_is_not_evaluated`: no `deployment-watcher` evaluation after the register.
+  - `a_resumed_deployment_is_evaluated_in_its_write`: a resume gives one write with the deployment `running` and a `pending` watcher evaluation with `CreateTime` = `ModifyTime` = the write's time, `DeploymentID` set and no `JobModifyIndex` key in its JSON.
+  - `a_new_deployment_with_health_is_evaluated`: a deployment first seen with one healthy allocation is evaluated (Q118, provisional).
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q118). Run → PASS, gates and mutants.
+- [ ] **Step 3: commit** `fix: the deployment watcher evaluates as recorded`.
+
+### Task 94: Job status
+
+**Files:**
+- Modify `crates/ronin-server/src/summary.rs`, and the summary docs that quote Q30.
+- Test `crates/ronin-server/tests/` (the summary tests).
+
+- [ ] **Step 1: write the tests:**
+  - `blocked_with_a_running_deployment_is_running`: `cf` after its completion is `running`, and the `Job` event rides the completion's write.
+  - `blocked_without_a_deployment_is_pending`: a batch child with a blocked evaluation stays `pending`, with no `Job` event at its completion.
+  - `a_paused_deployment_keeps_running`.
+  - `a_terminal_deployment_does_not_count`: a job with a blocked evaluation whose deployment is `failed` or `cancelled` is `pending`.
+  - `a_stop_keeps_the_status_until_its_evaluation_ends`: `running` at the deregister write, `dead` at its completion.
+  - `a_stop_whose_evaluation_fails_is_dead`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q119). Amend Q30 to point to Q119. Run → PASS, gates and mutants.
+- [ ] **Step 3: commit** `fix: job status while blocked and while stopping`.
+
+### Task 95: Defaults, children and answers
+
+**Files:**
+- Modify `crates/ronin-jobspec/src/canonical.rs`, `crates/ronin-server/src/dispatch.rs`, `crates/ronin-http/src/{job_routes.rs,variables.rs,conventions.rs}`.
+- Test the jobspec canonical tests, `crates/ronin-server/tests/` (the dispatch tests) and `crates/ronin-http/tests/`.
+
+- [ ] **Step 1: write the tests:**
+  - `periodic_time_zone_defaults_to_utc`, and `an_explicit_time_zone_stays` (`Europe/Zurich`).
+  - `parameterized_payload_defaults_to_optional`, and `an_explicit_payload_stays` (`required`).
+  - `a_dispatched_child_keeps_the_parameterized_block`.
+  - `variable_writes_vary_on_origin`: `PUT` and `DELETE` answer `Vary: Origin`, and a variable read still answers `Vary: Accept-Encoding`.
+  - `force_dispatch_and_stable_answer_only_the_index`: no `X-Nomad-KnownLeader` or `X-Nomad-LastContact`, and stable's body is `{"Index"}`.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q120, Q121). Run → PASS, gates. Run all compat-api scenarios: the 9 defaults still pass, so the defaults do not disturb any other recording.
+- [ ] **Step 3: commit** `fix: periodic and parameterized defaults, dispatched children and answer headers as recorded`.
+
+### Task 96: Replay and close
+
+**Files:**
+- Modify `devenv/scripts/compat-api.sh` (`events` joins the defaults, 10 scenarios), and Q113's Task 89 list in this plan.
+- Docs: `docs/protocol/http-api.md`, wherever it states the job status or write order.
+
+- [ ] **Step 1:** run `./dev compat-api events`. Expected: 0 violations. For each one left, decide whether ronin is wrong (fix it here) or the recording cannot be matched without a client (rule it in Q113, and keep `events` out with the count). Either way, every decision goes in the Q.
+- [ ] **Step 2:** move Q113's Task 89 list to "fixed in H19", item by item. Then run:
+  - all gates and schema-check;
+  - the coverage baseline;
+  - mutants on the changed lines, with `CARGO_TARGET_DIR` unset;
+  - `./dev compat-api` (10 scenarios).
+- [ ] **Step 3: commit** `test: the events scenario replays against the dev agent`.
+
+### H19 Review Focus
+
+- **A plan that is refreshed and rerun:** the run still writes one blocked evaluation, not one per attempt (Task 91, `a_refreshed_plan_keeps_one_blocked_eval`).
+- **A run that dies between its blocked write and its completion:** the redelivered evaluation leaves exactly one blocked evaluation live, and the blocked tracker does not keep a stale one (Task 91, `a_redelivered_eval_leaves_one_blocked_eval_live`).
+- **A deployment that is already over:** a failed or cancelled deployment does not keep a blocked job `running` (Task 94, `a_terminal_deployment_does_not_count`).
+- **A stop whose evaluation never completes:** the job does not stay `running` forever once that evaluation has failed (Task 94, `a_stop_whose_evaluation_fails_is_dead`).
+- **Defaults against explicit values:** an explicit time zone or payload is never overwritten, and an empty time zone in a restored job still schedules as UTC (Task 95, `an_explicit_time_zone_stays`, `an_explicit_payload_stays`).
