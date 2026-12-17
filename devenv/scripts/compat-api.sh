@@ -6,17 +6,13 @@
 #
 # Each scenario runs against a fresh agent.
 #
-# Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status
-# conventions, node_pools, namespaces, variables, operator, raft, snapshot and metrics, the scenarios a dev agent
-# without a client passes)
-#
-# `events` is not among them yet: its replay fails on the dev agent's
-# scheduler writes for a job it cannot place (the order of the blocked
-# evaluation and the plan, the deployment watcher's evaluation, job status;
-# jobs HTTP API plan Q113, Task 89). Run it as `compat-api events`.
+# Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status,
+# conventions, node_pools, namespaces, variables, operator, raft, snapshot,
+# metrics and events, the scenarios a dev agent without a client passes;
+# `events` since H19, jobs HTTP API plan Q113)
 set -eu
 
-[ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables operator raft snapshot metrics
+[ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables operator raft snapshot metrics events
 target=${CARGO_TARGET_DIR:-target}
 out="$target/compat-api"
 addr=127.0.0.1:4646
