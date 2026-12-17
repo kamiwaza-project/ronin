@@ -3051,14 +3051,35 @@ Not in H18:
     - nodes the timers mark down or disconnected are `NodeRegistration`;
     - garbage collection and snapshot restores emit nothing.
   - Only the topics `Job`, `Evaluation`, `Allocation`, `Deployment`, `Node`, `NodePool` and `Variable` exist in ronin. Namespaces, configurations, job versions and summaries emit nothing.
+  - (Task 89, the `events` replay against the dev agent) The types ronin gives each write agree with the recording. The frames differ because the dev agent's scheduler writes a different sequence for a job it cannot place, so `events` stays out of the compat-api defaults until a scheduler milestone fixes these (ronin is wrong in each but the last; the recording is `fixtures/api/recorded/events.json`):
+    - the reference writes the blocked evaluation on its own (`EvaluationUpdated`) before the plan, its plan rewrites the evaluation (`PlanResult` carries it, still `pending`), and the evaluation completes in a third write; ronin's plan carries only the deployment, and the completed and the blocked evaluation share one write;
+    - ronin's deployment watcher writes an evaluation for the new deployment (`DeploymentStatusUpdate`, `deployment-watcher`), and then cancels the duplicate blocked evaluation; the reference writes neither;
+    - the reference's job is `running` once its evaluation completes with a blocked evaluation and a running deployment, and still `running` in its stop's `JobDeregistered` frame; ronin's Q30 keeps it `pending`, and makes it `dead` at the stop;
+    - the reference's `FailedTGAllocs` metric names the pool (`NodePool: "empty"`), has `NodesAvailable: {}` and `ScoreMetaData: null`; ronin's has `""`, `null` and `[]`;
+    - the reference's watcher evaluations have times and no `JobModifyIndex`; ronin's have zero times and the job's index;
+    - a periodic job gets `Periodic.TimeZone: "UTC"` and a parameterized one `ParameterizedJob.Payload: "optional"` in the reference, and a dispatched child keeps its parent's `ParameterizedJob`; ronin leaves the first two empty and the child's `ParameterizedJob` `null`;
+    - the reference answers a variable write and delete with `Vary: Origin`, and periodic force, dispatch and stable without `KnownLeader`, `LastContact` and `NextToken` (stable also without `JobModifyIndex`); ronin sends `Vary: Accept-Encoding` and the query meta;
+    - a new pool's `Hash` differs; `node_pools.toml` treats it as volatile, and `events.toml` should too at its next recording (not ronin's fault).
+  - Fixed in Task 89: pending and blocked evaluations leave out zero `SnapshotIndex` and unset `PlanAnnotations` and `QueuedAllocations` (schema overlay), and a deployment cancelled because its job is stopped (or gone, provisional) says `Cancelled because job is stopped` (`DESC_DEPLOYMENT_JOB_STOPPED`, recorded here and in `snapshot.toml`).
 - **Q114 (the buffer, provisional):**
   - The dev agent keeps the last 100 frames (the docs' `event_buffer_size` default, counted in frames as the observed 101 suggests).
   - A subscriber that falls more than the buffer behind skips to the oldest buffered frame and goes on from there, without an error.
   - Snapshot restores keep the buffer.
-- **Q115 (filters, recorded):**
+- **Q115 (filters, recorded; Task 88 observed the edge cases with `curl` against the 2.0.7 reference on 2026-12-16):**
   - `index`, `topic` and `namespace` behave as observed.
   - `index` parses as Go's `strconv.Atoi` does: an optional sign, then decimal digits. The error text is `Unable to parse index: strconv.Atoi: parsing "<value>": invalid syntax`, or `…: value out of range` past `i64`.
-  - A negative `index` answers 400 `Unable to parse index: must not be negative` (provisional: the reference sends a broken answer).
+    - The digits are read as a `u64` first: `9999999999999999999x` and `9223372036854775808x` are invalid syntax, but digits past `u64` are out of range even with a bad character after them (`99999999999999999999x`). `±99999999999999999999` and `9223372036854775808` are out of range.
+    - The query is form-decoded, so a literal `+` is a space: `index=+1` is 400 `…parsing " 1": invalid syntax`.
+  - The reference answers `index=-1`, `index=-0` and `index=%2B1` with a broken answer (a 400 status line without `X-Nomad-Protocol`, then the stream). ronin (provisional):
+    - a negative `index` is 400 `Unable to parse index: must not be negative`;
+    - `-0` and `%2B1` are read as Atoi reads them, 0 and 1, and answered 200.
+  - Empty and repeated values:
+    - `index=` is 0 and `namespace=` is `default`;
+    - of a repeated `index` or `namespace`, the first decides (`index=1&index=abc` is 200, `index=abc&index=1` is 400);
+    - `topic=` and `topic=Job:` match nothing, and `topic=*:` matches the evaluations without a deployment (their `FilterKeys` hold `""`). These follow from the plain rule.
+  - Checks run in this order: the method, then `index`, then the topics, then the broker (Q116).
+  - Error answers follow the shared conventions: every 400 and 405 has `X-Nomad-Protocol` and `Vary`, and a 400 is compressed under `Accept-Encoding: gzip`. The 200 stream has neither (Q111).
+  - `HEAD` and `OPTIONS` are the 405 `Invalid method`, like `PUT`, `POST` and `DELETE`.
 - **Q116 (without a broker, provisional):** an `Api` whose log has no event broker answers 500 `event broker is not enabled`.
 
 ### H18 Interfaces
