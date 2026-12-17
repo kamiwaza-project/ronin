@@ -1359,3 +1359,129 @@ async fn metrics_over_a_socket() {
     }
     agent.stop().await.unwrap();
 }
+
+/// The lines of an event stream's body, read off `s` past the answer's
+/// head, de-chunked when the head says chunked (Q111: ronin may chunk
+/// where the reference closes the connection).
+struct LineReader {
+    s: tokio::io::BufReader<TcpStream>,
+    chunked: bool,
+    pending: Vec<u8>,
+}
+
+impl LineReader {
+    /// Opens `GET path` on `addr` and reads the answer's head.
+    async fn open(addr: std::net::SocketAddr, path: &str) -> (String, Self) {
+        use tokio::io::AsyncBufReadExt as _;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut s = tokio::io::BufReader::new(s);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            assert!(s.read_line(&mut line).await.unwrap() > 0, "{head}");
+            if line == "\r\n" {
+                break;
+            }
+            head.push_str(&line);
+        }
+        let chunked = head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked");
+        let reader = Self {
+            s,
+            chunked,
+            pending: Vec::new(),
+        };
+        (head, reader)
+    }
+
+    /// The next line of the body, without its newline.
+    async fn line(&mut self) -> String {
+        use tokio::io::AsyncBufReadExt as _;
+        loop {
+            if let Some(at) = self.pending.iter().position(|b| *b == b'\n') {
+                let rest = self.pending.split_off(at + 1);
+                let line = std::mem::replace(&mut self.pending, rest);
+                return String::from_utf8(line[..at].to_vec()).unwrap();
+            }
+            if self.chunked {
+                let mut size = String::new();
+                assert!(self.s.read_line(&mut size).await.unwrap() > 0, "ended");
+                let size = usize::from_str_radix(size.trim(), 16).unwrap();
+                assert!(size > 0, "the stream ended");
+                let mut data = vec![0; size + 2];
+                self.s.read_exact(&mut data).await.unwrap();
+                data.truncate(size);
+                self.pending.extend(data);
+            } else {
+                let mut data = [0; 4096];
+                let n = self.s.read(&mut data).await.unwrap();
+                assert!(n > 0, "the stream ended");
+                self.pending.extend(&data[..n]);
+            }
+        }
+    }
+}
+
+// req: API-007 (over a socket: a stream of the Job topic sends `{}` at
+// once, then the frame of a registration; a client that hangs up leaves
+// no subscriber, and the agent goes on answering; plan Q111, Q113)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let broker = agent.log().events().expect("the dev agent has a broker");
+    let (head, mut lines) = LineReader::open(addr, "/v1/event/stream?topic=Job").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/json"),
+        "{head}"
+    );
+    assert_eq!(lines.line().await, "{}");
+    let registered = call(
+        addr,
+        "PUT",
+        "/v1/jobs",
+        &batch_body("first", 1, &serde_json::json!({})),
+    )
+    .await;
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let line = lines.line().await;
+            let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let events = frame["Events"].as_array().cloned().unwrap_or_default();
+            if events.iter().any(|e| e["Type"] == "JobRegistered") {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("the JobRegistered frame within 5 s");
+    assert_eq!(frame["Index"], registered["JobModifyIndex"], "{frame}");
+    let event = &frame["Events"][0];
+    assert_eq!(event["Topic"], "Job", "{frame}");
+    assert_eq!(event["Key"], "first", "{frame}");
+    assert_eq!(event["Namespace"], "default", "{frame}");
+    assert_eq!(event["Payload"]["Job"]["ID"], "first", "{frame}");
+    assert_eq!(broker.subscribers(), 1);
+    drop(lines);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while broker.subscribers() > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the closed stream unsubscribes");
+    let second = call(
+        addr,
+        "PUT",
+        "/v1/jobs",
+        &batch_body("second", 1, &serde_json::json!({})),
+    )
+    .await;
+    assert!(second["EvalID"].is_string(), "{second}");
+    agent.stop().await.unwrap();
+}

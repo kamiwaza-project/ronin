@@ -9,6 +9,11 @@
 # Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status
 # conventions, node_pools, namespaces, variables, operator, raft, snapshot and metrics, the scenarios a dev agent
 # without a client passes)
+#
+# `events` is not among them yet: its replay fails on the dev agent's
+# scheduler writes for a job it cannot place (the order of the blocked
+# evaluation and the plan, the deployment watcher's evaluation, job status;
+# jobs HTTP API plan Q113, Task 89). Run it as `compat-api events`.
 set -eu
 
 [ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables operator raft snapshot metrics
