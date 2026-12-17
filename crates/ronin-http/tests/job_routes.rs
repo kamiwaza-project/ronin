@@ -827,7 +827,11 @@ mod dispatch {
         assert_eq!(id.len(), format!("param/dispatch-{NOW}-").len() + 8);
         let s = log.reader().snapshot();
         let child = s.job("default", id).unwrap();
-        assert_eq!(child.payload.as_ref().unwrap().0, b"hi");
+        // Stored as a snappy block (Q120).
+        assert_eq!(
+            child.payload.as_ref().unwrap().0,
+            ronin_server::dispatch::snappy_block(b"hi")
+        );
         assert_eq!(child.meta.as_ref().unwrap()["k"], "v");
         assert_eq!(s.eval(got["EvalID"].as_str().unwrap()).unwrap().job_id, id);
         let read = ok(
@@ -909,7 +913,7 @@ mod dispatch {
         let s = log.reader().snapshot();
         assert_eq!(
             s.job("default", &id).unwrap().payload.as_ref().unwrap().0,
-            b"anything at all"
+            ronin_server::dispatch::snappy_block(b"anything at all")
         );
         let uri = "/v1/job/param/dispatch/payload?idempotency_token=tok";
         let first = json_of(common::send_raw(api.clone(), "POST", uri, b"one").await).await;

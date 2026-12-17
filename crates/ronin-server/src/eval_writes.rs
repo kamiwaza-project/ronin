@@ -28,6 +28,7 @@ use ronin_state::State;
 use ronin_structs::go::GoTime;
 use ronin_structs::{AllocMetric, Evaluation};
 
+use crate::commit::EVAL_CANCELED;
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 
 /// Triggered by: allocations the scheduler could not place (docs).
@@ -55,6 +56,14 @@ pub const TRIGGER_JOB_SCALING: &str = "job-scaling";
 /// Status description of a blocked evaluation (docs).
 pub const DESC_BLOCKED: &str = "created to place remaining allocations";
 
+/// Status description of a blocked evaluation canceled by its job's
+/// evaluation `id`, which placed everything (recorded: `events.json`,
+/// index 30). The ID is quoted as Go's `%q` quotes it.
+#[must_use]
+pub fn desc_successful(id: &str) -> String {
+    format!("evaluation {id:?} successful")
+}
+
 const NANOS: i64 = 1_000_000_000;
 
 /// One evaluation write of a run (jobs HTTP API plan Q117): its blocked
@@ -63,8 +72,9 @@ const NANOS: i64 = 1_000_000_000;
 pub struct EvalWrites {
     /// The run's evaluation, with its outcome.
     pub update: Option<Evaluation>,
-    /// Evaluations written with it: the run's blocked evaluation, or one
-    /// it no longer needs, canceled.
+    /// Evaluations written with it, before it: the run's blocked
+    /// evaluation, or the job's blocked evaluations it no longer needs,
+    /// canceled ([`stale_blocked`]).
     pub create: Vec<Evaluation>,
 }
 
@@ -155,6 +165,38 @@ pub fn eval_writes(
         .clone_into(&mut update.blocked_eval);
     update.modify_time = now;
     update
+}
+
+/// The blocked evaluations a run of `eval` that placed everything
+/// cancels in its completion's write (recorded: `events.json`, index 30,
+/// jobs HTTP API plan Q117): the job's blocked evaluations in `state` but
+/// `eval` itself, and `own`, the one an earlier attempt of the run wrote,
+/// when `state` does not have it yet. Each is `canceled` at `now`, naming
+/// `eval` ([`desc_successful`]).
+#[must_use]
+pub fn stale_blocked(
+    state: &State,
+    eval: &Evaluation,
+    own: Option<&Evaluation>,
+    now: i64,
+) -> Vec<Evaluation> {
+    let mut canceled: Vec<Evaluation> = state
+        .evals_by_job(&eval.namespace, &eval.job_id)
+        .filter(|b| b.status == EVAL_BLOCKED && b.id != eval.id)
+        .map(|b| b.as_ref().clone())
+        .collect();
+    if let Some(own) = own
+        && !canceled.iter().any(|b| b.id == own.id)
+    {
+        canceled.push(own.clone());
+    }
+    let description = desc_successful(&eval.id);
+    for b in &mut canceled {
+        EVAL_CANCELED.clone_into(&mut b.status);
+        description.clone_into(&mut b.status_description);
+        b.modify_time = now;
+    }
+    canceled
 }
 
 /// The follow-up evaluations of `outcome` for `eval` of a `job_type` job,

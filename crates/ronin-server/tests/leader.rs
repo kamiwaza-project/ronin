@@ -690,6 +690,59 @@ fn a_run_that_names_none_tracks_what_it_blocked() {
     assert_eq!(cancels(&mut l), ["b1"]);
 }
 
+// req: spec 05 §3 (a complete evaluation that names none placed
+// everything: what its runs blocked is cancelled, not tracked; Q117)
+#[test]
+fn a_complete_run_that_names_none_cancels_what_it_blocked() {
+    let mut l = running_p();
+    l.eval_committed(follows("b1", "p", 5), 12);
+    l.eval_committed(follows("b2", "p", 7), 13);
+    l.eval_committed(eval("p", "web", "complete"), 14);
+    assert_eq!(tracked(&l), None);
+    assert_eq!(cancels(&mut l), ["b1", "b2"]);
+    assert_eq!(l.blocked().stats().total_blocked, 0);
+}
+
+// req: spec 05 §3 (a held blocked evaluation the completion's write
+// cancels is not cancelled twice; Q117, recorded `from-stop`, index 30)
+#[test]
+fn a_held_blocked_evaluation_cancelled_with_the_completion_is_dropped() {
+    let mut l = running_p();
+    l.eval_committed(follows("b", "p", 5), 12);
+    l.eval_committed(
+        Evaluation {
+            previous_eval: "p".into(),
+            ..eval("b", "web", "canceled")
+        },
+        13,
+    );
+    l.eval_committed(eval("p", "web", "complete"), 13);
+    assert_eq!(tracked(&l), None);
+    assert!(cancels(&mut l).is_empty());
+}
+
+// req: spec 05 §3 (capacity released while a blocked evaluation is held:
+// when its run names it, it is released at once, not tracked; no unblock
+// is lost)
+#[test]
+fn capacity_released_while_held_releases_the_named_one() {
+    let mut l = running_p();
+    l.eval_committed(follows("b", "p", 5), 12);
+    assert_eq!(l.unblock("a", 13), 0, "held, so nothing to release yet");
+    l.eval_committed(
+        Evaluation {
+            blocked_eval: "b".into(),
+            ..eval("p", "web", "complete")
+        },
+        14,
+    );
+    assert_eq!(tracked(&l), None);
+    assert!(cancels(&mut l).is_empty());
+    // In the broker, behind p's unacked delivery of the same job.
+    let stats = l.broker().stats();
+    assert_eq!(stats.total_ready + stats.total_pending, 1, "{stats:?}");
+}
+
 // req: spec 05 §3 (a held blocked evaluation that ends first is dropped;
 // Q117)
 #[test]

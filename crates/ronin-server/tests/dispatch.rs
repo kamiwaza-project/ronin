@@ -12,7 +12,9 @@
 use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
-use ronin_server::dispatch::{DispatchError, DispatchRequest, MAX_PAYLOAD, dispatched_child};
+use ronin_server::dispatch::{
+    DispatchError, DispatchRequest, MAX_PAYLOAD, dispatched_child, snappy_block,
+};
 use ronin_structs::go::Bytes;
 use ronin_structs::{Job, ParameterizedJobConfig};
 
@@ -84,7 +86,9 @@ fn the_child_follows_the_docs_id() {
         "tags belong to the parent's version"
     );
     assert_eq!(child.r#type, "batch");
-    assert_eq!(child.payload, None, "no payload, none stored");
+    // No payload is stored as the snappy block of nothing, as recorded
+    // (events.json, index 17: "AA==").
+    assert_eq!(child.payload, Some(Bytes(vec![0])));
 }
 
 // req: API-001 (IdPrefixTemplate goes into the ID, Q45; the token is kept)
@@ -132,11 +136,12 @@ fn payload_rules() {
         check("forbidden", b"x"),
         Err(DispatchError::PayloadForbidden)
     );
-    assert_eq!(check("forbidden", b""), Ok(None));
+    let stored = |p: &[u8]| Ok(Some(Bytes(snappy_block(p))));
+    assert_eq!(check("forbidden", b""), stored(b""));
     assert_eq!(check("required", b""), Err(DispatchError::PayloadRequired));
-    assert_eq!(check("required", b"x"), Ok(Some(Bytes(b"x".to_vec()))));
-    assert_eq!(check("optional", b"x"), Ok(Some(Bytes(b"x".to_vec()))));
-    assert_eq!(check("", b""), Ok(None));
+    assert_eq!(check("required", b"x"), stored(b"x"));
+    assert_eq!(check("optional", b"x"), stored(b"x"));
+    assert_eq!(check("", b""), stored(b""));
     assert!(check("", &vec![0; MAX_PAYLOAD]).is_ok());
     assert_eq!(
         check("", &vec![0; MAX_PAYLOAD + 1]),
@@ -240,4 +245,34 @@ fn a_dispatched_child_keeps_the_parameterized_block() {
     assert_eq!(child.parameterized_job, p.parameterized_job);
     assert!(child.dispatched);
     assert_eq!(child.parent_id, p.id);
+}
+
+// req: API-001 (a dispatched payload is stored as a snappy block: the
+// length as a varint, then literals; events.json index 17, plan Q120)
+#[test]
+fn payloads_are_stored_as_snappy_blocks() {
+    assert_eq!(snappy_block(b""), [0]);
+    assert_eq!(snappy_block(b"hi"), [2, 1 << 2, b'h', b'i']);
+    // 61 bytes: the length less one in one byte after the tag.
+    let long = vec![7; 61];
+    let got = snappy_block(&long);
+    assert_eq!(got[..3], [61, 60 << 2, 60]);
+    assert_eq!(got[3..], long[..]);
+    // 60 bytes still fit in the tag.
+    assert_eq!(snappy_block(&[7; 60])[..2], [60, 59 << 2]);
+    // 257 bytes: two bytes after the tag; the length takes two varint
+    // bytes. 256 still fit in one.
+    let got = snappy_block(&[1; 257]);
+    assert_eq!(got[..5], [0x81, 0x02, 61 << 2, 0x00, 0x01]);
+    assert_eq!(got.len(), 5 + 257);
+    assert_eq!(snappy_block(&[1; 256])[..4], [0x80, 0x02, 60 << 2, 0xff]);
+    // More than 64 KiB: one literal per 64 KiB.
+    let huge = vec![3; (1 << 16) + 1];
+    let got = snappy_block(&huge);
+    assert_eq!(got[..6], [0x81, 0x80, 0x04, 61 << 2, 0xff, 0xff]);
+    let second = 6 + (1 << 16);
+    assert_eq!(got[second..], [0, 3]);
+    // A 128-byte input: the varint's continuation bit.
+    assert_eq!(snappy_block(&[0; 128])[..2], [0x80, 0x01]);
+    assert_eq!(snappy_block(&[0; 127])[..1], [0x7f]);
 }

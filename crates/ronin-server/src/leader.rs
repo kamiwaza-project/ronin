@@ -22,7 +22,9 @@
 //!   worker holds the evaluation it follows waits for that evaluation to
 //!   end: then the one it names in `BlockedEval` is tracked and the others
 //!   (from runs given up) are cancelled, so a replaced blocked evaluation
-//!   is cancelled after the run's completion (jobs HTTP API plan Q117);
+//!   is cancelled after the run's completion. A complete evaluation that
+//!   names none cancels all; a failed or cancelled one tracks them (jobs
+//!   HTTP API plan Q117);
 //! - [`Leader::node_committed`] releases the blocked evaluations a ready,
 //!   eligible node may help;
 //! - [`Leader::unblock`] does the same for any capacity change of a class;
@@ -107,6 +109,8 @@ use crate::{AckError, BlockedEvals, Broker, BrokerConfig};
 pub const EVAL_PENDING: &str = "pending";
 /// Evaluation status: waiting for capacity.
 pub const EVAL_BLOCKED: &str = "blocked";
+/// Evaluation status: its run is done.
+pub const EVAL_COMPLETE: &str = "complete";
 /// Node status: ready to run work.
 pub const NODE_READY: &str = "ready";
 /// Node scheduling eligibility: accepts new placements.
@@ -518,17 +522,23 @@ impl Leader {
         }
     }
 
-    /// `eval` ended: the blocked evaluations its runs wrote are tracked.
-    /// When it names its blocked evaluation, the others (from runs that
-    /// were given up) are cancelled; otherwise all are tracked, in the
-    /// order written, and the tracker keeps the newest (Q117).
+    /// `eval` ended: what to do with the blocked evaluations its runs
+    /// wrote (Q117).
+    ///
+    /// - The one it names in `BlockedEval` is tracked, and the others (from
+    ///   runs that were given up) are cancelled.
+    /// - A complete evaluation that names none placed everything: all are
+    ///   stale and cancelled. Its run cancels those it saw in the
+    ///   completion's write, so usually none is left.
+    /// - A failed or cancelled one decides nothing: all are tracked, in the
+    ///   order written, and the tracker keeps the newest.
     fn end_run(&mut self, eval: &Evaluation) {
         let Some(held) = self.held.remove(&eval.id) else {
             return;
         };
-        let named = held.iter().any(|h| h.id == eval.blocked_eval);
+        let stale = eval.status == EVAL_COMPLETE || held.iter().any(|h| h.id == eval.blocked_eval);
         for h in held {
-            if named && h.id != eval.blocked_eval {
+            if stale && h.id != eval.blocked_eval {
                 self.blocked.discard(h);
             } else {
                 self.block(h);

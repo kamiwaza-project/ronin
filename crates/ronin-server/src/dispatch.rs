@@ -10,9 +10,13 @@
 //!   `<parent>/dispatch-<template>-<unix seconds>-<suffix>` with an
 //!   `IdPrefixTemplate`; the suffix is the first 8 hex digits of a new
 //!   UUID;
-//! - the child is the parent's spec, `Dispatched`, without the
-//!   `parameterized` block, with `ParentID`, the payload and the parent's
-//!   meta overlaid with the dispatch meta;
+//! - the child is the parent's spec, `Dispatched`, with `ParentID`, the
+//!   payload and the parent's meta overlaid with the dispatch meta;
+//! - the payload is stored in the snappy block format ([`snappy_block`]):
+//!   the recorded child of a dispatch without a payload carries `"AA=="`,
+//!   the one byte that encodes an empty input (`events.json`, index 17;
+//!   jobs HTTP API plan Q120). A literal-only encoding is provisional: a
+//!   compressor may store compressible payloads in fewer bytes;
 //! - `payload = "forbidden"` refuses a payload, `"required"` refuses none,
 //!   `"optional"` (the default) takes either;
 //! - every `meta_required` key must be given, and no key outside
@@ -129,7 +133,7 @@ pub fn dispatched_child(
         name: id,
         parent_id: parent.id.clone(),
         dispatched: true,
-        payload: has_payload.then(|| Bytes(request.payload.clone())),
+        payload: Some(Bytes(snappy_block(&request.payload))),
         meta: (!meta.is_empty()).then_some(meta),
         dispatch_idempotency_token: request.idempotency_token.clone(),
         version: 0,
@@ -141,4 +145,36 @@ pub fn dispatched_child(
         submit_time: 0,
         ..parent.clone()
     })
+}
+
+/// `data` in the snappy block format (format description of the public
+/// `google/snappy` project): its length as a little-endian varint, then
+/// literals of at most 64 KiB, each a tag with its length less one (in the
+/// tag up to 59, else in one or two bytes after it) and the bytes.
+#[must_use]
+pub fn snappy_block(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 8);
+    let mut len = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    while len >= 0x80 {
+        out.push(low_byte(len & 0x7f) | 0x80);
+        len >>= 7;
+    }
+    out.push(low_byte(len));
+    for chunk in data.chunks(1 << 16) {
+        let n = u64::try_from(chunk.len()).unwrap_or(u64::MAX) - 1;
+        if n < 60 {
+            out.push(low_byte(n) << 2);
+        } else if n < 0x100 {
+            out.extend([60 << 2, low_byte(n)]);
+        } else {
+            out.extend([61 << 2, low_byte(n), low_byte(n >> 8)]);
+        }
+        out.extend_from_slice(chunk);
+    }
+    out
+}
+
+/// The low byte of `n`.
+fn low_byte(n: u64) -> u8 {
+    n.to_le_bytes().first().copied().unwrap_or(0)
 }

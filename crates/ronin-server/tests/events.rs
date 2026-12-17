@@ -1128,6 +1128,48 @@ async fn a_stop_completion_carries_the_cancelled_deployment() {
     s.stop().await;
 }
 
+// req: API-007 (a stop that places everything cancels the job's blocked
+// evaluation in its completion's write, before it, naming itself; Q117,
+// recorded `from-stop`, index 30)
+#[tokio::test]
+async fn a_stop_cancels_the_blocked_eval_with_its_completion() {
+    let mut s = stack::start(|sink| sink).await;
+    s.register("e-reg").await;
+    s.settle().await;
+    let blocked = s.evals_with("blocked");
+    let [b] = blocked.as_slice() else {
+        panic!("{blocked:#?}")
+    };
+    s.deregister("e-stop", false).await;
+    let frames = s.frames_until(|f| has_eval(f, "e-stop", "complete")).await;
+    let last = stack::events(frames.last().unwrap())
+        .into_iter()
+        .map(|(t, _, p)| (t, p["ID"].as_str().unwrap(), p["Status"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        last,
+        [
+            ("Evaluation", b.id.as_str(), "canceled"),
+            ("Evaluation", "e-stop", "complete"),
+            ("Job", "cf", "dead"),
+        ]
+    );
+    let canceled = payload(&frames, "Evaluation", &b.id, "canceled");
+    let recorded = recorded_eval("<index:30>", "canceled");
+    assert_eq!(
+        canceled["StatusDescription"],
+        "evaluation \"e-stop\" successful"
+    );
+    assert_eq!(
+        recorded["StatusDescription"],
+        "evaluation \"<uuid:12>\" successful"
+    );
+    s.settle().await;
+    assert_eq!(s.evals_with("blocked"), []);
+    assert_eq!(s.handle.read(|l| l.blocked().stats().total_blocked), 0);
+    s.stop().await;
+}
+
 // req: API-007 (a purge's completion names no deployment and counts no
 // group; Q117, recorded `from-stop`, index 32)
 #[tokio::test]

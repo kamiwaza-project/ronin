@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use ronin_scheduler::plan::{Blocked, EvalStatus, FollowUp, Outcome};
 use ronin_server::eval_writes::{
     EvalWrites, TRIGGER_QUEUED_ALLOCS, TRIGGER_RESCHEDULE_LATER, TRIGGER_ROLLING_UPDATE,
-    blocked_eval, eval_writes, followup_evals, followup_ids,
+    blocked_eval, eval_writes, followup_evals, followup_ids, stale_blocked,
 };
 use ronin_structs::go::GoTime;
 use ronin_structs::{AllocMetric, DesiredUpdates, Evaluation, PlanAnnotations};
@@ -320,4 +320,53 @@ fn victim_jobs_get_an_evaluation() {
     );
     assert_eq!(TRIGGER_PREEMPTION, "preemption");
     assert!(preemption_evals(&Plan::default(), &s, &SeqIdGen::default(), NOW).is_empty());
+}
+
+// req: SCH-001 (a run that placed everything cancels its job's blocked
+// evaluations, and the one an earlier attempt wrote, naming itself; Q117,
+// recorded `events.json` index 30)
+#[test]
+fn a_successful_run_cancels_its_jobs_blocked_evaluations() {
+    let of = |id: &str, job: &str, status: &str| Evaluation {
+        id: id.into(),
+        job_id: job.into(),
+        status: status.into(),
+        status_description: "created to place remaining allocations".into(),
+        snapshot_index: 4,
+        ..evaluation()
+    };
+    let mut store = ronin_state::StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    for e in [
+        of("b-old", "web", "blocked"),
+        of("p", "web", "pending"),
+        of("done", "web", "canceled"),
+        of("x", "other", "blocked"),
+        // The run's own evaluation, released from blocked.
+        of("e1", "web", "blocked"),
+    ] {
+        txn.upsert_eval(e);
+    }
+    let state = txn.commit();
+    let run = of("e1", "web", "blocked");
+    let own = of("b-own", "web", "blocked");
+    let got = stale_blocked(&state, &run, Some(&own), NOW);
+    let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["b-old", "b-own"]);
+    for e in &got {
+        assert_eq!(
+            (
+                e.status.as_str(),
+                e.status_description.as_str(),
+                e.modify_time,
+                e.snapshot_index
+            ),
+            ("canceled", "evaluation \"e1\" successful", NOW, 4)
+        );
+    }
+    // The earlier attempt's, once the state has it, is canceled once.
+    let got = stale_blocked(&state, &run, Some(&of("b-old", "web", "blocked")), NOW);
+    let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["b-old"]);
+    assert!(stale_blocked(&state, &of("e1", "none", "pending"), None, NOW).is_empty());
 }

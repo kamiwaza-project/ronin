@@ -20,8 +20,9 @@
 //!    starts over, at most [`MAX_PLANS`] plans in all; then fails;
 //! 5. writes the evaluation's completion ([`eval_writes`]), naming the
 //!    blocked evaluation and the job's deployment after the plan
-//!    (`completion_deployment`); one an earlier attempt wrote and the last no
-//!    longer needs is canceled with it. Follow-up evaluations go with the
+//!    (`completion_deployment`). A run that placed everything cancels the
+//!    job's blocked evaluations in the completion's write, an earlier
+//!    attempt's included ([`stale_blocked`]). Follow-up evaluations go with the
 //!    plan whose allocations point to them, and so do the evaluations of
 //!    the jobs it preempts.
 //!
@@ -45,9 +46,9 @@ use ronin_state::{Snapshot, State, StateReader, Table, WatchSet};
 use ronin_structs::{Evaluation, Job};
 
 use crate::applier::PlanResult;
-use crate::commit::EVAL_CANCELED;
 use crate::eval_writes::{
     EvalWrites, blocked_eval, eval_writes, followup_evals, followup_ids, preemption_evals,
+    stale_blocked,
 };
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 use crate::plan_request::{PlanRequest, materialize};
@@ -210,8 +211,9 @@ impl SchedulerProcessor {
                     continue;
                 }
             }
-            // Last the completion. A blocked evaluation an earlier attempt
-            // wrote that this one no longer needs is canceled with it.
+            // Last the completion. When it placed everything, the job's
+            // blocked evaluations (an earlier attempt's included) are
+            // canceled in its write (Q117).
             let needed = outcome.blocked.is_some();
             let update = eval_writes(
                 &eval,
@@ -221,15 +223,11 @@ impl SchedulerProcessor {
                 &deployment_id,
                 now,
             );
-            let create = blocked
-                .filter(|_| !needed)
-                .map(|b| Evaluation {
-                    status: EVAL_CANCELED.to_owned(),
-                    modify_time: now,
-                    ..b
-                })
-                .into_iter()
-                .collect();
+            let create = if needed {
+                Vec::new()
+            } else {
+                stale_blocked(&snapshot, &eval, blocked.as_ref(), now)
+            };
             self.sink
                 .write_evals(
                     token,

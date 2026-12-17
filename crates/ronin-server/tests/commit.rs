@@ -281,7 +281,8 @@ fn a_desired_transition_moves_alloc_modify_index() {
     assert_eq!(a0.alloc_modify_index, 10);
 }
 
-// req: STS-4 (evaluation writes update one and create others)
+// req: STS-4 (evaluation writes update one and create others; the
+// created ones first, as recorded: events.json index 30, plan Q117)
 #[test]
 fn eval_writes_update_and_create() {
     let mut store = store();
@@ -304,7 +305,7 @@ fn eval_writes_update_and_create() {
     assert_eq!((b1.create_index, b1.modify_index), (10, 10));
     assert_eq!(applied.tickets, [t]);
     let ids: Vec<&str> = applied.evals.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(ids, ["e1", "b1"]);
+    assert_eq!(ids, ["b1", "e1"]);
 }
 
 // req: STS-4 (canceled and failed evaluations)
@@ -320,11 +321,28 @@ fn cancel_and_failed_write_their_status() {
         (EVAL_CANCELED, 10, NOW)
     );
     assert_eq!(applied.evals.len(), 1);
+    // A replaced blocked evaluation says so (events.json, index 11).
+    assert_eq!(
+        e1.status_description,
+        "existing blocked evaluation exists for job \"web\""
+    );
+    // A failed one keeps its description.
+    let e = Arc::new(Evaluation {
+        status_description: "kept".into(),
+        ..eval("e2", "pending", 3)
+    });
     let mut txn = store.txn(11).unwrap();
     apply(&mut txn, Write::Failed(vec![e]), NOW).unwrap();
     txn.commit();
-    let e1 = store.reader().snapshot().eval("e1").unwrap().clone();
-    assert_eq!((e1.status.as_str(), e1.modify_index), (EVAL_FAILED, 11));
+    let e2 = store.reader().snapshot().eval("e2").unwrap().clone();
+    assert_eq!(
+        (
+            e2.status.as_str(),
+            e2.modify_index,
+            e2.status_description.as_str()
+        ),
+        (EVAL_FAILED, 11, "kept")
+    );
 }
 
 fn leader() -> Leader {
@@ -1411,14 +1429,16 @@ mod stop_purge_evaluate {
         assert_eq!(applied.evals.len(), 1);
     }
 
-    // req: STS-4 (an evaluation of a job carries the job's own
-    // JobModifyIndex; without ForceReschedule no allocation changes)
+    // req: STS-4 (an evaluation of a job carries the job's ModifyIndex as
+    // its JobModifyIndex, as recorded: events.json index 8, plan Q121;
+    // without ForceReschedule no allocation changes)
     #[test]
     fn evaluate_writes_a_register_evaluation() {
         let mut store = store();
         let mut txn = store.txn(4).unwrap();
         txn.upsert_job(Job {
             job_modify_index: 2,
+            modify_index: 4,
             ..job()
         });
         txn.upsert_alloc(Allocation {
@@ -1431,7 +1451,7 @@ mod stop_purge_evaluate {
         let e = s.eval("x1").unwrap();
         assert_eq!(
             (e.triggered_by.as_str(), e.job_modify_index, e.create_index),
-            (TRIGGER_JOB_REGISTER, 2, 10)
+            (TRIGGER_JOB_REGISTER, 4, 10)
         );
         assert_eq!(s.alloc("af").unwrap().modify_index, 4);
         assert_eq!(applied.evals.len(), 1);

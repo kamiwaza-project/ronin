@@ -77,7 +77,8 @@ pub enum Write {
     Plan(Ticket, PlanResult),
     /// A scheduler run's evaluation writes.
     Evals(Ticket, EvalWrites),
-    /// Blocked evaluations replaced by a newer one: written as canceled.
+    /// Blocked evaluations replaced by a newer one: written as canceled,
+    /// with [`desc_duplicate`].
     Cancel(Vec<Arc<Evaluation>>),
     /// Evaluations that reached the delivery limit: written as failed.
     Failed(Vec<Arc<Evaluation>>),
@@ -411,13 +412,23 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             applied.tickets.push(ticket);
         }
         Write::Evals(ticket, writes) => {
-            for e in writes.update.into_iter().chain(writes.create) {
+            // The created (or canceled) evaluations first, as recorded
+            // (`events.json`, index 30; jobs HTTP API plan Q117).
+            for e in writes.create.into_iter().chain(writes.update) {
                 applied.evals.push(eval(txn, e));
             }
             applied.tickets.push(ticket);
         }
-        Write::Cancel(evals) => end(txn, &evals, EVAL_CANCELED, now, &mut applied),
-        Write::Failed(evals) => end(txn, &evals, EVAL_FAILED, now, &mut applied),
+        Write::Cancel(evals) => {
+            let ended = end(txn, &evals, EVAL_CANCELED, now, |e| {
+                e.status_description = desc_duplicate(&e.job_id);
+            });
+            applied.evals.extend(ended);
+        }
+        Write::Failed(evals) => {
+            let ended = end(txn, &evals, EVAL_FAILED, now, |_| {});
+            applied.evals.extend(ended);
+        }
         Write::Expired(expired) => expire(txn, &expired, now, &mut applied),
         Write::Drain(drain) => drains(txn, drain, now, &mut applied, &mut allocs_written),
         Write::Launches(launches) => {
@@ -468,7 +479,12 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
                 force_reschedule,
                 &mut allocs_written,
             )?;
-            let e = job_eval(eval_id, &e, TRIGGER_JOB_REGISTER, now);
+            // It names the job's last change, its status's included
+            // (recorded: `events.json` index 8, `evaluations.json`).
+            let e = Evaluation {
+                job_modify_index: e.modify_index,
+                ..job_eval(eval_id, &e, TRIGGER_JOB_REGISTER, now)
+            };
             applied.evals.push(eval(txn, e));
         }
         Write::UpsertNodePool(pool) => upsert_node_pool(txn, *pool)?,
@@ -779,17 +795,27 @@ fn end(
     evals: &[Arc<Evaluation>],
     status: &str,
     now: i64,
-    applied: &mut Applied,
-) {
+    describe: impl Fn(&mut Evaluation),
+) -> Vec<Arc<Evaluation>> {
+    let mut ended = Vec::with_capacity(evals.len());
     for e in evals {
-        let current = latest(txn.state(), e);
-        let ended = Evaluation {
+        let mut e = Evaluation {
             status: status.to_owned(),
             modify_time: now,
-            ..current
+            ..latest(txn.state(), e)
         };
-        applied.evals.push(eval(txn, ended));
+        describe(&mut e);
+        ended.push(eval(txn, e));
     }
+    ended
+}
+
+/// Status description of a blocked evaluation replaced by a newer one of
+/// its job `job_id` (recorded: `events.json`, indexes 11 and 24). The ID
+/// is quoted as Go's `%q` quotes it.
+#[must_use]
+pub fn desc_duplicate(job_id: &str) -> String {
+    format!("existing blocked evaluation exists for job {job_id:?}")
 }
 
 /// The state's copy of `e`, or `e` itself.

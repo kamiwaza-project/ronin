@@ -1116,3 +1116,112 @@ async fn a_rerun_that_places_everything_cancels_its_blocked_eval() {
     );
     assert_eq!(job_allocs(&sink.snapshot()).len(), 2);
 }
+
+/// A sink that loses its first plan, after a node of the pool `empty`
+/// joins: the redelivered run places everything.
+struct LoseFirstAddNode {
+    inner: Arc<dyn PlanSink>,
+    log: Mutex<Option<Arc<ronin_server::log::LocalLog>>>,
+    plans: Mutex<usize>,
+}
+
+impl fmt::Debug for LoseFirstAddNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoseFirstAddNode")
+    }
+}
+
+impl PlanSink for LoseFirstAddNode {
+    fn submit(&self, plan: PlanRequest) -> BoxFuture<'_, Result<(PlanResult, u64), ProcessError>> {
+        let first = {
+            let mut n = self.plans.lock().unwrap();
+            *n += 1;
+            *n == 1
+        };
+        if !first {
+            return self.inner.submit(plan);
+        }
+        let log = self.log.lock().unwrap().clone().unwrap();
+        Box::pin(async move {
+            use ronin_server::log::Log;
+            let n = Node {
+                node_pool: "empty".into(),
+                drivers: Some(IndexMap::from([(
+                    "raw_exec".to_string(),
+                    Some(DriverInfo {
+                        detected: true,
+                        healthy: true,
+                        ..Default::default()
+                    }),
+                )])),
+                ..node("n1")
+            };
+            log.write(ronin_server::commit::Write::UpsertNode(Box::new(n)))
+                .await
+                .unwrap();
+            Err(ProcessError("lost".into()))
+        })
+    }
+
+    fn write_evals<'a>(
+        &'a self,
+        token: &'a str,
+        writes: EvalWrites,
+    ) -> BoxFuture<'a, Result<u64, ProcessError>> {
+        self.inner.write_evals(token, writes)
+    }
+}
+
+// req: SCH-001 (a run given up after its blocked write, whose redelivered
+// run places everything, leaves no live blocked evaluation: the
+// completion's write cancels it; Q117)
+#[tokio::test]
+async fn a_redelivered_run_that_places_everything_leaves_no_blocked_eval() {
+    let mut sink = None;
+    let s = stack::start(|inner| {
+        let wrapped = Arc::new(LoseFirstAddNode {
+            inner,
+            log: Mutex::new(None),
+            plans: Mutex::new(0),
+        });
+        sink = Some(Arc::clone(&wrapped));
+        wrapped
+    })
+    .await;
+    let sink = sink.unwrap();
+    *sink.log.lock().unwrap() = Some(Arc::clone(&s.log));
+    s.register("e-reg").await;
+    s.settle().await;
+    assert_eq!(*sink.plans.lock().unwrap(), 2, "lost, then committed");
+    let state = s.state();
+    let e = state.eval("e-reg").unwrap();
+    assert_eq!(
+        (e.status.as_str(), e.blocked_eval.as_str()),
+        ("complete", "")
+    );
+    assert_eq!(state.allocs_by_job("default", "cf").count(), 1);
+    let mine: Vec<_> = state
+        .evals()
+        .filter(|b| b.previous_eval == "e-reg")
+        .collect();
+    let [given_up] = mine.as_slice() else {
+        panic!("{mine:#?}")
+    };
+    assert_eq!(
+        (
+            given_up.status.as_str(),
+            given_up.status_description.as_str(),
+            given_up.modify_index
+        ),
+        (
+            "canceled",
+            "evaluation \"e-reg\" successful",
+            e.modify_index
+        ),
+        "canceled in the completion's write"
+    );
+    assert!(s.evals_with("blocked").is_empty());
+    let blocked = s.handle.read(|l| l.blocked().stats());
+    assert_eq!((blocked.total_blocked, blocked.total_duplicates), (0, 0));
+    s.stop().await;
+}
