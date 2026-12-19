@@ -1,0 +1,191 @@
+# The part of the recording backlog that needs placements (jobs HTTP API
+# plan H21, Task 104, Q130 and Q131): single reads of an allocation and of
+# the node against their table's index, and `all` on a job's allocations.
+# Routes: https://developer.hashicorp.com/nomad/api-docs/allocations,
+# https://developer.hashicorp.com/nomad/api-docs/nodes and
+# https://developer.hashicorp.com/nomad/api-docs/jobs.
+# Recorded only, not replayed against ronin's dev agent: it has no client.
+# The dev reference's client registers its node twice: `ready` at index 9,
+# then again at 10 about a second later, often after the recorder has
+# started. The first step waits for the second registration, so that the
+# node's index does not move during the recording. Each placement waits
+# until its deployment is `successful` (healthy after `MinHealthyTime`), so
+# that no read races an allocation's health update.
+name = "backlog-client"
+description = "allocation and node single reads against their tables, and `all` on a job's allocations"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "AllocModifyIndex",
+  "JobCreateIndex", "EvalCreateIndex", "PreviousEvalIndex", "LastContactIndex",
+  "JobSpecModifyIndex", "DeploymentModifyIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StartedAt", "FinishedAt", "LastEvent", "Time",
+  "RequireProgressBy", "UpdateTime", "Timestamp", "StatusUpdatedAt",
+]
+# Scheduler timing, node attributes whose value follows Go map order, and
+# task states (event times and messages). A SnapshotIndex can be a write
+# that no other key shows.
+volatile_keys = ["AllocationTime", "os.signals", "ComputedClass", "TaskStates", "SnapshotIndex"]
+addresses = true
+
+[[step]]
+name = "node-registered"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+wait = { pointer = "/0/ModifyIndex", equals = 10, attempts = 60, interval_ms = 250 }
+
+
+# --- two placements ---
+
+[[step]]
+name = "pa"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pa","Name":"pa","Type":"service","Datacenters":["*"],"NodePool":"default","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "pa-successful"
+path = "/v1/job/pa/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful", attempts = 120, interval_ms = 250 }
+
+[[step]]
+name = "pb"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pb","Name":"pb","Type":"service","Datacenters":["*"],"NodePool":"default","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "pb-successful"
+path = "/v1/job/pb/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful", attempts = 120, interval_ms = 250 }
+
+
+# --- single reads against their tables (Q130) ---
+
+[[step]]
+name = "pa-allocations"
+path = "/v1/job/pa/allocations"
+expect_status = 200
+capture = { paalloc = "/0/ID" }
+
+[[step]]
+name = "pa-allocation"
+path = "/v1/allocation/${paalloc}"
+expect_status = 200
+
+[[step]]
+name = "allocations"
+path = "/v1/allocations"
+expect_status = 200
+
+[[step]]
+name = "node"
+path = "/v1/node/${node}"
+expect_status = 200
+
+[[step]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+
+
+# --- a second version of pa, then `all` (Q131). The change (`Priority`)
+# updates the allocation in place: a job's allocations list in an order
+# that varies between runs (two allocations swapped places in one of three
+# recordings), so the list keeps one. A purge removes a job's allocations at
+# once in 2.0.7 (`allocations-after-purge`), so allocations of an earlier
+# job of the same ID, which `all` is documented to add, could not be
+# produced. ---
+
+[[step]]
+name = "pa-v1"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pa","Name":"pa","Type":"service","Priority":60,"Datacenters":["*"],"NodePool":"default","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "pa-v1-deployment"
+path = "/v1/job/pa/deployment"
+expect_status = 200
+wait = { pointer = "/JobVersion", equals = 1, attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "pa-v1-successful"
+path = "/v1/job/pa/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful", attempts = 120, interval_ms = 250 }
+
+[[step]]
+name = "pa-v1-allocation"
+path = "/v1/allocations?filter=JobID%20%3D%3D%20%22pa%22"
+expect_status = 200
+wait = { pointer = "/0/JobVersion", equals = 1, attempts = 120, interval_ms = 250 }
+
+# The filter sees the whole allocation, not the list's stub: `JobVersion`
+# is a stub key (the allocation has `Job.Version`), so it is unknown.
+[[step]]
+name = "allocations-filter-stub-key"
+path = "/v1/allocations?filter=JobVersion%20%3D%3D%200"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "pa-all-true"
+path = "/v1/job/pa/allocations?all=true"
+expect_status = 200
+
+[[step]]
+name = "pa-all-1"
+path = "/v1/job/pa/allocations?all=1"
+expect_status = 200
+
+[[step]]
+name = "pa-all-yes"
+path = "/v1/job/pa/allocations?all=yes"
+expect_status = 200
+
+[[step]]
+name = "pa-all-T"
+path = "/v1/job/pa/allocations?all=T"
+expect_status = 200
+
+[[step]]
+name = "pa-all-x"
+path = "/v1/job/pa/allocations?all=x"
+
+[[step]]
+name = "pa-all-0"
+path = "/v1/job/pa/allocations?all=0"
+expect_status = 200
+
+[[step]]
+name = "pa-all-false"
+path = "/v1/job/pa/allocations?all=false"
+expect_status = 200
+
+[[step]]
+name = "pa-all-empty"
+path = "/v1/job/pa/allocations?all="
+expect_status = 200
+
+
+# A purge takes the job's allocations with it, at once.
+[[step]]
+name = "pb-purge"
+method = "DELETE"
+path = "/v1/job/pb?purge=true"
+expect_status = 200
+
+[[step]]
+name = "allocations-after-purge"
+path = "/v1/allocations"
+expect_status = 200

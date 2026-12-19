@@ -239,6 +239,56 @@ Recorded 2026-12-19 (plan H20, Task 97, Q122–Q128), against the dev reference 
     - A missing or `null` count is 0 and accepted (`{"enabled_schedulers":["service","_core"]}` answers `num_schedulers: 0`). Keys match without case (`NUM_SCHEDULERS`, `Enabled_Schedulers`), and of a repeated key the later one wins.
     - `{"num_schedulers":0,"enabled_schedulers":["_core"]}` is accepted; afterwards the config reads `num_schedulers: 0` and the worker list is `{"schedulers": [], "server_id": …}`.
 
+### Backlog (`backlog.toml`, `backlog-client.toml`)
+
+Recorded 2026-12-19 (plan H21, Task 104, Q130–Q134), against the dev reference. Routes: https://developer.hashicorp.com/nomad/api-docs/jobs, https://developer.hashicorp.com/nomad/api-docs/evaluations, https://developer.hashicorp.com/nomad/api-docs/deployments, https://developer.hashicorp.com/nomad/api-docs/allocations, https://developer.hashicorp.com/nomad/api-docs/nodes and https://developer.hashicorp.com/nomad/api-docs/operator/scheduler. `backlog` is client-free, with every job in the pool `empty` (or `p2`). `backlog-client` places allocations on the dev client in the pool `default`, and is recorded only. Step names are given in parentheses.
+
+How the scenarios avoid the reference's races:
+- Each write in `backlog` waits until its evaluation is `complete`, read by ID.
+- A new blocked evaluation makes the leader cancel the older one in a write of its own, and that write comes before or after the completion from run to run. No step reads the canceled evaluation, so its index is never ranked.
+- `/v1/job/:id/evaluations` and `/v1/job/:id/allocations` list in an order that varies between runs (by ID). The scenarios read `/v1/evaluations?filter=…` instead, which is in index order, and keep one allocation per job.
+- The dispatched children sort by their IDs, whose random suffix the recording masks, so `/v1/jobs` is read with `ParentID == ""`.
+- The dev client's node is `ready` at index 9, then registers again at 10 about a second later. `backlog-client` waits for 10 first.
+
+- **Boolean query parameters.** `diffs` on `/v1/job/:id/versions` and `meta` on `/v1/jobs` read as Go's `strconv.ParseBool`:
+  - `true`, `1`, `T` and `True` give the diffs (`diffs-true`, `diffs-1`, `diffs-T`, `diffs-True`);
+  - `0`, `F`, `false` and the empty value give `"Diffs": null` (`diffs-0`, `diffs-F`, `diffs-false`, `diffs-empty`);
+  - `meta=1` adds `Meta` to the stubs (`meta-1`);
+  - anything else is 500 `Failed to parse value of "diffs" (yes) as a bool: strconv.ParseBool: parsing "yes": invalid syntax`, with no index headers (`diffs-yes`, `diffs-x`, and `meta-yes` with its own name).
+  - `all` on `/v1/job/:id/allocations` is not parsed. `true`, `1`, `yes`, `T`, `x`, `0`, `false` and the empty value all answer 200 with the same list (`backlog-client` `pa-all-*`). Allocations of an earlier job with the same ID, which `all` is documented to add, could not be produced: a purge removes the job's allocations at once (`allocations-after-purge`).
+- **A filter naming an unknown field** is 400 `failed to read result page: error finding value in datum: /Bogus at part 0: couldn't find key: struct field with name "Bogus"`, with the selector's name as written (`filter-jobs-unknown`, `filter-evaluations-unknown`). The filter runs over the whole object, not the stub the list answers: on `/v1/allocations`, the stub's `JobVersion` is unknown (the allocation has `Job.Version`) and gets the same 400 (`backlog-client` `allocations-filter-stub-key`). A known field filters as before (`filter-jobs-match`).
+- **A job without `Name`** reads back with `Name` equal to its `ID` (`noname-read`).
+- **Dispatch payloads.**
+  - `Payload` `aGVsbG8=` is stored snappy-encoded. The event stream shows `BRBoZWxsbw==` (`payload-events`), and so does `GET /v1/job/:child/versions` (`child-hello-versions`).
+  - `GET /v1/job/:child` shows the decoded `aGVsbG8=` (`child-hello`).
+  - Without a payload, or with `""` or `null`, the stream shows `AA==` and the job reads `"Payload": null` (`child-none`, `child-empty`, `child-null`).
+- **An unchanged registration** of a service job whose status moved it to `running` answers `JobModifyIndex` equal to the job's `ModifyIndex` (the status write), not its `JobModifyIndex` (`ur-again`), and `EvalCreateIndex` = `Index` for its new evaluation. The job and its only version keep both indexes (`ur-read`, `ur-versions`).
+- **Scale.**
+  - `POST /v1/job/:id/scale` writes a new version even at the current count (`scale-same`, `sc-versions`).
+  - The answer has three ranks: `JobModifyIndex` (the job and its version), then `EvalCreateIndex`, then `Index`, with `X-Nomad-Index` the last. A changed count answers the same way (`scale-two`). The body has `KnownLeader: true`, where registrations and deregistrations answer `false`.
+  - A scale of a job with an active deployment is 400 `job scaling blocked due to active deployment` (`scale-deploying`).
+- **Deregister evaluations.** The purge of a batch job and the stops of a system and a sysbatch job each write a `job-deregister` evaluation of type `service` (`deregister-evaluations`).
+- **Job status.**
+  - A service job with `Update.MaxParallel` 0 that cannot be placed stays `pending` with its blocked evaluation (`mp0-read`).
+  - A job whose deployment is paused stays `running`. The pause answers `EvalCreateIndex: 0` and `EvalID: ""` (`pd-pause`, `pd-read`, `pd-deployment-paused`).
+  - With the broker paused (`PauseEvalBroker`), a job registered and then stopped keeps its status, `pending` here, with `Stop: true` and version 1 (`nj-stopped`). It is `dead` once the broker resumes (`nj-dead`). Meanwhile:
+    - `DELETE /v1/namespace/ns2` is 500 `1 error occurred:\n\t* namespace "ns2" has non-terminal jobs in regions: [global]\n\n` (`ns2-delete`);
+    - `DELETE /v1/node/pool/p2` is 500 with `node pool "p2" has non-terminal jobs in regions: [global]` in the same frame (`p2-delete`).
+  - `PUT /v1/deployment/fail/:id` answers `{DeploymentModifyIndex, EvalCreateIndex, EvalID, Index, RevertedJobVersion: null}`, all at one index (`fd-fail`). The deployment gets `ModifyTime` stamped and `StatusDescription` `Deployment marked as failed` (`fd-deployment-failed`). One later write then does three things (`fd-evaluations`, `fd-dead`):
+    - completes the watcher's evaluation (`deployment-watcher`, with `CreateTime` and `ModifyTime` set and no `JobModifyIndex`);
+    - cancels the job's blocked evaluation, with `StatusDescription` `evaluation "<watcher's>" successful`;
+    - turns the job `dead`.
+- **Evaluation delete by ID** (broker paused). Deleting a pending dispatched child's only evaluation (`delete-child-eval`):
+  - turns the child `dead` at the delete's index (`child-after-delete`);
+  - moves the parent's summary `Children` from `{Pending: 5}` to `{Pending: 4, Dead: 1}` at that index (`pj-summary-before-delete`, `pj-summary-after-delete`);
+  - leaves the parent `running` at its `ModifyIndex` (`pj-after-delete`);
+  - sends no event: the stream from the dispatch has the dispatch's two frames only (`delete-events`).
+- **Single reads answer the object's own index:**
+  - `GET /v1/deployment/:id` (`da-deployment-read`) and `GET /v1/job/:id/summary` (`da-summary`) answer at the object's `ModifyIndex`, while `/v1/deployments` and `/v1/jobs` answer at their tables' later index (`deployments`, `jobs`);
+  - so do `GET /v1/allocation/:id` and `GET /v1/node/:id` (`backlog-client` `pa-allocation`, `node`), against `/v1/allocations` and `/v1/nodes` (`allocations`, `nodes`);
+  - `GET /v1/job/:id/deployment` keeps the deployments table's index (`da-deployment`);
+  - `GET /v1/job/:id/versions` answers at the job's `ModifyIndex` (`diffs-true`, `ur-versions`).
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -263,6 +313,7 @@ Recorded 2026-12-19 (plan H20, Task 97, Q122–Q128), against the dev reference 
 | Node pools (`node_pools.toml`) | `GET /v1/node/pools` (+`prefix`, `per_page`), `GET /v1/node/pool/:name` (+missing), `/jobs`, `/nodes`, upserts by both routes, the write errors, deletes and their errors |
 | Node drain (`node_drain.toml`) | `POST /v1/node/:id/drain` (deadline, none, `{}`, `MarkEligible`, errors), eligibility with a short ID, `PUT /v1/node/:id/purge` (+errors) |
 | Deployments (`deployments.toml`) | `GET /v1/deployments` (+`per_page`, `next_token`, `reverse`), `GET /v1/deployment/:id` (+missing), `/v1/deployment/allocations/:id` (+missing), `POST /v1/deployment/pause`, `promote`, `fail`, `allocation-health`, `unblock` (and their errors) |
+| Backlog (`backlog.toml`, `backlog-client.toml`) | `GET /v1/job/:id/versions` (`diffs`), `GET /v1/jobs` (`meta`, `filter`), `GET /v1/evaluations` (`filter`), `GET /v1/allocations` (`filter`), `GET /v1/job/:id/allocations` (`all`), `POST /v1/job/:id/dispatch` (payloads), `POST /v1/job/:id/scale` (+active deployment), `PUT /v1/jobs` (unchanged, without `Name`), `DELETE /v1/job/:id` (system, sysbatch, purge), `POST /v1/deployment/pause/:id`, `PUT /v1/deployment/fail/:id`, `DELETE /v1/evaluations` (a child's), `DELETE /v1/namespace/:name` and `/v1/node/pool/:name` (pending stop), single reads of deployments, summaries, allocations and nodes |
 
 ## Open items (Phase 1)
 

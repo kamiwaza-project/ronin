@@ -1,0 +1,797 @@
+# The recording backlog of H6–H20 (jobs HTTP API plan H21, Task 104,
+# Q129–Q135): boolean query parameters, filters naming an unknown field, a
+# job without a name, dispatch payloads, an unchanged registration, scaling,
+# deregister evaluations, job status probes (Q119), an evaluation deleted by
+# ID with the broker paused, single reads against their table's index, and a
+# deployment failed by hand.
+# Routes: https://developer.hashicorp.com/nomad/api-docs/jobs,
+# https://developer.hashicorp.com/nomad/api-docs/evaluations,
+# https://developer.hashicorp.com/nomad/api-docs/deployments,
+# https://developer.hashicorp.com/nomad/api-docs/operator/scheduler and
+# https://developer.hashicorp.com/nomad/api-docs/events.
+# Client-free: every job targets the pool `empty` (or `p2`), which has no
+# nodes, and no step waits on anything only a client writes. Each write
+# waits until its evaluation is `complete`, read by ID (the read answers at
+# the evaluation's own index), so that no read races the scheduler. A new
+# blocked evaluation makes the leader cancel the older one in a write of its
+# own, which comes before or after the completion from run to run: no step
+# reads the canceled evaluation or a list of evaluations before later writes,
+# so its index is never seen and the ranks stay put. The stream reads name only the Job, Evaluation
+# and Deployment topics: the dev reference's client registers its node again
+# once per recording, at a step that varies, and its frames are left out.
+name = "backlog"
+description = "booleans, unknown filter fields, names, payloads, unchanged registrations, scale, status probes, eval delete, single reads"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
+  "EvalCreateIndex", "AllocModifyIndex", "DeploymentModifyIndex", "JobSpecModifyIndex",
+  "PreviousEvalIndex", "LastContactIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StatusUpdatedAt", "RequireProgressBy",
+  "LaunchTime",
+]
+# A placement's measured duration; the reference hashes a pool in a way not
+# visible from outside. An evaluation's SnapshotIndex can be the index of
+# the dev reference's node registration (see events.toml).
+volatile_keys = ["AllocationTime", "Hash", "SnapshotIndex"]
+# The dispatched children's IDs carry their launch time.
+volatile_patterns = ['dispatch-\d+-[0-9a-f]{8}']
+addresses = true
+
+[[step]]
+name = "pool"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name":"empty"}'
+expect_status = 200
+raw = true
+
+
+# --- 1. boolean query parameters (Q131) ---
+
+[[step]]
+name = "dv-0"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"dv","Name":"dv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"0"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "dv-0-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "dv-1"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"dv","Name":"dv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"1"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "dv-1-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "diffs-true"
+path = "/v1/job/dv/versions?diffs=true"
+expect_status = 200
+
+[[step]]
+name = "diffs-1"
+path = "/v1/job/dv/versions?diffs=1"
+expect_status = 200
+
+[[step]]
+name = "diffs-T"
+path = "/v1/job/dv/versions?diffs=T"
+expect_status = 200
+
+[[step]]
+name = "diffs-True"
+path = "/v1/job/dv/versions?diffs=True"
+expect_status = 200
+
+[[step]]
+name = "diffs-0"
+path = "/v1/job/dv/versions?diffs=0"
+expect_status = 200
+
+[[step]]
+name = "diffs-F"
+path = "/v1/job/dv/versions?diffs=F"
+expect_status = 200
+
+[[step]]
+name = "diffs-false"
+path = "/v1/job/dv/versions?diffs=false"
+expect_status = 200
+
+[[step]]
+name = "diffs-empty"
+path = "/v1/job/dv/versions?diffs="
+expect_status = 200
+
+[[step]]
+name = "diffs-yes"
+path = "/v1/job/dv/versions?diffs=yes"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "diffs-x"
+path = "/v1/job/dv/versions?diffs=x"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "meta-1"
+path = "/v1/jobs?meta=1"
+expect_status = 200
+
+[[step]]
+name = "meta-yes"
+path = "/v1/jobs?meta=yes"
+expect_status = 500
+raw = true
+
+
+# --- 2. filters naming an unknown field (Q132) ---
+
+[[step]]
+name = "filter-jobs-unknown"
+path = "/v1/jobs?filter=Bogus%20%3D%3D%20%22pending%22"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "filter-evaluations-unknown"
+path = "/v1/evaluations?filter=Nope%20%3D%3D%20%22x%22"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "filter-jobs-match"
+path = "/v1/jobs?filter=ID%20%3D%3D%20%22dv%22"
+expect_status = 200
+
+
+# --- 3. a job without a name (Q133) ---
+
+[[step]]
+name = "noname"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"noname","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "noname-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "noname-read"
+path = "/v1/job/noname"
+expect_status = 200
+
+
+# --- 4. dispatch payloads (Q133) ---
+
+[[step]]
+name = "pj"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pj","Name":"pj","Type":"batch","Datacenters":["*"],"NodePool":"empty","ParameterizedJob":{},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { pjidx = "/JobModifyIndex" }
+
+[[step]]
+name = "dispatch-hello"
+method = "POST"
+path = "/v1/job/pj/dispatch"
+body = '{"Payload":"aGVsbG8="}'
+expect_status = 200
+capture = { c1 = "/DispatchedJobID", e = "/EvalID" }
+
+[[step]]
+name = "dispatch-hello-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "dispatch-none"
+method = "POST"
+path = "/v1/job/pj/dispatch"
+body = '{}'
+expect_status = 200
+capture = { c2 = "/DispatchedJobID", e = "/EvalID" }
+
+[[step]]
+name = "dispatch-none-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "dispatch-empty"
+method = "POST"
+path = "/v1/job/pj/dispatch"
+body = '{"Payload":""}'
+expect_status = 200
+capture = { c3 = "/DispatchedJobID", e = "/EvalID" }
+
+[[step]]
+name = "dispatch-empty-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "dispatch-null"
+method = "POST"
+path = "/v1/job/pj/dispatch"
+body = '{"Payload":null}'
+expect_status = 200
+capture = { c4 = "/DispatchedJobID", e = "/EvalID" }
+
+[[step]]
+name = "dispatch-null-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "child-hello"
+path = "/v1/job/${c1}"
+expect_status = 200
+
+[[step]]
+name = "child-none"
+path = "/v1/job/${c2}"
+expect_status = 200
+
+[[step]]
+name = "child-empty"
+path = "/v1/job/${c3}"
+expect_status = 200
+
+[[step]]
+name = "child-null"
+path = "/v1/job/${c4}"
+expect_status = 200
+
+[[step]]
+name = "child-hello-versions"
+path = "/v1/job/${c1}/versions"
+expect_status = 200
+
+[[step]]
+name = "payload-events"
+path = "/v1/event/stream?topic=Job&index=${pjidx}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+
+# --- 5. an unchanged registration (Q134) ---
+
+[[step]]
+name = "ur"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"ur","Name":"ur","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "ur-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "ur-running"
+path = "/v1/job/ur"
+expect_status = 200
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "ur-again"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"ur","Name":"ur","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "ur-again-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "ur-read"
+path = "/v1/job/ur"
+expect_status = 200
+
+[[step]]
+name = "ur-versions"
+path = "/v1/job/ur/versions"
+expect_status = 200
+
+
+# --- 6. scale (Q134) ---
+
+[[step]]
+name = "sc"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"sc","Name":"sc","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "sc-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sc-blocked"
+path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22sc%22%20and%20Status%20%3D%3D%20%22blocked%22"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "blocked", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "scale-same"
+method = "POST"
+path = "/v1/job/sc/scale"
+body = '{"Count":1,"Target":{"Group":"g"}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "scale-same-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sc-read"
+path = "/v1/job/sc"
+expect_status = 200
+
+[[step]]
+name = "sc-versions"
+path = "/v1/job/sc/versions"
+expect_status = 200
+
+[[step]]
+name = "scale-two"
+method = "POST"
+path = "/v1/job/sc/scale"
+body = '{"Count":2,"Target":{"Group":"g"}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "scale-two-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sc-read-two"
+path = "/v1/job/sc"
+expect_status = 200
+
+[[step]]
+name = "scale-deploying"
+method = "POST"
+path = "/v1/job/ur/scale"
+body = '{"Count":2,"Target":{"Group":"g"}}'
+expect_status = 400
+raw = true
+
+
+# --- 7. deregister evaluations (Q126, Q134) ---
+
+[[step]]
+name = "bj"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"bj","Name":"bj","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "bj-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sy"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"sy","Name":"sy","Type":"system","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "sy-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sb"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"sb","Name":"sb","Type":"sysbatch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "sb-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "bj-purge"
+method = "DELETE"
+path = "/v1/job/bj?purge=true"
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "bj-purge-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sy-stop"
+method = "DELETE"
+path = "/v1/job/sy"
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "sy-stop-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "sb-stop"
+method = "DELETE"
+path = "/v1/job/sb"
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "sb-stop-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "deregister-evaluations"
+path = "/v1/evaluations?filter=TriggeredBy%20%3D%3D%20%22job-deregister%22"
+expect_status = 200
+
+
+# --- 8. job status probes (Q119) ---
+
+[[step]]
+name = "mp0"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"mp0","Name":"mp0","Type":"service","Datacenters":["*"],"NodePool":"empty","Update":{"MaxParallel":0},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "mp0-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "mp0-blocked"
+path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22mp0%22%20and%20Status%20%3D%3D%20%22blocked%22"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "blocked", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "mp0-read"
+path = "/v1/job/mp0"
+expect_status = 200
+
+[[step]]
+name = "pd"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pd","Name":"pd","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "pd-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "pd-deployment"
+path = "/v1/job/pd/deployment"
+expect_status = 200
+capture = { dep = "/ID" }
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "pd-pause"
+method = "POST"
+path = "/v1/deployment/pause/${dep}"
+body = '{"DeploymentID":"${dep}","Pause":true}'
+expect_status = 200
+
+[[step]]
+name = "pd-read"
+path = "/v1/job/pd"
+expect_status = 200
+
+[[step]]
+name = "pd-deployment-paused"
+path = "/v1/deployment/${dep}"
+expect_status = 200
+
+
+# --- 9. with the broker paused: a stop's pending evaluation, and an
+# evaluation deleted by ID (Q119, Q134) ---
+
+[[step]]
+name = "broker-pause"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm":"binpack","PreemptionConfig":{"SystemSchedulerEnabled":true},"PauseEvalBroker":true}'
+expect_status = 200
+
+[[step]]
+name = "ns2"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name":"ns2"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "p2"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name":"p2"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "nj"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"nj","Name":"nj","Namespace":"ns2","Type":"batch","Datacenters":["*"],"NodePool":"p2","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "nj-stop"
+method = "DELETE"
+path = "/v1/job/nj?namespace=ns2"
+expect_status = 200
+
+[[step]]
+name = "nj-stopped"
+path = "/v1/job/nj?namespace=ns2"
+expect_status = 200
+
+[[step]]
+name = "ns2-delete"
+method = "DELETE"
+path = "/v1/namespace/ns2"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "p2-delete"
+method = "DELETE"
+path = "/v1/node/pool/p2"
+expect_status = 500
+raw = true
+
+[[step]]
+name = "dispatch-paused"
+method = "POST"
+path = "/v1/job/pj/dispatch"
+body = '{}'
+expect_status = 200
+capture = { c5 = "/DispatchedJobID", e = "/EvalID", delidx = "/Index" }
+
+[[step]]
+name = "pj-summary-before-delete"
+path = "/v1/job/pj/summary"
+expect_status = 200
+
+[[step]]
+name = "delete-child-eval"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["${e}"]}'
+expect_status = 200
+
+[[step]]
+name = "child-after-delete"
+path = "/v1/job/${c5}"
+expect_status = 200
+
+[[step]]
+name = "pj-after-delete"
+path = "/v1/job/pj"
+expect_status = 200
+
+[[step]]
+name = "pj-summary-after-delete"
+path = "/v1/job/pj/summary"
+expect_status = 200
+
+[[step]]
+name = "delete-events"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&index=${delidx}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "broker-resume"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm":"binpack","PreemptionConfig":{"SystemSchedulerEnabled":true},"PauseEvalBroker":false}'
+expect_status = 200
+
+[[step]]
+name = "nj-dead"
+path = "/v1/job/nj?namespace=ns2"
+expect_status = 200
+wait = { pointer = "/Status", equals = "dead", attempts = 60, interval_ms = 250 }
+
+
+# --- 10. single reads answer the object's index (Q130) ---
+
+[[step]]
+name = "da"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"da","Name":"da","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "da-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "da-running"
+path = "/v1/job/da"
+expect_status = 200
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "db"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"db","Name":"db","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "db-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "db-running"
+path = "/v1/job/db"
+expect_status = 200
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "da-deployment"
+path = "/v1/job/da/deployment"
+expect_status = 200
+capture = { dadep = "/ID" }
+
+[[step]]
+name = "da-deployment-read"
+path = "/v1/deployment/${dadep}"
+expect_status = 200
+
+[[step]]
+name = "da-summary"
+path = "/v1/job/da/summary"
+expect_status = 200
+
+[[step]]
+name = "deployments"
+path = "/v1/deployments"
+expect_status = 200
+
+# The dispatched children are left out: they sort by their IDs, whose
+# random suffix the recording masks.
+[[step]]
+name = "jobs"
+path = "/v1/jobs?filter=ParentID%20%3D%3D%20%22%22"
+expect_status = 200
+
+
+# --- 11. a deployment failed by hand (Q119) ---
+
+[[step]]
+name = "fd"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"fd","Name":"fd","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "fd-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "fd-deployment"
+path = "/v1/job/fd/deployment"
+expect_status = 200
+capture = { fddep = "/ID" }
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "fd-fail"
+method = "PUT"
+path = "/v1/deployment/fail/${fddep}"
+body = '{"DeploymentID":"${fddep}"}'
+expect_status = 200
+
+[[step]]
+name = "fd-deployment-failed"
+path = "/v1/deployment/${fddep}"
+expect_status = 200
+
+# The job turns dead after the watcher's evaluation is done; the evaluations
+# are read once it has.
+[[step]]
+name = "fd-dead"
+path = "/v1/job/fd"
+expect_status = 200
+wait = { pointer = "/Status", equals = "dead", attempts = 60, interval_ms = 250 }
+
+# Through the evaluations list, which is in index order:
+# /v1/job/fd/evaluations comes in an order that varies between runs.
+[[step]]
+name = "fd-evaluations"
+path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22fd%22"
+expect_status = 200

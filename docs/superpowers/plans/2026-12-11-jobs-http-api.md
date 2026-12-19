@@ -3880,29 +3880,36 @@ Probed 2026-12-19 against `hashicorp/nomad:2.0.7` (`-dev`), unplaceable jobs in 
   - `GET /v1/deployment/:id`, `/v1/job/:id/summary`, `/v1/allocation/:id` and `/v1/node/:id` answer at the object's own `ModifyIndex`, as job and evaluation reads do (Task 102). A 404 answers at the table's index.
   - Blocking reads of them wait for the object itself (`blocking::answers_after`).
   - Provisional: the deployment's `/allocations` and the node's `/allocations` lists keep the table's index (lists, like `/v1/jobs`).
+  - Recorded by Task 104 (`backlog` `da-deployment-read`, `da-summary`; `backlog-client` `pa-allocation`, `node`). Also recorded: `GET /v1/job/:id/deployment`, the job's latest deployment, answers at the deployments table's index, not the deployment's own (`backlog` `da-deployment`: the table's index after `db`'s deployment), so it stays as it is.
 - **Q131 (boolean query parameters, recorded for `diffs` and `meta`; revises Q11):**
   - Every boolean query parameter parses as Go's `strconv.ParseBool` (the table in Observed), with an empty value false.
   - Any other value is 500 `Failed to parse value of "<name>" (<value>) as a bool: strconv.ParseBool: parsing "<value>": invalid syntax`.
-  - Provisional: the same for the other boolean parameters (`resources`, `os`, `related` and the rest; `stale` is a presence flag and stays one), and `all` per Task 104's recording.
+  - Provisional: the same for the other boolean parameters (`resources`, `os`, `related` and the rest; `stale` is a presence flag and stays one).
+  - `all` on `/v1/job/:id/allocations` is not parsed as a bool (`backlog-client` `pa-all-*`): `true`, `1`, `yes`, `T`, `x`, `0`, `false` and the empty value all answer 200 with the same list. What `all` adds (the allocations of an earlier job of the same ID, per the public jobs API docs) could not be produced: a purge removes the job's allocations at once (`allocations-after-purge`). ronin takes any value of `all` without error and ignores it (provisional, until a recording shows a difference).
 - **Q132 (filters naming an unknown field, recorded for jobs and evaluations; revises Q33):** a filter whose selector names a field the item has no key for is 400 `failed to read result page: error finding value in datum: /<Field> at part 0: couldn't find key: struct field with name "<Field>"`, before any item is answered. `<Field>` is the selector's first part. Provisional: the same for every filtered list, and for a nested unknown part, the first unknown part with its path.
+  - Recorded by Task 104 (`backlog` `filter-jobs-unknown`, `filter-evaluations-unknown`). The filter runs over the whole object, not the list's stub: on `/v1/allocations`, `JobVersion`, a key of the stub the list answers but not of the allocation (which has `Job.Version`), is the same 400 (`backlog-client` `allocations-filter-stub-key`). The known keys are the full type's.
 - **Q133 (job name and payloads, recorded; settles Q6 and Q120's payload):**
   - Registration and `job plan` fill an empty `Name` with the job's `ID`.
   - The stored payload stays snappy-encoded, and the event stream shows it so.
-  - Reads of a job (`/v1/job/:id`, versions) show the decoded bytes, and `null` for an empty payload.
+  - `GET /v1/job/:id` shows the decoded bytes, and `null` for an empty payload (`backlog` `child-hello`, `child-none`).
+  - Corrected by Task 104: `GET /v1/job/:id/versions` shows the stored bytes, snappy-encoded as the stream shows them (`child-hello-versions`: `BRBoZWxsbw==`).
   - A dispatch with `Payload` `""` or `null` is a dispatch without one.
 - **Q134 (writes, recorded):**
   - An unchanged registration answers `JobModifyIndex` with the stored job's `ModifyIndex`, and rewrites neither the job nor its version. This revises Q124's provisional half, and corrects Task 102's "the stored `JobModifyIndex`".
   - A scale writes a new version even when the count is unchanged, revising Task 102.
     - The answer has three ranks: `JobModifyIndex` (the job), `EvalCreateIndex` (its evaluation), and `Index` after both.
     - ronin may take the last index with a write of its own: scaling events are still not stored (Q42).
-    - Provisional: a scale that changes the count answers the same way.
+    - A scale that changes the count answers the same way (recorded by Task 104: `backlog` `scale-two`).
   - A scale of a job with an active deployment is 400 `job scaling blocked due to active deployment` (`ERR_SCALE_DEPLOYMENT`, now recorded).
   - Q126's `job-deregister` type `service` holds for a batch purge and for system and sysbatch stops (now recorded).
   - Q119's rules hold as probed, including the namespace and pool refusals while a stop's evaluation is pending. Task 104 compares ronin's texts with them.
+    - Refined by Task 104: a stop keeps the job's status, whatever it is, while the stop's evaluation is pending. `nj`, registered and stopped with the broker paused, keeps `pending` with `Stop: true` (`backlog` `nj-stopped`), and is `dead` once the broker resumes (`nj-dead`).
+    - A deployment failed by hand: the job turns `dead` in the write that completes the watcher's evaluation and cancels the blocked one (`fd-evaluations`, `fd-dead`).
   - A delete of evaluations by ID:
     - refreshes the summary of every affected job's parent (a dispatched or periodic child's), at the delete's index;
     - leaves the parent's status and `ModifyIndex` as they are;
     - sends no event, not even for the job status it changes (Q128's "unverified" line, now recorded).
+    - Recorded by Task 104: `Children` `{Pending: 5}` became `{Pending: 4, Dead: 1}` at the delete's index (`backlog` `pj-summary-before-delete`, `pj-summary-after-delete`, `delete-events`).
 - **Q135 (variables, recorded; revises Q121):**
   - Every variables answer carries `Vary: Accept-Encoding` and then `Vary: Origin`, errors and redirects included, and compresses like any other answer.
   - A path ending in `/` is its own variable: no redirect, no trimming.
