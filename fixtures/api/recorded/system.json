@@ -3082,7 +3082,7 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/job/rj/evaluations"
+        "path": "/v1/evaluations?filter=JobID%20%3D%3D%20%22rj%22%20and%20Status%20%3D%3D%20%22blocked%22"
       },
       "response": {
         "body": [
@@ -3121,64 +3121,6 @@
             "Status": "blocked",
             "StatusDescription": "created to place remaining allocations",
             "TriggeredBy": "queued-allocs",
-            "Type": "batch"
-          },
-          {
-            "BlockedEval": "<uuid:15>",
-            "CreateIndex": "<index:17>",
-            "CreateTime": "<time>",
-            "FailedTGAllocs": {
-              "g": {
-                "AllocationTime": "<volatile>",
-                "ClassExhausted": null,
-                "ClassFiltered": null,
-                "CoalescedFailures": 1,
-                "ConstraintFiltered": null,
-                "DimensionExhausted": null,
-                "NodePool": "empty",
-                "NodesAvailable": {},
-                "NodesEvaluated": 0,
-                "NodesExhausted": 0,
-                "NodesFiltered": 0,
-                "NodesInPool": 0,
-                "QuotaExhausted": null,
-                "ResourcesExhausted": null,
-                "ScoreMetaData": null,
-                "Scores": null
-              }
-            },
-            "ID": "<uuid:14>",
-            "JobID": "rj",
-            "JobModifyIndex": "<index:17>",
-            "ModifyIndex": "<index:19>",
-            "ModifyTime": "<time>",
-            "Namespace": "default",
-            "PlanAnnotations": {
-              "DesiredTGUpdates": {
-                "g": {
-                  "Canary": 0,
-                  "DestructiveUpdate": 0,
-                  "Disconnect": 0,
-                  "Ignore": 0,
-                  "InPlaceUpdate": 0,
-                  "Migrate": 0,
-                  "Place": 2,
-                  "Preemptions": 0,
-                  "Reconnect": 0,
-                  "RescheduleLater": 0,
-                  "RescheduleNow": 0,
-                  "Stop": 0
-                }
-              },
-              "PreemptedAllocs": null
-            },
-            "Priority": 50,
-            "QueuedAllocations": {
-              "g": 2
-            },
-            "SnapshotIndex": "<index:17>",
-            "Status": "complete",
-            "TriggeredBy": "job-register",
             "Type": "batch"
           }
         ],

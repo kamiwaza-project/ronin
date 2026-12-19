@@ -338,7 +338,7 @@ expect_status = 200
 
 [[step]]
 name = "rj-blocked"
-path = "/v1/job/rj/evaluations"
+path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22rj%22%20and%20Status%20%3D%3D%20%22blocked%22"
 expect_status = 200
 capture = { rjeval = "/0/ID" }
 wait = { pointer = "/0/Status", equals = "blocked", attempts = 60, interval_ms = 250 }
