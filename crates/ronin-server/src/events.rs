@@ -45,6 +45,9 @@ pub const TOPIC_VARIABLE: &str = "Variable";
 pub const JOB_REGISTERED: &str = "JobRegistered";
 /// A job stopped or purged.
 pub const JOB_DEREGISTERED: &str = "JobDeregistered";
+/// A job collected by the garbage collector (recorded `system.toml`, plan
+/// Q126).
+pub const JOB_BATCH_DEREGISTERED: &str = "JobBatchDeregistered";
 /// A plan applied.
 pub const PLAN_RESULT: &str = "PlanResult";
 /// Evaluations written by the scheduler, cancelled, failed or followed up.
@@ -78,6 +81,8 @@ pub struct Tag {
     /// Whether its job events go in a frame of their own, before the
     /// frame of the rest.
     pub split: bool,
+    /// Whether it emits job events only (a collection, plan Q126).
+    pub jobs_only: bool,
 }
 
 impl Tag {
@@ -85,31 +90,31 @@ impl Tag {
         kind: None,
         node_kind: None,
         split: false,
+        jobs_only: false,
     };
 
     const fn of(kind: &'static str) -> Self {
         Self {
             kind: Some(kind),
-            node_kind: None,
-            split: false,
+            ..Self::NONE
         }
     }
 
     const fn split(kind: &'static str) -> Self {
         Self {
-            kind: Some(kind),
-            node_kind: None,
             split: true,
+            ..Self::of(kind)
         }
     }
 
     /// The type of its events on `topic`; `None`: it emits none there.
     #[must_use]
     pub fn kind(&self, topic: &str) -> Option<&'static str> {
-        if topic == TOPIC_NODE {
-            self.node_kind.or(self.kind)
-        } else {
-            self.kind
+        match topic {
+            TOPIC_JOB => self.kind,
+            _ if self.jobs_only => None,
+            TOPIC_NODE => self.node_kind.or(self.kind),
+            _ => self.kind,
         }
     }
 }
@@ -148,12 +153,19 @@ pub fn tag(write: &Write) -> Tag {
         Write::StopAlloc { .. } | Write::Evaluate { .. } => {
             Tag::of(ALLOCATION_UPDATE_DESIRED_STATUS)
         }
-        Write::Gc(_)
-        | Write::UpsertNamespace(_)
+        // A collection's jobs, each a deleted job; its evaluations,
+        // allocations and deployments emit nothing (recorded `system.toml`,
+        // plan Q126; nodes provisional).
+        Write::Gc(_) => Tag {
+            jobs_only: true,
+            ..Tag::of(JOB_BATCH_DEREGISTERED)
+        },
+        Write::UpsertNamespace(_)
         | Write::DeleteNamespace { .. }
         | Write::SchedulerConfig { .. }
         | Write::AutopilotConfig { .. }
-        | Write::Stability { .. } => Tag::NONE,
+        | Write::Stability { .. }
+        | Write::ReconcileSummaries => Tag::NONE,
     }
 }
 

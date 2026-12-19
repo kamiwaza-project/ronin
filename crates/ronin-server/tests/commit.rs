@@ -520,6 +520,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::LapseLocks(_)
             | Write::SchedulerConfig { .. }
             | Write::AutopilotConfig { .. }
+            | Write::ReconcileSummaries
             | Write::Evaluations(_) => "request",
         })
         .collect();
@@ -3225,5 +3226,155 @@ mod submissions {
         )
         .unwrap();
         assert_eq!(stored(&store), [(0, 1, "X".into()), (1, 2, "X".into())]);
+    }
+}
+
+mod system_writes {
+    use super::*;
+    use ronin_server::gc::{GcConfig, plan};
+    use ronin_server::summary::refresh;
+    use ronin_state::Table;
+    use ronin_structs::{JobChildrenSummary, Namespace, PeriodicConfig, TaskGroup};
+
+    fn at(store: &mut StateStore, index: u64, write: Write) -> Applied {
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(&mut txn, write, NOW).unwrap();
+        txn.commit();
+        applied
+    }
+
+    fn grouped(id: &str) -> Job {
+        Job {
+            id: id.into(),
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count: 2,
+                ..Default::default()
+            }]),
+            ..job()
+        }
+    }
+
+    // req: STS-4 (a job registered again between a forced collection's
+    // plan and the write of its part stays, with its new evaluation; the
+    // outbox writes each part as its own write, plan Q126)
+    #[test]
+    fn a_job_registered_again_survives_the_split_gc() {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(3).unwrap();
+        txn.upsert_namespace(Namespace {
+            name: "default".into(),
+            ..Default::default()
+        });
+        txn.upsert_job(Job {
+            status: "dead".into(),
+            stop: true,
+            modify_index: 3,
+            ..grouped("web")
+        });
+        txn.upsert_eval(eval("e0", "complete", 3));
+        txn.commit();
+        let gc = plan(
+            &store.reader().snapshot(),
+            &GcConfig::default(),
+            jiff::Timestamp::UNIX_EPOCH,
+            true,
+            true,
+            true,
+        );
+        let writes = writes_of(
+            Outbox {
+                gc,
+                ..Outbox::default()
+            },
+            &SeqIdGen::default(),
+        );
+        let [evals, jobs] = <[Write; 2]>::try_from(writes).unwrap();
+        at(&mut store, 4, evals);
+        assert!(store.reader().snapshot().eval("e0").is_none());
+        at(
+            &mut store,
+            5,
+            Write::Register {
+                job: Box::new(grouped("web")),
+                eval_id: Some("e1".into()),
+                submission: None,
+            },
+        );
+        let applied = at(&mut store, 6, jobs);
+        assert!(applied.removed_jobs.is_empty());
+        let s = store.reader().snapshot();
+        let web = s.job("default", "web").unwrap();
+        assert_eq!((web.stop, web.modify_index), (false, 5));
+        assert!(s.eval("e1").is_some());
+    }
+
+    // req: STS-4 (a summary reconcile rewrites every job's summary at its
+    // index: `Children` null for a plain job, counts for a periodic
+    // parent, `Queued` kept, no job written; recorded `system.toml`, plan
+    // Q127)
+    #[test]
+    fn reconcile_rewrites_every_summary() {
+        let mut store = StateStore::new();
+        let parent = Job {
+            periodic: Some(Box::new(PeriodicConfig {
+                enabled: true,
+                ..Default::default()
+            })),
+            ..grouped("report")
+        };
+        let child = Job {
+            parent_id: "report".into(),
+            status: "pending".into(),
+            ..grouped("report/periodic-1")
+        };
+        let mut txn = store.txn(3).unwrap();
+        for j in [grouped("web"), parent, child] {
+            txn.upsert_job(Job {
+                modify_index: 3,
+                ..j
+            });
+        }
+        txn.upsert_eval(Evaluation {
+            queued_allocations: Some(IndexMap::from([("g".to_owned(), 2)])),
+            ..eval("e0", "complete", 3)
+        });
+        for id in ["web", "report", "report/periodic-1"] {
+            refresh(&mut txn, "default", id);
+        }
+        txn.commit();
+        let before = store.reader().snapshot();
+        let applied = at(&mut store, 10, Write::ReconcileSummaries);
+        assert_eq!(applied, Applied::default(), "nothing to report");
+        let s = store.reader().snapshot();
+        let summary = |id: &str| s.job_summary("default", id).unwrap().as_ref().clone();
+        let web = summary("web");
+        assert_eq!((web.create_index, web.modify_index), (3, 10));
+        assert_eq!(web.children, None);
+        assert_eq!(web.summary.as_ref().unwrap()["g"].queued, 2, "kept");
+        assert_eq!(
+            summary("report").children.as_deref(),
+            Some(&JobChildrenSummary {
+                pending: 1,
+                ..Default::default()
+            })
+        );
+        assert_eq!(summary("report/periodic-1").children, None);
+        assert_eq!(s.table_index(Table::JobSummary), 10);
+        assert_eq!(s.table_index(Table::Jobs), before.table_index(Table::Jobs));
+        for id in ["web", "report", "report/periodic-1"] {
+            assert_eq!(s.job("default", id), before.job("default", id), "{id}");
+        }
+    }
+
+    // req: STS-4 (a reconcile without jobs still moves the summary index,
+    // which `/v1/jobs` reports; recorded, plan Q127)
+    #[test]
+    fn reconcile_without_jobs_moves_the_summary_index() {
+        let mut store = StateStore::new();
+        at(&mut store, 5, Write::ReconcileSummaries);
+        let s = store.reader().snapshot();
+        assert_eq!(s.table_index(Table::JobSummary), 5);
+        assert_eq!(s.max_index(&[Table::Jobs, Table::JobSummary]), 5);
     }
 }

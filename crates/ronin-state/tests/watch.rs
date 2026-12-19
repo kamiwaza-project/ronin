@@ -169,6 +169,24 @@ fn table_watches_see_every_change_to_the_table() {
     assert!(!ready(&mut allocs));
 }
 
+// req: STS-4 (a write can move a table's index without writing an object
+// in it, and wakes the table's watchers: a summary reconcile without
+// jobs, plan Q127)
+#[test]
+fn touch_table_moves_its_index_alone() {
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    let mut summaries = reader.watch(&set(&[], &[Table::JobSummary]), 0);
+    let mut jobs = reader.watch(&set(&[], &[Table::Jobs]), 0);
+    let mut txn = store.txn(4).unwrap();
+    txn.touch_table(Table::JobSummary);
+    let snap = txn.commit();
+    assert_eq!(snap.table_index(Table::JobSummary), 4);
+    assert_eq!(snap.table_index(Table::Jobs), 0);
+    assert!(ready(&mut summaries));
+    assert!(!ready(&mut jobs));
+}
+
 // req: STS-3
 #[test]
 fn an_empty_set_waits_until_the_callers_timeout() {

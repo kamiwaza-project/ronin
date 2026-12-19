@@ -9,7 +9,9 @@
 //!   `Starting`, then `Running`, `Complete`, `Failed`, `Lost`, `Unknown`;
 //!   `Queued` is the group's `QueuedAllocations` in the job's newest
 //!   evaluation. `Children` counts the jobs whose parent this is, by
-//!   status, and is always present (zeros), as recorded;
+//!   status, and is always present (zeros), as recorded, until a
+//!   [`reconcile`] writes it as `null` for a job that is no parent (plan
+//!   Q127);
 //! - a job that is not stopped is `running` when it is a periodic or
 //!   parameterized parent, has a non-terminal allocation or has an
 //!   active (non-terminal) deployment (`events.json`, index 5: a blocked
@@ -31,7 +33,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use ronin_scheduler::alloc::CLIENT_TERMINAL;
-use ronin_state::{State, Txn};
+use ronin_state::{State, Table, Txn};
 use ronin_structs::{Job, JobChildrenSummary, JobSummary, TaskGroupSummary};
 
 use crate::deployments::TERMINAL as DEPLOYMENT_TERMINAL;
@@ -101,6 +103,13 @@ pub fn job_summary(state: &State, job: &Job, index: u64) -> JobSummary {
     }
 }
 
+/// Whether `job` is a periodic or parameterized parent (evaluated through
+/// its children).
+#[must_use]
+pub fn is_parent(job: &Job) -> bool {
+    job.periodic.is_some() || (job.parameterized_job.is_some() && !job.dispatched)
+}
+
 /// The status of `job` in `state` (module docs).
 #[must_use]
 pub fn job_status(state: &State, job: &Job) -> &'static str {
@@ -114,7 +123,7 @@ pub fn job_status(state: &State, job: &Job) -> &'static str {
             _ => JOB_DEAD,
         };
     }
-    if job.periodic.is_some() || (job.parameterized_job.is_some() && !job.dispatched) {
+    if is_parent(job) {
         return JOB_RUNNING;
     }
     let allocs: Vec<_> = state.allocs_by_job(&job.namespace, &job.id).collect();
@@ -179,4 +188,23 @@ pub fn refresh(txn: &mut Txn<'_>, namespace: &str, id: &str) -> Option<Arc<Job>>
         }
         job
     })
+}
+
+/// Writes every job's summary as [`job_summary`] computes it at the write's
+/// index, and moves the summary table's index even without jobs (jobs HTTP
+/// API plan Q127, recorded `system.toml`). `Children` is `null` unless the
+/// job is a periodic or parameterized parent (recorded for a plain job; a
+/// parent's counts, provisional). The jobs are not written; the next
+/// [`refresh`] of a job writes its usual summary again (provisional).
+pub fn reconcile(txn: &mut Txn<'_>) {
+    let index = txn.index();
+    let jobs: Vec<Arc<Job>> = txn.state().jobs().cloned().collect();
+    for job in jobs {
+        let mut summary = job_summary(txn.state(), &job, index);
+        if !is_parent(&job) {
+            summary.children = None;
+        }
+        txn.upsert_job_summary(summary);
+    }
+    txn.touch_table(Table::JobSummary);
 }

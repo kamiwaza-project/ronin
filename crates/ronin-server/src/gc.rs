@@ -56,7 +56,10 @@
 //! object in the plan carries the `ModifyIndex` it was judged at; the
 //! writer deletes it only if it is still at that index, so an object that
 //! changed in between (a job registered again, a node back up) stays.
-//! Deletes are idempotent, so a plan asked for again does no harm.
+//! Deletes are idempotent, so a plan asked for again does no harm. A plan
+//! is written in up to four parts ([`GcPlan::parts`]), as the reference
+//! writes a forced collection (jobs HTTP API plan Q126; the timers'
+//! collections likewise, provisional).
 //!
 //! Intervals shorter than [`MIN_INTERVAL`] are raised to it, so a zero
 //! interval does not scan the state in a busy loop.
@@ -162,6 +165,37 @@ impl GcPlan {
             && self.allocs.is_empty()
             && self.deployments.is_empty()
             && self.nodes.is_empty()
+    }
+
+    /// The plan split into the parts written one after the other, in the
+    /// recorded order (jobs HTTP API plan Q126, `system.toml`): the
+    /// evaluations with their allocations, the jobs, the deployments, then
+    /// the nodes (provisional position). Empty parts are left out.
+    #[must_use]
+    pub fn parts(self) -> Vec<GcPlan> {
+        let none = GcPlan::default;
+        [
+            GcPlan {
+                evals: self.evals,
+                allocs: self.allocs,
+                ..none()
+            },
+            GcPlan {
+                jobs: self.jobs,
+                ..none()
+            },
+            GcPlan {
+                deployments: self.deployments,
+                ..none()
+            },
+            GcPlan {
+                nodes: self.nodes,
+                ..none()
+            },
+        ]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect()
     }
 }
 

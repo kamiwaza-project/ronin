@@ -38,6 +38,7 @@ pub mod reads;
 pub mod response;
 pub mod snapshot;
 pub mod status;
+pub mod system;
 pub mod variables;
 pub mod writes;
 
@@ -212,7 +213,7 @@ pub fn router(api: Api) -> Router {
         .with_state(api)
 }
 
-/// The operator and agent routes (plan H15, H16).
+/// The operator, agent and system routes (plan H15, H16, H20).
 fn operator_and_agent_routes() -> Router<Api> {
     Router::new()
         .route(
@@ -258,6 +259,11 @@ fn operator_and_agent_routes() -> Router<Api> {
         .route("/v1/agent/servers", get(agent::servers))
         .route("/v1/agent/members", get(agent::members))
         .route("/v1/agent/self", get(agent::agent_self))
+        .route("/v1/system/gc", put(system::gc))
+        .route(
+            "/v1/system/reconcile/summaries",
+            put(system::reconcile_summaries),
+        )
 }
 
 /// The `<prefix>/` reads of the ID "" and the deployment reads (plan

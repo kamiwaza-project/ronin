@@ -398,6 +398,13 @@ impl Txn<'_> {
         self.touched.insert(Slot::Table(table));
     }
 
+    /// Moves `table`'s index to the transaction's index without writing an
+    /// object in it, and wakes its watchers (a summary reconcile without
+    /// jobs, jobs HTTP API plan Q127).
+    pub fn touch_table(&mut self, table: Table) {
+        self.touch(table, &[]);
+    }
+
     /// Applies one restored record. Index records are collected into
     /// `table_index`: they apply after all data, which sets indexes too.
     fn apply(&mut self, rec: Record, table_index: &mut Vec<SnapshotIndexEntry>) {

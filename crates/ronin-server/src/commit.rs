@@ -43,7 +43,7 @@ use crate::leader::{EVAL_COMPLETE, EVAL_PENDING, NODE_ELIGIBLE, Outbox};
 use crate::namespaces;
 use crate::node_pools;
 use crate::periodic::Launch;
-use crate::summary::{JOB_DEAD, JOB_PENDING, refresh};
+use crate::summary::{JOB_DEAD, JOB_PENDING, is_parent, reconcile, refresh};
 use crate::variables;
 pub use crate::variables::{VarConflict, VarOp};
 use ronin_structs::autopilot::AutopilotConfig;
@@ -102,7 +102,7 @@ pub enum Write {
         /// The evaluation's ID.
         eval_id: String,
     },
-    /// Objects to delete.
+    /// Objects to delete: one part of a collection ([`GcPlan::parts`]).
     Gc(GcPlan),
     /// Deployment changes.
     Deployments(DeploymentWrites),
@@ -287,6 +287,9 @@ pub enum Write {
         /// The evaluation's ID.
         eval_id: String,
     },
+    /// Every job's summary recomputed and written, without the jobs (plan
+    /// Q127).
+    ReconcileSummaries,
     /// A version's stability (plan Q40).
     Stability {
         /// The job's namespace.
@@ -460,6 +463,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             launch_child(txn, &launch, eval_id, now, &mut applied);
         }
         Write::Gc(plan) => collect(txn, &plan, &mut applied, &mut allocs_written),
+        Write::ReconcileSummaries => reconcile(txn),
         Write::Deployments(writes) => {
             deployments(txn, writes, now, &mut applied, &mut allocs_written);
         }
@@ -1194,12 +1198,6 @@ fn stored_job(txn: &Txn<'_>, (namespace, id): (&str, &str)) -> Result<Job, Commi
         })
 }
 
-/// Whether `job` is a periodic or parameterized parent (evaluated through
-/// its children).
-fn is_parent(job: &Job) -> bool {
-    job.periodic.is_some() || (job.parameterized_job.is_some() && !job.dispatched)
-}
-
 /// The stored version `target` of the job `key`.
 fn stored_version(
     txn: &Txn<'_>,
@@ -1455,7 +1453,7 @@ fn launch_child(
 }
 
 /// Deletes the targets that are still at the `ModifyIndex` they were judged
-/// at; a job goes with its versions and summary.
+/// at; a job goes with its versions, their submissions and its summary.
 fn collect(
     txn: &mut Txn<'_>,
     plan: &GcPlan,
@@ -1686,9 +1684,8 @@ pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
             .collect();
         writes.push(Write::Launches(launches));
     }
-    if !outbox.gc.is_empty() {
-        writes.push(Write::Gc(outbox.gc));
-    }
+    // A collection is written in its parts, one write each (plan Q126).
+    writes.extend(outbox.gc.parts().into_iter().map(Write::Gc));
     if !outbox.deployments.is_empty() {
         writes.push(Write::Deployments(outbox.deployments));
     }

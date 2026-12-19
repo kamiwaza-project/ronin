@@ -703,3 +703,70 @@ fn a_zero_interval_waits_at_least_a_second() {
         Some(clock.monotonic() + ronin_server::gc::MIN_INTERVAL)
     );
 }
+
+// req: STS-4 (a forced collection is written in up to four parts:
+// evaluations with their allocations, jobs, deployments, nodes; empty
+// parts are not written; plan Q126, recorded `system.toml`)
+#[test]
+fn gc_parts_follow_the_recorded_order() {
+    let t = |id: &str| {
+        vec![Target {
+            id: id.into(),
+            modify_index: 1,
+        }]
+    };
+    let jobs = vec![JobTarget {
+        namespace: "default".into(),
+        id: "j".into(),
+        modify_index: 1,
+    }];
+    let all = GcPlan {
+        jobs: jobs.clone(),
+        evals: t("e"),
+        allocs: t("a"),
+        deployments: t("d"),
+        nodes: t("n"),
+    };
+    assert_eq!(
+        all.parts(),
+        [
+            GcPlan {
+                evals: t("e"),
+                allocs: t("a"),
+                ..GcPlan::default()
+            },
+            GcPlan {
+                jobs,
+                ..GcPlan::default()
+            },
+            GcPlan {
+                deployments: t("d"),
+                ..GcPlan::default()
+            },
+            GcPlan {
+                nodes: t("n"),
+                ..GcPlan::default()
+            },
+        ]
+    );
+    assert_eq!(GcPlan::default().parts(), [] as [GcPlan; 0]);
+    let some = GcPlan {
+        allocs: t("a"),
+        nodes: t("n"),
+        ..GcPlan::default()
+    };
+    assert_eq!(
+        some.parts(),
+        [
+            GcPlan {
+                allocs: t("a"),
+                ..GcPlan::default()
+            },
+            GcPlan {
+                nodes: t("n"),
+                ..GcPlan::default()
+            },
+        ],
+        "allocations alone make the first part"
+    );
+}

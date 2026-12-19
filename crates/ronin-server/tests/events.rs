@@ -445,8 +445,8 @@ fn filter_keys_per_topic() {
     assert_eq!(e["FilterKeys"], Value::Null);
 }
 
-// req: API-007 (namespaces, configurations, version stability and the
-// garbage collector emit nothing)
+// req: API-007 (namespaces, configurations, version stability and a
+// summary reconcile emit nothing)
 #[test]
 fn writes_without_events() {
     let changes = [
@@ -474,7 +474,7 @@ fn writes_without_events() {
             config: Box::new(AutopilotConfig::default()),
             cas: None,
         },
-        Write::Gc(GcPlan::default()),
+        Write::ReconcileSummaries,
     ] {
         assert!(
             frames(&tag(&write), 9, &changes).is_empty(),
@@ -501,7 +501,8 @@ fn event_json_key_order() {
 /// What a write is expected to emit (Q113): the type of its events, the
 /// type of its node events where that differs, and whether the job and
 /// evaluation split. The match is exhaustive: a new variant fails to
-/// compile until it is listed here.
+/// compile until it is listed here. A collection emits job events only
+/// (Q126), listed apart in [`every_write_has_a_tag`].
 fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool) {
     match write {
         Write::Plan(..) => (Some("PlanResult"), None, false),
@@ -521,12 +522,13 @@ fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool)
         | Write::Scale { .. }
         | Write::Dispatch { .. } => (Some("JobRegistered"), None, true),
         Write::Deregister { .. } => (Some("JobDeregistered"), None, true),
-        Write::Gc(_)
-        | Write::UpsertNamespace(_)
+        Write::Gc(_) => (Some("JobBatchDeregistered"), None, false),
+        Write::UpsertNamespace(_)
         | Write::DeleteNamespace { .. }
         | Write::SchedulerConfig { .. }
         | Write::AutopilotConfig { .. }
-        | Write::Stability { .. } => (None, None, false),
+        | Write::Stability { .. }
+        | Write::ReconcileSummaries => (None, None, false),
         Write::Deployments(_) => (Some("DeploymentStatusUpdate"), None, false),
         Write::SetVariable { .. } | Write::DeleteVariable { .. } | Write::LapseLocks(_) => {
             (Some("VariableUpdated"), None, false)
@@ -660,6 +662,7 @@ fn every_write() -> Vec<Write> {
             version: 0,
             stable: false,
         },
+        Write::ReconcileSummaries,
     ]
 }
 
@@ -669,16 +672,81 @@ fn every_write() -> Vec<Write> {
 fn every_write_has_a_tag() {
     let writes = every_write();
     let variants: HashSet<_> = writes.iter().map(std::mem::discriminant).collect();
-    assert_eq!(variants.len(), 32, "one write per variant");
+    assert_eq!(variants.len(), 33, "one write per variant");
     for write in &writes {
         let (kind, node, split) = expected(write);
+        let jobs_only = matches!(write, Write::Gc(_));
         let t: Tag = tag(write);
         for topic in TOPICS {
-            let want = if topic == "Node" { node.or(kind) } else { kind };
+            let want = match topic {
+                "Job" => kind,
+                _ if jobs_only => None,
+                "Node" => node.or(kind),
+                _ => kind,
+            };
             assert_eq!(t.kind(topic), want, "{write:?} on {topic}");
         }
-        assert_eq!(t.split, split, "{write:?}");
+        assert_eq!((t.split, t.jobs_only), (split, jobs_only), "{write:?}");
     }
+}
+
+// req: API-007 (a forced collection: the jobs part is one frame with a
+// `JobBatchDeregistered` event per job, `Deleted: true` with the job as
+// it was; the evaluations and deployments parts have none; recorded
+// `system.toml`, plan Q126)
+#[test]
+fn a_collected_job_is_one_batch_deregistered_event() {
+    let mut store = ronin_state::StateStore::new();
+    let stopped = Job {
+        r#type: "batch".into(),
+        status: "dead".into(),
+        stop: true,
+        create_index: 3,
+        modify_index: 3,
+        ..job()
+    };
+    let mut txn = store.txn(3).unwrap();
+    txn.upsert_job(stopped.clone());
+    txn.upsert_eval(Evaluation {
+        status: "complete".into(),
+        create_index: 3,
+        modify_index: 3,
+        ..eval("")
+    });
+    txn.upsert_deployment(Deployment {
+        status: "cancelled".into(),
+        create_index: 3,
+        modify_index: 3,
+        ..deployment()
+    });
+    txn.commit();
+    let gc = ronin_server::gc::plan(
+        &store.reader().snapshot(),
+        &ronin_server::GcConfig::default(),
+        jiff::Timestamp::UNIX_EPOCH,
+        true,
+        true,
+        true,
+    );
+    let mut got = Vec::new();
+    for (index, part) in (14..).zip(gc.parts()) {
+        let write = Write::Gc(part);
+        let t = tag(&write);
+        let mut txn = store.txn(index).unwrap();
+        ronin_server::commit::apply(&mut txn, write, 0).unwrap();
+        got.extend(frames(&t, index, &txn.changes()));
+        txn.commit();
+    }
+    assert_eq!(
+        shape(&got),
+        [(15, vec![ev("Job", "JobBatchDeregistered", "j")])]
+    );
+    assert_eq!(
+        value(&got[0].events[0])["Payload"],
+        json!({"Deleted": true, "Job": value(&stopped)})
+    );
+    let s = store.reader().snapshot();
+    assert!(s.job("default", "j").is_none() && s.deployment("d1").is_none());
 }
 
 // req: API-007 (a drain's node is `NodeDrain`, its allocations and
