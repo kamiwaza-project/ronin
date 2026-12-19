@@ -100,7 +100,11 @@ pub async fn revert(
         .map_err(|e| refused(&api, &e))?;
     // Unlike register, the answer carries the read headers, the leader
     // unknown as in its body (recorded `system.json`, `sj-revert`).
-    let mut r = json_read(index, false, &evaluated_answer(index, &applied, eval_id));
+    let mut r = json_read(
+        index,
+        false,
+        &evaluated_answer(index, &applied, &job_id, eval_id),
+    );
     r.headers_mut()
         .insert(HEADER_LAST_CONTACT, HeaderValue::from_static("0"));
     Ok(r)
@@ -338,15 +342,16 @@ pub async fn scale(
         .map_err(|e| refused(&api, &e))?;
     Ok(json_write(
         index,
-        &evaluated_answer(index, &applied, eval_id),
+        &evaluated_answer(index, &applied, &job_id, eval_id),
     ))
 }
 
-/// Register's answer to a write at `index` of a job that may have written
-/// the evaluation `eval_id` (none for parents).
+/// Register's answer to a write at `index` of the job `job_id` that may
+/// have written the evaluation `eval_id` (none for parents).
 fn evaluated_answer(
     index: u64,
     applied: &ronin_server::commit::Applied,
+    job_id: &str,
     eval_id: String,
 ) -> JobRegisterResponse {
     let evaluated = applied.evals.iter().any(|e| e.id == eval_id);
@@ -354,8 +359,14 @@ fn evaluated_answer(
         eval_create_index: if evaluated { index } else { 0 },
         eval_id: if evaluated { eval_id } else { String::new() },
         index,
-        // A written job's JobModifyIndex is the write's index (plan Q23).
-        job_modify_index: index,
+        // The job's own: the write's index when it wrote the job (plan
+        // Q23), the stored one when it changed nothing (a scale to the
+        // current count, plan Q124).
+        job_modify_index: applied
+            .jobs
+            .iter()
+            .find(|j| j.id == job_id)
+            .map_or(index, |j| j.job_modify_index),
         ..JobRegisterResponse::default()
     }
 }

@@ -332,7 +332,8 @@ pub struct Applied {
     pub tickets: Vec<Ticket>,
     /// Evaluations written.
     pub evals: Vec<Arc<Evaluation>>,
-    /// Jobs written.
+    /// Jobs written, and the stored job of a registration or scale that
+    /// changed nothing (its evaluation names it; plan Q124).
     pub jobs: Vec<Arc<Job>>,
     /// Jobs removed, as `(namespace, id)`.
     pub removed_jobs: Vec<(String, String)>,

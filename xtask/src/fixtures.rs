@@ -866,13 +866,18 @@ fn send_until(
             return Ok(exchange);
         }
         if attempt >= wait.attempts {
-            let above = wait
-                .index_above
-                .as_ref()
-                .map(|p| format!(" with an index above {p}"))
-                .unwrap_or_default();
+            let (above, last_index) = wait.index_above.as_ref().map_or_else(
+                || (String::new(), String::new()),
+                |p| {
+                    let seen = exchange.headers.get("x-nomad-index");
+                    (
+                        format!(" with an index above {p}"),
+                        format!(", index {}", seen.map_or("missing", String::as_str)),
+                    )
+                },
+            );
             bail!(
-                "step {:?}: {} did not become {}{above} after {attempt} attempts (last: {})",
+                "step {:?}: {} did not become {}{above} after {attempt} attempts (last: {}{last_index})",
                 step.name,
                 wait.pointer,
                 wait.equals,
@@ -1627,7 +1632,7 @@ wait = { pointer = "/0/Status", equals = "blocked", index_above = "/0/ModifyInde
         );
         assert_eq!(
             record(&s, "http://x", &fake).unwrap_err().to_string(),
-            r#"step "blocked": /0/Status did not become "blocked" with an index above /0/ModifyIndex after 1 attempts (last: "blocked")"#
+            r#"step "blocked": /0/Status did not become "blocked" with an index above /0/ModifyIndex after 1 attempts (last: "blocked", index 18)"#
         );
     }
 

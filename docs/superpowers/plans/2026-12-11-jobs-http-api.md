@@ -3588,7 +3588,7 @@ Not in H20:
     - a collected job loses its submissions as a purged one does;
     - a dispatched or periodic child has none.
   - Snapshots carry them as record 29, with no table-index record.
-  - An unchanged registration writes neither the job nor its version: its answer's `JobModifyIndex` is the stored one, and only its evaluation is written, at a new index, naming that `JobModifyIndex` (recorded `sj-unchanged` and `sj-versions`, found in Task 102's replay). Provisional: the job object itself is not rewritten (no read shows it), and a scale to the group's current count is such an unchanged write.
+  - An unchanged registration writes neither the job nor its version: its answer's `JobModifyIndex` is the stored one, and only its evaluation is written, at a new index, naming that `JobModifyIndex` (recorded `sj-unchanged` and `sj-versions`, found in Task 102's replay). Provisional: the job object itself is not rewritten (no read shows it), and a scale to the group's current count is such an unchanged write, answering the stored `JobModifyIndex` (which an `EnforceIndex` scale then accepts). Provisional as well: an unchanged registration of a periodic or parameterized parent is an empty write, with no evaluation and no `Job` event.
   - A revert answers with the read headers, `X-Nomad-KnownLeader: false` and `X-Nomad-LastContact: 0`, unlike register (recorded `sj-revert`, Task 102).
 - **Q125 (version retention; recorded):**
   - A job keeps its six newest versions (`JOB_TRACKED_VERSIONS`).
@@ -3606,7 +3606,7 @@ Not in H20:
   - Provisional: the timers' own collections are written the same way.
   - A deviation: the reference writes even when nothing is collected; ronin does not.
   - Found in Task 102's replay of the GC part:
-    - a `job-deregister` evaluation (stop or purge) is of type `service` whatever the job's type (recorded `events-after-gc`, the stop of batch job `gcj`; provisional for system and sysbatch jobs; `commit::DEREGISTER_EVAL_TYPE`);
+    - a `job-deregister` evaluation (stop or purge) is of type `service` whatever the job's type (`commit::DEREGISTER_EVAL_TYPE`). Recorded only for the stop of batch job `gcj` (`events-after-gc`) and for service jobs; provisional for the purge of a batch job and for system and sysbatch jobs. Consequences in ronin: the service scheduler runs these evaluations, the broker queues them under `service`, and the GC ages a stopped batch job's deregister evaluation by `eval_threshold`, not `batch_eval_threshold` (`gc.rs`, which keys on the evaluation's type);
     - `GET /v1/job/:id` answers at the job's own `ModifyIndex`, not the jobs table's (recorded `gcj-dead`, read after `svc` was stopped at a later index); a missing job answers at the table's index.
 - **Q127 (reconcile; recorded):**
   - One write recomputes and writes every job's summary at its index, and moves the summary table's index even when there are no jobs.
@@ -3625,6 +3625,7 @@ Not in H20:
     - a delete by filter takes a new index, which it answers, but moves no table index and writes no job; the evaluations are deleted all the same;
     - a deleted evaluation's 404 answers the evaluations' table index.
   - `GET /v1/evaluation/:id` answers at the evaluation's own `ModifyIndex`, not the table's (recorded `pv-eval-still`, read after `del-by-id` moved the table; found in Task 102's replay). Provisional: with `related` as well.
+  - Unverified: `GET /v1/allocation/:id`, `/v1/node/:id` and `/v1/deployment/:id` still answer at their table's index. Every recording of them fits either rule (the object's `ModifyIndex` equals the table's there), so a probe that writes another object first would settle it.
   - Provisional:
     - only evaluations are deleted, not their allocations;
     - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them; a run's writes committed after its evaluation was deleted do not write it back (not its completion, nor a cancel or failure of it), while its new follow-ups are written;

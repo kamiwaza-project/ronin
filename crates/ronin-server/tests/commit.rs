@@ -1483,6 +1483,25 @@ mod register {
         assert_eq!(applied.jobs.len(), 1);
         assert_eq!(applied.jobs[0].status, "running");
     }
+
+    // req: STS-4 (an unchanged parent registration writes nothing: no job,
+    // no version, no evaluation; plan Q124, provisional)
+    #[test]
+    fn an_unchanged_parent_registration_writes_nothing() {
+        let mut store = StateStore::new();
+        let parent = Job {
+            periodic: Some(Box::new(PeriodicConfig::default())),
+            ..other()
+        };
+        register(&mut store, parent.clone(), None);
+        let before = store.reader().snapshot();
+        let applied = register(&mut store, parent, None);
+        let s = store.reader().snapshot();
+        assert_eq!(s.job("apps", "api"), before.job("apps", "api"));
+        assert_eq!(s.job_versions("apps", "api").count(), 1);
+        assert_eq!(s.evals().count(), 0);
+        assert_eq!(applied.evals.len(), 0);
+    }
 }
 
 mod stop_purge_evaluate {

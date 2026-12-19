@@ -10,8 +10,9 @@
 //!   `Queued` is the group's `QueuedAllocations` in the job's newest
 //!   evaluation that has any: a blocked or pending one has none and
 //!   leaves the count of the run before it (recorded `system.json`, step
-//!   `gcj-queued`: `Queued: 1` once the blocked evaluation is written). `Children` counts the jobs whose parent this is, by
-//!   status, and is always present (zeros), as recorded, until a
+//!   `gcj-queued`: `Queued: 1` once the blocked evaluation is written).
+//!   `Children` counts the jobs whose parent this is, by status, and is
+//!   always present (zeros), as recorded, until a
 //!   [`reconcile`] writes it as `null` for a job that is no parent (plan
 //!   Q127);
 //! - a job that is not stopped is `running` when it is a periodic or

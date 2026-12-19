@@ -468,6 +468,28 @@ mod scale {
         assert_ne!(put["EvalID"], "", "PUT, and Error instead of Message");
     }
 
+    // req: API-002 (a scale to the current count writes no job: the answer
+    // names the stored JobModifyIndex, which an EnforceIndex scale then
+    // accepts; plan Q124)
+    #[tokio::test]
+    async fn a_same_count_scale_answers_the_stored_job_modify_index() {
+        let (api, log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        let got = ok(&api, "POST", "/v1/job/web/scale", &request(1)).await;
+        let stored = log
+            .reader()
+            .snapshot()
+            .job("default", "web")
+            .unwrap()
+            .job_modify_index;
+        assert_eq!(got["JobModifyIndex"], json!(stored));
+        assert_ne!(got["Index"], json!(stored), "the evaluation is new");
+        let enforced = json!({"Count": 2, "Target": {"Group": "g"}, "Message": "m",
+            "EnforceIndex": true, "JobModifyIndex": got["JobModifyIndex"]});
+        let again = status_and_text(&api, "POST", "/v1/job/web/scale", &enforced).await;
+        assert_eq!(again.0, StatusCode::OK, "{}", again.1);
+    }
+
     // req: API-001 (without Count nothing is written: the answer names no
     // evaluation and the state's index, Q42)
     #[tokio::test]
