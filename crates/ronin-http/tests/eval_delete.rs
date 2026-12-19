@@ -19,8 +19,9 @@ use common::{json_of, recorded, send, send_raw, text, writable_api};
 use ronin_http::Api;
 use ronin_server::commit::Write;
 use ronin_server::log::{LocalLog, Log};
+use ronin_state::Table;
 use ronin_structs::Evaluation;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// The all-zero UUID, which names no evaluation.
 const ZERO: &str = "00000000-0000-0000-0000-000000000000";
@@ -151,7 +152,19 @@ async fn delete_checks_in_the_recorded_order() {
         ),
         (
             r#"{"EvalIDs":[1]}"#,
-            "json: cannot unmarshal number into Go struct field .EvalIDs of type string",
+            "json: cannot unmarshal number into .EvalIDs.0 of type string",
+        ),
+        (
+            r#"{"EvalIDs":["a",2]}"#,
+            "json: cannot unmarshal number into .EvalIDs.1 of type string",
+        ),
+        (
+            r#"{"EvalIDs":[[]]}"#,
+            "json: cannot unmarshal array into .EvalIDs.0 of type string",
+        ),
+        (
+            r#"{"EvalIDs":[{}]}"#,
+            "json: cannot unmarshal object into .EvalIDs.0 of type string",
         ),
         (
             r#"{"Filter":true}"#,
@@ -223,6 +236,7 @@ async fn delete_by_filter_counts_and_ignores_paging() {
         eval(5, "rj", "default"),
     ])
     .await;
+    let evals_index = log.reader().snapshot().table_index(Table::Evals);
     pause(&api).await;
     let before = log.reader().snapshot().index();
     let r = delete(&api, "?per_page=1", r#"{"Filter":"JobID == \"pv\""}"#).await;
@@ -231,6 +245,25 @@ async fn delete_by_filter_counts_and_ignores_paging() {
     assert!(index > before);
     assert_eq!(json_of(r).await, json!({"Count": 4, "Index": index}));
     assert_eq!(stored(&log), [eval(5, "rj", "default").id.clone()]);
+    // It takes an index of its own but moves no table index: the job's
+    // evaluations answer the earlier index (recorded `pv-evals-after`;
+    // probe 2026-12-19, `task-100-probe.md`).
+    let s = log.reader().snapshot();
+    assert_eq!(s.table_index(Table::Evals), evals_index);
+    let r = send_raw(api.clone(), "GET", "/v1/job/pv/evaluations", b"").await;
+    assert_eq!(
+        r.headers()["x-nomad-index"],
+        evals_index.to_string().as_str()
+    );
+    assert_eq!(json_of(r).await, json!([]));
+    // A deleted evaluation's 404 answers the evaluations' index too.
+    let gone = eval(1, "pv", "default").id.clone();
+    let r = send_raw(api.clone(), "GET", &format!("/v1/evaluation/{gone}"), b"").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        r.headers()["x-nomad-index"],
+        evals_index.to_string().as_str()
+    );
 
     let r = delete(&api, "", r#"{"Filter":"JobID == \"nothing\""}"#).await;
     let want = recorded("system", "del-filter-none");
@@ -251,22 +284,91 @@ async fn delete_by_filter_counts_and_ignores_paging() {
     );
 }
 
-// req: API-004 (a delete answers `X-Nomad-Index` only: no
-// `X-Nomad-KnownLeader` or `X-Nomad-LastContact`, as recorded)
-#[tokio::test]
-async fn a_delete_answers_only_the_index_header() {
-    let (api, log) = holding(vec![eval(1, "rj", "default")]).await;
-    pause(&api).await;
-    let r = delete(&api, "", r#"{"Filter":"JobID == \"rj\""}"#).await;
-    assert_eq!(r.status(), StatusCode::OK);
-    let index = log.reader().snapshot().index();
-    assert_eq!(r.headers()["content-type"], "application/json");
+/// Asserts that the successful delete `r` answers as the recorded `step`:
+/// its status, `Content-Type`, the same query meta headers (the index
+/// only, no `KnownLeader` or `LastContact`), `Count` and the index.
+async fn as_recorded_success(r: Response, step: &str, count: u64, index: u64) {
+    let want = recorded("system", step);
+    assert_eq!(
+        u64::from(r.status().as_u16()),
+        want["status"].as_u64().unwrap()
+    );
+    assert_eq!(
+        r.headers()[CONTENT_TYPE],
+        want["headers"]["content-type"].as_str().unwrap()
+    );
+    let nomad = |names: Vec<String>| -> Vec<String> {
+        let mut names: Vec<String> = names
+            .into_iter()
+            .filter(|n| {
+                [
+                    "x-nomad-index",
+                    "x-nomad-knownleader",
+                    "x-nomad-lastcontact",
+                ]
+                .contains(&n.as_str())
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        nomad(r.headers().keys().map(|k| k.as_str().to_owned()).collect()),
+        nomad(
+            want["headers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        ),
+        "{step}: headers"
+    );
     assert_eq!(r.headers()["x-nomad-index"], index.to_string().as_str());
-    for header in ["x-nomad-knownleader", "x-nomad-lastcontact"] {
-        assert!(r.headers().get(header).is_none(), "{header}");
-    }
-    let body: Value = json_of(r).await;
-    assert_eq!(body, json!({"Count": 1, "Index": index}));
+    assert_eq!(
+        want["body"]["Count"],
+        json!(count),
+        "{step}: the recorded count"
+    );
+    assert_eq!(json_of(r).await, json!({"Count": count, "Index": index}));
+}
+
+// req: API-004 (a delete by ID and by filter answer as recorded: 200,
+// JSON, `X-Nomad-Index` only; the by-ID delete refreshes its job's
+// status, the filter delete moves no table index; probe 2026-12-19,
+// `task-100-probe.md`)
+#[tokio::test]
+async fn deletes_answer_as_recorded() {
+    let (api, log) = writable_api();
+    let job = json!({"Job": {
+        "ID": "pa", "Name": "pa", "Type": "service", "Datacenters": ["*"],
+        "TaskGroups": [{"Name": "g", "Tasks": [{"Name": "t", "Driver": "raw_exec",
+            "Config": {"command": "/bin/true"}}]}]
+    }});
+    let registered = json_of(send(api.clone(), "PUT", "/v1/jobs", &job).await).await;
+    let eval_id = registered["EvalID"].as_str().unwrap().to_owned();
+    let evals = (10..28).map(|n| eval(n, "pv", "default")).collect();
+    log.write(Write::Evaluations(evals)).await.unwrap();
+    pause(&api).await;
+    assert_eq!(
+        log.reader().snapshot().job("default", "pa").unwrap().status,
+        "pending"
+    );
+
+    let body = json!({"EvalIDs": [eval_id]}).to_string();
+    let r = delete(&api, "", &body).await;
+    let index = log.reader().snapshot().index();
+    as_recorded_success(r, "del-by-id", 1, index).await;
+    let s = log.reader().snapshot();
+    let pa = s.job("default", "pa").unwrap();
+    assert_eq!((pa.status.as_str(), pa.modify_index), ("dead", index));
+    assert_eq!(s.table_index(Table::Evals), index);
+
+    let r = delete(&api, "", r#"{"Filter":"JobID == \"pv\""}"#).await;
+    let filtered = log.reader().snapshot().index();
+    assert!(filtered > index);
+    as_recorded_success(r, "del-filter", 18, filtered).await;
+    assert_eq!(log.reader().snapshot().table_index(Table::Evals), index);
 }
 
 /// A log whose state holds the evaluation `0…01` with the broker paused,

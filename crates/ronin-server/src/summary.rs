@@ -113,6 +113,22 @@ pub fn is_parent(job: &Job) -> bool {
 /// The status of `job` in `state` (module docs).
 #[must_use]
 pub fn job_status(state: &State, job: &Job) -> &'static str {
+    status_of(state, job, false)
+}
+
+/// The status of `job` in `state` as if it had run: with nothing live or
+/// waiting it is `dead`, not `pending`. A job whose evaluations were
+/// deleted by ID gets this status (controller black-box probe of the 2.0.7
+/// reference, 2026-12-19, `task-100-probe.md`: a pending service job
+/// without allocations went `dead` when its only evaluation was deleted;
+/// jobs HTTP API plan Q128).
+#[must_use]
+pub fn status_after_eval_delete(state: &State, job: &Job) -> &'static str {
+    status_of(state, job, true)
+}
+
+/// [`job_status`], with `ran` saying the job counts as having run.
+fn status_of(state: &State, job: &Job, ran: bool) -> &'static str {
     if job.stop {
         let stopping = state
             .evals_by_job(&job.namespace, &job.id)
@@ -144,7 +160,7 @@ pub fn job_status(state: &State, job: &Job) -> &'static str {
         .any(|e| e.status == EVAL_PENDING || e.status == EVAL_BLOCKED);
     // Without allocations, a job that ran (its allocations collected)
     // stays dead; one that never ran is pending.
-    let ran = !allocs.is_empty() || job.status == JOB_RUNNING || job.status == JOB_DEAD;
+    let ran = ran || !allocs.is_empty() || job.status == JOB_RUNNING || job.status == JOB_DEAD;
     if waiting || !ran {
         JOB_PENDING
     } else {
@@ -169,25 +185,30 @@ pub fn refresh(txn: &mut Txn<'_>, namespace: &str, id: &str) -> Option<Arc<Job>>
         txn.upsert_job_summary(summary);
     }
     let status = job_status(txn.state(), &job);
-    (job.status != status).then(|| {
-        let job = Arc::new(Job {
-            status: status.to_owned(),
-            modify_index: index,
-            ..job
-        });
-        txn.upsert_job(Arc::clone(&job));
-        // Its current version carries the status too (the recorded
-        // versions show it).
-        if let Some(v) = txn.state().job_version(namespace, id, job.version) {
-            let v = Job {
-                status: job.status.clone(),
-                modify_index: index,
-                ..v.as_ref().clone()
-            };
-            txn.upsert_job_version(v);
-        }
-        job
-    })
+    (job.status != status).then(|| write_status(txn, job, status))
+}
+
+/// Writes `job` with `status` at the write's index, its current version
+/// too (the recorded versions show it), and returns it.
+pub(crate) fn write_status(txn: &mut Txn<'_>, job: Job, status: &str) -> Arc<Job> {
+    let job = Arc::new(Job {
+        status: status.to_owned(),
+        modify_index: txn.index(),
+        ..job
+    });
+    txn.upsert_job(Arc::clone(&job));
+    if let Some(v) = txn
+        .state()
+        .job_version(&job.namespace, &job.id, job.version)
+    {
+        let v = Job {
+            status: job.status.clone(),
+            modify_index: job.modify_index,
+            ..v.as_ref().clone()
+        };
+        txn.upsert_job_version(v);
+    }
+    job
 }
 
 /// Writes every job's summary as [`job_summary`] computes it at the write's

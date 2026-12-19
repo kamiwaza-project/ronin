@@ -13,7 +13,11 @@
 //! scheduler configuration's `PauseEvalBroker`, then each ID in turn. A
 //! filter matches evaluations in every namespace and ignores paging
 //! (provisional). One write deletes them all or none; the leader drops
-//! them from the broker and the blocked tracker.
+//! them from the broker and the blocked tracker. A delete by ID moves the
+//! evaluations' index and refreshes its jobs' status; a delete by filter
+//! takes an index of its own but moves no table index (controller
+//! black-box probe of the 2.0.7 reference, 2026-12-19, `task-100-probe.md`).
+//! The broker check runs here only, not again in the write.
 
 use std::collections::BTreeSet;
 
@@ -258,7 +262,8 @@ pub const ERR_BROKER_ENABLED: &str =
 /// 500: a delete naming an evaluation that does not exist (recorded).
 pub const ERR_DELETE_NOT_FOUND: &str = "eval not found";
 /// The Go type a delete body decodes into, named in the error for a body
-/// that is no object (provisional: neither recorded nor documented).
+/// that is no object (observed: controller black-box probe of the 2.0.7
+/// reference, 2026-12-19, `task-100-probe.md`).
 pub const GO_DELETE_REQUEST: &str = "structs.EvalDeleteRequest";
 
 /// The answer of `DELETE /v1/evaluations` (recorded).
@@ -301,10 +306,11 @@ fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
                 Node::Null => Vec::new(),
                 Node::Array(items) => items
                     .into_iter()
-                    .map(|item| match item {
+                    .enumerate()
+                    .map(|(i, item)| match item {
                         Node::String(id) => Ok(id),
                         Node::Null => Ok(String::new()),
-                        other => Err(unmarshal(other.kind(), "EvalIDs", "string")),
+                        other => Err(element_error(other.kind(), i)),
                     })
                     .collect::<Result<_, _>>()?,
                 other => return Err(unmarshal(other.kind(), "EvalIDs", "[]string")),
@@ -317,6 +323,14 @@ fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
         }
     }
     Ok(body)
+}
+
+/// Go's text for an `EvalIDs` element of `kind` at `index`: the path is
+/// `.EvalIDs.<index>`, zero-based, without "Go struct field" (observed:
+/// `{"EvalIDs":["a",2]}` answers `.EvalIDs.1`; probe 2026-12-19,
+/// `task-100-probe.md`).
+fn element_error(kind: &str, index: usize) -> String {
+    format!("json: cannot unmarshal {kind} into .EvalIDs.{index} of type string")
 }
 
 /// Checks the IDs in order against `state`: the first that is no UUID or
@@ -342,7 +356,7 @@ fn matched_ids(state: &ronin_state::State, source: &str) -> Result<Vec<String>, 
     evals.sort_by(|a, b| (a.create_index, &a.id).cmp(&(b.create_index, &b.id)));
     let mut ids = Vec::new();
     for e in evals {
-        let value = serde_json::to_value(e).unwrap_or_default();
+        let value = serde_json::to_value(e).map_err(|_| ApiError::Internal)?;
         if filter.matches(&value).map_err(bad)? {
             ids.push(e.id.clone());
         }
@@ -372,25 +386,26 @@ pub async fn delete(State(api): State<Api>, body: Bytes) -> Result<Response, Api
     {
         return Err(ApiError::Refused(ERR_BROKER_ENABLED.to_owned()));
     }
-    let ids = if request.filter.is_empty() {
-        checked_ids(&state, request.ids)?
-    } else {
+    let by_filter = !request.filter.is_empty();
+    let ids = if by_filter {
         matched_ids(&state, &request.filter)?
+    } else {
+        checked_ids(&state, request.ids)?
     };
     if ids.is_empty() {
         return Ok(json_write(0, &EvalsDeleted::default()));
     }
-    let (index, applied) =
-        api.log
-            .write(Write::DeleteEvals { ids })
-            .await
-            .map_err(|e| match e {
-                // One deleted since the check above.
-                LogError::Commit(CommitError::NotFound { .. }) => {
-                    ApiError::Refused(ERR_DELETE_NOT_FOUND.to_owned())
-                }
-                e => refused(&api, &e),
-            })?;
+    let (index, applied) = api
+        .log
+        .write(Write::DeleteEvals { ids, by_filter })
+        .await
+        .map_err(|e| match e {
+            // One deleted since the check above.
+            LogError::Commit(CommitError::NotFound { .. }) => {
+                ApiError::Refused(ERR_DELETE_NOT_FOUND.to_owned())
+            }
+            e => refused(&api, &e),
+        })?;
     let body = EvalsDeleted {
         count: applied.removed_evals.len(),
         index,

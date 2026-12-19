@@ -3598,15 +3598,21 @@ Not in H20:
   - No events, and jobs are not written.
 - **Q128 (evaluation delete; recorded, except where marked):**
   - The checks, their order, texts and statuses are as observed.
-  - "Paused" means the stored scheduler configuration's `PauseEvalBroker`.
+  - "Paused" means the stored scheduler configuration's `PauseEvalBroker`. The route checks it once, against its snapshot; the write does not check it again (a resume committed in between does not stop the delete).
   - Delete by ID is all or nothing.
   - A filter matches evaluations in every namespace (provisional) and ignores paging.
+  - Observed by the controller's black-box probe of the 2.0.7 reference, 2026-12-19 (`.superpowers/sdd/2026-12-11-jobs-http-api/task-100-probe.md`), and agreeing with the recording (`del-by-id` 40, `del-filter` 41, `pv-evals-after` 40):
+    - a body that is no JSON object (nor `null`) is `json: cannot unmarshal <kind> into Go value of type structs.EvalDeleteRequest` (`GO_DELETE_REQUEST`);
+    - an `EvalIDs` element of the wrong type is `json: cannot unmarshal <kind> into .EvalIDs.<i> of type string`, `i` zero-based, without "Go struct field";
+    - a delete by ID writes at a new index, moves the evaluations' table index and writes the new status of each affected job (a pending service job without allocations whose only evaluation was deleted is `dead`, at the delete's index), leaving the summaries alone;
+    - a delete by filter takes a new index, which it answers, but moves no table index and writes no job; the evaluations are deleted all the same;
+    - a deleted evaluation's 404 answers the evaluations' table index.
   - Provisional:
     - only evaluations are deleted, not their allocations;
-    - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them;
-    - the IDs are checked in order and the first bad one answers (a short ID, then a missing one);
-    - an empty `EvalIDs` or `Filter` counts as not given, and an ID named twice is deleted and counted once;
-    - a body that is no JSON object (nor `null`) is Go's `json: cannot unmarshal <kind> into Go value of type structs.EvalDeleteRequest` (`GO_DELETE_REQUEST`, a guess: neither recorded nor documented).
+    - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them; a run's writes committed after its evaluation was deleted do not write it back (not its completion, nor a cancel or failure of it), while its new follow-ups are written;
+    - after a delete by ID a job's status is computed as if it had run (`dead` with nothing live or waiting), beyond the one observed case;
+    - the IDs are checked in order and the first bad one answers (a short ID, then a missing one); a 36-character ID that is no UUID answers `eval not found`;
+    - an empty `EvalIDs` or `Filter` counts as not given, and an ID named twice is deleted and counted once.
   - A filter that does not parse answers 500 with ronin's filter error text (a deviation from go-bexpr's text).
 
 ### H20 Interfaces

@@ -594,3 +594,27 @@ fn job_submissions_by_job_and_version() {
     assert!(txn.delete_job_submission("default", "nope", 0).is_none());
     assert_eq!(txn.commit().table_index(Table::JobSubmission), 2);
 }
+
+// req: STS-4 (an evaluation deleted without its index: gone from every
+// lookup, while the evaluations' index stays; probe 2026-12-19,
+// `task-100-probe.md`, plan Q128)
+#[test]
+fn an_unindexed_eval_delete_keeps_the_index() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_eval(Evaluation {
+        id: "e1".into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        ..Default::default()
+    });
+    txn.commit();
+    let mut txn = store.txn(2).unwrap();
+    assert!(txn.delete_eval_unindexed("e1").is_some());
+    assert!(txn.delete_eval_unindexed("e1").is_none());
+    let s = txn.commit();
+    assert!(s.eval("e1").is_none());
+    assert_eq!(ids(s.evals_by_job("default", "web")), Vec::<String>::new());
+    assert_eq!(s.table_index(Table::Evals), 1);
+    assert_eq!(s.index(), 2);
+}

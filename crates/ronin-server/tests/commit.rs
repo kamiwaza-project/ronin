@@ -332,6 +332,7 @@ fn cancel_and_failed_write_their_status() {
         ..eval("e2", "pending", 3)
     });
     let mut txn = store.txn(11).unwrap();
+    txn.upsert_eval(e.as_ref().clone());
     apply(&mut txn, Write::Failed(vec![e]), NOW).unwrap();
     txn.commit();
     let e2 = store.reader().snapshot().eval("e2").unwrap().clone();
@@ -561,12 +562,10 @@ fn edges_of_a_plan_and_of_ended_evaluations() {
     )
     .unwrap();
     txn.commit();
-    let gone = store.reader().snapshot().eval("gone").unwrap().clone();
-    assert_eq!(
-        (gone.status.as_str(), gone.create_index, gone.modify_index),
-        (EVAL_CANCELED, 11, 11)
-    );
-    assert_eq!(applied.evals.len(), 1);
+    // One the state does not have (deleted meanwhile, plan Q128) is not
+    // written back.
+    assert!(store.reader().snapshot().eval("gone").is_none());
+    assert!(applied.evals.is_empty());
 }
 
 // req: STS-4 (report passes jobs, removed jobs and nodes to the leader)
@@ -3382,7 +3381,7 @@ mod system_writes {
 
 // req: STS-4 (an evaluation delete is all or nothing: a missing ID refuses
 // it and deletes none; otherwise one write deletes them, without their
-// allocations or jobs, and the leader drops them; plan Q128)
+// allocations, and the leader drops them; plan Q128)
 #[test]
 fn delete_evals_is_all_or_nothing() {
     use ronin_server::commit::CommitError;
@@ -3396,6 +3395,7 @@ fn delete_evals_is_all_or_nothing() {
         &mut txn,
         Write::DeleteEvals {
             ids: vec!["e1".into(), "nope".into(), "e2".into()],
+            by_filter: false,
         },
         NOW,
     );
@@ -3417,6 +3417,7 @@ fn delete_evals_is_all_or_nothing() {
         &mut store,
         Write::DeleteEvals {
             ids: vec!["e2".into(), "e1".into(), "e2".into()],
+            by_filter: false,
         },
     );
     assert_eq!(applied.removed_evals, ["e2", "e1"]);
@@ -3425,8 +3426,140 @@ fn delete_evals_is_all_or_nothing() {
     assert_eq!(s.evals().count(), 0);
     assert_eq!(s.table_index(ronin_state::Table::Evals), 10);
     assert!(s.alloc("a0").is_some(), "allocations stay");
-    assert_eq!(s.job("default", "web"), before.job("default", "web"));
     report(&mut l, &applied, 10);
     assert_eq!(l.broker().stats().total_ready, 0);
     assert_eq!(l.blocked().stats().total_blocked, 0);
+}
+
+/// A store at index 3 with the pending service jobs `pa` and `pb`, each
+/// with one pending evaluation (`ea`, `eb`) and a summary, as the probe's
+/// registrations leave them.
+fn pending_jobs() -> StateStore {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(3).unwrap();
+    for (id, e) in [("pa", "ea"), ("pb", "eb")] {
+        let job = Job {
+            id: id.into(),
+            status: "pending".into(),
+            create_index: 3,
+            modify_index: 3,
+            job_modify_index: 3,
+            ..job()
+        };
+        txn.upsert_job_version(job.clone());
+        txn.upsert_job(job);
+        txn.upsert_eval(Evaluation {
+            job_id: id.into(),
+            ..eval(e, "pending", 3)
+        });
+        ronin_server::summary::refresh(&mut txn, "default", id);
+    }
+    txn.commit();
+    store
+}
+
+// req: STS-4 (a delete by ID moves the evaluations' index and writes its
+// job's new status, `dead` for a pending job left with nothing, but not
+// its summary; probe 2026-12-19, `task-100-probe.md`, plan Q128)
+#[test]
+fn a_delete_by_id_refreshes_job_status() {
+    use ronin_state::Table;
+    let mut store = pending_jobs();
+    let before = store.reader().snapshot();
+    commit(
+        &mut store,
+        Write::DeleteEvals {
+            ids: vec!["ea".into()],
+            by_filter: false,
+        },
+    );
+    let s = store.reader().snapshot();
+    let pa = s.job("default", "pa").unwrap();
+    assert_eq!((pa.status.as_str(), pa.modify_index), ("dead", 10));
+    assert_eq!(pa.job_modify_index, 3);
+    assert_eq!(s.job_version("default", "pa", 0).unwrap().status, "dead");
+    assert_eq!(s.job("default", "pb"), before.job("default", "pb"));
+    assert_eq!(s.table_index(Table::Evals), 10);
+    assert_eq!(s.table_index(Table::Jobs), 10);
+    assert_eq!(
+        s.job_summary("default", "pa"),
+        before.job_summary("default", "pa"),
+        "the summary stays"
+    );
+    assert_eq!(
+        s.table_index(Table::JobSummary),
+        before.table_index(Table::JobSummary)
+    );
+}
+
+// req: STS-4 (a delete by filter deletes, but moves no table index and
+// writes no job; probe 2026-12-19, `task-100-probe.md`, plan Q128)
+#[test]
+fn a_delete_by_filter_moves_no_index() {
+    let mut store = pending_jobs();
+    let before = store.reader().snapshot();
+    let applied = commit(
+        &mut store,
+        Write::DeleteEvals {
+            ids: vec!["eb".into()],
+            by_filter: true,
+        },
+    );
+    assert_eq!(applied.removed_evals, ["eb"]);
+    let s = store.reader().snapshot();
+    assert!(s.eval("eb").is_none());
+    assert_eq!(s.index(), 10);
+    for table in ronin_state::Table::ALL {
+        assert_eq!(s.table_index(table), before.table_index(table), "{table:?}");
+    }
+    assert_eq!(s.job("default", "pb"), before.job("default", "pb"));
+}
+
+// req: STS-4 (a run's writes that arrive after its evaluation was deleted
+// do not write it back: not its completion, not a cancel or failure of
+// it; its new blocked follow-up is written; plan Q128)
+#[test]
+fn a_deleted_eval_is_not_written_back() {
+    let mut store = pending_jobs();
+    commit(
+        &mut store,
+        Write::DeleteEvals {
+            ids: vec!["ea".into(), "eb".into()],
+            by_filter: false,
+        },
+    );
+    let mut txn = store.txn(11).unwrap();
+    let applied = apply(
+        &mut txn,
+        Write::Evals(
+            ticket(),
+            EvalWrites {
+                update: Some(eval("ea", "complete", 3)),
+                create: vec![
+                    Evaluation {
+                        previous_eval: "ea".into(),
+                        ..eval("follow", "blocked", 0)
+                    },
+                    eval("eb", "canceled", 3),
+                ],
+            },
+        ),
+        NOW,
+    )
+    .unwrap();
+    txn.commit();
+    let written: Vec<&str> = applied.evals.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(written, ["follow"]);
+    for (index, write) in [
+        (12, Write::Cancel(vec![Arc::new(eval("ea", "blocked", 3))])),
+        (13, Write::Failed(vec![Arc::new(eval("eb", "pending", 3))])),
+    ] {
+        let mut txn = store.txn(index).unwrap();
+        let applied = apply(&mut txn, write, NOW).unwrap();
+        txn.commit();
+        assert!(applied.evals.is_empty());
+    }
+    let s = store.reader().snapshot();
+    assert!(s.eval("ea").is_none() && s.eval("eb").is_none());
+    assert!(s.eval("follow").is_some());
 }

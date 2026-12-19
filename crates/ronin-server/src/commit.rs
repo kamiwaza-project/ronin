@@ -43,7 +43,9 @@ use crate::leader::{EVAL_COMPLETE, EVAL_PENDING, NODE_ELIGIBLE, Outbox};
 use crate::namespaces;
 use crate::node_pools;
 use crate::periodic::Launch;
-use crate::summary::{JOB_DEAD, JOB_PENDING, is_parent, reconcile, refresh};
+use crate::summary::{
+    JOB_DEAD, JOB_PENDING, is_parent, reconcile, refresh, status_after_eval_delete, write_status,
+};
 use crate::variables;
 pub use crate::variables::{VarConflict, VarOp};
 use ronin_structs::autopilot::AutopilotConfig;
@@ -292,10 +294,14 @@ pub enum Write {
     ReconcileSummaries,
     /// Evaluations deleted, without their allocations; refused with
     /// [`CommitError::NotFound`] when one is missing, and then none is
-    /// deleted (plan Q128).
+    /// deleted (plan Q128). By ID it moves the evaluations' index and
+    /// refreshes the status of their jobs; by filter it moves neither
+    /// (probe 2026-12-19, `task-100-probe.md`).
     DeleteEvals {
         /// The evaluations' IDs.
         ids: Vec<String>,
+        /// Whether a filter chose them.
+        by_filter: bool,
     },
     /// A version's stability (plan Q40).
     Stability {
@@ -438,12 +444,19 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             // One the state has ended meanwhile is skipped: a stale
             // blocked one a newer blocked one replaced keeps that first
             // cancel, its description, and is written once.
+            // An evaluation deleted meanwhile (plan Q128) is not written
+            // back: neither the run's own nor a stale blocked one it
+            // cancels. Its new follow-ups are written.
+            let state = txn.state();
             let created = writes
                 .create
                 .into_iter()
-                .filter(|e| !ended(txn.state(), &e.id))
+                .filter(|e| {
+                    !ended(state, &e.id) && (e.status != EVAL_CANCELED || !deleted(state, &e.id))
+                })
                 .collect::<Vec<_>>();
-            for e in created.into_iter().chain(writes.update) {
+            let update = writes.update.filter(|e| !deleted(state, &e.id));
+            for e in created.into_iter().chain(update) {
                 applied.evals.push(eval(txn, e));
             }
             applied.tickets.push(ticket);
@@ -473,7 +486,9 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
         Write::Gc(plan) => collect(txn, &plan, &mut applied, &mut allocs_written),
         Write::ReconcileSummaries => reconcile(txn),
-        Write::DeleteEvals { ids } => delete_evals(txn, &ids, &mut applied)?,
+        Write::DeleteEvals { ids, by_filter } => {
+            delete_evals(txn, &ids, by_filter, &mut applied)?;
+        }
         Write::Deployments(writes) => {
             deployments(txn, writes, now, &mut applied, &mut allocs_written);
         }
@@ -825,7 +840,8 @@ fn created(existing: Option<u64>, index: u64) -> u64 {
 
 /// Writes `evals` with `status`, as the state has them; those the state
 /// has ended already (a run's completion canceled them in the meantime)
-/// are skipped, so each keeps the description it ended with.
+/// are skipped, so each keeps the description it ended with, and so are
+/// those it no longer has (deleted, plan Q128).
 fn end(
     txn: &mut Txn<'_>,
     evals: &[Arc<Evaluation>],
@@ -835,18 +851,29 @@ fn end(
 ) -> Vec<Arc<Evaluation>> {
     let mut written = Vec::with_capacity(evals.len());
     for e in evals {
+        // Ended meanwhile, or deleted (plan Q128): not written back.
+        let Some(current) = txn.state().eval(&e.id).map(|c| c.as_ref().clone()) else {
+            continue;
+        };
         if ended(txn.state(), &e.id) {
             continue;
         }
         let mut e = Evaluation {
             status: status.to_owned(),
             modify_time: now,
-            ..latest(txn.state(), e)
+            ..current
         };
         describe(&mut e);
         written.push(eval(txn, e));
     }
     written
+}
+
+/// Whether the state no longer has evaluation `id`: it was deleted
+/// (`DELETE /v1/evaluations`, plan Q128) while a write about it was on
+/// its way.
+fn deleted(state: &State, id: &str) -> bool {
+    state.eval(id).is_none()
 }
 
 /// Whether the state has evaluation `id` ended: complete, canceled or
@@ -866,13 +893,6 @@ fn ended(state: &State, id: &str) -> bool {
 #[must_use]
 pub fn desc_duplicate(job_id: &str) -> String {
     format!("existing blocked evaluation exists for job {job_id:?}")
-}
-
-/// The state's copy of `e`, or `e` itself.
-fn latest(state: &State, e: &Evaluation) -> Evaluation {
-    state
-        .eval(&e.id)
-        .map_or_else(|| e.clone(), |c| c.as_ref().clone())
 }
 
 /// Node status: gone.
@@ -1641,9 +1661,17 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
 
 /// Deletes the evaluations `ids`, all or none (plan Q128). An ID named
 /// twice is deleted once.
+///
+/// As the 2.0.7 reference does (controller black-box probe, 2026-12-19,
+/// `task-100-probe.md`; recorded `system.toml`, `del-by-id`, `del-filter`,
+/// `pv-evals-after`): a delete by ID moves the evaluations' index and
+/// writes the new status of each of their jobs, as if it had run
+/// ([`status_after_eval_delete`]), leaving the summaries alone; a delete
+/// by filter moves no table index and writes no job.
 fn delete_evals(
     txn: &mut Txn<'_>,
     ids: &[String],
+    by_filter: bool,
     applied: &mut Applied,
 ) -> Result<(), CommitError> {
     if let Some(missing) = ids.iter().find(|id| txn.state().eval(id).is_none()) {
@@ -1652,9 +1680,30 @@ fn delete_evals(
             id: missing.clone(),
         });
     }
+    let mut jobs = Vec::new();
     for id in ids {
-        if txn.delete_eval(id).is_some() {
+        let deleted = if by_filter {
+            txn.delete_eval_unindexed(id)
+        } else {
+            txn.delete_eval(id)
+        };
+        if let Some(e) = deleted {
             applied.removed_evals.push(id.clone());
+            jobs.push((e.namespace.clone(), e.job_id.clone()));
+        }
+    }
+    if by_filter {
+        return Ok(());
+    }
+    jobs.sort();
+    jobs.dedup();
+    for (namespace, id) in jobs {
+        let Some(job) = txn.state().job(&namespace, &id).map(|j| j.as_ref().clone()) else {
+            continue;
+        };
+        let status = status_after_eval_delete(txn.state(), &job);
+        if job.status != status {
+            write_status(txn, job, status);
         }
     }
     Ok(())

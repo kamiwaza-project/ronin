@@ -477,6 +477,7 @@ fn writes_without_events() {
         Write::ReconcileSummaries,
         Write::DeleteEvals {
             ids: vec!["e".into()],
+            by_filter: false,
         },
     ] {
         assert!(
@@ -667,7 +668,10 @@ fn every_write() -> Vec<Write> {
             stable: false,
         },
         Write::ReconcileSummaries,
-        Write::DeleteEvals { ids: vec![s()] },
+        Write::DeleteEvals {
+            ids: vec![s()],
+            by_filter: false,
+        },
     ]
 }
 

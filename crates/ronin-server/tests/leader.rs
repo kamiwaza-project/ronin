@@ -888,9 +888,22 @@ fn a_deleted_eval_leaves_the_tracker() {
     assert_eq!(tracked(&l), None);
     // The run `p2` is deleted while it holds `h2`: `h2` is tracked.
     l.eval_committed(eval("p2", "other", "pending"), 15);
-    l.broker_mut().dequeue(ALL).unwrap();
+    let run = l.broker_mut().dequeue(ALL).unwrap();
     l.eval_committed(follows("h2", "p2", 5), 16);
     assert_eq!(tracked(&l), None, "held while p2 runs");
     l.eval_removed("p2");
     assert_eq!(tracked(&l).as_deref(), Some("h2"));
+    // The deleted run's writes are refused as stale: its delivery is gone.
+    let writes = ronin_server::eval_writes::EvalWrites {
+        update: Some(eval("p2", "other", "complete")),
+        create: Vec::new(),
+    };
+    assert_eq!(
+        l.submit_evals(&run.token, writes),
+        Err(ronin_server::leader::Refused::Stale)
+    );
+    // A follow-up of it committed later is tracked at once, not held for
+    // a run that never ends.
+    l.eval_committed(follows("h3", "p2", 6), 17);
+    assert_eq!(tracked(&l).as_deref(), Some("h3"));
 }
