@@ -3488,6 +3488,7 @@ The user chose H20 on 2026-12-18.
 - **`PUT /v1/system/gc`:** 200 with an empty body, `Content-Length: 0`, no `Content-Type` and no index headers. It answers at once (the docs: "an asynchronous operation"). `GET`, `POST` and `DELETE` are the 405 `Invalid method`.
   - A stopped batch job `gcj` (dead, three terminal evaluations, no allocations): the evaluations were deleted at 21 with no events, then the job at 22 as one `Job` event of type `JobBatchDeregistered`, with payload `{"Deleted": true, "Job": <the job before, dead>}`. Afterwards the job is 404 and its summary is gone.
   - A stopped service job `svc` with a cancelled deployment: evaluations at 33 (`/v1/evaluations` index 33), the job at 34 (`JobBatchDeregistered`), and the deployment at 36 (`/v1/deployments` index 36), with no event for the deployment.
+  - Recorded 2026-12-19 (`system.toml`, Task 97), a stopped batch job and a stopped service job with a cancelled deployment collected together: the evaluations at 14, both jobs at 15 (one `JobBatchDeregistered` event each, no event at 14 or 16) and the deployment at 16, with no gap between the writes. The probe's gap before 36 is not reproduced and is left unexplained; it shows in no read.
   - With nothing to collect, the Raft index moved by one and no table index changed.
 - **`PUT /v1/system/reconcile/summaries`:** 200 with an empty body, as for gc; `GET` is 405.
   - With job `rj` (batch, `Count` 2, pool `empty`), its summary was rewritten at a new index (`ModifyIndex` 43 → 44, `Queued` 2 kept). `Children` went from `{"Dead":0,"Pending":0,"Running":0}` to `null`. The job itself was not written.
@@ -3528,6 +3529,7 @@ The user chose H20 on 2026-12-18.
   - No index headers; `HEAD` and `POST` are 405.
   - Of n workers, the ⌊3n/4⌋ oldest are `status: "Paused"`, `workload_status: "Paused"`, and the rest are `"Started"`, `"WaitingToDequeue"` when idle. Recorded for every n from 0 to 10.
   - 0 workers is `"schedulers": []`.
+  - Recorded (`system.toml`): the list is oldest first, so the `Paused` worker comes first. The default `enabled_schedulers` of a fresh agent is in a different order on each start (not recorded).
 - **`GET /v1/agent/schedulers/config`:** 200 `{"enabled_schedulers","num_schedulers","server_id"}`, no index headers. `pretty` indents it.
 - **`PUT`/`POST /v1/agent/schedulers/config`:** with `{"num_schedulers","enabled_schedulers"}`, it answers the configuration after the update, as the `GET` does. `DELETE` is 405.
   - **Valid:**

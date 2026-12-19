@@ -1,0 +1,744 @@
+# System and housekeeping routes (jobs HTTP API plan H20, Task 97, Q122-Q128).
+# Routes: https://developer.hashicorp.com/nomad/api-docs/system (gc, reconcile),
+# https://developer.hashicorp.com/nomad/api-docs/evaluations (delete),
+# https://developer.hashicorp.com/nomad/api-docs/jobs (job submission) and
+# https://developer.hashicorp.com/nomad/api-docs/agent (scheduler workers).
+# Client-free: every job targets the pool `empty`, which has no nodes. The
+# oversized source (1 MB body) and a malformed filter are not recorded:
+# the plan's Observed section and Q124/Q128 carry them. HEAD and 405 bodies
+# are recorded as sent. Worker `started` times are normalised as times.
+name = "system"
+description = "forced gc, summary reconcile, job submissions, evaluation delete, scheduler worker routes"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
+  "EvalCreateIndex", "SnapshotIndex", "AllocModifyIndex", "DeploymentModifyIndex", "JobSpecModifyIndex",
+  "PreviousEvalIndex", "LastContactIndex",
+]
+time_keys = [
+  "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StatusUpdatedAt", "RequireProgressBy",
+  "LaunchTime", "started",
+]
+volatile_keys = ["AllocationTime", "Hash"]
+addresses = true
+
+
+# --- scheduler workers ---
+
+[[step]]
+name = "set-two"
+method = "POST"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["service","batch","system","sysbatch","_core"]}'
+expect_status = 200
+
+[[step]]
+name = "config-two"
+path = "/v1/agent/schedulers/config"
+expect_status = 200
+
+[[step]]
+name = "workers"
+path = "/v1/agent/schedulers"
+expect_status = 200
+wait = { pointer = "/schedulers/1/status", equals = "Started", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "workers-sorted"
+path = "/v1/agent/schedulers?pretty"
+expect_status = 200
+
+[[step]]
+name = "same-names-reordered"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["_core","sysbatch","system","batch","service"]}'
+expect_status = 200
+
+[[step]]
+name = "workers-unchanged"
+path = "/v1/agent/schedulers"
+expect_status = 200
+
+[[step]]
+name = "set-service"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["service","_core"]}'
+expect_status = 200
+
+[[step]]
+name = "workers-replaced"
+path = "/v1/agent/schedulers"
+expect_status = 200
+wait = { pointer = "/schedulers/1/status", equals = "Started", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "no-core"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["service","batch"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "negative"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":-1,"enabled_schedulers":["service","_core"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "too-many"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":1000,"enabled_schedulers":["service","_core"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "bogus-name"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["bogus","_core"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "wrong-case"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["Service","_core"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "empty-object"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "missing-names"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "camel-case"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"NumSchedulers":2,"EnabledSchedulers":["service","_core"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "string-count"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":"2","enabled_schedulers":["service","_core"]}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "not-json"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = 'not-json'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "empty-body"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = ''
+expect_status = 400
+raw = true
+
+[[step]]
+name = "delete-config"
+method = "DELETE"
+path = "/v1/agent/schedulers/config"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "post-list"
+method = "POST"
+path = "/v1/agent/schedulers"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "head-list"
+method = "HEAD"
+path = "/v1/agent/schedulers"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "set-final"
+method = "PUT"
+path = "/v1/agent/schedulers/config"
+body = '{"num_schedulers":2,"enabled_schedulers":["service","batch","system","sysbatch","_core"]}'
+expect_status = 200
+
+[[step]]
+name = "workers-final"
+path = "/v1/agent/schedulers"
+expect_status = 200
+wait = { pointer = "/schedulers/1/status", equals = "Started", attempts = 60, interval_ms = 250 }
+
+
+# --- forced garbage collection ---
+
+[[step]]
+name = "pool"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name":"empty"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "reg-gcj"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"gcj","Name":"gcj","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "gcj-queued"
+path = "/v1/job/gcj/summary"
+expect_status = 200
+wait = { pointer = "/Summary/g/Queued", equals = 1, attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "reg-svc"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"svc","Name":"svc","Type":"service","Datacenters":["*"],"NodePool":"empty","Update":{"MaxParallel":1},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "svc-deploying"
+path = "/v1/job/svc/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "stop-gcj"
+method = "DELETE"
+path = "/v1/job/gcj"
+expect_status = 200
+capture = { gcstart = "/JobModifyIndex" }
+
+[[step]]
+name = "stop-svc"
+method = "DELETE"
+path = "/v1/job/svc"
+expect_status = 200
+
+[[step]]
+name = "gcj-dead"
+path = "/v1/job/gcj"
+expect_status = 200
+wait = { pointer = "/Status", equals = "dead", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "svc-dead"
+path = "/v1/job/svc"
+expect_status = 200
+wait = { pointer = "/Status", equals = "dead", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "svc-deployments"
+path = "/v1/job/svc/deployments"
+expect_status = 200
+
+[[step]]
+name = "gc"
+method = "PUT"
+path = "/v1/system/gc"
+expect_status = 200
+raw = true
+
+[[step]]
+name = "svc-gone"
+path = "/v1/job/svc"
+expect_status = 404
+raw = true
+wait = { pointer = "/text", equals = "job not found", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "jobs-after-gc"
+path = "/v1/jobs"
+expect_status = 200
+
+[[step]]
+name = "evaluations-after-gc"
+path = "/v1/evaluations"
+expect_status = 200
+
+[[step]]
+name = "deployments-after-gc"
+path = "/v1/deployments"
+expect_status = 200
+
+[[step]]
+name = "events-after-gc"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&index=${gcstart}"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "gc-get"
+path = "/v1/system/gc"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "gc-post"
+method = "POST"
+path = "/v1/system/gc"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "gc-delete"
+method = "DELETE"
+path = "/v1/system/gc"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "reconcile-get"
+path = "/v1/system/reconcile/summaries"
+expect_status = 405
+raw = true
+
+
+# --- summary reconcile ---
+
+[[step]]
+name = "reg-rj"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"rj","Name":"rj","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":2,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "rj-blocked"
+path = "/v1/job/rj/evaluations"
+expect_status = 200
+capture = { rjeval = "/0/ID" }
+wait = { pointer = "/0/Status", equals = "blocked", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "rj-queued"
+path = "/v1/job/rj/summary"
+expect_status = 200
+wait = { pointer = "/Summary/g/Queued", equals = 2, attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "rj-summary"
+path = "/v1/job/rj/summary"
+expect_status = 200
+
+[[step]]
+name = "rj-job"
+path = "/v1/job/rj"
+expect_status = 200
+
+[[step]]
+name = "reconcile"
+method = "PUT"
+path = "/v1/system/reconcile/summaries"
+expect_status = 200
+raw = true
+
+[[step]]
+name = "rj-summary-after"
+path = "/v1/job/rj/summary"
+expect_status = 200
+
+[[step]]
+name = "rj-job-after"
+path = "/v1/job/rj"
+expect_status = 200
+
+[[step]]
+name = "jobs-after-reconcile"
+path = "/v1/jobs"
+expect_status = 200
+
+
+# --- job submissions ---
+
+[[step]]
+name = "sj-v0"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"sj","Name":"sj","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"0"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"sj\" {}","Format":"hcl2","Variables":"x = 1","VariableFlags":{"a":"1"}}}'
+expect_status = 200
+
+[[step]]
+name = "sj-unchanged"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"sj","Name":"sj","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"0"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"other","Format":"hcl1","Variables":"","VariableFlags":null}}'
+expect_status = 200
+
+[[step]]
+name = "sj-v1"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"sj","Name":"sj","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"1"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "sj-revert"
+method = "POST"
+path = "/v1/job/sj/revert"
+body = '{"JobID":"sj","JobVersion":0}'
+expect_status = 200
+
+[[step]]
+name = "sj-stop"
+method = "DELETE"
+path = "/v1/job/sj"
+expect_status = 200
+
+[[step]]
+name = "sj-submission-0"
+path = "/v1/job/sj/submission?version=0"
+expect_status = 200
+
+[[step]]
+name = "sj-submission-1"
+path = "/v1/job/sj/submission?version=1"
+expect_status = 200
+
+[[step]]
+name = "sj-submission-2"
+path = "/v1/job/sj/submission?version=2"
+expect_status = 200
+
+[[step]]
+name = "sj-submission-3"
+path = "/v1/job/sj/submission?version=3"
+expect_status = 200
+
+[[step]]
+name = "sj-versions"
+path = "/v1/job/sj/versions"
+expect_status = 200
+
+[[step]]
+name = "sj-blocking"
+path = "/v1/job/sj/submission?version=0&index=1&wait=10ms"
+expect_status = 200
+
+[[step]]
+name = "sj-no-version"
+path = "/v1/job/sj/submission"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "sj-abc"
+path = "/v1/job/sj/submission?version=abc"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "sj-negative"
+path = "/v1/job/sj/submission?version=-1"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "sj-unknown-version"
+path = "/v1/job/sj/submission?version=7"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "sj-unknown-job"
+path = "/v1/job/nope/submission?version=0"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "sj-other-namespace"
+path = "/v1/job/sj/submission?version=0&namespace=other"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "sj-put"
+method = "PUT"
+path = "/v1/job/sj/submission?version=0"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "sj-purge"
+method = "DELETE"
+path = "/v1/job/sj?purge=true"
+expect_status = 200
+
+[[step]]
+name = "sj-purged"
+path = "/v1/job/sj/submission?version=0"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "pv-0"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"0"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 0","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-1"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"1"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 1","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-2"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"2"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 2","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-3"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"3"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 3","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-4"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"4"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 4","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-5"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"5"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 5","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-6"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"6"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 6","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-7"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"7"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 7","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-8"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePool":"empty","Meta":{"v":"8"},"TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"job \"pv\" {} # 8","Format":"hcl2","Variables":"","VariableFlags":null}}'
+expect_status = 200
+capture = { pveval = "/EvalID" }
+
+[[step]]
+name = "pv-versions"
+path = "/v1/job/pv/versions"
+expect_status = 200
+
+[[step]]
+name = "pv-submission-0"
+path = "/v1/job/pv/submission?version=0"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "pv-submission-2"
+path = "/v1/job/pv/submission?version=2"
+expect_status = 404
+raw = true
+
+[[step]]
+name = "pv-submission-3"
+path = "/v1/job/pv/submission?version=3"
+expect_status = 200
+
+[[step]]
+name = "pv-submission-8"
+path = "/v1/job/pv/submission?version=8"
+expect_status = 200
+
+[[step]]
+name = "ej"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"ej","Name":"ej","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"","Format":"","Variables":"","VariableFlags":null}}'
+expect_status = 200
+
+[[step]]
+name = "ej-submission"
+path = "/v1/job/ej/submission?version=0"
+expect_status = 200
+
+
+# --- evaluation delete ---
+
+[[step]]
+name = "del-no-body"
+method = "DELETE"
+path = "/v1/evaluations"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "del-bad-json"
+method = "DELETE"
+path = "/v1/evaluations"
+body = 'nope'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "del-empty"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "del-both"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["a"],"Filter":"x"}'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "del-broker-running"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["${rjeval}"]}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "sched-read"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200
+
+[[step]]
+name = "broker-pause"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm":"binpack","PreemptionConfig":{"SystemSchedulerEnabled":true},"PauseEvalBroker":true}'
+expect_status = 200
+
+[[step]]
+name = "del-by-id"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["${rjeval}"]}'
+expect_status = 200
+
+[[step]]
+name = "del-again"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["${rjeval}"]}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "del-short-id"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["abcd"]}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "del-zero-id"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["00000000-0000-0000-0000-000000000000"]}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "del-found-and-zero"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"EvalIDs":["${pveval}","00000000-0000-0000-0000-000000000000"]}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "pv-eval-still"
+path = "/v1/evaluation/${pveval}"
+expect_status = 200
+
+[[step]]
+name = "del-filter"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"Filter":"JobID == \"pv\""}'
+expect_status = 200
+
+[[step]]
+name = "pv-evals-after"
+path = "/v1/job/pv/evaluations"
+expect_status = 200
+
+[[step]]
+name = "del-filter-none"
+method = "DELETE"
+path = "/v1/evaluations"
+body = '{"Filter":"JobID == \"nothing\""}'
+expect_status = 200
+
+[[step]]
+name = "broker-resume"
+method = "PUT"
+path = "/v1/operator/scheduler/configuration"
+body = '{"SchedulerAlgorithm":"binpack","PreemptionConfig":{"SystemSchedulerEnabled":false},"PauseEvalBroker":false}'
+expect_status = 200
+
+[[step]]
+name = "sched-after"
+path = "/v1/operator/scheduler/configuration"
+expect_status = 200

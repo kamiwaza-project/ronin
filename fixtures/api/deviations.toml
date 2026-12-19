@@ -18,3 +18,27 @@ reason = """The reference ends a stream answer only by closing the connection \
 send it chunked instead. A client that reads lines sees the same lines, so \
 events.toml records neither the connection nor the transfer-encoding header \
 (jobs HTTP API plan Q111)."""
+
+[[deviation]]
+scenario = "system"
+step = "gc"
+field = "empty writes"
+reason = """The reference writes to Raft even when a forced GC collects nothing, \
+which moves the Raft index by one with no table index changed. No read shows \
+it. ronin writes only the parts that have something to collect (jobs HTTP API \
+plan Q126). system.toml collects something, so the recording does not see it."""
+
+[[deviation]]
+scenario = "system"
+step = "reconcile"
+field = "second index"
+reason = """The reference's reconcile moves a second index that no read shows. \
+ronin writes the summaries once (jobs HTTP API plan Q127)."""
+
+[[deviation]]
+scenario = "system"
+step = "del-filter"
+field = "malformed filter text"
+reason = """A filter that does not parse is 500 with go-bexpr's parse error in \
+the reference. ronin answers 500 with its own filter error text, which is not \
+recorded (jobs HTTP API plan Q128)."""
