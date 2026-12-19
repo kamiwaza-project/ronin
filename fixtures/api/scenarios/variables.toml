@@ -6,7 +6,7 @@ name = "variables"
 description = "variable reads, writes, paths, check-and-set, deletes, locks and lock expiry"
 
 [normalize]
-headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-nexttoken", "location"]
+headers = ["content-type", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-nexttoken", "location"]
 index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex"]
 time_keys = ["CreateTime", "ModifyTime"]
 addresses = true

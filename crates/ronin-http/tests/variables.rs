@@ -854,24 +854,86 @@ async fn paths_as_the_reference_takes_them() {
     assert_eq!(text(r).await, r#"time: invalid duration "a\x01""#);
 }
 
-// req: VAR-001 (writes and deletes vary on Origin, reads on
-// Accept-Encoding, recorded `events.json`, plan Q121)
+/// `method uri` with `body` through the router, asking for gzip.
+async fn gzipped(api: &ronin_http::Api, method: &str, uri: &str, body: &str) -> Response {
+    use tower::ServiceExt as _;
+    ronin_http::router(api.clone())
+        .oneshot(
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("accept-encoding", "gzip")
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+/// The `Vary` lines of `r`, in order.
+fn vary_lines(r: &Response) -> Vec<&str> {
+    r.headers()
+        .get_all("vary")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect()
+}
+
+// req: API-004 (every variables answer, success or error, carries `Vary:
+// Accept-Encoding` and then `Vary: Origin`, compressed as any other; the
+// `//` redirect only `Vary: Accept-Encoding`; recorded `variables.json`,
+// `events.json`; plan Q135)
 #[tokio::test]
-async fn variable_writes_vary_on_origin() {
+async fn variables_answer_both_vary_values() {
     let (api, _log) = common::writable_api_with_pools();
-    let vary = |r: &Response| r.headers()["vary"].to_str().unwrap().to_owned();
-    let put = common::send(
-        api.clone(),
-        "PUT",
-        "/v1/var/x",
-        &serde_json::json!({"Items": {"a": "b"}}),
-    )
-    .await;
-    assert_eq!(put.status(), StatusCode::OK);
-    assert_eq!(vary(&put), "Origin");
-    let read = get(api.clone(), "/v1/var/x").await;
-    assert_eq!(vary(&read), "Accept-Encoding");
-    let del = common::send(api.clone(), "DELETE", "/v1/var/x", &Value::Null).await;
-    assert_eq!(del.status(), StatusCode::NO_CONTENT);
-    assert_eq!(vary(&del), "Origin");
+    for (method, uri, body, status) in [
+        ("PUT", "/v1/var/x", r#"{"Items": {"a": "b"}}"#, 200),
+        ("GET", "/v1/var/x", "", 200),
+        ("GET", "/v1/vars", "", 200),
+        ("GET", "/v1/var/nope", "", 404),
+        ("GET", "/v1/var/", "", 400),
+        ("PUT", "/v1/var/y", "{", 400),
+        ("PUT", "/v1/var/x?cas=1", r#"{"Items": {"a": "c"}}"#, 409),
+        ("DELETE", "/v1/var/x", "", 204),
+    ] {
+        let r = gzipped(&api, method, uri, body).await;
+        assert_eq!(r.status().as_u16(), status, "{method} {uri}");
+        assert_eq!(
+            vary_lines(&r),
+            ["Accept-Encoding", "Origin"],
+            "{method} {uri}"
+        );
+        assert_eq!(r.headers()["content-encoding"], "gzip", "{method} {uri}");
+    }
+    let r = gzipped(&api, "GET", "/v1/var/a//b", "").await;
+    assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(vary_lines(&r), ["Accept-Encoding"]);
+}
+
+// req: VAR-001 (a path ending in `/` is a variable of its own: no
+// redirect, no trimming; recorded `path-trailing-slash`, plan Q135)
+#[tokio::test]
+async fn a_trailing_slash_is_its_own_variable() {
+    let (api, _log) = common::writable_api_with_pools();
+    let items = serde_json::json!({"Items": {"x": "1"}});
+    let r = common::send(api.clone(), "PUT", "/v1/var/a/b/", &items).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::json_of(r).await["Path"], "a/b/");
+    let r = common::send(api.clone(), "PUT", "/v1/var/a/d", &items).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let list = common::json_of(get(api.clone(), "/v1/vars").await).await;
+    let paths: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["Path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a/b/", "a/d"]);
+    assert_eq!(
+        get(api.clone(), "/v1/var/a/d/").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let r = get(api.clone(), "/v1/var/a/b/").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(common::json_of(r).await["Path"], "a/b/");
 }

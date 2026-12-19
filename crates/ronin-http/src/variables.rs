@@ -412,12 +412,18 @@ fn write_namespace(body: Option<String>, query: Option<String>) -> Result<String
     Ok(ns)
 }
 
-/// `response` marked `Vary: Origin`, as every variable write answers in
-/// place of `Vary: Accept-Encoding` (recorded `events.json`, plan Q121).
-fn vary_origin(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(VARY, HeaderValue::from_static("Origin"));
+/// `response` marked `Vary: Accept-Encoding` and then `Vary: Origin`, as
+/// every variables answer is, errors included; the `//` redirect keeps the
+/// plain `Vary: Accept-Encoding` (recorded `variables.json` and
+/// `events.json`; docs/protocol/http-api.md, Variables, `Vary`).
+/// [`crate::conventions::compress_answer`] keeps a `Vary` an
+/// answer names.
+pub async fn vary_both(mut response: Response) -> Response {
+    if response.status() != StatusCode::TEMPORARY_REDIRECT {
+        let headers = response.headers_mut();
+        headers.insert(VARY, HeaderValue::from_static("Accept-Encoding"));
+        headers.append(VARY, HeaderValue::from_static("Origin"));
+    }
     response
 }
 
@@ -442,9 +448,7 @@ pub async fn put(
             None,
         ));
     };
-    Ok(vary_origin(
-        set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0),
-    ))
+    Ok(set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0))
 }
 
 /// The lock operation a write's query names, if any.
@@ -641,9 +645,7 @@ pub async fn delete(
     if let Some(location) = collapsed(&request) {
         return Ok(redirect_to(request.method(), &location));
     }
-    Ok(vary_origin(
-        remove(&api, path, q).await.unwrap_or_else(|r| *r.0),
-    ))
+    Ok(remove(&api, path, q).await.unwrap_or_else(|r| *r.0))
 }
 
 async fn remove(api: &Api, path: String, q: VarWriteQuery) -> Result<Response, Refusal> {

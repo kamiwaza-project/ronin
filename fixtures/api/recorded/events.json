@@ -32,7 +32,7 @@
         "body": {
           "CreateIndex": "<index:1>",
           "Description": "",
-          "Hash": "Mz7OsbVfGySmKVD5efduj8VDB+pjRsP9KjWmxQAqrOU=",
+          "Hash": "<volatile>",
           "Meta": null,
           "ModifyIndex": "<index:1>",
           "Name": "empty",
@@ -330,7 +330,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "vary": "Origin",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:6>"
         },
         "status": 200
@@ -348,10 +348,55 @@
           "raw": ""
         },
         "headers": {
-          "vary": "Origin",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:7>"
         },
         "status": 204
+      }
+    },
+    {
+      "name": "newest",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=99999999"
+      },
+      "response": {
+        "body": {
+          "stream": [
+            {},
+            {
+              "Events": [
+                {
+                  "FilterKeys": null,
+                  "Index": "<index:7>",
+                  "Key": "x",
+                  "Namespace": "default",
+                  "Payload": {
+                    "Deleted": true,
+                    "Metadata": {
+                      "CreateIndex": "<index:6>",
+                      "CreateTime": "<time>",
+                      "ModifyIndex": "<index:6>",
+                      "ModifyTime": "<time>",
+                      "Namespace": "default",
+                      "Path": "x"
+                    }
+                  },
+                  "Topic": "Variable",
+                  "Type": "VariableUpdated"
+                }
+              ],
+              "Index": "<index:7>"
+            }
+          ]
+        },
+        "headers": {
+          "cache-control": "no-cache",
+          "content-type": "application/json",
+          "vary": "Accept-Encoding"
+        },
+        "status": 200
       }
     },
     {
@@ -636,7 +681,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:1>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -790,7 +835,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-register",
                       "Type": "service"
@@ -1552,7 +1597,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:1>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -1662,7 +1707,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-register",
                       "Type": "service"
@@ -2381,7 +2426,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:1>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -2535,7 +2580,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-register",
                       "Type": "service"
@@ -2813,7 +2858,7 @@
                     "NodePool": {
                       "CreateIndex": "<index:1>",
                       "Description": "",
-                      "Hash": "Mz7OsbVfGySmKVD5efduj8VDB+pjRsP9KjWmxQAqrOU=",
+                      "Hash": "<volatile>",
                       "Meta": null,
                       "ModifyIndex": "<index:1>",
                       "Name": "empty",
@@ -2859,7 +2904,7 @@
                     "NodePool": {
                       "CreateIndex": "<index:1>",
                       "Description": "",
-                      "Hash": "Mz7OsbVfGySmKVD5efduj8VDB+pjRsP9KjWmxQAqrOU=",
+                      "Hash": "<volatile>",
                       "Meta": null,
                       "ModifyIndex": "<index:1>",
                       "Name": "empty",
@@ -3144,7 +3189,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:1>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -3298,7 +3343,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-register",
                       "Type": "service"
@@ -3561,51 +3606,6 @@
       }
     },
     {
-      "name": "newest",
-      "request": {
-        "body": null,
-        "method": "GET",
-        "path": "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=99999999"
-      },
-      "response": {
-        "body": {
-          "stream": [
-            {},
-            {
-              "Events": [
-                {
-                  "FilterKeys": null,
-                  "Index": "<index:7>",
-                  "Key": "x",
-                  "Namespace": "default",
-                  "Payload": {
-                    "Deleted": true,
-                    "Metadata": {
-                      "CreateIndex": "<index:6>",
-                      "CreateTime": "<time>",
-                      "ModifyIndex": "<index:6>",
-                      "ModifyTime": "<time>",
-                      "Namespace": "default",
-                      "Path": "x"
-                    }
-                  },
-                  "Topic": "Variable",
-                  "Type": "VariableUpdated"
-                }
-              ],
-              "Index": "<index:7>"
-            }
-          ]
-        },
-        "headers": {
-          "cache-control": "no-cache",
-          "content-type": "application/json",
-          "vary": "Accept-Encoding"
-        },
-        "status": 200
-      }
-    },
-    {
       "name": "evaluate",
       "request": {
         "body": {
@@ -3718,7 +3718,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:4>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:8>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -3796,7 +3796,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:8>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-register",
                       "Type": "service"
@@ -3850,7 +3850,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:1>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:2>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "canceled",
                       "StatusDescription": "existing blocked evaluation exists for job \"cf\"",
                       "TriggeredBy": "queued-allocs",
@@ -4487,7 +4487,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:6>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:13>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -4564,7 +4564,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:13>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "periodic-job",
                       "Type": "batch"
@@ -5016,7 +5016,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:7>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:17>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -5093,7 +5093,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:17>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-register",
                       "Type": "batch"
@@ -5461,7 +5461,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:10>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:21>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "blocked",
                       "StatusDescription": "created to place remaining allocations",
                       "TriggeredBy": "queued-allocs",
@@ -5538,7 +5538,7 @@
                       "QueuedAllocations": {
                         "g": 1
                       },
-                      "SnapshotIndex": "<index:21>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "deployment-watcher",
                       "Type": "service"
@@ -5592,7 +5592,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:4>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:8>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "canceled",
                       "StatusDescription": "existing blocked evaluation exists for job \"cf\"",
                       "TriggeredBy": "queued-allocs",
@@ -6026,7 +6026,7 @@
                       "Namespace": "default",
                       "PreviousEval": "<uuid:10>",
                       "Priority": 50,
-                      "SnapshotIndex": "<index:21>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "canceled",
                       "StatusDescription": "evaluation \"<uuid:12>\" successful",
                       "TriggeredBy": "queued-allocs",
@@ -6078,7 +6078,7 @@
                       "QueuedAllocations": {
                         "g": 0
                       },
-                      "SnapshotIndex": "<index:28>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-deregister",
                       "Type": "service"
@@ -6537,7 +6537,7 @@
                         "PreemptedAllocs": null
                       },
                       "Priority": 50,
-                      "SnapshotIndex": "<index:31>",
+                      "SnapshotIndex": "<volatile>",
                       "Status": "complete",
                       "TriggeredBy": "job-deregister",
                       "Type": "service"
@@ -6593,6 +6593,82 @@
           "vary": "Accept-Encoding"
         },
         "status": 400
+      }
+    },
+    {
+      "name": "index-not-a-number-gzip",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/event/stream?topic=Job&index=abc"
+      },
+      "response": {
+        "body": {
+          "body": {
+            "raw": "Unable to parse index: strconv.Atoi: parsing \"abc\": invalid syntax"
+          },
+          "encoding": "gzip"
+        },
+        "headers": {
+          "content-encoding": "gzip",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "index-out-of-range",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/event/stream?topic=Job&index=99999999999999999999"
+      },
+      "response": {
+        "body": {
+          "text": "Unable to parse index: strconv.Atoi: parsing \"99999999999999999999\": value out of range"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "index-plus",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/event/stream?topic=Job&index=+1"
+      },
+      "response": {
+        "body": {
+          "text": "Unable to parse index: strconv.Atoi: parsing \" 1\": invalid syntax"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "head",
+      "request": {
+        "body": null,
+        "method": "HEAD",
+        "path": "/v1/event/stream"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 405
       }
     },
     {

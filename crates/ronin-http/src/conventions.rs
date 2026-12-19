@@ -242,7 +242,8 @@ pub async fn compress(request: Request, next: Next) -> Response {
 /// `response` marked `Vary: Accept-Encoding` and, with a `coding`,
 /// compressed in full (what [`compress`] does to every answer).
 pub async fn compress_answer(coding: Option<Coding>, mut response: Response) -> Response {
-    // An answer that names its own `Vary` keeps it (variable writes, Q121).
+    // An answer that names its own `Vary` keeps it (variables answers,
+    // docs/protocol/http-api.md, Variables, `Vary`).
     response
         .headers_mut()
         .entry(VARY)

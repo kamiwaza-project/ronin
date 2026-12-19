@@ -337,6 +337,21 @@ fn operator_and_agent_routes() -> Router<Api> {
         )
 }
 
+/// The variables routes, every answer marked as
+/// [`variables::vary_both`] says.
+fn variable_routes() -> Router<Api> {
+    Router::new()
+        .route("/v1/vars", get(variables::list))
+        .route("/v1/var/", get(variables::no_path))
+        .route(
+            "/v1/var/{*path}",
+            get(variables::read)
+                .put(variables::put)
+                .delete(variables::delete),
+        )
+        .layer(axum::middleware::map_response(variables::vary_both))
+}
+
 /// The `<prefix>/` reads of the ID "" and the deployment reads (plan
 /// Q65, Q66).
 fn slash_and_deployment_routes() -> Router<Api> {
@@ -362,14 +377,7 @@ fn slash_and_deployment_routes() -> Router<Api> {
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
-        .route("/v1/vars", get(variables::list))
-        .route("/v1/var/", get(variables::no_path))
-        .route(
-            "/v1/var/{*path}",
-            get(variables::read)
-                .put(variables::put)
-                .delete(variables::delete),
-        )
+        .merge(variable_routes())
         .route("/v1/namespaces", get(namespaces::list))
         .route(
             "/v1/namespace",

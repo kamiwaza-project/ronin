@@ -315,6 +315,23 @@ pub trait Transport {
     }
 }
 
+/// A response's headers by lower-case name, a repeated name's values
+/// joined with `", "` in the order received (Q129).
+#[must_use]
+pub fn join_repeated(headers: &ureq::http::HeaderMap) -> BTreeMap<String, String> {
+    headers
+        .keys()
+        .map(|k| {
+            let values: Vec<&str> = headers
+                .get_all(k)
+                .iter()
+                .map(|v| v.to_str().unwrap_or_default())
+                .collect();
+            (k.as_str().to_ascii_lowercase(), values.join(", "))
+        })
+        .collect()
+}
+
 /// Plain HTTP via ureq.
 pub struct HttpTransport {
     agent: ureq::Agent,
@@ -351,16 +368,7 @@ impl Transport for HttpTransport {
             .agent
             .run(request)
             .with_context(|| format!("{method} {url}"))?;
-        let headers = response
-            .headers()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.as_str().to_ascii_lowercase(),
-                    v.to_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
+        let headers = join_repeated(response.headers());
         let status = response.status().as_u16();
         let bytes = response.body_mut().read_to_vec()?;
         let body = decode_body(
@@ -402,16 +410,7 @@ impl Transport for HttpTransport {
             .run(request)
             .with_context(|| format!("GET {url}"))?;
         let status = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.as_str().to_ascii_lowercase(),
-                    v.to_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
+        let headers = join_repeated(response.headers());
         let body = if status == 200 {
             read_lines(&mut response.body_mut().as_reader(), read.frames)?
         } else {
@@ -1473,7 +1472,7 @@ path = "/v1/c?next_token=${idx}"
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n",
+                 Vary: Accept-Encoding\r\nVary: Origin\r\nConnection: close\r\n\r\n",
                 gz.len()
             )
             .unwrap();
@@ -1491,6 +1490,31 @@ path = "/v1/c?next_token=${idx}"
         server.join().unwrap();
         assert_eq!(reply.body, [0xff, 0x00, 0xfe]);
         assert_eq!(reply.headers["content-encoding"], "gzip");
+        assert_eq!(reply.headers["vary"], "Accept-Encoding, Origin");
+    }
+
+    // req: CR-2 (a repeated response header is kept as one value, its
+    // lines joined with ", " in order; plan Q129)
+    #[test]
+    fn repeated_headers_are_joined_in_order() {
+        use ureq::http::{HeaderMap, HeaderValue};
+        let mut repeated = HeaderMap::new();
+        repeated.append("vary", HeaderValue::from_static("Accept-Encoding"));
+        repeated.append("vary", HeaderValue::from_static("Origin"));
+        repeated.append("Content-Type", HeaderValue::from_static("text/plain"));
+        assert_eq!(
+            join_repeated(&repeated),
+            BTreeMap::from([
+                ("content-type".to_owned(), "text/plain".to_owned()),
+                ("vary".to_owned(), "Accept-Encoding, Origin".to_owned()),
+            ])
+        );
+        let mut single = HeaderMap::new();
+        single.append("vary", HeaderValue::from_static("Origin"));
+        assert_eq!(
+            join_repeated(&single),
+            BTreeMap::from([("vary".to_owned(), "Origin".to_owned())])
+        );
     }
 
     #[test]
@@ -2073,7 +2097,8 @@ raw = true
             stream
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                      Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                      Cache-Control: no-cache\r\nVary: Accept-Encoding\r\nVary: Origin\r\n\
+                      Connection: close\r\n\r\n",
                 )
                 .unwrap();
             for line in lines {
@@ -2108,7 +2133,7 @@ raw = true
             Duration::from_secs(10),
         );
         let s = scenario(
-            "name = \"e\"\n[normalize]\nheaders = [\"content-type\"]\n[[step]]\nname = \"read\"\npath = \"/v1/event/stream\"\nheaders = { \"X-Nomad-Token\" = \"t\" }\nstream = { frames = 2, timeout_ms = 8000 }\n",
+            "name = \"e\"\n[normalize]\nheaders = [\"content-type\", \"vary\"]\n[[step]]\nname = \"read\"\npath = \"/v1/event/stream\"\nheaders = { \"X-Nomad-Token\" = \"t\" }\nstream = { frames = 2, timeout_ms = 8000 }\n",
         );
         let started = std::time::Instant::now();
         let rec = record(&s, &format!("http://{addr}"), &HttpTransport::default()).unwrap();
@@ -2121,7 +2146,7 @@ raw = true
         assert_eq!(response["status"], 200);
         assert_eq!(
             response["headers"],
-            json!({"content-type": "application/json"})
+            json!({"content-type": "application/json", "vary": "Accept-Encoding, Origin"})
         );
         assert_eq!(
             response["body"],

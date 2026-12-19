@@ -12,6 +12,7 @@
         "body": [],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:1>",
           "x-nomad-knownleader": "true"
         },
@@ -31,6 +32,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:1>",
           "x-nomad-knownleader": "true"
         },
@@ -49,7 +51,8 @@
           "raw": "missing variable path"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -81,6 +84,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:2>"
         },
         "status": 200
@@ -108,6 +112,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:2>",
           "x-nomad-knownleader": "true"
         },
@@ -140,6 +145,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:3>"
         },
         "status": 200
@@ -158,6 +164,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:3>",
           "x-nomad-knownleader": "true"
         },
@@ -176,7 +183,8 @@
           "raw": "variable missing required Items object"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -195,7 +203,8 @@
           "raw": "variable missing required Items object"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -216,7 +225,8 @@
           "raw": "json: cannot unmarshal number into Go struct field .Items.x of type string"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -235,7 +245,8 @@
           "raw": "invalid character 'o' in literal null (expecting 'u')"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -257,6 +268,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -279,6 +291,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -301,6 +314,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -331,6 +345,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:4>"
         },
         "status": 200
@@ -349,7 +364,8 @@
         },
         "headers": {
           "content-type": "text/html; charset=utf-8",
-          "location": "/v1/var/a/b"
+          "location": "/v1/var/a/b",
+          "vary": "Accept-Encoding"
         },
         "status": 307
       }
@@ -371,6 +387,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -401,6 +418,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:5>"
         },
         "status": 200
@@ -431,6 +449,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:6>"
         },
         "status": 200
@@ -461,6 +480,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:7>"
         },
         "status": 200
@@ -478,6 +498,7 @@
       "response": {
         "body": null,
         "headers": {
+          "vary": "Accept-Encoding",
           "x-nomad-index": "<index:8>"
         },
         "status": 200
@@ -508,6 +529,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>"
         },
         "status": 200
@@ -525,7 +547,8 @@
           "raw": "1 error occurred:\n\t* namespace \"dev\" has variables associated with it in regions: [global]\n\n"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
         },
         "status": 500
       }
@@ -574,6 +597,7 @@
         ],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>",
           "x-nomad-knownleader": "true"
         },
@@ -608,6 +632,7 @@
         ],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>",
           "x-nomad-knownleader": "true"
         },
@@ -642,6 +667,7 @@
         ],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>",
           "x-nomad-knownleader": "true",
           "x-nomad-nexttoken": "default.nomad/jobs/j"
@@ -677,6 +703,7 @@
         ],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>",
           "x-nomad-knownleader": "true",
           "x-nomad-nexttoken": "default.~_-Z9"
@@ -744,6 +771,7 @@
         ],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>",
           "x-nomad-knownleader": "true"
         },
@@ -762,7 +790,8 @@
           "raw": "failed to read result page: error finding value in datum: /Path at part 0: couldn't find key: struct field with name \"Path\""
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -779,7 +808,8 @@
           "raw": "failed to read result page: error finding value in datum: /Items/x at part 0: couldn't find key: struct field with name \"Items\""
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -795,6 +825,7 @@
         "body": [],
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:9>",
           "x-nomad-knownleader": "true"
         },
@@ -822,6 +853,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:3>",
           "x-nomad-knownleader": "true"
         },
@@ -853,6 +885,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:3>"
         },
         "status": 409
@@ -883,6 +916,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:10>"
         },
         "status": 200
@@ -913,6 +947,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:11>"
         },
         "status": 200
@@ -940,6 +975,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 409
@@ -966,6 +1002,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:11>"
         },
         "status": 409
@@ -983,6 +1020,7 @@
           "raw": ""
         },
         "headers": {
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:12>"
         },
         "status": 204
@@ -1000,6 +1038,7 @@
           "raw": ""
         },
         "headers": {
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:13>"
         },
         "status": 204
@@ -1021,7 +1060,8 @@
           "raw": "variable doesn't exist"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 404
       }
@@ -1043,6 +1083,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 500
@@ -1068,6 +1109,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -1093,6 +1135,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -1117,7 +1160,8 @@
           "raw": "time: invalid duration \"abc\""
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 400
       }
@@ -1156,6 +1200,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:14>"
         },
         "status": 200
@@ -1191,6 +1236,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:15>"
         },
         "status": 200
@@ -1229,6 +1275,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:16>"
         },
         "status": 200
@@ -1259,6 +1306,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:17>"
         },
         "status": 200
@@ -1280,7 +1328,8 @@
           "raw": "variable doesn't hold a lock"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 409
       }
@@ -1302,6 +1351,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 500
@@ -1341,6 +1391,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:18>"
         },
         "status": 200
@@ -1372,6 +1423,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:18>",
           "x-nomad-knownleader": "true"
         },
@@ -1402,7 +1454,8 @@
           "Path": "l"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 409
       }
@@ -1436,7 +1489,8 @@
           "Path": "l"
         },
         "headers": {
-          "content-type": "application/json"
+          "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 200
       }
@@ -1457,7 +1511,8 @@
           "raw": "attempting to modify locked variable"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 409
       }
@@ -1484,6 +1539,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 409
@@ -1507,6 +1563,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 409
@@ -1532,6 +1589,7 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "0"
         },
         "status": 400
@@ -1558,7 +1616,8 @@
           "Path": "l"
         },
         "headers": {
-          "content-type": "text/plain; charset=utf-8"
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
         },
         "status": 409
       }
@@ -1585,6 +1644,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:19>"
         },
         "status": 200
@@ -1611,6 +1671,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:19>",
           "x-nomad-knownleader": "true"
         },
@@ -1645,6 +1706,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:20>"
         },
         "status": 200
@@ -1683,6 +1745,7 @@
         },
         "headers": {
           "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
           "x-nomad-index": "<index:21>"
         },
         "status": 200

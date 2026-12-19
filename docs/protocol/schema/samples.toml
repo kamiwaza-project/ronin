@@ -386,6 +386,7 @@
 "events/stop" = "JobDeregisterResponse"
 "events/purge" = "JobDeregisterResponse"
 "events/from-stop" = "-" # recorder wrapper {stream}
+"events/index-not-a-number-gzip" = "-" # recorder wrapper {body, encoding} around an error text
 # system: gc, reconcile, submissions, evaluation delete, scheduler workers (H20).
 "system/set-two" = "-" # scheduler worker configuration: no schema type
 "system/config-two" = "-" # scheduler worker configuration: no schema type

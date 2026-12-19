@@ -12,10 +12,10 @@ name = "events"
 description = "the event stream: frames and payloads per write, topic, namespace and index filters, errors"
 
 [normalize]
-headers = ["content-type", "cache-control", "vary", "x-nomad-index", "x-nomad-knownleader"]
+headers = ["content-type", "content-encoding", "cache-control", "vary", "x-nomad-index", "x-nomad-knownleader"]
 index_keys = [
   "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
-  "EvalCreateIndex", "SnapshotIndex", "AllocModifyIndex", "DeploymentModifyIndex", "JobSpecModifyIndex",
+  "EvalCreateIndex", "AllocModifyIndex", "DeploymentModifyIndex", "JobSpecModifyIndex",
   "PreviousEvalIndex", "LastContactIndex",
 ]
 time_keys = [
@@ -23,8 +23,11 @@ time_keys = [
   "LaunchTime",
 ]
 # A placement's measured duration; the reference hashes a pool in a way not
-# visible from outside.
-volatile_keys = ["AllocationTime", "Hash"]
+# visible from outside. An evaluation's SnapshotIndex can be a write of the
+# dev reference's client (its node registration, seen once per recording
+# at varying steps; no other key shows that index), which ronin, without a
+# client, does not make.
+volatile_keys = ["AllocationTime", "Hash", "SnapshotIndex"]
 # The children's IDs carry their launch time.
 volatile_patterns = ['periodic-\d+', 'dispatch-\d+-[0-9a-f]{8}']
 addresses = true
@@ -71,6 +74,16 @@ method = "DELETE"
 path = "/v1/var/x"
 expect_status = 204
 raw = true
+
+# Past the newest frame: the newest frame. Read right after the last
+# write, before the client's node registration can be the newest frame
+# (a Node frame, which these topics filter out).
+[[step]]
+name = "newest"
+path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=99999999"
+path_template = true
+expect_status = 200
+stream = { timeout_ms = 1500 }
 
 # --- reads from the registration ---
 [[step]]
@@ -136,14 +149,6 @@ stream = { timeout_ms = 1500 }
 [[step]]
 name = "namespace-all"
 path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&namespace=*&index=${pool}"
-path_template = true
-expect_status = 200
-stream = { timeout_ms = 1500 }
-
-# Past the newest frame: the newest frame.
-[[step]]
-name = "newest"
-path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Variable&topic=NodePool&index=99999999"
 path_template = true
 expect_status = 200
 stream = { timeout_ms = 1500 }
@@ -286,6 +291,36 @@ path = "/v1/event/stream?topic=Job&topic=Evaluation&topic=Deployment&topic=Varia
 path_template = true
 expect_status = 400
 stream = { timeout_ms = 1500 }
+
+# Q115's edge cases (observed with curl on 2026-12-16, H18 Task 88).
+# An error answer compresses like any other; the stream does not.
+[[step]]
+name = "index-not-a-number-gzip"
+path = "/v1/event/stream?topic=Job&index=abc"
+headers = { "Accept-Encoding" = "gzip" }
+expect_status = 400
+raw = true
+
+# Digits past u64: out of range.
+[[step]]
+name = "index-out-of-range"
+path = "/v1/event/stream?topic=Job&index=99999999999999999999"
+expect_status = 400
+stream = { timeout_ms = 1500 }
+
+# The query is form-decoded: a literal `+` is a space (" 1").
+[[step]]
+name = "index-plus"
+path = "/v1/event/stream?topic=Job&index=+1"
+expect_status = 400
+stream = { timeout_ms = 1500 }
+
+[[step]]
+name = "head"
+method = "HEAD"
+path = "/v1/event/stream"
+expect_status = 405
+raw = true
 
 [[step]]
 name = "put"
