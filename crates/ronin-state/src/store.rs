@@ -668,9 +668,9 @@ impl Txn<'_> {
 
     /// Removes an evaluation and returns it, without moving any index or
     /// waking a watcher: an evaluation delete by filter leaves the
-    /// evaluations' index where it was (controller black-box probe of the
-    /// 2.0.7 reference, 2026-12-19, `task-100-probe.md`; jobs HTTP API plan
-    /// Q128).
+    /// evaluations' index where it was (observed on the 2.0.7 reference,
+    /// 2026-12-19 — `docs/protocol/http-api.md` (`DELETE
+    /// /v1/evaluations`); jobs HTTP API plan Q128).
     pub fn delete_eval_unindexed(&mut self, id: &str) -> Option<Arc<Evaluation>> {
         let old = self.state.evals.remove(id)?;
         unfile(

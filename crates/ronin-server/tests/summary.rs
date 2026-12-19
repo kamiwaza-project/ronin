@@ -399,7 +399,7 @@ async fn blocked_without_a_deployment_is_pending() {
     let write = Write::Register {
         job: Box::new(parent),
         eval_id: None,
-        submission: None,
+        submission: ronin_server::commit::Submission::Carried,
     };
     s.log.write(write).await.unwrap();
     let dispatch = Write::Dispatch {

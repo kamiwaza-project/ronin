@@ -123,10 +123,10 @@ pub fn job_status(state: &State, job: &Job) -> &'static str {
 
 /// The status of `job` in `state` as if it had run: with nothing live or
 /// waiting it is `dead`, not `pending`. A job whose evaluations were
-/// deleted by ID gets this status (controller black-box probe of the 2.0.7
-/// reference, 2026-12-19, `task-100-probe.md`: a pending service job
-/// without allocations went `dead` when its only evaluation was deleted;
-/// jobs HTTP API plan Q128).
+/// deleted by ID gets this status (observed on the 2.0.7 reference,
+/// 2026-12-19 — `docs/protocol/http-api.md` (`DELETE /v1/evaluations`): a
+/// pending service job without allocations went `dead` when its only
+/// evaluation was deleted; jobs HTTP API plan Q128).
 #[must_use]
 pub fn status_after_eval_delete(state: &State, job: &Job) -> &'static str {
     status_of(state, job, true)

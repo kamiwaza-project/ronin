@@ -320,7 +320,7 @@ impl Sets {
     }
 }
 
-fn eval_terminal(eval: &Evaluation) -> bool {
+pub(crate) fn eval_terminal(eval: &Evaluation) -> bool {
     EVAL_TERMINAL.contains(&eval.status.as_str())
 }
 

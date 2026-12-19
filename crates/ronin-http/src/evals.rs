@@ -12,12 +12,15 @@
 //! [`crate::gojson`]), then the broker, which must be paused through the
 //! scheduler configuration's `PauseEvalBroker`, then each ID in turn. A
 //! filter matches evaluations in every namespace and ignores paging
-//! (provisional). One write deletes them all or none; the leader drops
-//! them from the broker and the blocked tracker. A delete by ID moves the
-//! evaluations' index and refreshes its jobs' status; a delete by filter
-//! takes an index of its own but moves no table index (controller
-//! black-box probe of the 2.0.7 reference, 2026-12-19, `task-100-probe.md`).
-//! The broker check runs here only, not again in the write.
+//! (provisional). One write deletes them; the leader drops them from the
+//! broker and the blocked tracker. A delete by ID is all or nothing; a
+//! delete by filter skips a match that vanished before the write, and
+//! answers as matching none when all did (provisional). A delete by ID
+//! moves the evaluations' index and refreshes its jobs' status; a delete
+//! by filter takes an index of its own but moves no table index (observed
+//! on the 2.0.7 reference, 2026-12-19 — `docs/protocol/http-api.md`
+//! (`DELETE /v1/evaluations`)). The broker check runs here only, not again
+//! in the write.
 
 use std::collections::BTreeSet;
 
@@ -34,9 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{
-    self, Node, check_scalar, element_unmarshal, fold_eq, unmarshal, value_unmarshal,
-};
+use crate::gojson::{self, Node, check_scalar, fold_eq, string_array, value_unmarshal};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{
     ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,
@@ -266,8 +267,8 @@ pub const ERR_BROKER_ENABLED: &str =
 /// 500: a delete naming an evaluation that does not exist (recorded).
 pub const ERR_DELETE_NOT_FOUND: &str = "eval not found";
 /// The Go type a delete body decodes into, named in the error for a body
-/// that is no object (observed: controller black-box probe of the 2.0.7
-/// reference, 2026-12-19, `task-100-probe.md`).
+/// that is no object (observed on the 2.0.7 reference, 2026-12-19 —
+/// `docs/protocol/http-api.md` (`DELETE /v1/evaluations`)).
 pub const GO_DELETE_REQUEST: &str = "structs.EvalDeleteRequest";
 
 /// The answer of `DELETE /v1/evaluations` (recorded).
@@ -303,20 +304,8 @@ fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
     let mut body = DeleteBody::default();
     for (key, node) in members {
         if fold_eq(&key, "EvalIDs") {
-            body.ids = match node {
-                Node::Null => Vec::new(),
-                Node::Array(items) => items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, item)| match item {
-                        Node::String(id) => Ok(id),
-                        Node::Null => Ok(String::new()),
-                        // Observed: `{"EvalIDs":["a",2]}` answers `.EvalIDs.1`.
-                        other => Err(element_unmarshal(other.kind(), "EvalIDs", i, "string")),
-                    })
-                    .collect::<Result<_, _>>()?,
-                other => return Err(unmarshal(other.kind(), "EvalIDs", "[]string")),
-            };
+            // Observed: `{"EvalIDs":["a",2]}` answers `.EvalIDs.1`.
+            body.ids = string_array(node, "EvalIDs")?;
         } else if fold_eq(&key, "Filter") {
             check_scalar(&node, "Filter", "string")?;
             if let Node::String(f) = node {
@@ -394,12 +383,17 @@ pub async fn delete(State(api): State<Api>, body: Bytes) -> Result<Response, Api
         .write(Write::DeleteEvals { ids, by_filter })
         .await
         .map_err(|e| match e {
-            // One deleted since the check above.
+            // One deleted since the check above (a delete by ID only).
             LogError::Commit(CommitError::NotFound { .. }) => {
                 ApiError::Refused(ERR_DELETE_NOT_FOUND.to_owned())
             }
             e => refused(&api, &e),
         })?;
+    // A filter's matches that vanished since are skipped; when all did, it
+    // answers as a filter matching none (provisional, plan Q128).
+    if applied.removed_evals.is_empty() {
+        return Ok(json_write(0, &EvalsDeleted::default()));
+    }
     let body = EvalsDeleted {
         count: applied.removed_evals.len(),
         index,

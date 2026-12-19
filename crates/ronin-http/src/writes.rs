@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use ronin_jobspec::validate::validate;
-use ronin_server::commit::{CommitError, Write};
+use ronin_server::commit::{CommitError, Submission, Write};
 use ronin_server::log::LogError;
 use ronin_structs::{
     AllocStopResponse, JobDeregisterResponse, JobRegisterResponse, JobSubmission,
@@ -75,8 +75,11 @@ pub async fn register(
     let job = submitted_job(request.job, scope, &given, &api.region)?;
     // An oversized source is discarded, and the job registered without it.
     let (submission, warnings) = match request.submission {
-        Some(s) if s.source.len() > MAX_SOURCE_SIZE => (None, source_warning(s.source.len())),
-        s => (s.map(Box::new), String::new()),
+        Some(s) if s.source.len() > MAX_SOURCE_SIZE => {
+            (Submission::Discarded, source_warning(s.source.len()))
+        }
+        Some(s) => (Submission::Sent(Box::new(s)), String::new()),
+        None => (Submission::Carried, String::new()),
     };
     let problems = validate(&job);
     if !problems.is_empty() {

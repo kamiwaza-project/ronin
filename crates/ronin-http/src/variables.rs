@@ -38,7 +38,7 @@ use serde::Deserialize;
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::conventions::redirect_to;
-use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal};
+use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal};
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::response::{
     ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write, multierror,
@@ -255,10 +255,7 @@ fn var_body(raw: &[u8]) -> Result<VarBody, String> {
         Node::Null => return Ok(VarBody::default()),
         Node::Object(members) => members,
         other => {
-            return Err(format!(
-                "json: cannot unmarshal {} into Go value of type {GO_VARIABLE}",
-                other.kind()
-            ));
+            return Err(value_unmarshal(other.kind(), GO_VARIABLE));
         }
     };
     let mut body = VarBody::default();
@@ -301,10 +298,7 @@ fn var_body(raw: &[u8]) -> Result<VarBody, String> {
                 Some("Lock"),
                 other @ (Node::Bool(_) | Node::Number(_) | Node::String(_) | Node::Array(_)),
             ) => {
-                return Err(format!(
-                    "json: cannot unmarshal {} into Go value of type {GO_LOCK}",
-                    other.kind()
-                ));
+                return Err(value_unmarshal(other.kind(), GO_LOCK));
             }
             (Some("Lock"), Node::Object(members)) => body.lock = Some(lock_body(members)),
             // A `null` lock is none; other fields are ignored.

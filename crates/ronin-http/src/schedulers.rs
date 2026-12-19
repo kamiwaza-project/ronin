@@ -30,7 +30,7 @@ use axum::response::{IntoResponse, Response};
 use ronin_server::{WorkerState, WorkerStatus};
 use serde::{Serialize, Serializer};
 
-use crate::gojson::{self, Node, element_unmarshal, fold_eq, unmarshal, value_unmarshal};
+use crate::gojson::{self, Node, fold_eq, string_array, unmarshal, value_unmarshal};
 use crate::response::ApiError;
 use crate::{Api, SchedulerSettings, SchedulerWorker};
 
@@ -193,24 +193,7 @@ fn decode(raw: &[u8]) -> Result<Option<SchedulerSettings>, String> {
                 other => return Err(unmarshal(other.kind(), "num_schedulers", "int")),
             };
         } else if fold_eq(&key, "enabled_schedulers") {
-            enabled = match node {
-                Node::Null => Vec::new(),
-                Node::Array(items) => items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, item)| match item {
-                        Node::String(name) => Ok(name),
-                        Node::Null => Ok(String::new()),
-                        other => Err(element_unmarshal(
-                            other.kind(),
-                            "enabled_schedulers",
-                            i,
-                            "string",
-                        )),
-                    })
-                    .collect::<Result<_, _>>()?,
-                other => return Err(unmarshal(other.kind(), "enabled_schedulers", "[]string")),
-            };
+            enabled = string_array(node, "enabled_schedulers")?;
         }
     }
     Ok(usize::try_from(num)

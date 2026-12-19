@@ -247,7 +247,8 @@ async fn delete_by_filter_counts_and_ignores_paging() {
     assert_eq!(stored(&log), [eval(5, "rj", "default").id.clone()]);
     // It takes an index of its own but moves no table index: the job's
     // evaluations answer the earlier index (recorded `pv-evals-after`;
-    // probe 2026-12-19, `task-100-probe.md`).
+    // observed on the 2.0.7 reference, 2026-12-19 —
+    // `docs/protocol/http-api.md` (`DELETE /v1/evaluations`)).
     let s = log.reader().snapshot();
     assert_eq!(s.table_index(Table::Evals), evals_index);
     let r = send_raw(api.clone(), "GET", "/v1/job/pv/evaluations", b"").await;
@@ -335,8 +336,9 @@ async fn as_recorded_success(r: Response, step: &str, count: u64, index: u64) {
 
 // req: API-004 (a delete by ID and by filter answer as recorded: 200,
 // JSON, `X-Nomad-Index` only; the by-ID delete refreshes its job's
-// status, the filter delete moves no table index; probe 2026-12-19,
-// `task-100-probe.md`)
+// status, the filter delete moves no table index; observed on the 2.0.7
+// reference, 2026-12-19 — `docs/protocol/http-api.md` (`DELETE
+// /v1/evaluations`))
 #[tokio::test]
 async fn deletes_answer_as_recorded() {
     let (api, log) = writable_api();
@@ -417,4 +419,53 @@ async fn an_eval_deleted_meanwhile_is_not_found() {
     };
     let body = json!({"EvalIDs": [eval(1, "rj", "default").id]}).to_string();
     as_recorded(delete(&api, "", &body).await, "del-again").await;
+}
+
+/// A log whose state holds the evaluation `0…01` with the broker paused,
+/// and whose writes commit at index 9 but find it gone: every match of a
+/// filter vanished since the route looked.
+#[derive(Debug)]
+struct Vanished(ronin_state::StateReader);
+
+impl Log for Vanished {
+    fn write(
+        &self,
+        _: Write,
+    ) -> ronin_server::worker::BoxFuture<
+        '_,
+        Result<(u64, ronin_server::commit::Applied), ronin_server::log::LogError>,
+    > {
+        Box::pin(async { Ok((9, ronin_server::commit::Applied::default())) })
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        self.0.clone()
+    }
+}
+
+// req: API-004 (a filter delete whose every match vanished before the
+// write answers as one matching nothing: `{"Count":0,"Index":0}` at index
+// 0, recorded `del-filter-none`; plan Q128, provisional)
+#[tokio::test]
+async fn a_filter_whose_matches_vanished_answers_as_matching_none() {
+    let mut store = ronin_state::StateStore::new();
+    let mut txn = store.txn(2).unwrap();
+    txn.upsert_eval(eval(1, "rj", "default"));
+    txn.set_scheduler_config(ronin_structs::SchedulerConfiguration {
+        pause_eval_broker: true,
+        ..Default::default()
+    });
+    txn.commit();
+    let api = Api {
+        log: Arc::new(Vanished(store.reader())),
+        ..common::api(&store)
+    };
+    let r = delete(&api, "", r#"{"Filter":"JobID == \"rj\""}"#).await;
+    let want = recorded("system", "del-filter-none");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()["x-nomad-index"],
+        want["headers"]["x-nomad-index"].as_str().unwrap()
+    );
+    assert_eq!(json_of(r).await, want["body"]);
 }

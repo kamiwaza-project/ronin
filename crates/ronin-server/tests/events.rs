@@ -135,7 +135,7 @@ fn register() -> Write {
     Write::Register {
         job: Box::new(job()),
         eval_id: Some("e1".into()),
-        submission: None,
+        submission: ronin_server::commit::Submission::Carried,
     }
 }
 
@@ -756,6 +756,26 @@ fn a_collected_job_is_one_batch_deregistered_event() {
     );
     let s = store.reader().snapshot();
     assert!(s.job("default", "j").is_none() && s.deployment("d1").is_none());
+}
+
+// req: API-007 (a collection emits its deleted jobs only: a job it
+// writes but keeps, such as a status refresh, emits nothing, as before
+// the split; plan Q126)
+#[test]
+fn a_collection_emits_no_event_for_a_job_it_keeps() {
+    let write = Write::Gc(GcPlan::default());
+    let kept = up(Object::Job(Arc::new(job())));
+    let deleted = Change {
+        deleted: true,
+        ..up(Object::Job(Arc::new(Job {
+            id: "gone".into(),
+            ..job()
+        })))
+    };
+    assert_eq!(
+        shape(&frames(&tag(&write), 20, &[kept, deleted])),
+        [(20, vec![ev("Job", "JobBatchDeregistered", "gone")])]
+    );
 }
 
 // req: API-007 (a drain's node is `NodeDrain`, its allocations and

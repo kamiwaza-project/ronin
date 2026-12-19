@@ -153,7 +153,7 @@ mod drain {
         log.write(Write::Register {
             job: Box::new(job.clone()),
             eval_id: None,
-            submission: None,
+            submission: ronin_server::commit::Submission::Carried,
         })
         .await
         .unwrap();

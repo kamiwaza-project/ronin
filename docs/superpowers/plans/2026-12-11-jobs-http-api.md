@@ -3586,7 +3586,8 @@ Not in H20:
     - the warning's sizes are megabytes with one decimal (`{:.1} MB` of bytes / 1,000,000);
     - a scale that writes a new version carries the submission forward;
     - a collected job loses its submissions as a purged one does;
-    - a dispatched or periodic child has none.
+    - a dispatched or periodic child has none;
+    - a changed registration whose source was discarded as oversized stores none for its new version (unrecorded): the previous version's is not carried forward, so `/v1/job/:id/submission?version=n` never serves a source the spec did not come from. Older versions keep theirs, and the write prunes as any new version does (`commit::Submission::Discarded`).
   - Snapshots carry them as record 29, with no table-index record.
   - An unchanged registration writes neither the job nor its version: its answer's `JobModifyIndex` is the stored one, and only its evaluation is written, at a new index, naming that `JobModifyIndex` (recorded `sj-unchanged` and `sj-versions`, found in Task 102's replay). Provisional: the job object itself is not rewritten (no read shows it), and a scale to the group's current count is such an unchanged write, answering the stored `JobModifyIndex` (which an `EnforceIndex` scale then accepts). Provisional as well: an unchanged registration of a periodic or parameterized parent is an empty write, with no evaluation and no `Job` event.
   - A revert answers with the read headers, `X-Nomad-KnownLeader: false` and `X-Nomad-LastContact: 0`, unlike register (recorded `sj-revert`, Task 102).
@@ -3604,6 +3605,8 @@ Not in H20:
 
     Empty parts are not written.
   - Provisional: the timers' own collections are written the same way.
+  - Within a part, a job is deleted only if it is still at the `ModifyIndex` it was judged at and, once the part's evaluations and allocations are gone, has no non-terminal evaluation (provisional, a controller ruling). A stopped, dead job registered again unchanged, still stopped, between the plan and the jobs part gets no job write (its status stays `dead`), only a pending evaluation; without the second rule the jobs part would delete it under that evaluation. An unchanged re-registration of a job that is not stopped survives through the first rule: its status refresh to `pending` moves its `ModifyIndex`.
+  - Only deleted jobs emit events: a job a collection writes but keeps (a status refresh) emits none.
   - A deviation: the reference writes even when nothing is collected; ronin does not.
   - Found in Task 102's replay of the GC part:
     - a `job-deregister` evaluation (stop or purge) is of type `service` whatever the job's type (`commit::DEREGISTER_EVAL_TYPE`). Recorded only for the stop of batch job `gcj` (`events-after-gc`) and for service jobs; provisional for the purge of a batch job and for system and sysbatch jobs. Consequences in ronin: the service scheduler runs these evaluations, the broker queues them under `service`, and the GC ages a stopped batch job's deregister evaluation by `eval_threshold`, not `batch_eval_threshold` (`gc.rs`, which keys on the evaluation's type);
@@ -3617,21 +3620,23 @@ Not in H20:
   - The checks, their order, texts and statuses are as observed.
   - "Paused" means the stored scheduler configuration's `PauseEvalBroker`. The route checks it once, against its snapshot; the write does not check it again (a resume committed in between does not stop the delete).
   - Delete by ID is all or nothing.
+  - Provisional (unrecorded, a controller ruling): a delete by filter skips a match that vanished between the route's match and the write, and answers `Count` with the number actually deleted. When every match vanished it answers as a filter matching nothing does (recorded `del-filter-none`): `{"Count": 0, "Index": 0}` with `X-Nomad-Index: 0`, although the write took an index.
   - A filter matches evaluations in every namespace (provisional) and ignores paging.
-  - Observed by the controller's black-box probe of the 2.0.7 reference, 2026-12-19 (`.superpowers/sdd/2026-12-11-jobs-http-api/task-100-probe.md`), and agreeing with the recording (`del-by-id` 40, `del-filter` 41, `pv-evals-after` 40):
+  - Observed on the 2.0.7 reference, 2026-12-19 — `docs/protocol/http-api.md` (`DELETE /v1/evaluations`), and agreeing with the recording (`del-by-id` 40, `del-filter` 41, `pv-evals-after` 40):
     - a body that is no JSON object (nor `null`) is `json: cannot unmarshal <kind> into Go value of type structs.EvalDeleteRequest` (`GO_DELETE_REQUEST`);
     - an `EvalIDs` element of the wrong type is `json: cannot unmarshal <kind> into .EvalIDs.<i> of type string`, `i` zero-based, without "Go struct field";
     - a delete by ID writes at a new index, moves the evaluations' table index and writes the new status of each affected job (a pending service job without allocations whose only evaluation was deleted is `dead`, at the delete's index), leaving the summaries alone;
     - a delete by filter takes a new index, which it answers, but moves no table index and writes no job; the evaluations are deleted all the same;
     - a deleted evaluation's 404 answers the evaluations' table index.
   - `GET /v1/evaluation/:id` answers at the evaluation's own `ModifyIndex`, not the table's (recorded `pv-eval-still`, read after `del-by-id` moved the table; found in Task 102's replay). Provisional: with `related` as well.
-  - Unverified: `GET /v1/allocation/:id`, `/v1/node/:id` and `/v1/deployment/:id` still answer at their table's index. Every recording of them fits either rule (the object's `ModifyIndex` equals the table's there), so a probe that writes another object first would settle it.
+  - Unverified: `GET /v1/allocation/:id`, `/v1/node/:id`, `/v1/deployment/:id` and `/v1/job/:id/summary` still answer at their table's index. Every recording of them fits either rule (the object's `ModifyIndex` equals the table's there), so a probe that writes another object first would settle it.
   - Provisional:
     - only evaluations are deleted, not their allocations;
     - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them; a run's writes committed after its evaluation was deleted do not write it back (not its completion, nor a cancel or failure of it), while its new follow-ups are written;
     - after a delete by ID a job's status is computed as if it had run (`dead` with nothing live or waiting), beyond the one observed case;
     - the IDs are checked in order and the first bad one answers (a short ID, then a missing one); a 36-character ID that is no UUID answers `eval not found`;
-    - an empty `EvalIDs` or `Filter` counts as not given, and an ID named twice is deleted and counted once.
+    - an empty `EvalIDs` or `Filter` counts as not given, and an ID named twice is deleted and counted once;
+    - a delete by ID that changes a job's status emits no `Job` event (unverified: no recording watched the event stream across one).
   - A filter that does not parse answers 500 with ronin's filter error text (a deviation from go-bexpr's text).
 
 ### H20 Interfaces
@@ -3644,15 +3649,15 @@ Not in H20:
   - The snapshot reads and writes `Record::JobSubmission` as type 29 instead of keeping it opaque.
 - **`ronin-server::commit`:**
   - `pub const JOB_TRACKED_VERSIONS: usize = 6`.
-  - `Write::Register { job, eval_id, submission: Option<Box<JobSubmission>> }`: the route fills `submission` only for a source within the limit. The commit sets its `JobID`, `Namespace`, `Version` and `JobModifyIndex`.
+  - `Write::Register { job, eval_id, submission: Submission }`, with `pub enum Submission { Carried, Sent(Box<JobSubmission>), Discarded }`: the route sends `Sent` for a source within the limit, `Discarded` for one over it and `Carried` for none. The commit sets a sent one's `JobID`, `Namespace`, `Version` and `JobModifyIndex`.
   - `Write::ReconcileSummaries`.
-  - `Write::DeleteEvals { ids: Vec<String> }`: refused with `CommitError::NotFound { what: "eval", .. }` when one is missing, and then deletes none.
+  - `Write::DeleteEvals { ids: Vec<String>, by_filter: bool }`: by ID, refused with `CommitError::NotFound { what: "eval", .. }` when one is missing, and then deletes none; by filter, a missing one is skipped. By ID it moves the evaluations' index and writes its jobs' new status; by filter it deletes through `Txn::delete_eval_unindexed`, moving no table index.
   - `Applied.removed_evals: Vec<String>`, reported to `Leader::eval_removed(&mut self, id: &str)`.
-  - Every write that adds a version prunes per Q125 and carries the submission forward per Q124.
+  - Every write that adds a version prunes per Q125 and carries the submission forward per Q124 (none for `Submission::Discarded`).
 - **`ronin-server::gc`:** `GcPlan::parts(self) -> Vec<GcPlan>`, the non-empty parts in Q126's order. `commit::writes_of` writes each as its own `Write::Gc`.
 - **`ronin-server::events`:**
   - `pub const JOB_BATCH_DEREGISTERED: &str = "JobBatchDeregistered"`.
-  - `Tag` gains `jobs_only: bool`: `tag(&Write::Gc(_))` emits `Job` events of that type and nothing else. `ReconcileSummaries` and `DeleteEvals` emit nothing.
+  - `Tag` gains `jobs_only: bool`: `tag(&Write::Gc(_))` emits `Job` events of that type for deleted jobs and nothing else. `ReconcileSummaries` and `DeleteEvals` emit nothing.
 - **`ronin-server::worker`:**
   - `WorkerStatus { id: String, state: WorkerState, started: jiff::Timestamp }`.
   - `pub fn leader_paused(num_schedulers: usize) -> usize` returns `num_schedulers * 3 / 4`.

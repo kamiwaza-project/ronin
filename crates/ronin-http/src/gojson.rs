@@ -354,6 +354,28 @@ pub fn element_unmarshal(kind: &str, field: &str, index: usize, go_type: &str) -
     format!("json: cannot unmarshal {kind} into .{field}.{index} of type {go_type}")
 }
 
+/// Reads `node` as Go decodes the `[]string` struct field `field`: `null`
+/// is empty, and so is a `null` element (`""`).
+///
+/// # Errors
+/// Go's type error for a value that is no array ([`unmarshal`]) or an
+/// element that is no string ([`element_unmarshal`]).
+pub fn string_array(node: Node, field: &str) -> Result<Vec<String>, String> {
+    match node {
+        Node::Null => Ok(Vec::new()),
+        Node::Array(items) => items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| match item {
+                Node::String(s) => Ok(s),
+                Node::Null => Ok(String::new()),
+                other => Err(element_unmarshal(other.kind(), field, i, "string")),
+            })
+            .collect(),
+        other => Err(unmarshal(other.kind(), field, "[]string")),
+    }
+}
+
 /// Checks a body value Go decodes into the struct field `field` of
 /// `go_type` (`string`, `bool`, `uint`, `uint64`, `int64`); `null` fits
 /// any. A number must fit a numeric type, and Go names it in the error

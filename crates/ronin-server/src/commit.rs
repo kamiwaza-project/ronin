@@ -37,7 +37,7 @@ use crate::eval_writes::{
     TRIGGER_ALLOC_STOP, TRIGGER_JOB_DEREGISTER, TRIGGER_JOB_REGISTER, TRIGGER_JOB_SCALING,
     TRIGGER_PERIODIC_JOB,
 };
-use crate::gc::GcPlan;
+use crate::gc::{GcPlan, eval_terminal};
 use crate::heartbeat::{Expired, MissedHeartbeat, missed_heartbeat};
 use crate::leader::{EVAL_COMPLETE, EVAL_PENDING, NODE_ELIGIBLE, Outbox};
 use crate::namespaces;
@@ -77,6 +77,18 @@ pub const DESC_DEPLOYMENT_JOB_STOPPED: &str = "Cancelled because job is stopped"
 /// docs' `job_tracked_versions` default; recorded, plan Q125).
 pub const JOB_TRACKED_VERSIONS: usize = 6;
 
+/// The source sent with a registration (plan Q124).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Submission {
+    /// None sent: a new version carries the previous version's forward.
+    Carried,
+    /// One within the limit; the commit sets its `JobID`, `Namespace`,
+    /// `Version` and `JobModifyIndex`.
+    Sent(Box<JobSubmission>),
+    /// One over the limit, discarded: a new version has none (provisional).
+    Discarded,
+}
+
 /// One write: the unit the log applies at one index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Write {
@@ -115,10 +127,8 @@ pub enum Write {
         job: Box<Job>,
         /// The evaluation's ID.
         eval_id: Option<String>,
-        /// The submitted source, if one within the limit was sent; the
-        /// commit sets its `JobID`, `Namespace`, `Version` and
-        /// `JobModifyIndex` (plan Q124).
-        submission: Option<Box<JobSubmission>>,
+        /// The submitted source (plan Q124).
+        submission: Submission,
     },
     /// A node registers or updates itself (the client RPC to come; the dev
     /// agent's tests use it).
@@ -292,11 +302,13 @@ pub enum Write {
     /// Every job's summary recomputed and written, without the jobs (plan
     /// Q127).
     ReconcileSummaries,
-    /// Evaluations deleted, without their allocations; refused with
-    /// [`CommitError::NotFound`] when one is missing, and then none is
-    /// deleted (plan Q128). By ID it moves the evaluations' index and
-    /// refreshes the status of their jobs; by filter it moves neither
-    /// (probe 2026-12-19, `task-100-probe.md`).
+    /// Evaluations deleted, without their allocations. By ID it is refused
+    /// with [`CommitError::NotFound`] when one is missing, and then none
+    /// is deleted; by filter a missing one is skipped (provisional; plan
+    /// Q128). By ID it moves the evaluations' index and refreshes the
+    /// status of their jobs; by filter it moves neither (observed on the
+    /// 2.0.7 reference, 2026-12-19 — `docs/protocol/http-api.md`
+    /// (`DELETE /v1/evaluations`)).
     DeleteEvals {
         /// The evaluations' IDs.
         ids: Vec<String>,
@@ -619,7 +631,12 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         } => {
             let job = scaled(txn, (&namespace, &job_id), &group, count, enforce_index)?;
             let eval_id = (!is_parent(&job)).then_some(eval_id);
-            let r = Registration::new(job, eval_id, TRIGGER_JOB_SCALING, Source::Sent(None));
+            let r = Registration::new(
+                job,
+                eval_id,
+                TRIGGER_JOB_SCALING,
+                Source::Sent(Submission::Carried),
+            );
             register(txn, r, now, &mut applied);
         }
         Write::Dispatch {
@@ -632,7 +649,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         } => {
             let child = dispatchable(txn, (&namespace, &parent_id), &request, now_unix, &suffix)?;
             // A dispatched child is a new job: it has no source (plan Q124).
-            let source = Source::Sent(None);
+            let source = Source::Sent(Submission::Carried);
             let r = Registration::new(child, Some(eval_id), TRIGGER_JOB_REGISTER, source);
             register(txn, r, now, &mut applied);
         }
@@ -1017,9 +1034,8 @@ fn drains(
 /// Q124).
 #[derive(Debug)]
 enum Source {
-    /// The one sent with the write; without one, the previous version's,
-    /// carried forward.
-    Sent(Option<Box<JobSubmission>>),
+    /// As the write says.
+    Sent(Submission),
     /// The one of this stored version (a revert).
     Of(u64),
 }
@@ -1060,7 +1076,8 @@ fn register_job_as(
 
 /// After `job` is written over the stored version `previous` (none for a
 /// new job): when it is a new version, stores its submission from `source`
-/// as its own (plan Q124) and deletes the versions beyond
+/// as its own (plan Q124; a discarded one leaves it none, rather than
+/// carrying the previous one forward) and deletes the versions beyond
 /// [`JOB_TRACKED_VERSIONS`], oldest first, with their submissions (plan
 /// Q125). An unchanged version keeps its stored submission.
 fn track_version(txn: &mut Txn<'_>, job: &Job, previous: Option<u64>, source: Source) {
@@ -1073,8 +1090,9 @@ fn track_version(txn: &mut Txn<'_>, job: &Job, previous: Option<u64>, source: So
             .map(|s| s.as_ref().clone())
     };
     let submission = match source {
-        Source::Sent(Some(sent)) => Some(*sent),
-        Source::Sent(None) => stored(txn, previous),
+        Source::Sent(Submission::Sent(sent)) => Some(*sent),
+        Source::Sent(Submission::Carried) => stored(txn, previous),
+        Source::Sent(Submission::Discarded) => None,
         Source::Of(v) => stored(txn, Some(v)),
     };
     if let Some(s) = submission {
@@ -1359,7 +1377,7 @@ fn deregister(
             stop: true,
             ..stored
         };
-        let job = register_job_as(txn, job, &status, Source::Sent(None), now);
+        let job = register_job_as(txn, job, &status, Source::Sent(Submission::Carried), now);
         let e = job_eval(eval_id, &job, TRIGGER_JOB_DEREGISTER, now);
         applied.jobs.push(job);
         e
@@ -1493,7 +1511,12 @@ fn launch_child(
     applied: &mut Applied,
 ) {
     // A periodic child is a new job: it has no source (plan Q124).
-    let child = register_job(txn, launch.child.as_ref().clone(), Source::Sent(None), now);
+    let child = register_job(
+        txn,
+        launch.child.as_ref().clone(),
+        Source::Sent(Submission::Carried),
+        now,
+    );
     let e = job_eval(eval_id, &child, TRIGGER_PERIODIC_JOB, now);
     applied.evals.push(eval(txn, e));
     applied.jobs.push(child);
@@ -1501,18 +1524,15 @@ fn launch_child(
 
 /// Deletes the targets that are still at the `ModifyIndex` they were judged
 /// at; a job goes with its versions, their submissions and its summary.
+/// Evaluations and allocations go first. A job that then still has a
+/// non-terminal evaluation stays: registered again unchanged since it was
+/// judged, it may not have been written (plan Q126).
 fn collect(
     txn: &mut Txn<'_>,
     plan: &GcPlan,
     applied: &mut Applied,
     touched: &mut Vec<(String, String)>,
 ) {
-    for t in &plan.jobs {
-        let current = txn.state().job(&t.namespace, &t.id).map(|j| j.modify_index);
-        if current == Some(t.modify_index) {
-            remove_job(txn, (&t.namespace, &t.id), applied);
-        }
-    }
     for t in &plan.evals {
         let judged = txn
             .state()
@@ -1531,6 +1551,16 @@ fn collect(
         if let Some(key) = judged.map(|a| (a.namespace.clone(), a.job_id.clone())) {
             txn.delete_alloc(&t.id);
             touched.push(key);
+        }
+    }
+    for t in &plan.jobs {
+        let current = txn.state().job(&t.namespace, &t.id).map(|j| j.modify_index);
+        let waiting = txn
+            .state()
+            .evals_by_job(&t.namespace, &t.id)
+            .any(|e| !eval_terminal(e));
+        if current == Some(t.modify_index) && !waiting {
+            remove_job(txn, (&t.namespace, &t.id), applied);
         }
     }
     for t in &plan.deployments {
@@ -1676,22 +1706,27 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
     applied.jobs.push(job);
 }
 
-/// Deletes the evaluations `ids`, all or none (plan Q128). An ID named
-/// twice is deleted once.
+/// Deletes the evaluations `ids`: by ID all or none; by filter those
+/// still there, skipping the ones that vanished since the route matched
+/// them (provisional; plan Q128). An ID named twice is deleted once.
 ///
-/// As the 2.0.7 reference does (controller black-box probe, 2026-12-19,
-/// `task-100-probe.md`; recorded `system.toml`, `del-by-id`, `del-filter`,
-/// `pv-evals-after`): a delete by ID moves the evaluations' index and
-/// writes the new status of each of their jobs, as if it had run
-/// ([`status_after_eval_delete`]), leaving the summaries alone; a delete
-/// by filter moves no table index and writes no job.
+/// As the reference does (observed on the 2.0.7 reference, 2026-12-19 —
+/// `docs/protocol/http-api.md` (`DELETE /v1/evaluations`); recorded
+/// `system.toml`, `del-by-id`, `del-filter`, `pv-evals-after`): a delete
+/// by ID moves the evaluations' index and writes the new status of each of
+/// their jobs, as if it had run ([`status_after_eval_delete`]), leaving
+/// the summaries alone; a delete by filter moves no table index and
+/// writes no job.
 fn delete_evals(
     txn: &mut Txn<'_>,
     ids: &[String],
     by_filter: bool,
     applied: &mut Applied,
 ) -> Result<(), CommitError> {
-    if let Some(missing) = ids.iter().find(|id| txn.state().eval(id).is_none()) {
+    // A filter's match that vanished since the route chose it is skipped
+    // (provisional, plan Q128).
+    let missing = ids.iter().find(|id| txn.state().eval(id).is_none());
+    if let Some(missing) = missing.filter(|_| !by_filter) {
         return Err(CommitError::NotFound {
             what: "eval",
             id: missing.clone(),
@@ -1720,6 +1755,11 @@ fn delete_evals(
         };
         let status = status_after_eval_delete(txn.state(), &job);
         if job.status != status {
+            // The changed job does not go into `applied.jobs`: that would
+            // make `refresh_touched` rewrite its summary, against the
+            // observed "summaries left alone", and `job_committed` only
+            // feeds the periodic dispatcher, whose parents never change
+            // status on a delete.
             write_status(txn, job, status);
         }
     }

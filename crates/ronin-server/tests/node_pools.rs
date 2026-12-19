@@ -243,7 +243,7 @@ fn a_job_needs_its_pool() {
     let register = |pool: &str| Write::Register {
         job: Box::new(job(pool)),
         eval_id: None,
-        submission: None,
+        submission: ronin_server::commit::Submission::Carried,
     };
     assert_eq!(
         write(&mut store, register("gone")).map_err(|e| e.to_string()),

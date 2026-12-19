@@ -1314,4 +1314,22 @@ mod submission {
             1_000_000
         );
     }
+
+    // req: API-002 (a changed job sent with an oversized source has no
+    // submission for its new version, and the older version keeps its
+    // own; plan Q124, provisional)
+    #[tokio::test]
+    async fn an_oversized_source_leaves_the_new_version_without_one() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web_with_source("s")).await;
+        let mut changed = web_with_source(&"a".repeat(1_000_001));
+        changed["Job"]["Priority"] = json!(70);
+        let reg = ok(&api, "PUT", "/v1/jobs", &changed).await;
+        assert_ne!(reg["Warnings"], "");
+        let r = common::get(api.clone(), "/v1/job/web/submission?version=1").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = common::get(api.clone(), "/v1/job/web/submission?version=0").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(json_of(r).await["Source"], "s");
+    }
 }

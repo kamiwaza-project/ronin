@@ -422,7 +422,7 @@ async fn the_dev_agent_runs_a_scheduler() {
     log.write(Write::Register {
         job: Box::new(test_job()),
         eval_id: Some("00000000-0000-0000-0000-0000000000e1".into()),
-        submission: None,
+        submission: ronin_server::commit::Submission::Carried,
     })
     .await
     .unwrap();
@@ -934,7 +934,7 @@ async fn the_dev_agent_drains_a_node() {
     log.write(Write::Register {
         job: Box::new(job.clone()),
         eval_id: None,
-        submission: None,
+        submission: ronin_server::commit::Submission::Carried,
     })
     .await
     .unwrap();

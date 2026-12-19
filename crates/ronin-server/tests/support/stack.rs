@@ -129,7 +129,7 @@ impl Stack {
         let write = Write::Register {
             job: Box::new(cf()),
             eval_id: Some(eval_id.into()),
-            submission: None,
+            submission: ronin_server::commit::Submission::Carried,
         };
         self.log.write(write).await.unwrap().0
     }

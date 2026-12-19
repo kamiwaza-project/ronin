@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal};
+use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal};
 use crate::response::{ApiError, json_read, json_write};
 use crate::writes::refused;
 
@@ -126,9 +126,9 @@ fn config_body(raw: &[u8]) -> Result<SchedulerConfiguration, String> {
         Node::Null => return Ok(cfg),
         Node::Object(members) => members,
         other => {
-            return Err(format!(
-                "json: cannot unmarshal {} into Go value of type structs.SchedulerConfiguration",
-                other.kind()
+            return Err(value_unmarshal(
+                other.kind(),
+                "structs.SchedulerConfiguration",
             ));
         }
     };

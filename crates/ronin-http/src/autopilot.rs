@@ -26,7 +26,7 @@ use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::duration::parse_go_signed;
 
 use crate::Api;
-use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint};
+use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, value_unmarshal};
 use crate::operator::ConfigWriteQuery;
 use crate::response::ApiError;
 use crate::writes::refused;
@@ -94,10 +94,7 @@ fn config_body(raw: &[u8]) -> Result<AutopilotConfig, String> {
         Node::Null => return Ok(zero),
         Node::Object(members) => members,
         other => {
-            return Err(format!(
-                "json: cannot unmarshal {} into Go value of type {BODY_TYPE}",
-                other.kind()
-            ));
+            return Err(value_unmarshal(other.kind(), BODY_TYPE));
         }
     };
     let mut cfg = zero;

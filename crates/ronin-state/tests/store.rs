@@ -596,8 +596,9 @@ fn job_submissions_by_job_and_version() {
 }
 
 // req: STS-4 (an evaluation deleted without its index: gone from every
-// lookup, while the evaluations' index stays; probe 2026-12-19,
-// `task-100-probe.md`, plan Q128)
+// lookup, while the evaluations' index stays; observed on the 2.0.7
+// reference, 2026-12-19 — `docs/protocol/http-api.md` (`DELETE
+// /v1/evaluations`), plan Q128)
 #[test]
 fn an_unindexed_eval_delete_keeps_the_index() {
     let mut store = StateStore::new();

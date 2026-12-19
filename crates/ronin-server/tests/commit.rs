@@ -1372,7 +1372,7 @@ mod register {
             Write::Register {
                 job: Box::new(job),
                 eval_id: eval_id.map(String::from),
-                submission: None,
+                submission: ronin_server::commit::Submission::Carried,
             },
             NOW,
         )
@@ -2120,7 +2120,7 @@ mod deferred_minors {
         let register = |job: Job| Write::Register {
             job: Box::new(job),
             eval_id: None,
-            submission: None,
+            submission: ronin_server::commit::Submission::Carried,
         };
         at(&mut store, 1, register(grouped()));
         at(
@@ -2183,7 +2183,7 @@ mod revert_and_stability {
             Write::Register {
                 job: Box::new(job),
                 eval_id: None,
-                submission: None,
+                submission: ronin_server::commit::Submission::Carried,
             },
         )
         .unwrap();
@@ -2439,7 +2439,7 @@ mod scale {
             Write::Register {
                 job: Box::new(sized(1, scaling)),
                 eval_id: None,
-                submission: None,
+                submission: ronin_server::commit::Submission::Carried,
             },
         )
         .unwrap();
@@ -2623,7 +2623,7 @@ mod dispatch {
             Write::Register {
                 job: Box::new(job),
                 eval_id: None,
-                submission: None,
+                submission: ronin_server::commit::Submission::Carried,
             },
         )
         .unwrap();
@@ -2796,7 +2796,7 @@ mod forced_launches {
             Write::Register {
                 job: Box::new(parent(stop)),
                 eval_id: None,
-                submission: None,
+                submission: ronin_server::commit::Submission::Carried,
             },
         )
         .unwrap();
@@ -3026,7 +3026,7 @@ fn an_autopilot_cas_mismatch_takes_an_index_and_changes_nothing() {
 
 mod submissions {
     use super::*;
-    use ronin_server::commit::{CommitError, JOB_TRACKED_VERSIONS, VersionRef};
+    use ronin_server::commit::{CommitError, JOB_TRACKED_VERSIONS, Submission, VersionRef};
     use ronin_structs::JobSubmission;
 
     fn sent(source: &str) -> Box<JobSubmission> {
@@ -3059,6 +3059,11 @@ mod submissions {
     }
 
     fn register(store: &mut StateStore, job: Job, submission: Option<Box<JobSubmission>>) {
+        let submission = submission.map_or(Submission::Carried, Submission::Sent);
+        register_as(store, job, submission);
+    }
+
+    fn register_as(store: &mut StateStore, job: Job, submission: Submission) {
         write(
             store,
             Write::Register {
@@ -3152,6 +3157,33 @@ mod submissions {
         // One sent with a changed registration replaces it.
         register(&mut store, at_priority(70), Some(sent("Y")));
         assert_eq!(stored(&store)[3], (3, 4, "Y".into()));
+    }
+
+    // req: STS-4 (a changed registration whose source was discarded as
+    // oversized stores none for its version, and carries none forward;
+    // the older versions keep theirs; plan Q124, provisional)
+    #[test]
+    fn a_discarded_source_stores_none_for_the_new_version() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("X")));
+        register_as(&mut store, at_priority(60), Submission::Discarded);
+        assert_eq!(versions(&store), [0, 1]);
+        assert_eq!(stored(&store), [(0, 1, "X".into())]);
+    }
+
+    // req: STS-4 (a discarded source still prunes the oldest versions,
+    // as any new version does; plan Q124, Q125)
+    #[test]
+    fn a_discarded_source_still_prunes() {
+        let mut store = StateStore::new();
+        for p in 50..=56 {
+            register(&mut store, at_priority(p), Some(sent("X")));
+        }
+        register_as(&mut store, at_priority(10), Submission::Discarded);
+        let tracked = JOB_TRACKED_VERSIONS as u64;
+        assert_eq!(versions(&store), (2..=tracked + 1).collect::<Vec<_>>());
+        let have: Vec<u64> = stored(&store).into_iter().map(|s| s.0).collect();
+        assert_eq!(have, (2..=tracked).collect::<Vec<_>>());
     }
 
     // req: STS-4 (an unchanged registration writes no version and keeps
@@ -3356,7 +3388,7 @@ mod system_writes {
             Write::Register {
                 job: Box::new(grouped("web")),
                 eval_id: Some("e1".into()),
-                submission: None,
+                submission: ronin_server::commit::Submission::Carried,
             },
         );
         let applied = at(&mut store, 6, jobs);
@@ -3365,6 +3397,106 @@ mod system_writes {
         let web = s.job("default", "web").unwrap();
         assert_eq!((web.stop, web.modify_index), (false, 5));
         assert!(s.eval("e1").is_some());
+    }
+
+    /// The dead job `web` (stopped if `stop`) at index 3 with a complete
+    /// evaluation, and a forced collection's evaluations and jobs parts for
+    /// it.
+    fn judged(stop: bool) -> (StateStore, Write, Write) {
+        let mut store = StateStore::new();
+        let mut txn = store.txn(3).unwrap();
+        txn.upsert_namespace(Namespace {
+            name: "default".into(),
+            ..Default::default()
+        });
+        let dead = Job {
+            status: "dead".into(),
+            stop,
+            modify_index: 3,
+            ..grouped("web")
+        };
+        txn.upsert_job_version(dead.clone());
+        txn.upsert_job(dead);
+        txn.upsert_eval(eval("e0", "complete", 3));
+        txn.commit();
+        let gc = plan(
+            &store.reader().snapshot(),
+            &GcConfig::default(),
+            jiff::Timestamp::UNIX_EPOCH,
+            true,
+            true,
+            true,
+        );
+        let writes = writes_of(
+            Outbox {
+                gc,
+                ..Outbox::default()
+            },
+            &SeqIdGen::default(),
+        );
+        let [evals, jobs] = <[Write; 2]>::try_from(writes).unwrap();
+        (store, evals, jobs)
+    }
+
+    /// Registers `web` again, unchanged (stopped if `stop`), at index 5
+    /// with the evaluation `e1`.
+    fn register_unchanged(store: &mut StateStore, stop: bool) {
+        let applied = at(
+            store,
+            5,
+            Write::Register {
+                job: Box::new(Job {
+                    stop,
+                    ..grouped("web")
+                }),
+                eval_id: Some("e1".into()),
+                submission: ronin_server::commit::Submission::Carried,
+            },
+        );
+        assert_eq!(applied.evals.len(), 1);
+        assert_eq!(
+            store
+                .reader()
+                .snapshot()
+                .job("default", "web")
+                .unwrap()
+                .version,
+            0,
+            "unchanged"
+        );
+    }
+
+    // req: STS-4 (a stopped job registered again unchanged, still stopped,
+    // between a forced collection's plan and its jobs part is not written,
+    // but its new evaluation is pending: the jobs part skips a job with a
+    // non-terminal evaluation; plan Q126)
+    #[test]
+    fn a_stopped_job_registered_again_unchanged_survives_the_split_gc() {
+        let (mut store, evals, jobs) = judged(true);
+        at(&mut store, 4, evals);
+        register_unchanged(&mut store, true);
+        let web = store.reader().snapshot().job("default", "web").cloned();
+        assert_eq!(web.unwrap().modify_index, 3, "no status write");
+        let applied = at(&mut store, 6, jobs);
+        assert!(applied.removed_jobs.is_empty());
+        let s = store.reader().snapshot();
+        assert!(s.job("default", "web").is_some());
+        assert_eq!(s.eval("e1").unwrap().status, "pending");
+    }
+
+    // req: STS-4 (a dead job registered again unchanged between a forced
+    // collection's plan and its jobs part survives it; its status refresh
+    // moves its ModifyIndex; plan Q126)
+    #[test]
+    fn a_job_registered_again_unchanged_survives_the_split_gc() {
+        let (mut store, evals, jobs) = judged(false);
+        at(&mut store, 4, evals);
+        register_unchanged(&mut store, false);
+        let applied = at(&mut store, 6, jobs);
+        assert!(applied.removed_jobs.is_empty());
+        let s = store.reader().snapshot();
+        assert_eq!(s.job("default", "web").unwrap().status, "pending");
+        assert_eq!(s.eval("e1").unwrap().status, "pending");
     }
 
     // req: STS-4 (a summary reconcile rewrites every job's summary at its
@@ -3518,7 +3650,8 @@ fn pending_jobs() -> StateStore {
 
 // req: STS-4 (a delete by ID moves the evaluations' index and writes its
 // job's new status, `dead` for a pending job left with nothing, but not
-// its summary; probe 2026-12-19, `task-100-probe.md`, plan Q128)
+// its summary; observed on the 2.0.7 reference, 2026-12-19 —
+// `docs/protocol/http-api.md` (`DELETE /v1/evaluations`), plan Q128)
 #[test]
 fn a_delete_by_id_refreshes_job_status() {
     use ronin_state::Table;
@@ -3551,7 +3684,8 @@ fn a_delete_by_id_refreshes_job_status() {
 }
 
 // req: STS-4 (a delete by filter deletes, but moves no table index and
-// writes no job; probe 2026-12-19, `task-100-probe.md`, plan Q128)
+// writes no job; observed on the 2.0.7 reference, 2026-12-19 —
+// `docs/protocol/http-api.md` (`DELETE /v1/evaluations`), plan Q128)
 #[test]
 fn a_delete_by_filter_moves_no_index() {
     let mut store = pending_jobs();
@@ -3571,6 +3705,35 @@ fn a_delete_by_filter_moves_no_index() {
         assert_eq!(s.table_index(table), before.table_index(table), "{table:?}");
     }
     assert_eq!(s.job("default", "pb"), before.job("default", "pb"));
+}
+
+// req: STS-4 (a delete by filter skips a match that vanished before the
+// write and deletes the rest; a delete by ID stays all or nothing; plan
+// Q128, provisional)
+#[test]
+fn a_delete_by_filter_skips_a_vanished_match() {
+    let mut store = pending_jobs();
+    let applied = commit(
+        &mut store,
+        Write::DeleteEvals {
+            ids: vec!["gone".into(), "eb".into(), "ea".into()],
+            by_filter: true,
+        },
+    );
+    assert_eq!(applied.removed_evals, ["eb", "ea"]);
+    assert_eq!(store.reader().snapshot().evals().count(), 0);
+    // Every match vanished: nothing is deleted, and the write succeeds.
+    let mut txn = store.txn(11).unwrap();
+    let applied = apply(
+        &mut txn,
+        Write::DeleteEvals {
+            ids: vec!["ea".into()],
+            by_filter: true,
+        },
+        NOW,
+    )
+    .unwrap();
+    assert!(applied.removed_evals.is_empty());
 }
 
 // req: STS-4 (a run's writes that arrive after its evaluation was deleted

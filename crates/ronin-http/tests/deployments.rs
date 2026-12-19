@@ -584,7 +584,7 @@ mod writes {
         log.write(Write::Register {
             job: Box::new(job(1)),
             eval_id: None,
-            submission: None,
+            submission: ronin_server::commit::Submission::Carried,
         })
         .await
         .unwrap();
@@ -599,7 +599,7 @@ mod writes {
         log.write(Write::Register {
             job: Box::new(job(3)),
             eval_id: None,
-            submission: None,
+            submission: ronin_server::commit::Submission::Carried,
         })
         .await
         .unwrap();

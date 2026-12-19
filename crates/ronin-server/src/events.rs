@@ -81,7 +81,8 @@ pub struct Tag {
     /// Whether its job events go in a frame of their own, before the
     /// frame of the rest.
     pub split: bool,
-    /// Whether it emits job events only (a collection, plan Q126).
+    /// Whether it emits events for deleted jobs only (a collection, plan
+    /// Q126).
     pub jobs_only: bool,
 }
 
@@ -317,6 +318,11 @@ pub fn frames(tag: &Tag, index: u64, changes: &[Change]) -> Vec<Frame> {
         let Some(kind) = tag.kind(topic) else {
             continue;
         };
+        // A collection emits its deleted jobs only: a job it keeps (a
+        // status refresh) emits nothing (plan Q126).
+        if tag.jobs_only && !change.deleted {
+            continue;
+        }
         let event = Event {
             topic,
             kind,
