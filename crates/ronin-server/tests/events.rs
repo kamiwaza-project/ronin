@@ -445,8 +445,8 @@ fn filter_keys_per_topic() {
     assert_eq!(e["FilterKeys"], Value::Null);
 }
 
-// req: API-007 (namespaces, configurations, version stability and a
-// summary reconcile emit nothing)
+// req: API-007 (namespaces, configurations, version stability, a summary
+// reconcile and an evaluation delete emit nothing)
 #[test]
 fn writes_without_events() {
     let changes = [
@@ -475,6 +475,9 @@ fn writes_without_events() {
             cas: None,
         },
         Write::ReconcileSummaries,
+        Write::DeleteEvals {
+            ids: vec!["e".into()],
+        },
     ] {
         assert!(
             frames(&tag(&write), 9, &changes).is_empty(),
@@ -528,7 +531,8 @@ fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool)
         | Write::SchedulerConfig { .. }
         | Write::AutopilotConfig { .. }
         | Write::Stability { .. }
-        | Write::ReconcileSummaries => (None, None, false),
+        | Write::ReconcileSummaries
+        | Write::DeleteEvals { .. } => (None, None, false),
         Write::Deployments(_) => (Some("DeploymentStatusUpdate"), None, false),
         Write::SetVariable { .. } | Write::DeleteVariable { .. } | Write::LapseLocks(_) => {
             (Some("VariableUpdated"), None, false)
@@ -663,6 +667,7 @@ fn every_write() -> Vec<Write> {
             stable: false,
         },
         Write::ReconcileSummaries,
+        Write::DeleteEvals { ids: vec![s()] },
     ]
 }
 
@@ -672,7 +677,7 @@ fn every_write() -> Vec<Write> {
 fn every_write_has_a_tag() {
     let writes = every_write();
     let variants: HashSet<_> = writes.iter().map(std::mem::discriminant).collect();
-    assert_eq!(variants.len(), 33, "one write per variant");
+    assert_eq!(variants.len(), 34, "one write per variant");
     for write in &writes {
         let (kind, node, split) = expected(write);
         let jobs_only = matches!(write, Write::Gc(_));

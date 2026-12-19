@@ -429,6 +429,45 @@ impl Broker {
         Some(t.eval)
     }
 
+    /// Drops evaluation `id`, deleted from the state, whatever its state
+    /// here (jobs HTTP API plan Q128): it is never delivered again, its
+    /// job's slot passes on, and a failed one is not reported. An unacked
+    /// delivery of it can no longer be acked.
+    pub fn forget(&mut self, id: &str) {
+        self.failed.retain(|e| e.id != id);
+        let Some(t) = self.evals.get(id) else {
+            return;
+        };
+        let key = t.queue_key();
+        match &t.state {
+            // A queue left empty goes.
+            State::Ready => {
+                let scheduler = &t.eval.r#type;
+                if self.ready.get_mut(scheduler).is_some_and(|queue| {
+                    queue.remove(&key);
+                    queue.is_empty()
+                }) {
+                    self.ready.remove(scheduler);
+                }
+            }
+            State::Pending => {
+                if let Some(job) = t.job().filter(|job| {
+                    self.pending.get_mut(job).is_some_and(|queue| {
+                        queue.remove(&key);
+                        queue.is_empty()
+                    })
+                }) {
+                    self.pending.remove(&job);
+                }
+            }
+            State::Waiting { due, .. } | State::Unacked { due, .. } => {
+                let timer = (*due, t.seq, id.to_owned());
+                self.timers.remove(&timer);
+            }
+        }
+        self.remove(id);
+    }
+
     /// Runs every timer that is due: unacked deliveries past the nack
     /// timeout count as nacks, and waiting evaluations become ready (or
     /// pending behind their job).

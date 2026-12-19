@@ -3603,7 +3603,10 @@ Not in H20:
   - A filter matches evaluations in every namespace (provisional) and ignores paging.
   - Provisional:
     - only evaluations are deleted, not their allocations;
-    - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them.
+    - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them;
+    - the IDs are checked in order and the first bad one answers (a short ID, then a missing one);
+    - an empty `EvalIDs` or `Filter` counts as not given, and an ID named twice is deleted and counted once;
+    - a body that is no JSON object (nor `null`) is Go's `json: cannot unmarshal <kind> into Go value of type structs.EvalDeleteRequest` (`GO_DELETE_REQUEST`, a guess: neither recorded nor documented).
   - A filter that does not parse answers 500 with ronin's filter error text (a deviation from go-bexpr's text).
 
 ### H20 Interfaces

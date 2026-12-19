@@ -521,6 +521,7 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::SchedulerConfig { .. }
             | Write::AutopilotConfig { .. }
             | Write::ReconcileSummaries
+            | Write::DeleteEvals { .. }
             | Write::Evaluations(_) => "request",
         })
         .collect();
@@ -3377,4 +3378,55 @@ mod system_writes {
         assert_eq!(s.table_index(Table::JobSummary), 5);
         assert_eq!(s.max_index(&[Table::Jobs, Table::JobSummary]), 5);
     }
+}
+
+// req: STS-4 (an evaluation delete is all or nothing: a missing ID refuses
+// it and deletes none; otherwise one write deletes them, without their
+// allocations or jobs, and the leader drops them; plan Q128)
+#[test]
+fn delete_evals_is_all_or_nothing() {
+    use ronin_server::commit::CommitError;
+    let mut store = store();
+    let mut txn = store.txn(4).unwrap();
+    txn.upsert_eval(eval("e2", "blocked", 4));
+    txn.commit();
+    let before = store.reader().snapshot();
+    let mut txn = store.txn(10).unwrap();
+    let refused = apply(
+        &mut txn,
+        Write::DeleteEvals {
+            ids: vec!["e1".into(), "nope".into(), "e2".into()],
+        },
+        NOW,
+    );
+    assert_eq!(
+        refused,
+        Err(CommitError::NotFound {
+            what: "eval",
+            id: "nope".into(),
+        })
+    );
+    drop(txn);
+    assert!(store.reader().snapshot().eval("e1").is_some());
+
+    let mut l = leader();
+    l.establish(&before);
+    assert_eq!(l.broker().stats().total_ready, 1);
+    assert_eq!(l.blocked().stats().total_blocked, 1);
+    let applied = commit(
+        &mut store,
+        Write::DeleteEvals {
+            ids: vec!["e2".into(), "e1".into(), "e2".into()],
+        },
+    );
+    assert_eq!(applied.removed_evals, ["e2", "e1"]);
+    assert!(applied.evals.is_empty() && applied.jobs.is_empty());
+    let s = store.reader().snapshot();
+    assert_eq!(s.evals().count(), 0);
+    assert_eq!(s.table_index(ronin_state::Table::Evals), 10);
+    assert!(s.alloc("a0").is_some(), "allocations stay");
+    assert_eq!(s.job("default", "web"), before.job("default", "web"));
+    report(&mut l, &applied, 10);
+    assert_eq!(l.broker().stats().total_ready, 0);
+    assert_eq!(l.blocked().stats().total_blocked, 0);
 }

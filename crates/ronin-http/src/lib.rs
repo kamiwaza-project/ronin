@@ -364,7 +364,7 @@ fn routes(api: Api) -> Router {
             "/v1/allocation/{alloc_id}/stop",
             post(writes::stop_alloc).put(writes::stop_alloc),
         )
-        .route("/v1/evaluations", get(evals::list))
+        .route("/v1/evaluations", get(evals::list).delete(evals::delete))
         .route("/v1/evaluations/count", get(evals::count))
         .route("/v1/evaluation/{eval_id}", get(evals::read))
         .route(

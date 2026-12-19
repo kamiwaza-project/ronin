@@ -290,6 +290,13 @@ pub enum Write {
     /// Every job's summary recomputed and written, without the jobs (plan
     /// Q127).
     ReconcileSummaries,
+    /// Evaluations deleted, without their allocations; refused with
+    /// [`CommitError::NotFound`] when one is missing, and then none is
+    /// deleted (plan Q128).
+    DeleteEvals {
+        /// The evaluations' IDs.
+        ids: Vec<String>,
+    },
     /// A version's stability (plan Q40).
     Stability {
         /// The job's namespace.
@@ -330,6 +337,8 @@ pub struct Applied {
     /// Nodes the write deleted (purged, or collected): the leader forgets
     /// them (plan Q77).
     pub removed_nodes: Vec<String>,
+    /// Evaluations deleted: the leader drops them (plan Q128).
+    pub removed_evals: Vec<String>,
     /// The variable written.
     pub variable: Option<Arc<ronin_structs::variable::Variable>>,
     /// Whether a scheduler configuration write replaced it (`Some(false)`:
@@ -464,6 +473,7 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         }
         Write::Gc(plan) => collect(txn, &plan, &mut applied, &mut allocs_written),
         Write::ReconcileSummaries => reconcile(txn),
+        Write::DeleteEvals { ids } => delete_evals(txn, &ids, &mut applied)?,
         Write::Deployments(writes) => {
             deployments(txn, writes, now, &mut applied, &mut allocs_written);
         }
@@ -1629,6 +1639,27 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
     applied.jobs.push(job);
 }
 
+/// Deletes the evaluations `ids`, all or none (plan Q128). An ID named
+/// twice is deleted once.
+fn delete_evals(
+    txn: &mut Txn<'_>,
+    ids: &[String],
+    applied: &mut Applied,
+) -> Result<(), CommitError> {
+    if let Some(missing) = ids.iter().find(|id| txn.state().eval(id).is_none()) {
+        return Err(CommitError::NotFound {
+            what: "eval",
+            id: missing.clone(),
+        });
+    }
+    for id in ids {
+        if txn.delete_eval(id).is_some() {
+            applied.removed_evals.push(id.clone());
+        }
+    }
+    Ok(())
+}
+
 /// Tells `leader` what a write committed at `index` changed: the tickets'
 /// outcomes, then the evaluations, jobs and nodes. Tickets the leader no
 /// longer waits for are ignored.
@@ -1653,6 +1684,9 @@ pub fn report(leader: &mut Leader, applied: &Applied, index: u64) {
     }
     for id in &applied.removed_nodes {
         leader.node_removed(id);
+    }
+    for id in &applied.removed_evals {
+        leader.eval_removed(id);
     }
     if let Some(v) = &applied.variable {
         leader.variable_committed(v);

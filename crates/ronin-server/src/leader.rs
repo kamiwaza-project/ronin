@@ -28,7 +28,8 @@
 //! - [`Leader::node_committed`] releases the blocked evaluations a ready,
 //!   eligible node may help;
 //! - [`Leader::unblock`] does the same for any capacity change of a class;
-//! - [`Leader::job_removed`] stops tracking a deregistered job.
+//! - [`Leader::job_removed`] stops tracking a deregistered job;
+//! - [`Leader::eval_removed`] drops a deleted evaluation.
 //!
 //! Clients heartbeat through [`Leader::node_heartbeat`], which returns their
 //! TTL. Timers run in [`Leader::tick`], due by [`Leader::next_deadline`].
@@ -505,12 +506,32 @@ impl Leader {
                 {
                     self.blocked.untrack(&eval.namespace, &eval.job_id);
                 }
-                for held in self.held.values_mut() {
-                    held.retain(|h| h.id != eval.id);
-                }
-                self.held.retain(|_, held| !held.is_empty());
+                self.unhold(&eval.id);
                 self.end_run(&eval);
             }
+        }
+    }
+
+    /// Drops the held blocked evaluation `id`.
+    fn unhold(&mut self, id: &str) {
+        for held in self.held.values_mut() {
+            held.retain(|h| h.id != id);
+        }
+        self.held.retain(|_, held| !held.is_empty());
+    }
+
+    /// The evaluation `id` was deleted (`DELETE /v1/evaluations`, jobs
+    /// HTTP API plan Q128): the broker and the tracker drop it, so it is
+    /// never delivered or released, and it is not written back as
+    /// cancelled or failed. The blocked evaluations held for its run
+    /// decide nothing and are tracked, as for a failed run (Q117).
+    pub fn eval_removed(&mut self, id: &str) {
+        self.broker.forget(id);
+        self.blocked.forget(id);
+        self.deferred.remove(id);
+        self.unhold(id);
+        for h in self.held.remove(id).unwrap_or_default() {
+            self.block(h);
         }
     }
 

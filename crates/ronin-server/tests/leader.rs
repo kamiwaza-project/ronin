@@ -794,3 +794,103 @@ fn revoking_drops_held_blocked_evaluations() {
     );
     assert_eq!(tracked(&l), None);
 }
+
+// req: spec 05 §3 (a deleted evaluation leaves the broker and the tracker:
+// a blocked one deleted while the broker is paused is released neither by
+// the resume nor by capacity, and a deleted ready one is not delivered;
+// jobs HTTP API plan Q128)
+#[test]
+fn a_deleted_blocked_eval_is_not_released() {
+    let (mut l, _) = leader();
+    l.establish(&state(vec![
+        blocked("b", "j1", 1, "a"),
+        eval("r", "j2", "pending"),
+        eval("kept", "j3", "pending"),
+    ]));
+    l.broker_mut().set_paused(true);
+    l.eval_removed("b");
+    l.eval_removed("r");
+    l.broker_mut().set_paused(false);
+    assert_eq!(l.unblock("a", 20), 0);
+    assert!(l.blocked().get("default", "j1").is_none());
+    assert_eq!(drain(&mut l), ["kept"]);
+    assert!(l.take_outbox().is_empty());
+    // Deleting what the leader does not hold changes nothing.
+    l.eval_removed("unknown");
+    assert_eq!(l.broker().stats(), ronin_server::BrokerStats::default());
+}
+
+// req: spec 05 §3 (a deleted evaluation leaves the broker in any state:
+// queued behind its job, waiting, unacked or failed; its job's next
+// evaluation runs; jobs HTTP API plan Q128)
+#[test]
+fn a_deleted_eval_leaves_the_broker_in_any_state() {
+    let (mut l, clock) = leader();
+    l.establish(&state(vec![]));
+    // `q2` and `q5` wait behind `q1`, which holds its job's slot.
+    l.eval_committed(eval("q1", "j1", "pending"), 11);
+    l.eval_committed(eval("q2", "j1", "pending"), 12);
+    l.eval_committed(eval("q5", "j1", "pending"), 12);
+    l.eval_removed("q2");
+    assert_eq!(drain(&mut l), ["q1", "q5"]);
+    assert_eq!(l.broker().stats(), ronin_server::BrokerStats::default());
+    l.eval_committed(eval("q3", "j1", "pending"), 13);
+    // Deleting the slot's holder passes the slot on.
+    l.eval_committed(eval("q4", "j1", "pending"), 14);
+    l.eval_removed("q3");
+    assert_eq!(drain(&mut l), ["q4"]);
+    // A waiting one never becomes ready.
+    l.eval_committed(
+        Evaluation {
+            wait: 5_000_000_000,
+            ..eval("w", "j2", "pending")
+        },
+        15,
+    );
+    l.eval_removed("w");
+    assert_eq!(l.broker().next_deadline(), None);
+    clock.advance(Duration::from_secs(10));
+    assert!(drain(&mut l).is_empty());
+    // An unacked one is no longer outstanding.
+    l.eval_committed(eval("u", "j3", "pending"), 16);
+    let d = l.broker_mut().dequeue(ALL).unwrap();
+    l.eval_removed("u");
+    assert!(l.ack(&d.eval.id, &d.token).is_err());
+    assert_eq!(l.broker().stats(), ronin_server::BrokerStats::default());
+    assert_eq!(l.broker().next_deadline(), None);
+    // A failed one is not written back.
+    l.eval_committed(eval("f", "j4", "pending"), 17);
+    for _ in 0..BrokerConfig::default().delivery_limit {
+        let d = l.broker_mut().dequeue(ALL).unwrap();
+        l.nack(&d.eval.id, &d.token).unwrap();
+        clock.advance(Duration::from_secs(60));
+    }
+    l.eval_removed("f");
+    assert!(l.take_outbox().is_empty());
+}
+
+// req: spec 05 §3 (a deleted blocked evaluation is not cancelled as a
+// duplicate, a held one is not tracked, and the blocked evaluations held
+// for a deleted run are tracked; jobs HTTP API plan Q117, Q128)
+#[test]
+fn a_deleted_eval_leaves_the_tracker() {
+    let mut l = running_p();
+    // `old` is replaced by `new`: a duplicate to cancel, unless deleted.
+    l.eval_committed(blocked("old", "api", 1, "a"), 11);
+    l.eval_committed(blocked("new", "api", 2, "a"), 12);
+    l.eval_removed("old");
+    assert!(cancels(&mut l).is_empty());
+    assert_eq!(l.blocked().get("default", "api").unwrap().id, "new");
+    // A held one is dropped.
+    l.eval_committed(follows("h1", "p", 5), 13);
+    l.eval_removed("h1");
+    l.eval_committed(eval("p", "web", "failed"), 14);
+    assert_eq!(tracked(&l), None);
+    // The run `p2` is deleted while it holds `h2`: `h2` is tracked.
+    l.eval_committed(eval("p2", "other", "pending"), 15);
+    l.broker_mut().dequeue(ALL).unwrap();
+    l.eval_committed(follows("h2", "p2", 5), 16);
+    assert_eq!(tracked(&l), None, "held while p2 runs");
+    l.eval_removed("p2");
+    assert_eq!(tracked(&l).as_deref(), Some("h2"));
+}

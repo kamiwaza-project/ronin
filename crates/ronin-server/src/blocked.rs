@@ -170,6 +170,13 @@ impl BlockedEvals {
             .remove(&(namespace.to_owned(), job_id.to_owned()))
     }
 
+    /// Drops evaluation `id`, deleted from the state (jobs HTTP API plan
+    /// Q128): it is no longer tracked, and not cancelled as a duplicate.
+    pub fn forget(&mut self, id: &str) {
+        self.blocked.retain(|_, e| e.id != id);
+        self.duplicates.retain(|e| e.id != id);
+    }
+
     /// The job's blocked evaluation.
     #[must_use]
     pub fn get(&self, namespace: &str, job_id: &str) -> Option<&Arc<Evaluation>> {

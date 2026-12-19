@@ -5,22 +5,39 @@
 //! query namespace (`*` for all) and the ID prefix, by ID. With `related`,
 //! an evaluation lists the ones linked to it through `PreviousEval`,
 //! `NextEval` and `BlockedEval`, transitively (provisional).
+//!
+//! `DELETE /v1/evaluations` deletes evaluations by ID or by filter (public
+//! evaluations API docs; recorded `system.toml`; plan Q128). Its checks
+//! come in the recorded order: the body (read as Go's decoder reads it,
+//! [`crate::gojson`]), then the broker, which must be paused through the
+//! scheduler configuration's `PauseEvalBroker`, then each ID in turn. A
+//! filter matches evaluations in every namespace and ignores paging
+//! (provisional). One write deletes them all or none; the leader drops
+//! them from the broker and the blocked tracker.
 
 use std::collections::BTreeSet;
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
+use ronin_server::commit::{CommitError, Write};
+use ronin_server::log::LogError;
 use ronin_state::Table;
+use ronin_structs::filter;
 use ronin_structs::{AllocListStub, Evaluation, EvaluationStub};
 use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
+use crate::gojson::{self, Node, check_scalar, fold_eq, unmarshal};
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix};
+use crate::listing::{
+    ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,
+};
 use crate::reads::read_index;
-use crate::response::{ApiError, default_namespace, json_read, namespace};
+use crate::response::{ApiError, default_namespace, json_read, json_write, namespace};
+use crate::writes::refused;
 
 /// The query parameters of the evaluation reads.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -229,4 +246,154 @@ pub async fn count(
         Ok(json_read(index, api.known_leader(), &body))
     })
     .await
+}
+
+/// 400: a delete body names neither IDs nor a filter (recorded).
+pub const ERR_DELETE_NEITHER: &str = "evals must be deleted by either ID or filter";
+/// 400: a delete body names both IDs and a filter (recorded).
+pub const ERR_DELETE_BOTH: &str = "evals cannot be deleted by both ID and filter";
+/// 500: a delete while the broker runs (recorded).
+pub const ERR_BROKER_ENABLED: &str =
+    "eval broker is enabled; eval broker must be paused to delete evals";
+/// 500: a delete naming an evaluation that does not exist (recorded).
+pub const ERR_DELETE_NOT_FOUND: &str = "eval not found";
+/// The Go type a delete body decodes into, named in the error for a body
+/// that is no object (provisional: neither recorded nor documented).
+pub const GO_DELETE_REQUEST: &str = "structs.EvalDeleteRequest";
+
+/// The answer of `DELETE /v1/evaluations` (recorded).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct EvalsDeleted {
+    /// How many evaluations were deleted.
+    #[serde(rename = "Count")]
+    pub count: usize,
+    /// The delete's index; 0 when nothing was deleted.
+    #[serde(rename = "Index")]
+    pub index: u64,
+}
+
+/// A delete body: `EvalIDs` or `Filter` (public API docs); empty means
+/// not given.
+#[derive(Debug, Default)]
+struct DeleteBody {
+    ids: Vec<String>,
+    filter: String,
+}
+
+/// Reads a delete body as Go's decoder reads it: field names without
+/// case, a later duplicate replacing an earlier one, `null` an empty
+/// value, other fields ignored.
+fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
+    let members = match gojson::decode(raw)? {
+        Node::Null => return Ok(DeleteBody::default()),
+        Node::Object(members) => members,
+        other => {
+            return Err(format!(
+                "json: cannot unmarshal {} into Go value of type {GO_DELETE_REQUEST}",
+                other.kind()
+            ));
+        }
+    };
+    let mut body = DeleteBody::default();
+    for (key, node) in members {
+        if fold_eq(&key, "EvalIDs") {
+            body.ids = match node {
+                Node::Null => Vec::new(),
+                Node::Array(items) => items
+                    .into_iter()
+                    .map(|item| match item {
+                        Node::String(id) => Ok(id),
+                        Node::Null => Ok(String::new()),
+                        other => Err(unmarshal(other.kind(), "EvalIDs", "string")),
+                    })
+                    .collect::<Result<_, _>>()?,
+                other => return Err(unmarshal(other.kind(), "EvalIDs", "[]string")),
+            };
+        } else if fold_eq(&key, "Filter") {
+            check_scalar(&node, "Filter", "string")?;
+            if let Node::String(f) = node {
+                body.filter = f;
+            }
+        }
+    }
+    Ok(body)
+}
+
+/// Checks the IDs in order against `state`: the first that is no UUID or
+/// names no evaluation answers (recorded texts).
+fn checked_ids(state: &ronin_state::State, ids: Vec<String>) -> Result<Vec<String>, ApiError> {
+    for id in &ids {
+        if id.len() != 36 {
+            return Err(ApiError::Refused(ERR_EVAL_ID_LENGTH.to_owned()));
+        }
+        if state.eval(id).is_none() {
+            return Err(ApiError::Refused(ERR_DELETE_NOT_FOUND.to_owned()));
+        }
+    }
+    Ok(ids)
+}
+
+/// The IDs of the evaluations `source` matches, in every namespace, by
+/// `(CreateIndex, ID)`.
+fn matched_ids(state: &ronin_state::State, source: &str) -> Result<Vec<String>, ApiError> {
+    let bad = |e: filter::FilterError| ApiError::Refused(format!("{ERR_BAD_FILTER}: {e}"));
+    let filter = filter::parse(source).map_err(bad)?;
+    let mut evals: Vec<&Evaluation> = state.evals().map(AsRef::as_ref).collect();
+    evals.sort_by(|a, b| (a.create_index, &a.id).cmp(&(b.create_index, &b.id)));
+    let mut ids = Vec::new();
+    for e in evals {
+        let value = serde_json::to_value(e).unwrap_or_default();
+        if filter.matches(&value).map_err(bad)? {
+            ids.push(e.id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// `DELETE /v1/evaluations`: deletes evaluations by ID or by filter
+/// (module docs).
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a body Go cannot decode or that names
+/// neither or both; [`ApiError::Refused`] while the broker runs, for a
+/// bad or missing ID, for a filter that does not parse, or when the log
+/// refuses the write.
+pub async fn delete(State(api): State<Api>, body: Bytes) -> Result<Response, ApiError> {
+    let request = delete_body(&body).map_err(ApiError::BadRequest)?;
+    match (request.ids.is_empty(), request.filter.is_empty()) {
+        (true, true) => return Err(ApiError::BadRequest(ERR_DELETE_NEITHER.to_owned())),
+        (false, false) => return Err(ApiError::BadRequest(ERR_DELETE_BOTH.to_owned())),
+        _ => {}
+    }
+    let state = api.reader().snapshot();
+    if !state
+        .scheduler_config()
+        .is_some_and(|c| c.pause_eval_broker)
+    {
+        return Err(ApiError::Refused(ERR_BROKER_ENABLED.to_owned()));
+    }
+    let ids = if request.filter.is_empty() {
+        checked_ids(&state, request.ids)?
+    } else {
+        matched_ids(&state, &request.filter)?
+    };
+    if ids.is_empty() {
+        return Ok(json_write(0, &EvalsDeleted::default()));
+    }
+    let (index, applied) =
+        api.log
+            .write(Write::DeleteEvals { ids })
+            .await
+            .map_err(|e| match e {
+                // One deleted since the check above.
+                LogError::Commit(CommitError::NotFound { .. }) => {
+                    ApiError::Refused(ERR_DELETE_NOT_FOUND.to_owned())
+                }
+                e => refused(&api, &e),
+            })?;
+    let body = EvalsDeleted {
+        count: applied.removed_evals.len(),
+        index,
+    };
+    Ok(json_write(index, &body))
 }

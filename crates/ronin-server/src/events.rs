@@ -165,7 +165,8 @@ pub fn tag(write: &Write) -> Tag {
         | Write::SchedulerConfig { .. }
         | Write::AutopilotConfig { .. }
         | Write::Stability { .. }
-        | Write::ReconcileSummaries => Tag::NONE,
+        | Write::ReconcileSummaries
+        | Write::DeleteEvals { .. } => Tag::NONE,
     }
 }
 
