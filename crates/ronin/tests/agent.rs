@@ -1566,3 +1566,79 @@ async fn a_halted_log_ends_open_event_streams() {
         .await
         .expect("the stream's connection closes");
 }
+
+// req: API-002 (the dev agent's scheduler workers over a socket: it leads,
+// so the older of two workers is paused; an unchanged update keeps them,
+// another replaces them; plan Q122, Q123, recorded `system.toml`)
+#[tokio::test]
+async fn scheduler_workers_over_a_socket() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let json = |r: &str| -> serde_json::Value { serde_json::from_str(body(r)).unwrap() };
+    let config = "/v1/agent/schedulers/config";
+    let r = request(addr, "GET", config, "").await;
+    let cpus = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(json(&r)["num_schedulers"], cpus, "{r}");
+
+    let all = r#"{"num_schedulers":2,"enabled_schedulers":["service","batch","system","sysbatch","_core"]}"#;
+    let r = request(addr, "PUT", config, all).await;
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    assert_eq!(json(&r)["num_schedulers"], 2, "{r}");
+    let workers = |r: &str| -> Vec<(String, String, String)> {
+        json(r)["schedulers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                let s = |k: &str| w[k].as_str().unwrap().to_owned();
+                (s("id"), s("status"), s("workload_status"))
+            })
+            .collect()
+    };
+    let two = workers(&request(addr, "GET", "/v1/agent/schedulers", "").await);
+    assert_eq!(two.len(), 2);
+    assert_eq!((two[0].1.as_str(), two[0].2.as_str()), ("Paused", "Paused"));
+    assert_eq!(
+        (two[1].1.as_str(), two[1].2.as_str()),
+        ("Started", "WaitingToDequeue")
+    );
+
+    let reordered = r#"{"num_schedulers":2,"enabled_schedulers":["_core","sysbatch","system","batch","service"]}"#;
+    let r = request(addr, "PUT", config, reordered).await;
+    assert_eq!(
+        json(&r)["enabled_schedulers"],
+        serde_json::json!(["service", "batch", "system", "sysbatch", "_core"])
+    );
+    let same = workers(&request(addr, "GET", "/v1/agent/schedulers", "").await);
+    assert_eq!(same, two);
+
+    let r = request(
+        addr,
+        "PUT",
+        config,
+        r#"{"num_schedulers":2,"enabled_schedulers":["service","_core"]}"#,
+    )
+    .await;
+    assert_eq!(
+        json(&r)["enabled_schedulers"],
+        serde_json::json!(["service", "_core"])
+    );
+    let r = request(addr, "GET", "/v1/agent/schedulers", "").await;
+    assert_eq!(
+        json(&r)["schedulers"][0]["enabled_schedulers"],
+        serde_json::json!(["service", "_core"])
+    );
+    let replaced = workers(&r);
+    assert!(replaced.iter().all(|w| two.iter().all(|t| t.0 != w.0)));
+
+    request(
+        addr,
+        "PUT",
+        config,
+        r#"{"num_schedulers":0,"enabled_schedulers":["_core"]}"#,
+    )
+    .await;
+    let r = request(addr, "GET", "/v1/agent/schedulers", "").await;
+    assert_eq!(json(&r)["schedulers"], serde_json::json!([]), "{r}");
+    agent.stop().await.unwrap();
+}

@@ -22,9 +22,13 @@ use ronin_cli::AgentArgs;
 use std::time::Duration;
 
 use ronin_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
-use ronin_http::{AgentInfo, Api, RaftServer, StaticCluster, serve};
+use ronin_http::{
+    AgentInfo, Api, RaftServer, SchedulerSettings, SchedulerWorker, Schedulers, StaticCluster,
+    serve,
+};
 use ronin_server::log::{LocalLog, Log};
 use ronin_server::scheduler::SchedulerProcessor;
+use ronin_server::worker::BoxFuture;
 use ronin_server::{
     Leader, LeaderConfig, LeaderHandle, Leadership, WorkerConfig, WorkerDeps, WorkerPool,
 };
@@ -137,7 +141,7 @@ pub struct DevAgent {
     log: Arc<LocalLog>,
     supervisor: Supervisor,
     clock: Arc<dyn Clock>,
-    _workers: WorkerPool,
+    _workers: Arc<tokio::sync::Mutex<WorkerPool>>,
     _leadership: watch::Sender<Leadership>,
 }
 
@@ -219,6 +223,9 @@ impl DevAgent {
             },
             supervisor.child("workers"),
         );
+        // The dev agent always leads, so it pauses its share (plan Q123).
+        workers.set_leading(true);
+        let workers = Arc::new(tokio::sync::Mutex::new(workers));
         let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
         let cluster = Arc::new(dev_cluster(&agent, &region, leader, &*clock));
         let api = Api {
@@ -230,6 +237,7 @@ impl DevAgent {
             cluster,
             leader: Some(leader_handle),
             agent,
+            schedulers: Arc::new(PoolSchedulers(Arc::clone(&workers))),
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve(listener, api, async {
@@ -279,6 +287,46 @@ impl DevAgent {
             .await
             .map_err(anyhow::Error::from);
         served.and(stopped)
+    }
+}
+
+/// The routes' view of the dev agent's worker pool (plan Q122). A
+/// reconfiguration holds the lock while it waits for the replaced workers,
+/// so reads after it see the new workers.
+#[derive(Debug)]
+struct PoolSchedulers(Arc<tokio::sync::Mutex<WorkerPool>>);
+
+impl Schedulers for PoolSchedulers {
+    fn workers(&self) -> BoxFuture<'_, Vec<SchedulerWorker>> {
+        Box::pin(async move {
+            let pool = self.0.lock().await;
+            let enabled = pool.enabled_schedulers();
+            pool.statuses()
+                .into_iter()
+                .filter_map(|w| SchedulerWorker::from_status(w, &enabled))
+                .collect()
+        })
+    }
+
+    fn config(&self) -> BoxFuture<'_, SchedulerSettings> {
+        Box::pin(async move {
+            let (num_schedulers, enabled_schedulers) = self.0.lock().await.config();
+            SchedulerSettings {
+                num_schedulers,
+                enabled_schedulers,
+            }
+        })
+    }
+
+    fn configure(&self, s: SchedulerSettings) -> BoxFuture<'_, SchedulerSettings> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .await
+                .reconfigure(s.num_schedulers, s.enabled_schedulers)
+                .await;
+            self.config().await
+        })
     }
 }
 

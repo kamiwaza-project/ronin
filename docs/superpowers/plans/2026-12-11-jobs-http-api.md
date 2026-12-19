@@ -3558,8 +3558,14 @@ Not in H20:
 
 - **Q122 (the scheduler worker routes; recorded, except where marked):**
   - The routes, bodies, checks and texts are as observed.
+  - The body is read as Go's decoder reads it (Task 101, observed on the 2.0.7 reference on 2026-12-19, `docs/protocol/http-api.md`, `/v1/agent/schedulers/config`):
+    - a body that is not an object fails as `api.AgentSchedulerWorkerConfigRequest`, and a `null` body is plain `Invalid request`;
+    - a missing or `null` count is 0;
+    - keys match without case, and a later key wins;
+    - a wrong-typed element is `.enabled_schedulers.<i>`, and a `null` element is `""`, which validation refuses.
   - The CPU limit is `std::thread::available_parallelism()`.
-  - An update is a no-op when the count and the name set are unchanged, and otherwise replaces every worker.
+  - An update is a no-op when the count and the name set are unchanged, and otherwise replaces every worker. The replaced workers finish and ack the evaluation in hand (as a dropped pool's do), and the update waits for them.
+  - The routes reach the pool through `Schedulers`, whose reads are async as well (Task 101): a reconfiguration holds the pool while it waits, and a read waits for it.
   - The configuration lives in memory until the agent stops (the docs: "until the node is restarted").
   - The statuses (provisional where not observed):
     - a pool or leader pause is `Paused`/`Paused`;
@@ -3637,13 +3643,13 @@ Not in H20:
 - **`ronin-server::worker`:**
   - `WorkerStatus { id: String, state: WorkerState, started: jiff::Timestamp }`.
   - `pub fn leader_paused(num_schedulers: usize) -> usize` returns `num_schedulers * 3 / 4`.
-  - `WorkerPool::set_leading(&self, leading: bool)` (Q123).
+  - `WorkerPool::set_leading(&self, leading: bool)` (Q123). Workers started while their slot is paused are listed `Paused` at once.
   - `WorkerPool::reconfigure` is a no-op for an unchanged count and name set, and otherwise replaces every worker (Q122).
   - `WorkerPool::config(&self) -> (usize, Vec<String>)`.
 - **`ronin-http`:**
   - `pub trait Schedulers: Send + Sync + Debug` with:
-    - `fn workers(&self) -> Vec<SchedulerWorker>`;
-    - `fn config(&self) -> SchedulerSettings`;
+    - `fn workers(&self) -> BoxFuture<'_, Vec<SchedulerWorker>>`;
+    - `fn config(&self) -> BoxFuture<'_, SchedulerSettings>` (both async since Task 101, Q122);
     - `fn configure(&self, s: SchedulerSettings) -> BoxFuture<'_, SchedulerSettings>`.
   - `pub struct SchedulerWorker { pub id: String, pub enabled_schedulers: Vec<String>, pub started: jiff::Timestamp, pub status: &'static str, pub workload_status: &'static str }`.
   - `pub struct SchedulerSettings { pub num_schedulers: usize, pub enabled_schedulers: Vec<String> }`.

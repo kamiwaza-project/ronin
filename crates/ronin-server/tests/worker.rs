@@ -16,7 +16,7 @@ use ronin_core::{Clock, Env, Supervisor};
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
     BrokerConfig, BrokerStats, Delivery, Leader, LeaderConfig, LeaderHandle, ProcessError,
-    Processor, WorkerConfig, WorkerDeps, WorkerPool, WorkerState, run,
+    Processor, WorkerConfig, WorkerDeps, WorkerPool, WorkerState, leader_paused, run,
 };
 use ronin_state::{Snapshot, StateStore};
 use ronin_structs::Evaluation;
@@ -263,7 +263,7 @@ async fn workers_dequeue_only_enabled_schedulers() {
     settle().await;
     assert_eq!(s.fake.seen(), ["bat"]);
 
-    // Picked up by the running worker, without waiting for its dequeue.
+    // Picked up by the new worker.
     s.pool.reconfigure(1, vec!["service".into()]).await;
     until("service processed", || s.fake.seen().len() == 2).await;
     assert_eq!(s.fake.seen()[1], "svc");
@@ -284,10 +284,12 @@ async fn the_pool_resizes() {
     assert_eq!(ids.len(), 3);
     until("processed", || s.fake.seen() == ["a"]).await;
 
-    // Shrinking stops the newest.
+    // Shrinking replaces every worker (plan Q122).
     s.pool.reconfigure(1, vec!["service".into()]).await;
     let left: Vec<String> = s.pool.statuses().into_iter().map(|w| w.id).collect();
-    assert_eq!(left, ids[..1]);
+    assert_eq!(left.len(), 1);
+    assert!(!ids.contains(&left[0]));
+    assert_eq!(s.pool.config(), (1, vec!["service".to_owned()]));
     s.commit(eval("b", "service"));
     until("processed", || s.fake.seen().len() == 2).await;
     s.shutdown().await;
@@ -483,19 +485,6 @@ async fn a_panicking_processor_is_a_failure() {
     s.shutdown().await;
 }
 
-// req: spec 05 §3 (worker pool lifecycle); review: shrink while scheduling
-#[tokio::test]
-async fn a_removed_worker_nacks_the_evaluation_in_hand() {
-    let mut s = Setup::new(1, &["service"]).await;
-    s.commit(eval("hold", "service"));
-    until("scheduling", || s.states() == [WorkerState::Scheduling]).await;
-    s.pool.reconfigure(0, vec!["service".into()]).await;
-    assert_eq!(s.pool.statuses(), [] as [ronin_server::WorkerStatus; 0]);
-    let stats = s.stats();
-    assert_eq!((stats.total_unacked, stats.total_waiting), (0, 1));
-    s.shutdown().await;
-}
-
 // req: spec 05 §3 (scheduler workers: pause); review: pause during backoff
 #[tokio::test]
 async fn a_worker_backing_off_pauses_at_once() {
@@ -629,4 +618,126 @@ async fn dropping_the_pool_ends_a_backoff_at_once() {
         .shutdown(&clock, Duration::from_secs(1))
         .await
         .unwrap();
+}
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+// req: STS-4 (plan Q123: the leader pauses its 3n/4 oldest workers)
+#[tokio::test]
+async fn a_leading_pool_pauses_three_quarters() {
+    let want = [0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7];
+    for (n, paused) in want.iter().enumerate() {
+        assert_eq!(leader_paused(n), *paused, "n = {n}");
+    }
+    let mut s = Setup::new(4, &["service"]).await;
+    s.pool.set_leading(true);
+    let leading = [
+        WorkerState::Paused,
+        WorkerState::Paused,
+        WorkerState::Paused,
+        WorkerState::Dequeuing,
+    ];
+    until("leader share paused", || s.states() == leading).await;
+    // The unpaused one still schedules.
+    s.commit(eval("a", "service"));
+    until("processed", || s.fake.seen() == ["a"]).await;
+    // A pool pause on top pauses them all; lifting it keeps the share.
+    s.pool.set_paused(true);
+    until("all paused", || s.states() == [WorkerState::Paused; 4]).await;
+    s.pool.set_paused(false);
+    until("share paused", || s.states() == leading).await;
+    // Workers started while leading start paused.
+    s.pool.reconfigure(2, names(&["batch"])).await;
+    assert_eq!(s.states()[0], WorkerState::Paused);
+    until("one paused", || {
+        s.states() == [WorkerState::Paused, WorkerState::Dequeuing]
+    })
+    .await;
+    s.pool.set_leading(false);
+    until("resumed", || s.states() == [WorkerState::Dequeuing; 2]).await;
+    s.shutdown().await;
+}
+
+// req: STS-4 (plan Q122: an unchanged update changes nothing)
+#[tokio::test]
+async fn an_unchanged_reconfigure_keeps_the_workers() {
+    let mut s = Setup::new(2, &["service", "batch", "_core"]).await;
+    let before = s.pool.statuses();
+    assert_eq!(before[0].started, s.clock.now());
+    s.clock.advance(Duration::from_secs(5));
+    s.pool
+        .reconfigure(2, names(&["_core", "batch", "service"]))
+        .await;
+    assert_eq!(s.pool.statuses(), before);
+    assert_eq!(s.pool.config(), (2, names(&["service", "batch", "_core"])));
+    assert_eq!(s.pool.enabled_schedulers(), ["service", "batch", "_core"]);
+    s.shutdown().await;
+}
+
+// req: STS-4 (plan Q122: any other update replaces every worker)
+#[tokio::test]
+async fn a_changed_reconfigure_replaces_every_worker() {
+    let mut s = Setup::new(2, &["service", "batch", "_core"]).await;
+    let before: Vec<String> = s.pool.statuses().into_iter().map(|w| w.id).collect();
+    s.clock.advance(Duration::from_secs(5));
+    s.pool.reconfigure(2, names(&["service", "_core"])).await;
+    let after = s.pool.statuses();
+    assert_eq!(after.len(), 2);
+    for w in &after {
+        assert!(!before.contains(&w.id), "{} kept", w.id);
+        assert_eq!(w.started, s.clock.now());
+    }
+    assert_eq!(s.pool.config(), (2, names(&["service", "_core"])));
+    // A count change with the same names replaces them too.
+    let ids: Vec<String> = after.into_iter().map(|w| w.id).collect();
+    s.pool.reconfigure(3, names(&["service", "_core"])).await;
+    let third: Vec<String> = s.pool.statuses().into_iter().map(|w| w.id).collect();
+    assert_eq!(third.len(), 3);
+    assert!(third.iter().all(|id| !ids.contains(id)));
+    s.shutdown().await;
+}
+
+// req: STS-4 (plan Q122: a replaced worker finishes the evaluation in hand)
+#[tokio::test]
+async fn a_reconfigure_waits_for_the_evaluation_in_hand() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.commit(eval("hold", "service"));
+    until("scheduling", || s.states() == [WorkerState::Scheduling]).await;
+    {
+        let reconfigure = s.pool.reconfigure(1, names(&["batch"]));
+        tokio::pin!(reconfigure);
+        tokio::select! {
+            biased;
+            () = &mut reconfigure => panic!("did not wait for the evaluation"),
+            () = settle() => {}
+        }
+        s.fake.release.send_replace(true);
+        reconfigure.await;
+    }
+    // Acked, not nacked: nothing is left in the broker, nothing redelivered.
+    let stats = s.stats();
+    assert_eq!((stats.total_unacked, stats.total_waiting), (0, 0));
+    assert_eq!(s.fake.seen(), ["hold"]);
+    s.shutdown().await;
+}
+
+// req: STS-4 (plan Q122: a replaced worker that is idle, paused or backing
+// off stops at once)
+#[tokio::test]
+async fn a_reconfigure_stops_idle_paused_and_backing_off_workers() {
+    let mut s = Setup::new(1, &["service"]).await;
+    s.fake.fail("f", 1);
+    s.commit(eval("f", "service"));
+    until("backoff", || s.states() == [WorkerState::Backoff]).await;
+    s.pool.reconfigure(1, names(&["batch"])).await;
+    s.pool.set_paused(true);
+    until("paused", || s.states() == [WorkerState::Paused]).await;
+    s.pool.reconfigure(1, names(&["system"])).await;
+    s.pool.set_paused(false);
+    until("dequeuing", || s.states() == [WorkerState::Dequeuing]).await;
+    s.pool.reconfigure(1, names(&["service"])).await;
+    assert_eq!(s.pool.statuses().len(), 1);
+    s.shutdown().await;
 }

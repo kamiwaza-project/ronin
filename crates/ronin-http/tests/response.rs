@@ -142,6 +142,7 @@ async fn unknown_routes_are_404() {
         cluster: Arc::new(ronin_http::StaticCluster::default()),
         leader: None,
         agent: std::sync::Arc::default(),
+        schedulers: Arc::new(ronin_http::NoSchedulers),
     };
     let r = ronin_http::router(api)
         .oneshot(Request::get("/v1/nothing").body(Body::empty()).unwrap())

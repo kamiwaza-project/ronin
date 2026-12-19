@@ -450,6 +450,7 @@ pub fn api(store: &StateStore) -> Api {
         }),
         leader: None,
         agent: std::sync::Arc::default(),
+        schedulers: Arc::new(ronin_http::NoSchedulers),
     }
 }
 

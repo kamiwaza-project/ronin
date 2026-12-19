@@ -61,7 +61,7 @@
       "branch": null
     },
     "ronin-http": {
-      "line": 99.68,
+      "line": 99.69,
       "branch": 100.0
     },
     "ronin-identity": {
@@ -94,7 +94,7 @@
     },
     "ronin-server": {
       "line": 99.7,
-      "branch": 98.59
+      "branch": 98.61
     },
     "ronin-state": {
       "line": 100.0,

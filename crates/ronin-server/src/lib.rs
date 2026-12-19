@@ -61,5 +61,5 @@ pub use periodic::{ForceError, Launch, PeriodicDispatcher, Schedule, ScheduleErr
 pub use runtime::{LeaderHandle, Leadership, run};
 pub use worker::{
     EvalSource, ProcessError, Processor, WorkerConfig, WorkerDeps, WorkerPool, WorkerState,
-    WorkerStatus,
+    WorkerStatus, leader_paused,
 };

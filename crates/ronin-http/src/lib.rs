@@ -36,6 +36,7 @@ pub mod operator;
 pub mod raft;
 pub mod reads;
 pub mod response;
+pub mod schedulers;
 pub mod snapshot;
 pub mod status;
 pub mod system;
@@ -51,7 +52,9 @@ use axum::routing::{get, post, put};
 use ronin_core::{Clock, IdGen, Rng};
 use ronin_server::LeaderHandle;
 use ronin_server::log::Log;
+use ronin_server::worker::BoxFuture;
 use ronin_state::StateReader;
+use serde::Serialize;
 
 /// What the routes work with.
 #[derive(Debug, Clone)]
@@ -73,6 +76,67 @@ pub struct Api {
     pub leader: Option<LeaderHandle>,
     /// What the agent routes report about this agent (plan Q98).
     pub agent: Arc<AgentInfo>,
+    /// This agent's scheduler workers (plan Q122).
+    pub schedulers: Arc<dyn Schedulers>,
+}
+
+/// One scheduler worker, as `GET /v1/agent/schedulers` lists it (plan
+/// Q122). Its fields serialize in the recorded order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SchedulerWorker {
+    /// The scheduler types it dequeues.
+    pub enabled_schedulers: Vec<String>,
+    /// Its ID.
+    pub id: String,
+    /// When it started: RFC 3339 in UTC, trailing zeros trimmed.
+    #[serde(serialize_with = "schedulers::rfc3339")]
+    pub started: jiff::Timestamp,
+    /// `Paused` or `Started`.
+    pub status: &'static str,
+    /// What it does: `Paused`, `WaitingToDequeue`, `Scheduling` or
+    /// `Backoff`.
+    pub workload_status: &'static str,
+}
+
+/// The scheduler workers' configuration (plan Q122).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SchedulerSettings {
+    /// The number of workers.
+    pub num_schedulers: usize,
+    /// The scheduler types they dequeue, in the stored order.
+    pub enabled_schedulers: Vec<String>,
+}
+
+/// The agent's scheduler workers: the one place the routes reach them
+/// (plan Q122). They are async because a reconfiguration waits for the
+/// workers it replaces, and reads wait for it.
+pub trait Schedulers: Send + Sync + Debug {
+    /// The workers, oldest first.
+    fn workers(&self) -> BoxFuture<'_, Vec<SchedulerWorker>>;
+    /// The configuration.
+    fn config(&self) -> BoxFuture<'_, SchedulerSettings>;
+    /// Applies `s` (already checked) and answers the configuration after
+    /// it.
+    fn configure(&self, s: SchedulerSettings) -> BoxFuture<'_, SchedulerSettings>;
+}
+
+/// An agent without scheduler workers: none listed, `{0, []}`, and
+/// [`Schedulers::configure`] changes nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoSchedulers;
+
+impl Schedulers for NoSchedulers {
+    fn workers(&self) -> BoxFuture<'_, Vec<SchedulerWorker>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+
+    fn config(&self) -> BoxFuture<'_, SchedulerSettings> {
+        Box::pin(std::future::ready(SchedulerSettings::default()))
+    }
+
+    fn configure(&self, _: SchedulerSettings) -> BoxFuture<'_, SchedulerSettings> {
+        self.config()
+    }
 }
 
 /// This agent, as `/v1/agent/members` and `/v1/agent/self` report it
@@ -259,6 +323,13 @@ fn operator_and_agent_routes() -> Router<Api> {
         .route("/v1/agent/servers", get(agent::servers))
         .route("/v1/agent/members", get(agent::members))
         .route("/v1/agent/self", get(agent::agent_self))
+        .route("/v1/agent/schedulers", get(schedulers::workers))
+        .route(
+            "/v1/agent/schedulers/config",
+            get(schedulers::config)
+                .put(schedulers::configure)
+                .post(schedulers::configure),
+        )
         .route("/v1/system/gc", put(system::gc))
         .route(
             "/v1/system/reconcile/summaries",

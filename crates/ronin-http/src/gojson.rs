@@ -336,6 +336,15 @@ pub fn unmarshal(kind: &str, field: &str, go_type: &str) -> String {
     format!("json: cannot unmarshal {kind} into Go struct field .{field} of type {go_type}")
 }
 
+/// Go's text for an element of `kind` at `index` (zero-based) of the
+/// array field `field` whose elements are `go_type`: the path has no "Go
+/// struct field" (observed on the 2.0.7 reference for `.EvalIDs.1` and
+/// `.enabled_schedulers.0`, `docs/protocol/http-api.md`).
+#[must_use]
+pub fn element_unmarshal(kind: &str, field: &str, index: usize, go_type: &str) -> String {
+    format!("json: cannot unmarshal {kind} into .{field}.{index} of type {go_type}")
+}
+
 /// Checks a body value Go decodes into the struct field `field` of
 /// `go_type` (`string`, `bool`, `uint`, `uint64`, `int64`); `null` fits
 /// any. A number must fit a numeric type, and Go names it in the error

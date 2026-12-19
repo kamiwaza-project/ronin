@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{self, Node, check_scalar, fold_eq, unmarshal};
+use crate::gojson::{self, Node, check_scalar, element_unmarshal, fold_eq, unmarshal};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{
     ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,
@@ -310,7 +310,8 @@ fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
                     .map(|(i, item)| match item {
                         Node::String(id) => Ok(id),
                         Node::Null => Ok(String::new()),
-                        other => Err(element_error(other.kind(), i)),
+                        // Observed: `{"EvalIDs":["a",2]}` answers `.EvalIDs.1`.
+                        other => Err(element_unmarshal(other.kind(), "EvalIDs", i, "string")),
                     })
                     .collect::<Result<_, _>>()?,
                 other => return Err(unmarshal(other.kind(), "EvalIDs", "[]string")),
@@ -323,14 +324,6 @@ fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
         }
     }
     Ok(body)
-}
-
-/// Go's text for an `EvalIDs` element of `kind` at `index`: the path is
-/// `.EvalIDs.<index>`, zero-based, without "Go struct field" (observed:
-/// `{"EvalIDs":["a",2]}` answers `.EvalIDs.1`; probe 2026-12-19,
-/// `task-100-probe.md`).
-fn element_error(kind: &str, index: usize) -> String {
-    format!("json: cannot unmarshal {kind} into .EvalIDs.{index} of type string")
 }
 
 /// Checks the IDs in order against `state`: the first that is no UUID or

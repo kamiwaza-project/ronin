@@ -129,6 +129,7 @@ fn api() -> (Api, StateStore) {
         cluster: Arc::new(ronin_http::StaticCluster::default()),
         leader: None,
         agent: std::sync::Arc::default(),
+        schedulers: Arc::new(ronin_http::NoSchedulers),
     };
     (api, store)
 }

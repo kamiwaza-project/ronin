@@ -13,11 +13,17 @@
 //! wait; a worker backing off pauses at once), resumed, and resized or given
 //! other scheduler types at runtime.
 //!
-//! A worker removed by [`WorkerPool::reconfigure`], or stopped by its
-//! supervisor shutting down, nacks the evaluation in hand, so it is
-//! redelivered without waiting for the nack timeout. Dropping the pool
-//! instead lets each worker finish and ack the evaluation in hand, then
-//! stop.
+//! While its server leads, the pool also pauses its [`leader_paused`]
+//! oldest workers, the same way (jobs HTTP API plan Q123; observed on the
+//! 2.0.7 reference, `docs/protocol/http-api.md`, `GET /v1/agent/schedulers`).
+//!
+//! [`WorkerPool::reconfigure`] keeps the workers when the count and the set
+//! of scheduler types are unchanged, and otherwise replaces every worker
+//! (plan Q122, as observed for `/v1/agent/schedulers/config`). A replaced
+//! worker, like one of a dropped pool, finishes and acks the evaluation in
+//! hand, then stops. A worker stopped by its supervisor shutting down nacks
+//! the evaluation in hand, so it is redelivered without waiting for the
+//! nack timeout.
 //!
 //! A processor that panics counts as a failure: the evaluation is nacked and
 //! the worker backs off and carries on. The backoff is per worker; it resets
@@ -30,6 +36,7 @@
 //! The backoff timings and the dequeue timeout are ronin's choices; the
 //! public docs do not describe them.
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
@@ -160,13 +167,36 @@ pub struct WorkerStatus {
     pub id: String,
     /// What it is doing.
     pub state: WorkerState,
+    /// When it started.
+    pub started: jiff::Timestamp,
+}
+
+/// How many of `num_schedulers` workers a leading server pauses: ⌊3n/4⌋,
+/// the oldest (plan Q123; observed for every n from 0 to 10 on the 2.0.7
+/// reference, `docs/protocol/http-api.md`).
+#[must_use]
+pub fn leader_paused(num_schedulers: usize) -> usize {
+    num_schedulers * 3 / 4
 }
 
 /// Settings workers pick up while running.
 #[derive(Debug, Clone)]
 struct Control {
+    /// The whole pool is paused.
     paused: bool,
+    /// The server leads: it pauses its share of the workers.
+    leading: bool,
+    /// The configured number of workers, of which the leader's share is
+    /// taken.
+    num_schedulers: usize,
     enabled: Arc<[String]>,
+}
+
+impl Control {
+    /// Whether the worker in `slot` is paused.
+    fn pauses(&self, slot: usize) -> bool {
+        self.paused || (self.leading && slot < leader_paused(self.num_schedulers))
+    }
 }
 
 /// What the workers share.
@@ -184,8 +214,11 @@ struct Ctx {
 #[derive(Debug)]
 struct Worker {
     id: String,
+    started: jiff::Timestamp,
     state: Arc<Mutex<WorkerState>>,
-    token: CancellationToken,
+    /// Cancelled when the worker is replaced: it finishes the evaluation
+    /// in hand, then stops.
+    retire: CancellationToken,
     task: JoinHandle<()>,
 }
 
@@ -231,6 +264,8 @@ impl WorkerPool {
         });
         let (control, _) = watch::channel(Control {
             paused: false,
+            leading: false,
+            num_schedulers: config.num_schedulers,
             enabled: config.enabled_schedulers.clone().into(),
         });
         let mut pool = Self {
@@ -251,22 +286,32 @@ impl WorkerPool {
             return;
         }
         while self.workers.len() < to {
+            let slot = self.workers.len();
             let id = self.ids.generate().to_string();
-            let state = Arc::new(Mutex::new(WorkerState::Dequeuing));
-            let token = self.stop.child_token();
+            // Listed as it will be at once, before the task first runs.
+            let initial = if self.control.borrow().pauses(slot) {
+                WorkerState::Paused
+            } else {
+                WorkerState::Dequeuing
+            };
+            let state = Arc::new(Mutex::new(initial));
+            let retire = CancellationToken::new();
             let task = self.supervisor.spawn({
-                let (ctx, control, state, token) = (
-                    Arc::clone(&self.ctx),
-                    self.control.subscribe(),
-                    Arc::clone(&state),
-                    token.clone(),
-                );
-                move |_| work(ctx, control, state, token)
+                let worker = WorkerTask {
+                    ctx: Arc::clone(&self.ctx),
+                    control: self.control.subscribe(),
+                    state: Arc::clone(&state),
+                    slot,
+                    stop: self.stop.clone(),
+                    retire: retire.clone(),
+                };
+                move |_| work(worker)
             });
             self.workers.push(Worker {
                 id,
+                started: self.ctx.clock.now(),
                 state,
-                token,
+                retire,
                 task,
             });
         }
@@ -278,23 +323,49 @@ impl WorkerPool {
         self.control.send_modify(|c| c.paused = paused);
     }
 
-    /// Changes the number of workers and the scheduler types they dequeue.
-    /// Removed workers (the newest first) stop like on shutdown; this waits
-    /// for them. After shutdown, no workers are started.
+    /// Whether this pool's server leads: a leading pool pauses its
+    /// [`leader_paused`] oldest workers, like [`Self::set_paused`] does
+    /// (plan Q123).
+    pub fn set_leading(&self, leading: bool) {
+        self.control.send_modify(|c| c.leading = leading);
+    }
+
+    /// Changes the number of workers and the scheduler types they dequeue
+    /// (plan Q122). The same count with the same set of types, in any
+    /// order, changes nothing, not even the stored order. Anything else
+    /// replaces every worker: the old ones finish the evaluation in hand,
+    /// this waits for them, then the new ones start. After shutdown, no
+    /// workers are started.
     pub async fn reconfigure(&mut self, num_schedulers: usize, enabled_schedulers: Vec<String>) {
-        self.control
-            .send_modify(|c| c.enabled = enabled_schedulers.into());
-        let removed = self
-            .workers
-            .split_off(num_schedulers.min(self.workers.len()));
-        for w in &removed {
-            w.token.cancel();
+        let set = |names: &[String]| names.iter().cloned().collect::<BTreeSet<String>>();
+        let unchanged = {
+            let c = self.control.borrow();
+            num_schedulers == c.num_schedulers && set(&enabled_schedulers) == set(&c.enabled)
+        };
+        if unchanged {
+            return;
         }
-        for w in removed {
+        let old = std::mem::take(&mut self.workers);
+        for w in &old {
+            w.retire.cancel();
+        }
+        for w in old {
             // A worker ends only by cancellation; its result says nothing.
             drop(w.task.await);
         }
+        self.control.send_modify(|c| {
+            c.enabled = enabled_schedulers.into();
+            c.num_schedulers = num_schedulers;
+        });
         self.grow(num_schedulers);
+    }
+
+    /// The configured number of workers and the scheduler types they
+    /// dequeue, as last set.
+    #[must_use]
+    pub fn config(&self) -> (usize, Vec<String>) {
+        let c = self.control.borrow();
+        (c.num_schedulers, c.enabled.to_vec())
     }
 
     /// Each worker's status, oldest first.
@@ -305,6 +376,7 @@ impl WorkerPool {
             .map(|w| WorkerStatus {
                 id: w.id.clone(),
                 state: *lock(&w.state),
+                started: w.started,
             })
             .collect()
     }
@@ -336,20 +408,41 @@ fn next_backoff(ctx: &Ctx, last: Duration) -> Duration {
     .min(ctx.backoff_max)
 }
 
-async fn work(
+/// What one worker runs with.
+struct WorkerTask {
     ctx: Arc<Ctx>,
-    mut control: watch::Receiver<Control>,
+    control: watch::Receiver<Control>,
     state: Arc<Mutex<WorkerState>>,
+    /// Its place in the pool, oldest first: the leader's share pauses the
+    /// lowest.
+    slot: usize,
+    /// The supervisor's shutdown: the evaluation in hand is nacked.
     stop: CancellationToken,
-) {
+    /// Replaced: the evaluation in hand is finished first.
+    retire: CancellationToken,
+}
+
+async fn work(worker: WorkerTask) {
+    let WorkerTask {
+        ctx,
+        mut control,
+        state,
+        slot,
+        stop,
+        retire,
+    } = worker;
     let set = |s| *lock(&state) = s;
     let mut backoff = Duration::ZERO;
     'work: loop {
+        if retire.is_cancelled() {
+            break;
+        }
         let c = control.borrow_and_update().clone();
-        if c.paused {
+        if c.pauses(slot) {
             set(WorkerState::Paused);
             tokio::select! {
                 () = stop.cancelled() => break,
+                () = retire.cancelled() => break,
                 changed = control.changed() => if changed.is_err() { break } else { continue },
             }
         }
@@ -358,6 +451,7 @@ async fn work(
         let delivery = tokio::select! {
             biased;
             () = stop.cancelled() => break,
+            () = retire.cancelled() => break,
             changed = control.changed() => if changed.is_err() { break } else { continue },
             d = ctx.source.dequeue(&c.enabled, ctx.dequeue_timeout) => d,
         };
@@ -401,10 +495,12 @@ async fn work(
             let left = until.saturating_sub(ctx.clock.monotonic());
             tokio::select! {
                 () = stop.cancelled() => break 'work,
-                // Pausing or dropping the pool does not wait for the backoff.
+                // Pausing, replacing or dropping the pool's workers does
+                // not wait for the backoff.
+                () = retire.cancelled() => break 'work,
                 changed = control.changed() => match changed {
                     Err(_) => break 'work,
-                    Ok(()) if control.borrow().paused => continue 'work,
+                    Ok(()) if control.borrow().pauses(slot) => continue 'work,
                     Ok(()) => {}
                 },
                 () = ctx.clock.sleep(left) => break,
