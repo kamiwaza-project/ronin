@@ -55,6 +55,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H17 | Metrics | `/v1/metrics` as JSON and with `format=prometheus` (API-009): the server gauges (broker, blocked evaluations, plan queue, job status, Raft peers, autopilot) in go-metrics' display form and the Prometheus exposition text, `ronin-telemetry::metrics`, recorded against 2.0.7 | — (counters, samples, statsd and the `telemetry {}` block wait for measurements and the agent configuration doc) |
 | H18 | Event stream | `/v1/event/stream` (API-007): events from every committed write (a change journal in `Txn`), an event broker of 100 frames in the dev agent, the `index`, `topic` and `namespace` filters and 30-second heartbeats, recorded against 2.0.7 | — (ACL checks, the non-OSS topics, the buffer setting and client-driven events wait for Phase 2/3 and the agent configuration doc) |
 | H19 | Scheduler parity | the dev agent's writes for a job it cannot place match the recorded 2.0.7 sequence (the blocked evaluation on its own, the plan carrying the evaluation, the completion), the deployment watcher's evaluations, job status while blocked and while stopping, the periodic and parameterized defaults and the answers' headers; `events` joins the compat-api defaults | — (placements on real nodes, the client and Raft; the job-status rule stays provisional until the probes in Q119 are recorded) |
+| H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7 | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
 
 ## Open Questions
 
@@ -3467,3 +3468,319 @@ Not in H19:
 - **A deployment that is already over:** a failed or cancelled deployment does not keep a blocked job `running` (Task 94, `a_terminal_deployment_does_not_count`).
 - **A stop whose evaluation never completes:** the job does not stay `running` forever once that evaluation has failed (Task 94, `a_stop_whose_evaluation_fails_is_dead`).
 - **Defaults against explicit values:** an explicit time zone or payload is never overwritten, and an empty time zone in a restored job still schedules as UTC (Task 95, `an_explicit_time_zone_stays`, `an_explicit_payload_stays`).
+
+## H20: System and housekeeping routes
+
+The routes come from the public API docs: the system routes (https://developer.hashicorp.com/nomad/api-docs/system), evaluation delete (https://developer.hashicorp.com/nomad/api-docs/evaluations), job submission (https://developer.hashicorp.com/nomad/api-docs/jobs) and the scheduler worker routes (https://developer.hashicorp.com/nomad/api-docs/agent). `job_tracked_versions` (default 6) and `job_max_source_size` (default `"1M"`, an oversized source "is simply discarded and no error is returned") come from the server configuration docs (https://developer.hashicorp.com/nomad/docs/configuration/server). Everything else was observed black-box (CR-2) on 2026-12-18 with `curl` and the event stream against the `nomad-reference` compose service (`-dev`), and against `nomad-reference-server` for one snapshot. Task 97 turns it into a recording, and the recording wins where it differs.
+
+The user chose H20 on 2026-12-18.
+
+**What ronin has today:**
+- `CoreGc::force` and `Leader::force_gc` (`crates/ronin-server/src/gc.rs`, `leader.rs`) collect everything terminal while ignoring the thresholds. The deletes go to the outbox as one `Write::Gc`, which emits no events (`events::tag`).
+- `summary::job_summary` and `summary::refresh` compute a job's summary. Nothing recomputes every summary at once.
+- `WorkerPool` (`crates/ronin-server/src/worker.rs`) has `set_paused`, `reconfigure` (it keeps the existing workers and adds or removes the newest) and `statuses` (`id`, `state`). The dev agent owns the pool as `_workers`, and no route reaches it.
+- Job versions are never pruned: every version stays until the job is purged or collected.
+- The register route reads only `Job` from its body, and its answer's `Warnings` is always `""`.
+- Snapshot record 29 (JobSubmission, `docs/protocol/snapshot.md`) is kept opaque on restore.
+- The scheduler configuration's `PauseEvalBroker` pauses the broker (H15).
+
+**Observed:**
+- **`PUT /v1/system/gc`:** 200 with an empty body, `Content-Length: 0`, no `Content-Type` and no index headers. It answers at once (the docs: "an asynchronous operation"). `GET`, `POST` and `DELETE` are the 405 `Invalid method`.
+  - A stopped batch job `gcj` (dead, three terminal evaluations, no allocations): the evaluations were deleted at 21 with no events, then the job at 22 as one `Job` event of type `JobBatchDeregistered`, with payload `{"Deleted": true, "Job": <the job before, dead>}`. Afterwards the job is 404 and its summary is gone.
+  - A stopped service job `svc` with a cancelled deployment: evaluations at 33 (`/v1/evaluations` index 33), the job at 34 (`JobBatchDeregistered`), and the deployment at 36 (`/v1/deployments` index 36), with no event for the deployment.
+  - With nothing to collect, the Raft index moved by one and no table index changed.
+- **`PUT /v1/system/reconcile/summaries`:** 200 with an empty body, as for gc; `GET` is 405.
+  - With job `rj` (batch, `Count` 2, pool `empty`), its summary was rewritten at a new index (`ModifyIndex` 43 → 44, `Queued` 2 kept). `Children` went from `{"Dead":0,"Pending":0,"Running":0}` to `null`. The job itself was not written.
+  - With no jobs at all, `/v1/jobs` and the summary index still moved to the reconcile's index.
+  - It sends no events.
+- **`DELETE /v1/evaluations`:** the body is `{"EvalIDs": [..]}` or `{"Filter": ".."}`. The checks come in this order:
+  - **The body:**
+    - no body is 400 `Request body is empty`;
+    - JSON that does not parse is 400 with Go's decoder text (`invalid character 'o' in literal null (expecting 'u')`);
+    - `{}` is 400 `evals must be deleted by either ID or filter`;
+    - both fields are 400 `evals cannot be deleted by both ID and filter`.
+  - **The broker:** when it runs, 500 `eval broker is enabled; eval broker must be paused to delete evals`.
+  - **The IDs:**
+    - an ID that is not 36 characters is 500 `failed to lookup eval: eval lookup failed: index error: UUID must be 36 characters`;
+    - an ID that is not found is 500 `eval not found`, and then nothing is deleted, even when other IDs were found.
+  - **A filter:**
+    - one that does not parse is 500 with go-bexpr's parse error;
+    - one that matches nothing is 200 `{"Count":0,"Index":0}` with `X-Nomad-Index: 0`;
+    - `per_page` is ignored, so every match is deleted.
+  - **Success:** 200 `{"Count":n,"Index":i}`, with `X-Nomad-Index: i` and no `X-Nomad-KnownLeader` or `X-Nomad-LastContact`. One write deletes them, with no events.
+- **`GET /v1/job/:job_id/submission?version=n`:**
+  - **Found:** 200 `{"Format","JobID","JobModifyIndex","Namespace","Source","VariableFlags","Variables","Version"}`, where `VariableFlags` is `null` when none were sent. `X-Nomad-Index` is the submission's `JobModifyIndex`, with the usual read headers. `index=` is accepted.
+  - **Not found:** 404 `job source not found`, with `X-Nomad-Index: 0` and the read headers. That covers an unknown job, an unknown version, another `namespace`, a purged job and a version without a source.
+  - **A bad `version`:** none, `abc` or `-1` is 400 `Unable to parse job submission version parameter`, without index headers.
+  - **Other methods:** `PUT` is 405.
+- **Where a submission comes from:** the register body's `Submission` `{"Source","Format","Variables","VariableFlags"}`.
+  - A new version written without a `Submission` carries the previous version's submission forward, as its own `Version` and `JobModifyIndex`. Recorded for a changed registration, a stop (a new version with `Stop: true`), and a revert, which copies the submission of the version it reverts to.
+  - An unchanged registration writes no version and keeps the stored submission, even when it sends a different one.
+  - A purge deletes every submission of the job.
+  - A `Source` over 1,000,000 bytes is discarded: the job registers, its version has no submission, and the answer's `Warnings` is `"1 warning:\n\n* job source size of 1.0 MB exceeds maximum of 1.0 MB and will be discarded"`. Exactly 1,000,000 bytes is kept. 1,000,001, 1,048,576 and 1,048,577 bytes are all discarded with that same text.
+  - An empty `Source` and `Format` are stored as sent.
+- **Versions:** after nine changed registrations (versions 0–8), `/v1/job/:id/versions` lists 8 to 3, and only those six have submissions (the docs: "Only the most recent 6 job source files are retained").
+- **The snapshot** (`nomad-reference-server`, one job with a submission):
+  - Record type 29 is a msgpack map with the keys `Format, JobID, JobModifyIndex, Namespace, Source, VariableFlags, Variables, Version`, in that order.
+  - The snapshot has no table-index record for submissions.
+- **`GET /v1/agent/schedulers`:** 200 `{"schedulers":[..],"server_id":"<node name>.<region>"}`, where each worker is `{"enabled_schedulers","id","started","status","workload_status"}`.
+  - `started` is RFC 3339 in UTC, with nanoseconds and trailing zeros trimmed (`2026-12-18T20:59:25.819483354Z`).
+  - No index headers; `HEAD` and `POST` are 405.
+  - Of n workers, the ⌊3n/4⌋ oldest are `status: "Paused"`, `workload_status: "Paused"`, and the rest are `"Started"`, `"WaitingToDequeue"` when idle. Recorded for every n from 0 to 10.
+  - 0 workers is `"schedulers": []`.
+- **`GET /v1/agent/schedulers/config`:** 200 `{"enabled_schedulers","num_schedulers","server_id"}`, no index headers. `pretty` indents it.
+- **`PUT`/`POST /v1/agent/schedulers/config`:** with `{"num_schedulers","enabled_schedulers"}`, it answers the configuration after the update, as the `GET` does. `DELETE` is 405.
+  - **Valid:**
+    - `num_schedulers` from 0 to the number of CPUs (10 on the recording machine; 11 is refused);
+    - `enabled_schedulers` naming only `service`, `batch`, `system`, `sysbatch` and `_core`, case-sensitive, and including `_core`;
+    - unknown keys are ignored, and duplicates are kept as sent.
+  - **Refused, each a 400 `Invalid request`:**
+    - a missing field, or `{}`;
+    - a negative or too large count;
+    - a list without `_core`;
+    - an unknown or wrongly cased name;
+    - the camel-case keys `NumSchedulers`/`EnabledSchedulers`.
+  - **Body errors:** an empty body is 400 `Invalid request: Request body is empty`. Bad JSON is 400 `Invalid request: <Go decoder text>`. A string count is 400 `Invalid request: json: cannot unmarshal string into Go struct field .num_schedulers of type int`.
+  - **Unchanged:** the same count with the same set of names, in any order, changes nothing: the same workers, the same `started`, and the stored list keeps its old order.
+  - **Changed:** any other valid update replaces every worker, with new IDs and new `started` times, even at the same count.
+- **`GET /v1/operator/license`:** 204 with no body (not in H20).
+
+Not in H20:
+- ACL checks (every route here needs a management token);
+- the agent settings `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` (they wait for the agent configuration doc);
+- node collection by a forced GC in a scenario (it needs a client to bring a node down);
+- `/v1/operator/license`, `/v1/jobs/statuses` and `/v1/jobs/parse`;
+- the reference's empty writes, a GC with nothing to collect and reconcile's second index, which no read shows (a deviation).
+
+### H20 Open Questions
+
+- **Q122 (the scheduler worker routes; recorded, except where marked):**
+  - The routes, bodies, checks and texts are as observed.
+  - The CPU limit is `std::thread::available_parallelism()`.
+  - An update is a no-op when the count and the name set are unchanged, and otherwise replaces every worker.
+  - The configuration lives in memory until the agent stops (the docs: "until the node is restarted").
+  - The statuses (provisional where not observed):
+    - a pool or leader pause is `Paused`/`Paused`;
+    - waiting for an evaluation is `Started`/`WaitingToDequeue` (recorded);
+    - processing one is `Started`/`Scheduling`;
+    - a backoff after a failure is `Started`/`Backoff`;
+    - a stopped worker is not listed.
+- **Q123 (the leader's share, recorded):** a pool whose server leads pauses its ⌊3n/4⌋ oldest workers. They are paused the same way `set_paused` pauses a worker: one holding an evaluation finishes it first. The dev agent always leads, so it always pauses its share. With one worker, none is paused.
+- **Q124 (job submissions; recorded, except where marked):**
+  - Stored per job and version, they are written, carried forward, copied by a revert, deleted by a purge, and discarded over 1,000,000 bytes of `Source`, as observed.
+  - Provisional:
+    - only `Source` counts toward the limit;
+    - the warning's sizes are megabytes with one decimal (`{:.1} MB` of bytes / 1,000,000);
+    - a scale that writes a new version carries the submission forward;
+    - a collected job loses its submissions as a purged one does;
+    - a dispatched or periodic child has none.
+  - Snapshots carry them as record 29, with no table-index record.
+- **Q125 (version retention; recorded):**
+  - A job keeps its six newest versions (`JOB_TRACKED_VERSIONS`).
+  - A write that adds a version deletes the oldest beyond six, with their submissions.
+  - Provisional: stable versions are pruned like any other, and a revert to a pruned version is refused as a revert to an unknown version is.
+- **Q126 (forced GC; recorded where observed):**
+  - The route asks the leader for a forced collection and answers at once. Without a leader it answers 500 `No cluster leader`.
+  - The deletes are written as up to four writes in this order:
+    1. evaluations and their allocations (no events);
+    2. jobs, each a `Job` `JobBatchDeregistered` event with `Deleted: true`;
+    3. deployments (no events);
+    4. nodes (provisional position, no events).
+
+    Empty parts are not written.
+  - Provisional: the timers' own collections are written the same way.
+  - A deviation: the reference writes even when nothing is collected; ronin does not.
+- **Q127 (reconcile; recorded):**
+  - One write recomputes and writes every job's summary at its index, and moves the summary table's index even when there are no jobs.
+  - `Children` is `null` for a job that is no periodic or parameterized parent (recorded). A parent keeps its counts (provisional). The next refresh of the job writes its usual summary again (provisional).
+  - No events, and jobs are not written.
+- **Q128 (evaluation delete; recorded, except where marked):**
+  - The checks, their order, texts and statuses are as observed.
+  - "Paused" means the stored scheduler configuration's `PauseEvalBroker`.
+  - Delete by ID is all or nothing.
+  - A filter matches evaluations in every namespace (provisional) and ignores paging.
+  - Provisional:
+    - only evaluations are deleted, not their allocations;
+    - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them.
+  - A filter that does not parse answers 500 with ronin's filter error text (a deviation from go-bexpr's text).
+
+### H20 Interfaces
+
+- **`ronin-state`:**
+  - `Table::JobSubmission`: not in `Table::ALL`, because snapshots have no index record for it (Q124).
+  - `State::job_submission(&self, namespace: &str, id: &str, version: u64) -> Option<&Arc<JobSubmission>>` and `State::job_submissions(&self, namespace: &str, id: &str) -> impl Iterator<Item = &Arc<JobSubmission>>`.
+  - `Txn::upsert_job_submission(&mut self, s: impl Into<Arc<JobSubmission>>)` and `Txn::delete_job_submission(&mut self, namespace: &str, id: &str, version: u64) -> Option<Arc<JobSubmission>>`, both touching `Table::JobSubmission`.
+  - `Txn::touch_table(&mut self, table: Table)`: moves a table's index with no object written (Q127).
+  - The snapshot reads and writes `Record::JobSubmission` as type 29 instead of keeping it opaque.
+- **`ronin-server::commit`:**
+  - `pub const JOB_TRACKED_VERSIONS: usize = 6`.
+  - `Write::Register { job, eval_id, submission: Option<Box<JobSubmission>> }`: the route fills `submission` only for a source within the limit. The commit sets its `JobID`, `Namespace`, `Version` and `JobModifyIndex`.
+  - `Write::ReconcileSummaries`.
+  - `Write::DeleteEvals { ids: Vec<String> }`: refused with `CommitError::NotFound { what: "eval", .. }` when one is missing, and then deletes none.
+  - `Applied.removed_evals: Vec<String>`, reported to `Leader::eval_removed(&mut self, id: &str)`.
+  - Every write that adds a version prunes per Q125 and carries the submission forward per Q124.
+- **`ronin-server::gc`:** `GcPlan::parts(self) -> Vec<GcPlan>`, the non-empty parts in Q126's order. `commit::writes_of` writes each as its own `Write::Gc`.
+- **`ronin-server::events`:**
+  - `pub const JOB_BATCH_DEREGISTERED: &str = "JobBatchDeregistered"`.
+  - `Tag` gains `jobs_only: bool`: `tag(&Write::Gc(_))` emits `Job` events of that type and nothing else. `ReconcileSummaries` and `DeleteEvals` emit nothing.
+- **`ronin-server::worker`:**
+  - `WorkerStatus { id: String, state: WorkerState, started: jiff::Timestamp }`.
+  - `pub fn leader_paused(num_schedulers: usize) -> usize` returns `num_schedulers * 3 / 4`.
+  - `WorkerPool::set_leading(&self, leading: bool)` (Q123).
+  - `WorkerPool::reconfigure` is a no-op for an unchanged count and name set, and otherwise replaces every worker (Q122).
+  - `WorkerPool::config(&self) -> (usize, Vec<String>)`.
+- **`ronin-http`:**
+  - `pub trait Schedulers: Send + Sync + Debug` with:
+    - `fn workers(&self) -> Vec<SchedulerWorker>`;
+    - `fn config(&self) -> SchedulerSettings`;
+    - `fn configure(&self, s: SchedulerSettings) -> BoxFuture<'_, SchedulerSettings>`.
+  - `pub struct SchedulerWorker { pub id: String, pub enabled_schedulers: Vec<String>, pub started: jiff::Timestamp, pub status: &'static str, pub workload_status: &'static str }`.
+  - `pub struct SchedulerSettings { pub num_schedulers: usize, pub enabled_schedulers: Vec<String> }`.
+  - `pub struct NoSchedulers`: no workers, `{0, []}`, and `configure` changes nothing.
+  - `Api.schedulers: Arc<dyn Schedulers>`. The dev agent implements it over its `WorkerPool`, held as `Arc<tokio::sync::Mutex<WorkerPool>>`.
+  - New modules `system.rs` (gc, reconcile) and `schedulers.rs`. The submission route goes in `reads.rs`, evaluation delete in `evals.rs`.
+  - `pub const MAX_SOURCE_SIZE: usize = 1_000_000` and the warning text in `writes.rs`.
+  - The error texts are constants beside their routes, verbatim from Observed.
+
+### Task 97: Record the system routes
+
+**Files:**
+- Create `fixtures/api/scenarios/system.toml` (dev reference, client-free, every job in pool `empty`).
+- Update `docs/protocol/schema/samples.toml` (`JobSubmission` for the submission bodies, `"-"` where the schema has no type), `docs/protocol/http-api.md` (a "System and housekeeping" section and the covered-routes row) and `fixtures/api/deviations.toml` (Q126's empty writes, Q128's filter text).
+
+- [ ] **Step 1: write the scenario** in this order. Every step that waits uses `wait`, as `events.toml` does. Index headers are kept for every read.
+  1. Schedulers: `POST` config `{2, [service, batch, system, sysbatch, _core]}`, then read the config and the list. Expected: one `Paused` worker and one `Started`/`WaitingToDequeue` (wait until so).
+     - `POST` the same names reordered, and read the list (the same IDs).
+     - `PUT` `{2, [service, _core]}`, and read the list (new IDs).
+     - The refusals: no `_core`; `-1`; `1000`; `bogus`; `Service`; `{}`; `{"num_schedulers": 2}`; the camel-case keys; a string count; `not-json`; an empty body.
+     - The 405s: `DELETE` config, `POST` list, `HEAD` list.
+     - End with `{2, [service, batch, system, sysbatch, _core]}`.
+  2. GC: create pool `empty`.
+     - Register `gcj` (batch) and `svc` (service, `Update.MaxParallel` 1), and stop both. Wait until both are `dead` and `svc`'s deployment is `cancelled`. Capture the index.
+     - `PUT /v1/system/gc`, and wait until `/v1/job/svc` is 404.
+     - Read the jobs, evaluations and deployments lists with their index headers.
+     - Read the event stream from the captured index, with topics `Job`, `Evaluation` and `Deployment`.
+     - The 405s: `GET` gc, `GET` reconcile.
+  3. Reconcile: register `rj` (batch, `Count` 2), and wait for its blocked evaluation. Read its summary and the job. `PUT` reconcile. Read the summary, the job and `/v1/jobs`.
+  4. Submissions: register `sj` with a `Submission` (`Source`, `Format: "hcl2"`, `Variables`, `VariableFlags {"a": "1"}`). Then:
+     - re-register it unchanged with another `Source`;
+     - register it changed without a submission;
+     - revert it to version 0;
+     - stop it.
+
+     Read versions 0–3. Then the errors: no `version`, `abc`, `-1`, `7`, job `nope`, `namespace=other`, and `PUT`. Purge it, and read version 0. Register `pv` changed nine times, and read its versions and the submissions of versions 0, 2 and 3. Register `ej` with an empty `Source` and `Format`, and read it.
+  5. Evaluation delete, with the broker running: the four body errors, then by ID (500). Pause the broker (the scheduler configuration with `PauseEvalBroker: true`). Then:
+     - delete `rj`'s blocked evaluation by ID;
+     - delete it again;
+     - delete a 4-character ID, the all-zero UUID, and a found ID with the all-zero UUID (then read that the found one is still there);
+     - delete the filter `JobID == "pv"`, then a filter that matches nothing.
+
+     Resume the broker.
+
+  The oversized source (a 1 MB body) and a malformed filter are not recorded: Observed and Q128 carry them.
+- [ ] **Step 2:** record twice with `fixtures/api/record.sh system` and diff the two recordings. Compare the recording with Observed, and correct Q122–Q128 where they differ.
+- [ ] **Step 3:** map the samples, then run `./dev cargo xtask schema-check`. Write the docs and the deviations.
+- [ ] **Step 4: commit** `feat(fixtures): system and housekeeping scenario`.
+
+### Task 98: Versions and submissions
+
+**Files:**
+- Modify `crates/ronin-state/src/{table.rs,store.rs,state.rs,snapshot.rs}`, `crates/ronin-server/src/commit.rs`, and `crates/ronin-http/src/{writes.rs,reads.rs,lib.rs}` (the route).
+- Test `crates/ronin-state/tests/`, `crates/ronin-server/tests/commit.rs` and `crates/ronin-http/tests/` (the job routes).
+
+- [ ] **Step 1: write the tests:**
+  - **State:**
+    - `submissions_round_trip_a_snapshot`: a submission written, saved and restored is equal. Its record is type 29 with the keys in Q124's order.
+    - `a_capture_without_submissions_restores`.
+  - **Commit:**
+    - `a_registration_stores_its_submission` (`Version` 0, `JobModifyIndex` = the write).
+    - `a_new_version_carries_the_submission_forward`: a changed registration and a stop each give the next version the same source.
+    - `an_unchanged_registration_keeps_the_stored_submission`: one sending source `Y` leaves `X`.
+    - `a_revert_copies_the_reverted_version`: `A`, `B`, revert to 0 gives `A`.
+    - `a_purge_deletes_every_submission`, and `a_purged_job_registered_again_has_no_old_source`.
+    - `only_six_versions_are_kept`: nine changed registrations leave versions 3–8 and their submissions only.
+    - `a_revert_to_a_pruned_version_is_refused`.
+  - **Routes:**
+    - `the_submission_reads_as_recorded`: the body keys and `X-Nomad-Index` = `JobModifyIndex`.
+    - `a_missing_submission_is_404_at_index_0`, and `a_bad_version_is_400` (none, `abc`, `-1`).
+    - `an_oversized_source_is_discarded_with_a_warning`: 1,000,001 bytes registers with no submission and the exact `Warnings`; 1,000,000 bytes is stored.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q124, Q125). Run → PASS, gates and mutants on the changed functions.
+- [ ] **Step 3: commit** `feat: job submissions and six tracked versions`.
+
+### Task 99: Forced GC and reconcile
+
+**Files:**
+- Create `crates/ronin-http/src/system.rs`.
+- Modify `crates/ronin-server/src/{gc.rs,commit.rs,events.rs,summary.rs}` and `crates/ronin-state/src/store.rs` (`touch_table`).
+- Test `crates/ronin-server/tests/{gc.rs,commit.rs,events.rs}` and `crates/ronin-http/tests/` (a new `system.rs`).
+
+- [ ] **Step 1: write the tests:**
+  - `gc_parts_follow_the_recorded_order`: a plan with an evaluation, an allocation, a job, a deployment and a node gives four plans in Q126's order; an empty plan gives none.
+  - `a_collected_job_is_one_batch_deregistered_event`: the frame of the jobs part has one `Job` event, `JobBatchDeregistered`, `Deleted: true`, with the job as it was. The evaluations and deployments parts have no frame.
+  - `a_job_registered_again_survives_the_split_gc`: a job registered again between the plan and its part's write stays, and so do its new evaluations.
+  - `reconcile_rewrites_every_summary`: `ModifyIndex` = the write, `Children: null` for a plain job, counts for a periodic parent, `Queued` kept, and the job not written.
+  - `reconcile_without_jobs_moves_the_summary_index`.
+  - Routes: `gc_answers_an_empty_200` (no `Content-Type`, no index headers; then the job is gone once the outbox has run), `gc_without_a_leader_is_500`, `reconcile_answers_an_empty_200`, and the 405s.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q126, Q127). Run → PASS, gates and mutants.
+- [ ] **Step 3: commit** `feat: forced GC and summary reconcile routes`.
+
+### Task 100: Evaluation delete
+
+**Files:**
+- Modify `crates/ronin-http/src/evals.rs`, `crates/ronin-server/src/{commit.rs,leader.rs,broker.rs,blocked.rs}`.
+- Test `crates/ronin-http/tests/` (the evaluation routes), `crates/ronin-server/tests/{commit.rs,leader.rs}`.
+
+- [ ] **Step 1: write the tests:**
+  - `delete_checks_in_the_recorded_order`: an empty body, bad JSON, `{}` and both fields each give their 400 while the broker runs. A valid body with the broker running is the 500.
+  - `delete_by_id_is_all_or_nothing`: a found ID plus the all-zero UUID is 500 `eval not found`, and both stay. A 4-character ID is the 500 UUID text.
+  - `delete_by_filter_counts_and_ignores_paging`: `per_page=1` still deletes all 4. No match gives `{"Count":0,"Index":0}` with `X-Nomad-Index: 0`.
+  - `a_delete_answers_only_the_index_header`.
+  - `a_deleted_blocked_eval_is_not_released`: a blocked evaluation deleted while the broker is paused is not delivered after resume or after a capacity change, and a deleted ready evaluation is not delivered either.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q128). Run → PASS, gates and mutants.
+- [ ] **Step 3: commit** `feat: evaluation delete`.
+
+### Task 101: Scheduler worker routes
+
+**Files:**
+- Create `crates/ronin-http/src/schedulers.rs`.
+- Modify `crates/ronin-http/src/lib.rs` (`Api.schedulers`, the trait, `NoSchedulers`; every `Api { .. }` in tests gets it through `common::api`), `crates/ronin-server/src/worker.rs`, and `crates/ronin/src/agent.rs`.
+- Test `crates/ronin-server/tests/worker.rs` and `crates/ronin-http/tests/` (a new `schedulers.rs`).
+
+- [ ] **Step 1: write the tests:**
+  - **The pool:**
+    - `a_leading_pool_pauses_three_quarters`: for n in 0..=10, `leader_paused(n)` is `[0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7][n]`, and the paused ones are the oldest.
+    - `an_unchanged_reconfigure_keeps_the_workers`: the same count with the names reordered gives the same IDs and `started`, and the stored order stays.
+    - `a_changed_reconfigure_replaces_every_worker`: the same count with other names gives all new IDs.
+    - `a_reconfigure_waits_for_the_evaluation_in_hand`: a worker holding an evaluation completes it, and the evaluation is acked, not lost.
+  - **The routes:**
+    - `the_worker_list_as_recorded`: the keys, the `started` format, `Paused`/`Paused` and `Started`/`WaitingToDequeue`, and `server_id` = `<node>.<region>`.
+    - `the_config_reads_and_writes_as_recorded`.
+    - `config_refusals_are_invalid_request`: every refusal from Observed, with its exact text.
+    - `a_count_above_the_cpus_is_refused`, and the 405s.
+
+  Run → FAIL.
+- [ ] **Step 2: implement** (Q122, Q123). The dev agent's pool leads. Run → PASS, gates and mutants.
+- [ ] **Step 3: commit** `feat: scheduler worker routes`.
+
+### Task 102: Replay and close
+
+**Files:**
+- Modify `devenv/scripts/compat-api.sh` (`system` joins the defaults, 11 scenarios) and Q122–Q128 in this plan.
+
+- [ ] **Step 1:** run `./dev compat-api system`. Expected: 0 violations. For each one left, decide whether ronin is wrong (fix it here) or the difference is a deviation (rule it in its Q and in `fixtures/api/deviations.toml`).
+- [ ] **Step 2:** run all gates and schema-check, then the coverage baseline, then mutants on the changed lines with `CARGO_TARGET_DIR` unset, then `./dev compat-api` (11 scenarios) and `devenv/scripts/snapshot-roundtrip.sh` (record 29 included).
+- [ ] **Step 3: commit** `test: the system scenario replays against the dev agent`.
+
+### H20 Review Focus
+
+- **A job registered again while a forced GC is in flight:** splitting the collection into several writes must not delete a job that came back, nor leave it without evaluations (Task 99, `a_job_registered_again_survives_the_split_gc`).
+- **Deleting evaluations the leader still holds:** a deleted blocked or ready evaluation is never delivered after the broker resumes (Task 100, `a_deleted_blocked_eval_is_not_released`).
+- **Reconfiguring the workers mid-evaluation:** replacing every worker must not drop or double-process the evaluation in hand (Task 101, `a_reconfigure_waits_for_the_evaluation_in_hand`).
+- **Reverting to a version that pruning removed:** it is refused, not reverted to a half-present job (Task 98, `a_revert_to_a_pruned_version_is_refused`).
+- **A job purged and registered again under the same ID:** the old sources do not reappear (Task 98, `a_purged_job_registered_again_has_no_old_source`).
