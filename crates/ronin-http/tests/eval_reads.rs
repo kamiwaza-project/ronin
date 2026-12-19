@@ -230,7 +230,9 @@ async fn the_list_takes_a_prefix_and_a_namespace() {
     );
 }
 
-// req: API-004 (evaluation reads report the evaluations table; its
+// req: API-004 (evaluation reads report the evaluations table, but one
+// found answers at its own ModifyIndex (recorded `system.json`, step
+// `pv-eval-still`, read after a later delete moved the table); its
 // allocations the allocations table)
 #[tokio::test]
 async fn evaluation_reads_report_their_table() {
@@ -239,8 +241,18 @@ async fn evaluation_reads_report_their_table() {
     txn.upsert_job(job());
     txn.commit();
     let eval = id("read");
+    let snapshot = store.reader().snapshot();
+    let own = snapshot.eval(&eval).unwrap().modify_index;
+    assert_ne!(own, 6, "older than the table");
+    for related in ["", "?related=true"] {
+        let r = get(
+            common::api(&store),
+            &format!("/v1/evaluation/{eval}{related}"),
+        )
+        .await;
+        assert_eq!(r.headers()["x-nomad-index"], own.to_string().as_str());
+    }
     for uri in [
-        format!("/v1/evaluation/{eval}"),
         "/v1/evaluation/nope".to_owned(),
         "/v1/evaluations".to_owned(),
         "/v1/evaluations/count".to_owned(),

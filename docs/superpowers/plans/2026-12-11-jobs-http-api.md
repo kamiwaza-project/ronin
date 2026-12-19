@@ -55,7 +55,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H17 | Metrics | `/v1/metrics` as JSON and with `format=prometheus` (API-009): the server gauges (broker, blocked evaluations, plan queue, job status, Raft peers, autopilot) in go-metrics' display form and the Prometheus exposition text, `ronin-telemetry::metrics`, recorded against 2.0.7 | — (counters, samples, statsd and the `telemetry {}` block wait for measurements and the agent configuration doc) |
 | H18 | Event stream | `/v1/event/stream` (API-007): events from every committed write (a change journal in `Txn`), an event broker of 100 frames in the dev agent, the `index`, `topic` and `namespace` filters and 30-second heartbeats, recorded against 2.0.7 | — (ACL checks, the non-OSS topics, the buffer setting and client-driven events wait for Phase 2/3 and the agent configuration doc) |
 | H19 | Scheduler parity | the dev agent's writes for a job it cannot place match the recorded 2.0.7 sequence (the blocked evaluation on its own, the plan carrying the evaluation, the completion), the deployment watcher's evaluations, job status while blocked and while stopping, the periodic and parameterized defaults and the answers' headers; `events` joins the compat-api defaults | — (placements on real nodes, the client and Raft; the job-status rule stays provisional until the probes in Q119 are recorded) |
-| H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7 | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
+| H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7; `system` joins the compat-api defaults | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
 
 ## Open Questions
 
@@ -3588,6 +3588,8 @@ Not in H20:
     - a collected job loses its submissions as a purged one does;
     - a dispatched or periodic child has none.
   - Snapshots carry them as record 29, with no table-index record.
+  - An unchanged registration writes neither the job nor its version: its answer's `JobModifyIndex` is the stored one, and only its evaluation is written, at a new index, naming that `JobModifyIndex` (recorded `sj-unchanged` and `sj-versions`, found in Task 102's replay). Provisional: the job object itself is not rewritten (no read shows it), and a scale to the group's current count is such an unchanged write.
+  - A revert answers with the read headers, `X-Nomad-KnownLeader: false` and `X-Nomad-LastContact: 0`, unlike register (recorded `sj-revert`, Task 102).
 - **Q125 (version retention; recorded):**
   - A job keeps its six newest versions (`JOB_TRACKED_VERSIONS`).
   - A write that adds a version deletes the oldest beyond six, with their submissions.
@@ -3603,10 +3605,14 @@ Not in H20:
     Empty parts are not written.
   - Provisional: the timers' own collections are written the same way.
   - A deviation: the reference writes even when nothing is collected; ronin does not.
+  - Found in Task 102's replay of the GC part:
+    - a `job-deregister` evaluation (stop or purge) is of type `service` whatever the job's type (recorded `events-after-gc`, the stop of batch job `gcj`; provisional for system and sysbatch jobs; `commit::DEREGISTER_EVAL_TYPE`);
+    - `GET /v1/job/:id` answers at the job's own `ModifyIndex`, not the jobs table's (recorded `gcj-dead`, read after `svc` was stopped at a later index); a missing job answers at the table's index.
 - **Q127 (reconcile; recorded):**
   - One write recomputes and writes every job's summary at its index, and moves the summary table's index even when there are no jobs.
   - `Children` is `null` for a job that is no periodic or parameterized parent (recorded). A parent keeps its counts (provisional). The next refresh of the job writes its usual summary again (provisional).
   - No events, and jobs are not written.
+  - A summary's `Queued` comes from the job's newest evaluation that has `QueuedAllocations`: a blocked or pending one has none and leaves the count of the run before it (recorded `gcj-queued`, `Queued: 1` while the blocked evaluation is the newest; found in Task 102's replay).
 - **Q128 (evaluation delete; recorded, except where marked):**
   - The checks, their order, texts and statuses are as observed.
   - "Paused" means the stored scheduler configuration's `PauseEvalBroker`. The route checks it once, against its snapshot; the write does not check it again (a resume committed in between does not stop the delete).
@@ -3618,6 +3624,7 @@ Not in H20:
     - a delete by ID writes at a new index, moves the evaluations' table index and writes the new status of each affected job (a pending service job without allocations whose only evaluation was deleted is `dead`, at the delete's index), leaving the summaries alone;
     - a delete by filter takes a new index, which it answers, but moves no table index and writes no job; the evaluations are deleted all the same;
     - a deleted evaluation's 404 answers the evaluations' table index.
+  - `GET /v1/evaluation/:id` answers at the evaluation's own `ModifyIndex`, not the table's (recorded `pv-eval-still`, read after `del-by-id` moved the table; found in Task 102's replay). Provisional: with `related` as well.
   - Provisional:
     - only evaluations are deleted, not their allocations;
     - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them; a run's writes committed after its evaluation was deleted do not write it back (not its completion, nor a cancel or failure of it), while its new follow-ups are written;

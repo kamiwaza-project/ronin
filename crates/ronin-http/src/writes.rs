@@ -84,7 +84,8 @@ pub async fn register(
     }
     let parent = job.periodic.is_some() || job.parameterized_job.is_some();
     let eval_id = (!parent).then(|| api.ids.generate().to_string());
-    let (index, _) = api
+    let key = (job.namespace.clone(), job.id.clone());
+    let (index, applied) = api
         .log
         .write(Write::Register {
             job: Box::new(job),
@@ -93,11 +94,18 @@ pub async fn register(
         })
         .await
         .map_err(|e| refused(&api, &e))?;
+    // An unchanged job keeps its JobModifyIndex (recorded `system.json`,
+    // `sj-unchanged`).
+    let job_modify_index = applied
+        .jobs
+        .iter()
+        .find(|j| (&j.namespace, &j.id) == (&key.0, &key.1))
+        .map_or(index, |j| j.job_modify_index);
     let body = JobRegisterResponse {
         eval_create_index: if eval_id.is_some() { index } else { 0 },
         eval_id: eval_id.unwrap_or_default(),
         index,
-        job_modify_index: index,
+        job_modify_index,
         warnings,
         // KnownLeader stays false, as recorded.
         ..JobRegisterResponse::default()

@@ -1139,12 +1139,18 @@ impl Registration {
 /// triggered by `trigger`.
 fn register(txn: &mut Txn<'_>, r: Registration, now: i64, applied: &mut Applied) {
     let mut job = r.job;
-    job.version = match txn.state().job(&job.namespace, &job.id) {
-        None => 0,
-        Some(stored) if job_diff(Some(stored), &job, None).r#type == DIFF_NONE => stored.version,
-        Some(stored) => stored.version + 1,
+    let stored = txn.state().job(&job.namespace, &job.id).cloned();
+    let job = match stored {
+        // Unchanged: neither the job nor its version is written, and the
+        // evaluation names the stored JobModifyIndex (recorded
+        // `system.json`, `sj-unchanged` and `sj-versions`; the job
+        // itself, provisional).
+        Some(stored) if job_diff(Some(&stored), &job, None).r#type == DIFF_NONE => stored,
+        stored => {
+            job.version = stored.map_or(0, |s| s.version + 1);
+            register_job(txn, job, r.source, now)
+        }
     };
-    let job = register_job(txn, job, r.source, now);
     if let Some(id) = r.eval_id {
         let e = job_eval(id, &job, r.trigger, now);
         applied.evals.push(eval(txn, e));
@@ -1315,6 +1321,12 @@ fn stability(
     Ok(())
 }
 
+/// The type of a `job-deregister` evaluation, whatever the job's type
+/// (recorded `system.json`, step `events-after-gc`: the stop of a batch
+/// job writes a `service` evaluation; plan Q126, provisional for system
+/// and sysbatch jobs).
+pub const DEREGISTER_EVAL_TYPE: &str = "service";
+
 /// A job stop (the next version, stopped) or purge (plan Q25), with its
 /// `job-deregister` evaluation at the write's index.
 fn deregister(
@@ -1352,6 +1364,10 @@ fn deregister(
         e
     };
     if !parent {
+        let e = Evaluation {
+            r#type: DEREGISTER_EVAL_TYPE.to_owned(),
+            ..e
+        };
         applied.evals.push(eval(txn, e));
     }
     Ok(())

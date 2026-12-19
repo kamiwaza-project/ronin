@@ -7,6 +7,10 @@
 # oversized source (1 MB body) and a malformed filter are not recorded:
 # the plan's Observed section and Q124/Q128 carry them. HEAD and 405 bodies
 # are recorded as sent. Worker `started` times are normalised as times.
+# `server_id` names the agent's host (`nomad-reference` when recorded), so it
+# is volatile, as raft.toml's `Node` and `Name` are. `rj-blocked` waits for a
+# read after the blocked evaluation's write, so that it sees the completion
+# that follows it (Task 102: a read between the two raced in replay).
 name = "system"
 description = "forced gc, summary reconcile, job submissions, evaluation delete, scheduler worker routes"
 
@@ -21,7 +25,7 @@ time_keys = [
   "SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StatusUpdatedAt", "RequireProgressBy",
   "LaunchTime", "started",
 ]
-volatile_keys = ["AllocationTime", "Hash"]
+volatile_keys = ["AllocationTime", "Hash", "server_id"]
 addresses = true
 
 
@@ -341,7 +345,7 @@ name = "rj-blocked"
 path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22rj%22%20and%20Status%20%3D%3D%20%22blocked%22"
 expect_status = 200
 capture = { rjeval = "/0/ID" }
-wait = { pointer = "/0/Status", equals = "blocked", attempts = 60, interval_ms = 250 }
+wait = { pointer = "/0/Status", equals = "blocked", index_above = "/0/ModifyIndex", attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "rj-queued"

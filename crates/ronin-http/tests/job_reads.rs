@@ -464,8 +464,16 @@ fn job_of(s: &ronin_state::State) -> ronin_structs::Job {
 #[tokio::test]
 async fn each_read_reports_its_tables() {
     let job = "/v1/job/fixture-jobs";
-    // The job and its 404: the jobs table only.
-    assert_eq!(index_after(job, |t, s| t.upsert_job(job_of(s))).await, "10");
+    // The job at its own index (a_job_answers_at_its_own_index), its 404
+    // at the jobs table's.
+    assert_eq!(
+        index_after(job, |t, s| t.upsert_job(ronin_structs::Job {
+            modify_index: 10,
+            ..job_of(s)
+        }))
+        .await,
+        "10"
+    );
     assert_eq!(
         index_after(job, |t, s| t.upsert_job_version(job_of(s))).await,
         "2"
@@ -588,5 +596,41 @@ async fn a_purged_job_lists_no_allocations_without_all() {
             .await
         ),
         2
+    );
+}
+
+// req: API-004 (a job read answers at the job's own ModifyIndex, not the
+// jobs table's: recorded `system.json`, step `gcj-dead`, read after
+// another job was stopped at a later index)
+#[tokio::test]
+async fn a_job_answers_at_its_own_index() {
+    let (_, mut store) = recorded_state();
+    let snapshot = store.reader().snapshot();
+    let job = snapshot
+        .job("default", "fixture-jobs")
+        .unwrap()
+        .as_ref()
+        .clone();
+    let own = job.modify_index;
+    let later = snapshot.index() + 5;
+    let mut txn = store.txn(later).unwrap();
+    txn.upsert_job(ronin_structs::Job {
+        id: "other".into(),
+        name: "other".into(),
+        create_index: later,
+        modify_index: later,
+        job_modify_index: later,
+        ..job
+    });
+    txn.commit();
+    let r = get(common::api(&store), "/v1/job/fixture-jobs").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["x-nomad-index"], own.to_string().as_str());
+    let missing = get(common::api(&store), "/v1/job/nope").await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing.headers()["x-nomad-index"],
+        later.to_string().as_str(),
+        "a missing job answers at the table's index"
     );
 }

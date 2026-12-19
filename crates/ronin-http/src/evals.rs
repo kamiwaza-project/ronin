@@ -127,7 +127,9 @@ pub fn related(state: &ronin_state::State, eval: &Evaluation) -> Vec<EvaluationS
 }
 
 /// `GET /v1/evaluation/:eval_id`: the evaluation, with `related` its
-/// related ones.
+/// related ones, at its own `ModifyIndex` (recorded `system.json`, step
+/// `pv-eval-still`: read after a later delete moved the table, it answers
+/// at its own). A missing one answers at the table's index.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when there is none with that ID.
@@ -152,7 +154,7 @@ pub async fn read(
             let list = related(state, &eval);
             eval.related_evals = (!list.is_empty()).then_some(list);
         }
-        Ok(json_read(index, api.known_leader(), &eval))
+        Ok(json_read(eval.modify_index, api.known_leader(), &eval))
     })
     .await
 }

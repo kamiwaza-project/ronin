@@ -314,8 +314,9 @@ async fn bad_index_and_wait_are_400() {
 #[allow(clippy::too_many_lines)]
 async fn every_read_route_blocks() {
     let (api, log, _clock) = setup().await;
+    // Each registration changes the job: an unchanged one writes nothing.
     let register = || Write::Register {
-        job: Box::new(job("web", 60)),
+        job: Box::new(job("web", 60 + i64::try_from(rand_id()).unwrap())),
         eval_id: None,
         submission: None,
     };
@@ -344,6 +345,13 @@ async fn every_read_route_blocks() {
             },
         )
     };
+    // The evaluation read answers at the evaluation's own index: it wakes
+    // on a write of `e1` itself.
+    let reader = log.reader();
+    let rewrite_e1 = move || {
+        let e1 = reader.snapshot().eval("e1").unwrap().as_ref().clone();
+        Write::Evaluations(vec![std::sync::Arc::new(e1)])
+    };
     let eligibility = || Write::Eligibility {
         node_id: "n1".into(),
         eligibility: "eligible".into(),
@@ -357,7 +365,7 @@ async fn every_read_route_blocks() {
         ("/v1/job/web/allocations", Box::new(stop)),
         ("/v1/evaluations", Box::new(evaluate)),
         ("/v1/evaluations/count", Box::new(evaluate)),
-        ("/v1/evaluation/e1", Box::new(evaluate)),
+        ("/v1/evaluation/e1", Box::new(rewrite_e1)),
         ("/v1/evaluation/e1/allocations", Box::new(stop)),
         ("/v1/allocations", Box::new(stop)),
         ("/v1/allocation/a1", Box::new(stop)),

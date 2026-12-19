@@ -1389,6 +1389,26 @@ mod register {
         }
     }
 
+    // req: STS-4 (an unchanged registration writes neither the job nor
+    // its version, and evaluates it at the stored JobModifyIndex:
+    // recorded `system.json`, steps `sj-unchanged` and `sj-versions`)
+    #[test]
+    fn an_unchanged_registration_only_evaluates() {
+        let mut store = StateStore::new();
+        register(&mut store, other(), Some("r1"));
+        let before = store.reader().snapshot();
+        let applied = register(&mut store, other(), Some("r2"));
+        let s = store.reader().snapshot();
+        assert_eq!(s.job("apps", "api"), before.job("apps", "api"));
+        assert_eq!(
+            s.job_version("apps", "api", 0),
+            before.job_version("apps", "api", 0)
+        );
+        let e = s.eval("r2").unwrap();
+        assert_eq!((e.create_index, e.job_modify_index), (2, 1));
+        assert_eq!(applied.jobs[0].job_modify_index, 1, "the stored job");
+    }
+
     // req: STS-4 (a registration's version and evaluation)
     #[test]
     fn versions_and_the_evaluation() {
@@ -1529,6 +1549,25 @@ mod stop_purge_evaluate {
         );
         assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 1));
         assert!(applied.removed_jobs.is_empty());
+    }
+
+    // req: STS-4 (a stop or purge evaluation is a service evaluation
+    // whatever the job's type: recorded `system.json`, step
+    // `events-after-gc`, the stop of batch job `gcj`; plan Q126)
+    #[test]
+    fn a_deregister_evaluation_is_a_service_evaluation() {
+        for purge in [false, true] {
+            let mut store = StateStore::new();
+            let mut txn = store.txn(3).unwrap();
+            txn.upsert_job(Job {
+                r#type: "batch".into(),
+                ..job()
+            });
+            txn.commit();
+            commit(&mut store, deregister(purge, "web"));
+            let s = store.reader().snapshot();
+            assert_eq!(s.eval("x1").unwrap().r#type, "service", "purge {purge}");
+        }
     }
 
     // req: STS-4 (a purge deletes the job, its versions and its summary;

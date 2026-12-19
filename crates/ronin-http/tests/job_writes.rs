@@ -125,18 +125,22 @@ impl Canonical for ronin_structs::Job {
     }
 }
 
-// req: API-002 (an unchanged job keeps its version; a changed one gets the
-// next)
+// req: API-002 (an unchanged job keeps its version and its JobModifyIndex,
+// which the answer names while its evaluation is new: recorded
+// `system.json`, step `sj-unchanged`; a changed one gets the next version)
 #[tokio::test]
 async fn versions_follow_changes() {
     let (api, log) = writable_api();
     let body = request_body("register");
-    register(&api, &body).await;
+    let first = register(&api, &body).await;
     let again = register(&api, &body).await;
     let s = log.reader().snapshot();
     let job = s.job("default", "fixture-jobs").unwrap();
     assert_eq!(job.version, 0, "unchanged");
-    assert_eq!(job.job_modify_index, again["Index"].as_u64().unwrap());
+    assert_eq!(job.job_modify_index, first["Index"].as_u64().unwrap());
+    assert_eq!(again["JobModifyIndex"], first["JobModifyIndex"]);
+    assert_eq!(again["EvalCreateIndex"], again["Index"]);
+    assert!(again["Index"].as_u64() > first["Index"].as_u64());
     let mut changed = body.clone();
     changed["Job"]["TaskGroups"][0]["Count"] = json!(2);
     register(&api, &changed).await;

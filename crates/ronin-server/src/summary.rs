@@ -8,7 +8,9 @@
 //! - a group's allocations are counted by client status: `pending` as
 //!   `Starting`, then `Running`, `Complete`, `Failed`, `Lost`, `Unknown`;
 //!   `Queued` is the group's `QueuedAllocations` in the job's newest
-//!   evaluation. `Children` counts the jobs whose parent this is, by
+//!   evaluation that has any: a blocked or pending one has none and
+//!   leaves the count of the run before it (recorded `system.json`, step
+//!   `gcj-queued`: `Queued: 1` once the blocked evaluation is written). `Children` counts the jobs whose parent this is, by
 //!   status, and is always present (zeros), as recorded, until a
 //!   [`reconcile`] writes it as `null` for a job that is no parent (plan
 //!   Q127);
@@ -72,12 +74,14 @@ pub fn job_summary(state: &State, job: &Job, index: u64) -> JobSummary {
     }
     let newest = state
         .evals_by_job(&job.namespace, &job.id)
-        .max_by_key(|e| e.create_index);
-    for (name, queued) in newest
-        .and_then(|e| e.queued_allocations.as_ref())
-        .into_iter()
-        .flatten()
-    {
+        .filter_map(|e| {
+            e.queued_allocations
+                .as_ref()
+                .filter(|q| !q.is_empty())
+                .map(|q| (e.create_index, q))
+        })
+        .max_by_key(|(create_index, _)| *create_index);
+    for (name, queued) in newest.into_iter().flat_map(|(_, q)| q) {
         if let Some(g) = groups.get_mut(name) {
             g.queued = *queued;
         }

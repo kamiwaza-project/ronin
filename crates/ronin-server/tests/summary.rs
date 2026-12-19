@@ -191,6 +191,28 @@ fn queued_comes_from_the_newest_evaluation() {
     assert_eq!(group(&summary, "g").queued, 2);
 }
 
+// req: STS-2 (queued skips the newer evaluations without queued counts:
+// recorded `system.json`, step `gcj-queued`, a batch job that cannot be
+// placed shows `Queued: 1` after its blocked evaluation is written)
+#[test]
+fn queued_skips_evaluations_without_queued_counts() {
+    let store = store_with(
+        job(&["g"]),
+        vec![],
+        vec![
+            eval("done", "complete", 1, &[("g", 1)]),
+            Evaluation {
+                queued_allocations: None,
+                ..eval("blocked", "blocked", 2, &[])
+            },
+            eval("pending", "pending", 3, &[]),
+        ],
+    );
+    let s = store.reader().snapshot();
+    let summary = job_summary(&s, s.job("default", "web").unwrap(), 4);
+    assert_eq!(group(&summary, "g").queued, 1);
+}
+
 // req: STS-2 (a periodic parent counts its children)
 #[test]
 fn children_of_a_periodic_parent() {

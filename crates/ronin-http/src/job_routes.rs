@@ -5,6 +5,7 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use ronin_jobspec::validate::validate as problems_of;
 use serde_json::Value;
@@ -22,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, HEADER_LAST_CONTACT, blocking};
 use crate::jobs::{ERR_BAD_BODY, PLAN_ID_MISMATCH, submitted_job};
 use crate::reads::{ReadQuery, read_index};
 use crate::response::{ApiError, Scope, json_read, json_write, multierror};
@@ -97,10 +98,12 @@ pub async fn revert(
         })
         .await
         .map_err(|e| refused(&api, &e))?;
-    Ok(json_write(
-        index,
-        &evaluated_answer(index, &applied, eval_id),
-    ))
+    // Unlike register, the answer carries the read headers, the leader
+    // unknown as in its body (recorded `system.json`, `sj-revert`).
+    let mut r = json_read(index, false, &evaluated_answer(index, &applied, eval_id));
+    r.headers_mut()
+        .insert(HEADER_LAST_CONTACT, HeaderValue::from_static("0"));
+    Ok(r)
 }
 
 /// The body of a stability update (public API docs).

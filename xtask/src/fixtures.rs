@@ -32,6 +32,10 @@
 //! wait = { pointer = "/0/ClientStatus", equals = "running" }
 //! ```
 //!
+//! With `index_above`, a JSON pointer into the body, the answer's
+//! `X-Nomad-Index` must also be above the index found there: the read saw a
+//! later write than that object's.
+//!
 //! A step can read a stream of newline-delimited JSON (`/v1/event/stream`):
 //! it reads until `frames` lines other than the `{}` heartbeat have come or
 //! `timeout_ms` has passed, and records the lines as `{"stream": […]}`.
@@ -188,6 +192,10 @@ pub struct Wait {
     /// Pause between requests, in milliseconds.
     #[serde(default = "default_interval_ms")]
     pub interval_ms: u64,
+    /// A JSON pointer into the response body: the answer's `X-Nomad-Index`
+    /// must also be above the index there, so that the read saw a write
+    /// after that object's (a blocked evaluation's completion).
+    pub index_above: Option<String>,
 }
 
 fn default_method() -> String {
@@ -846,13 +854,25 @@ fn send_until(
         let Some(wait) = &step.wait else {
             return Ok(exchange);
         };
-        let found = body_value(&exchange.body).pointer(&wait.pointer).cloned();
-        if found.as_ref() == Some(&wait.equals) {
+        let parsed = body_value(&exchange.body);
+        let found = parsed.pointer(&wait.pointer).cloned();
+        let later = wait.index_above.as_ref().is_none_or(|pointer| {
+            let header = exchange.headers.get("x-nomad-index");
+            let index = header.and_then(|h| h.parse::<u64>().ok());
+            let above = parsed.pointer(pointer).and_then(index_value);
+            index.zip(above).is_some_and(|(index, above)| index > above)
+        });
+        if found.as_ref() == Some(&wait.equals) && later {
             return Ok(exchange);
         }
         if attempt >= wait.attempts {
+            let above = wait
+                .index_above
+                .as_ref()
+                .map(|p| format!(" with an index above {p}"))
+                .unwrap_or_default();
             bail!(
-                "step {:?}: {} did not become {} after {attempt} attempts (last: {})",
+                "step {:?}: {} did not become {}{above} after {attempt} attempts (last: {})",
                 step.name,
                 wait.pointer,
                 wait.equals,
@@ -1559,6 +1579,55 @@ wait = { pointer = "/Status", equals = "running", attempts = 1 }
                 .unwrap_err()
                 .to_string()
                 .ends_with(r#"after 1 attempts (last: "dead")"#)
+        );
+    }
+
+    #[test]
+    fn waiting_steps_can_wait_for_a_later_index() {
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "blocked"
+path = "/v1/e"
+wait = { pointer = "/0/Status", equals = "blocked", index_above = "/0/ModifyIndex", interval_ms = 5 }
+"#,
+        );
+        let fake = Fake::new(vec![
+            (
+                200,
+                &[("x-nomad-index", "18")],
+                r#"[{"Status":"blocked","ModifyIndex":18}]"#,
+            ),
+            (200, &[], r#"[{"Status":"blocked","ModifyIndex":18}]"#),
+            (
+                200,
+                &[("x-nomad-index", "19")],
+                r#"[{"Status":"blocked","ModifyIndex":18}]"#,
+            ),
+        ]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(rec["steps"][0]["response"]["body"][0]["ModifyIndex"], 18);
+        let seen: Vec<String> = fake.seen.borrow().iter().map(|r| r.0.clone()).collect();
+        assert_eq!(seen, ["GET", "PAUSE", "GET", "PAUSE", "GET"]);
+
+        let fake = Fake::new(vec![(
+            200,
+            &[("x-nomad-index", "18")],
+            r#"[{"Status":"blocked","ModifyIndex":18}]"#,
+        )]);
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "blocked"
+path = "/v1/e"
+wait = { pointer = "/0/Status", equals = "blocked", index_above = "/0/ModifyIndex", attempts = 1 }
+"#,
+        );
+        assert_eq!(
+            record(&s, "http://x", &fake).unwrap_err().to_string(),
+            r#"step "blocked": /0/Status did not become "blocked" with an index above /0/ModifyIndex after 1 attempts (last: "blocked")"#
         );
     }
 

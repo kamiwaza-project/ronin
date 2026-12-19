@@ -94,6 +94,19 @@ mod revert_and_stable {
         assert_ne!(put["EvalID"], "", "PUT works too, JobID may be left out");
     }
 
+    // req: API-004 (a revert answers with the read headers, the leader
+    // unknown as in its body: recorded `system.json`, step `sj-revert`)
+    #[tokio::test]
+    async fn revert_answers_with_read_headers() {
+        let api = two_versions().await;
+        let body = json!({"JobID": "web", "JobVersion": 0});
+        let r = send(api.clone(), "POST", "/v1/job/web/revert", &body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()["x-nomad-knownleader"], "false");
+        assert_eq!(r.headers()["x-nomad-lastcontact"], "0");
+        assert_eq!(r.headers()["x-nomad-index"], "3");
+    }
+
     // req: API-003 (revert errors: status codes and texts, Q39)
     #[tokio::test]
     async fn revert_errors() {

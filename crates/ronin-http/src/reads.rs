@@ -53,7 +53,10 @@ pub fn read_index(state: &ronin_state::State, tables: &[Table]) -> u64 {
     state.max_index(tables)
 }
 
-/// `GET /v1/job/:job_id`: the job.
+/// `GET /v1/job/:job_id`: the job, at its own `ModifyIndex` (recorded
+/// `system.json`, step `gcj-dead`: read after another job's later write,
+/// it answers at its own). A missing job answers at the jobs table's
+/// index.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when the namespace has no such job.
@@ -70,7 +73,11 @@ pub async fn job(
             index,
             known_leader: api.known_leader(),
         })?;
-        Ok(json_read(index, api.known_leader(), job.as_ref()))
+        Ok(json_read(
+            job.modify_index,
+            api.known_leader(),
+            job.as_ref(),
+        ))
     })
     .await
 }
