@@ -13,6 +13,14 @@
 //! and their token is `<CreateIndex>.<ID>`, its index compared as a number
 //! (recorded, plan Q62); a token of theirs that does not parse is an empty
 //! page. Their `prefix` is a UUID prefix ([`uuid_prefix`], plan Q63).
+//!
+//! A route names the fields of the type it lists in full
+//! ([`ronin_structs::filter::fields_of`]): a filter whose selector starts
+//! with any other name is [`ApiError::BadFilterField`] while the list has
+//! items, even when the answered stub has that key (recorded `backlog`
+//! `filter-jobs-unknown`, `backlog-client` `allocations-filter-stub-key`;
+//! plan Q132, provisional for the lists other than jobs, evaluations and
+//! allocations).
 
 use axum::http::HeaderValue;
 use axum::response::Response;
@@ -20,6 +28,7 @@ use ronin_structs::filter::{self, Filter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::query::{Reverse, go_bool_param};
 use crate::response::{ApiError, json_read};
 
 /// 400: the filter does not parse or evaluate (provisional text, plan
@@ -44,6 +53,7 @@ pub struct ListQuery {
     /// Where the page starts.
     pub next_token: Option<String>,
     /// Lists in the opposite order.
+    #[serde(deserialize_with = "go_bool_param::<Reverse, _>")]
     pub reverse: bool,
 }
 
@@ -137,18 +147,26 @@ pub fn uuid_prefix(prefix: &str, lead: &str) -> Result<String, ApiError> {
     Ok(spelled)
 }
 
-/// The parsed filter of `q`, if it has a non-empty one.
-fn parsed(q: &ListQuery) -> Result<Option<Filter>, ApiError> {
+/// The parsed filter of `q`, if it has a non-empty one, over items with
+/// `fields`.
+fn parsed(q: &ListQuery, fields: &'static [&'static str]) -> Result<Option<Filter>, ApiError> {
     q.filter
         .as_deref()
         .filter(|f| !f.is_empty())
-        .map(|f| filter::parse(f).map_err(bad_filter))
+        .map(|f| {
+            filter::parse(f)
+                .map(|f| f.with_fields(fields))
+                .map_err(bad_filter)
+        })
         .transpose()
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "used with map_err")]
 fn bad_filter(e: filter::FilterError) -> ApiError {
-    ApiError::BadRequest(format!("{ERR_BAD_FILTER}: {e}"))
+    match e {
+        filter::FilterError::UnknownField(selector) => ApiError::BadFilterField(selector),
+        e => ApiError::BadRequest(format!("{ERR_BAD_FILTER}: {e}")),
+    }
 }
 
 /// An answered item as JSON (the answered types always serialize).
@@ -157,12 +175,18 @@ fn to_json<T: Serialize>(item: &T) -> Value {
 }
 
 /// How many of `items` `q`'s filter matches; only a filter reads them.
+/// The items are of a type with `fields` (module docs).
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] ([`ERR_BAD_FILTER`]) when the filter does not
-/// parse or evaluate.
-pub fn count_matching<T: Serialize>(items: &[T], q: &ListQuery) -> Result<usize, ApiError> {
-    let filter = parsed(q)?;
+/// parse or evaluate; [`ApiError::BadFilterField`] when it names a field
+/// not in `fields`.
+pub fn count_matching<T: Serialize>(
+    items: &[T],
+    q: &ListQuery,
+    fields: &'static [&'static str],
+) -> Result<usize, ApiError> {
+    let filter = parsed(q, fields)?;
     let matched = matching(items.len(), filter.as_ref(), &mut |i| {
         items.get(i).map(to_json)
     })?;
@@ -190,15 +214,17 @@ fn matching(
 
 /// The page of `items` (in list order, with their position keys) that `q`
 /// asks for, as JSON, and the next page's token. Only the page's items are
-/// serialized, unless a filter reads them all.
+/// serialized, unless a filter reads them all. The items list a type with
+/// `fields` (module docs).
 ///
 /// # Errors
 /// As [`count_matching`].
 pub fn list_page<K: Into<Key>, T: Serialize>(
     items: Vec<(K, T)>,
     q: &ListQuery,
+    fields: &'static [&'static str],
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
-    let filter = parsed(q)?;
+    let filter = parsed(q, fields)?;
     let (keys, items): (Vec<Key>, Vec<T>) = items.into_iter().map(|(k, t)| (k.into(), t)).unzip();
     page(keys, filter.as_ref(), q, &mut |i| items.get(i).map(to_json))
 }

@@ -578,3 +578,60 @@ mod limits {
         });
     }
 }
+
+mod known_fields {
+    use ronin_structs::filter::{FilterError, fields_of, parse};
+    use ronin_structs::{Evaluation, Job};
+    use serde_json::json;
+
+    // req: API-005 (a type's known fields are its wire keys, omitempty
+    // ones included)
+    #[test]
+    fn fields_of_names_every_wire_key() {
+        let job = fields_of::<Job>();
+        for key in ["ID", "ParentID", "Payload", "Meta", "TaskGroups", "Version"] {
+            assert!(job.contains(&key), "{key}");
+        }
+        assert!(!job.contains(&"JobSummary"), "a stub's key, not the job's");
+        let eval = fields_of::<Evaluation>();
+        assert!(eval.contains(&"DeploymentID") && eval.contains(&"NextEval"));
+        assert!(!eval.contains(&"id"), "wire keys, not field names");
+        assert!(fields_of::<String>().is_empty(), "no struct, no fields");
+    }
+
+    // req: API-003 (a selector whose first part the type does not know is
+    // FilterError::UnknownField with the selector; a known one left out of
+    // the item has no value; nested parts are not checked; plan Q132)
+    #[test]
+    fn an_unknown_first_part_is_an_error() {
+        let fields: &'static [&'static str] = &["Name", "Meta", "Gone"];
+        let item = json!({"Name": "web", "Meta": {"a": "b"}});
+        let known = |src: &str| parse(src).unwrap().with_fields(fields).matches(&item);
+        assert_eq!(
+            known("Bogus == 1"),
+            Err(FilterError::UnknownField(vec!["Bogus".to_owned()]))
+        );
+        assert_eq!(
+            known("Bogus.x is empty"),
+            Err(FilterError::UnknownField(vec![
+                "Bogus".to_owned(),
+                "x".to_owned()
+            ]))
+        );
+        assert_eq!(
+            known("Name == web or not (Nope == 1)"),
+            Err(FilterError::UnknownField(vec!["Nope".to_owned()])),
+            "both sides are evaluated"
+        );
+        assert_eq!(known("Gone == \"\""), Ok(false), "known, left out");
+        assert_eq!(known("Gone is empty"), Ok(true));
+        assert_eq!(known("Meta.zz is empty"), Ok(true), "nested: no value");
+        assert_eq!(known("Name == web"), Ok(true));
+        // Without fields every selector is known.
+        assert_eq!(parse("Bogus == 1").unwrap().matches(&item), Ok(false));
+        assert_eq!(
+            FilterError::UnknownField(vec!["A".to_owned(), "b".to_owned()]).to_string(),
+            "A/b: unknown field A"
+        );
+    }
+}

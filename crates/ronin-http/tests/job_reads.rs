@@ -328,7 +328,7 @@ async fn allocation_stubs_carry_no_resources() {
 
 // req: API-004 (allocations of an earlier job with the same ID)
 #[tokio::test]
-async fn allocations_of_an_earlier_job_only_with_all() {
+async fn allocations_of_an_earlier_job_are_not_listed() {
     let (_, mut store) = recorded_state();
     let current = store
         .reader()
@@ -353,16 +353,21 @@ async fn allocations_of_an_earlier_job_only_with_all() {
         count(json(common::api(&store), "/v1/job/fixture-jobs/allocations").await),
         1
     );
-    assert_eq!(
-        count(
-            json(
-                common::api(&store),
-                "/v1/job/fixture-jobs/allocations?all=true"
-            )
-            .await
-        ),
-        2
-    );
+    // `all` is accepted with any value and changes nothing (Q131,
+    // `backlog-client` `pa-all-*`).
+    for all in ["true", "1", "yes", "x", ""] {
+        assert_eq!(
+            count(
+                json(
+                    common::api(&store),
+                    &format!("/v1/job/fixture-jobs/allocations?all={all}")
+                )
+                .await
+            ),
+            1,
+            "all={all}"
+        );
+    }
 }
 
 // req: API-002 (the recorded deployment of the job)
@@ -566,7 +571,7 @@ async fn an_empty_namespace_is_the_default() {
 
 // req: API-004 (without all, a purged job lists no allocations at all)
 #[tokio::test]
-async fn a_purged_job_lists_no_allocations_without_all() {
+async fn a_purged_job_lists_no_allocations() {
     let (_, mut store) = recorded_state();
     let mut jobless = store
         .reader()
@@ -587,16 +592,21 @@ async fn a_purged_job_lists_no_allocations_without_all() {
         count(json(common::api(&store), "/v1/job/fixture-jobs/allocations").await),
         0
     );
-    assert_eq!(
-        count(
-            json(
-                common::api(&store),
-                "/v1/job/fixture-jobs/allocations?all=true"
-            )
-            .await
-        ),
-        2
-    );
+    // `all` is accepted with any value and changes nothing (Q131,
+    // `backlog-client` `pa-all-*`).
+    for all in ["true", "1", "yes", "x", ""] {
+        assert_eq!(
+            count(
+                json(
+                    common::api(&store),
+                    &format!("/v1/job/fixture-jobs/allocations?all={all}")
+                )
+                .await
+            ),
+            0,
+            "all={all}"
+        );
+    }
 }
 
 // req: API-004 (a job read answers at the job's own ModifyIndex, not the
@@ -633,4 +643,117 @@ async fn a_job_answers_at_its_own_index() {
         later.to_string().as_str(),
         "a missing job answers at the table's index"
     );
+}
+
+/// Q131's 500 for `name=value`.
+fn not_a_bool(name: &str, value: &str) -> String {
+    format!(
+        "Failed to parse value of \"{name}\" ({value}) as a bool: strconv.ParseBool: parsing \"{value}\": invalid syntax"
+    )
+}
+
+/// `GET uri`: its status, its body and whether it has an index header.
+async fn answer(store: &ronin_state::StateStore, uri: &str) -> (StatusCode, String, bool) {
+    let r = get(common::api(store), uri).await;
+    let indexed = r.headers().contains_key("x-nomad-index");
+    (r.status(), text(r).await, indexed)
+}
+
+// req: API-003 (boolean query parameters parse as Go's strconv.ParseBool,
+// an empty value false, anything else a 500 without index headers:
+// recorded `backlog` `diffs-*` and `meta-*`; the other boolean parameters
+// the same, provisional, Q131)
+#[tokio::test]
+async fn boolean_parameters_parse_as_go_does() {
+    let mut store = two_namespaces();
+    let mut v1 = job_of(&store.reader().snapshot());
+    v1.version = 1;
+    v1.task_groups.as_mut().unwrap()[0].count = 2;
+    let mut alloc = store
+        .reader()
+        .snapshot()
+        .allocs()
+        .next()
+        .unwrap()
+        .as_ref()
+        .clone();
+    alloc.allocated_resources = Some(Box::default());
+    let mut txn = store.txn(11).unwrap();
+    txn.upsert_job_version(v1.clone());
+    txn.upsert_job(v1);
+    txn.upsert_alloc(alloc);
+    txn.commit();
+    let spellings = [
+        ("1", true),
+        ("t", true),
+        ("T", true),
+        ("TRUE", true),
+        ("true", true),
+        ("True", true),
+        ("0", false),
+        ("f", false),
+        ("F", false),
+        ("FALSE", false),
+        ("false", false),
+        ("False", false),
+        ("", false),
+    ];
+    for (value, on) in spellings {
+        let versions = json(
+            common::api(&store),
+            &format!("/v1/job/fixture-jobs/versions?diffs={value}"),
+        )
+        .await;
+        assert_eq!(versions["Diffs"].is_array(), on, "diffs={value}");
+        let jobs = json(
+            common::api(&store),
+            &format!("/v1/jobs?prefix=zz&meta={value}"),
+        )
+        .await;
+        assert_eq!(jobs[0].get("Meta").is_some(), on, "meta={value}");
+        let allocs = json(
+            common::api(&store),
+            &format!("/v1/allocations?resources={value}"),
+        )
+        .await;
+        assert_eq!(
+            allocs[0]["AllocatedResources"].is_object(),
+            on,
+            "resources={value}"
+        );
+        let both = json(common::api(&store), "/v1/jobs?namespace=*").await;
+        let listed = json(
+            common::api(&store),
+            &format!("/v1/jobs?namespace=*&reverse={value}"),
+        )
+        .await;
+        assert_eq!(listed[0]["ID"] != both[0]["ID"], on, "reverse={value}");
+    }
+    // A name without `=` is the empty value.
+    let bare = json(common::api(&store), "/v1/job/fixture-jobs/versions?diffs").await;
+    assert_eq!(bare["Diffs"], Value::Null);
+    let eval = store.reader().snapshot().evals().next().unwrap().id.clone();
+    for value in ["yes", "x", "tRUE", "2", "on"] {
+        for (uri, name) in [
+            ("/v1/job/fixture-jobs/versions?diffs=", "diffs"),
+            ("/v1/jobs?meta=", "meta"),
+            ("/v1/allocations?resources=", "resources"),
+            ("/v1/nodes?resources=", "resources"),
+            ("/v1/nodes?os=", "os"),
+            (&format!("/v1/evaluation/{eval}?related="), "related"),
+            ("/v1/jobs?reverse=", "reverse"),
+            ("/v1/deployments?reverse=", "reverse"),
+            ("/v1/evaluations?reverse=", "reverse"),
+        ] {
+            assert_eq!(
+                answer(&store, &format!("{uri}{value}")).await,
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    not_a_bool(name, value),
+                    false
+                ),
+                "{uri}{value}"
+            );
+        }
+    }
 }

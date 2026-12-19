@@ -58,6 +58,11 @@ pub enum ApiError {
     /// 400: the request is malformed.
     #[error("{0}")]
     BadRequest(String),
+    /// 400: a filter names a field the listed type does not have; the
+    /// selector by part (recorded `backlog` `filter-jobs-unknown`,
+    /// `variables` `list-filter-*`; plan Q132).
+    #[error("{}", unknown_filter_field(.0))]
+    BadFilterField(Vec<String>),
     /// 404 `{what} not found`, at the state index `index`.
     #[error("{what} not found")]
     NotFound {
@@ -82,7 +87,7 @@ pub enum ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, index) = match &self {
-            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, None),
+            Self::BadRequest(_) | Self::BadFilterField(_) => (StatusCode::BAD_REQUEST, None),
             Self::NotFound {
                 index,
                 known_leader,
@@ -116,6 +121,19 @@ impl From<Unsupported> for ApiError {
         let Unsupported::JobType(kind) = u;
         Self::Invalid(vec![format!("{INVALID_TYPE}: {kind}")])
     }
+}
+
+/// The reference's text for a filter whose `selector` starts with an
+/// unknown field: go-bexpr finds no struct field of that name (recorded
+/// `backlog` `filter-jobs-unknown`; the path of a nested selector as the
+/// variables list answers it, `variables` `list-filter-*`).
+#[must_use]
+pub fn unknown_filter_field(selector: &[String]) -> String {
+    let first = selector.first().map_or("", String::as_str);
+    format!(
+        "failed to read result page: error finding value in datum: /{} at part 0: couldn't find key: struct field with name \"{first}\"",
+        selector.join("/")
+    )
 }
 
 /// `errors` as Go's multierror prints them: `1 error occurred:\n\t* …\n\n`

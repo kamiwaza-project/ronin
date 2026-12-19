@@ -18,11 +18,12 @@
 //! carries.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_server::commit::Write;
 use ronin_server::{DeploymentError, DeploymentUpdate, DeploymentWrites, Leader, LeaderHandle};
 use ronin_state::{State as Snapshot, Table};
+use ronin_structs::filter::fields_of;
 use ronin_structs::{AllocListStub, Allocation, Deployment};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,7 @@ use crate::job_routes::ERR_NO_LEADER;
 use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{ListQuery, index_key, json_list, list_page, uuid_prefix};
+use crate::query::Query;
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, json_write, namespace};
 use crate::writes::refused;
@@ -77,13 +79,15 @@ pub async fn list(
             .into_iter()
             .map(|d| (index_key(d.create_index, &d.id), d))
             .collect();
-        let (page, next) = list_page(items, &l)?;
+        let (page, next) = list_page(items, &l, fields_of::<Deployment>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
 }
 
-/// `GET /v1/deployment/:deployment_id`: the deployment.
+/// `GET /v1/deployment/:deployment_id`: the deployment, at its own
+/// `ModifyIndex` (recorded `backlog` `da-deployment-read`, plan Q130); a
+/// missing one at the deployments table's index.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when it is missing; [`ApiError::Refused`] for the
@@ -103,7 +107,11 @@ pub async fn read(
             index,
             known_leader: api.known_leader(),
         })?;
-        Ok(json_read(index, api.known_leader(), deployment.as_ref()))
+        Ok(json_read(
+            deployment.modify_index,
+            api.known_leader(),
+            deployment.as_ref(),
+        ))
     })
     .await
 }

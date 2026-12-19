@@ -497,19 +497,29 @@ async fn missing_jobs_are_404() {
     assert_eq!(log.reader().snapshot().index(), 1, "nothing written");
 }
 
-// req: API-003 (a purge value that is not a boolean is a 400)
+// req: API-003 (purge parses as Go's strconv.ParseBool: another value is
+// Q131's 500 and writes nothing; provisional for purge, recorded for
+// `diffs` and `meta`)
 #[tokio::test]
-async fn a_malformed_purge_is_400() {
+async fn a_malformed_purge_is_500() {
     let (api, log) = registered().await;
     let r = send(
-        api,
+        api.clone(),
         "DELETE",
         "/v1/job/fixture-jobs?purge=maybe",
         &Value::Null,
     )
     .await;
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        text(r).await,
+        "Failed to parse value of \"purge\" (maybe) as a bool: strconv.ParseBool: parsing \"maybe\": invalid syntax"
+    );
     assert_eq!(log.reader().snapshot().index(), 1);
+    let r = send(api, "DELETE", "/v1/job/fixture-jobs?purge=T", &Value::Null).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let s = log.reader().snapshot();
+    assert!(s.job("default", "fixture-jobs").is_none(), "T purges");
 }
 
 // req: API-003 (evaluating a periodic parent is refused with a 500)

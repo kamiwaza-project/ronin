@@ -12,12 +12,13 @@
 //! index, as recorded.
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::HeaderValue;
 use axum::response::Response;
 use ronin_server::commit::Write;
 use ronin_server::node_pools::{POOL_ALL, validate};
 use ronin_state::Table;
+use ronin_structs::filter::fields_of;
 use ronin_structs::{Job, Node, NodePool};
 use serde::Deserialize;
 
@@ -27,6 +28,7 @@ use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::nodes::node_stub;
+use crate::query::Query;
 use crate::reads::{job_stub, read_index};
 use crate::response::{ApiError, HEADER_INDEX, default_namespace, json_read, namespace};
 use crate::writes::refused;
@@ -56,7 +58,7 @@ pub async fn list(
             .filter(|p| p.name.starts_with(&q.prefix))
             .map(|p| (Key::Text(vec![p.name.clone()]), p.as_ref()))
             .collect();
-        let (page, next) = list_page(pools, &l)?;
+        let (page, next) = list_page(pools, &l, fields_of::<NodePool>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -108,7 +110,7 @@ pub async fn nodes(
             .into_iter()
             .map(|n| (Key::Text(vec![n.id.clone()]), node_stub(n, false, false)))
             .collect();
-        let (page, next) = list_page(stubs, &l)?;
+        let (page, next) = list_page(stubs, &l, fields_of::<Node>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -154,7 +156,7 @@ pub async fn jobs(
                 (key, job_stub(j, summary.map(AsRef::as_ref), false))
             })
             .collect();
-        let (page, next) = list_page(stubs, &l)?;
+        let (page, next) = list_page(stubs, &l, fields_of::<Job>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

@@ -6,10 +6,13 @@
 //! `filter` and pagination are not served yet; their parameters are
 //! ignored.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_scheduler::diff::job_diff;
+use ronin_server::dispatch::snappy_decode;
 use ronin_state::Table;
+use ronin_structs::filter::fields_of;
+use ronin_structs::go::Bytes;
 use std::sync::Arc;
 
 use ronin_structs::{
@@ -22,6 +25,7 @@ use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
+use crate::query::{Diffs, Meta, Query, go_bool_param};
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
 /// The query parameters of the jobs reads.
@@ -34,13 +38,10 @@ pub struct ReadQuery {
     #[serde(default)]
     pub prefix: String,
     /// Whether job stubs carry the job's `Meta`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "go_bool_param::<Meta, _>")]
     pub meta: bool,
-    /// Whether to list the allocations of an earlier job with the same ID.
-    #[serde(default)]
-    pub all: bool,
     /// Whether to answer versions with their diffs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "go_bool_param::<Diffs, _>")]
     pub diffs: bool,
     /// The version every other one is diffed against.
     pub diff_version: Option<u64>,
@@ -56,7 +57,8 @@ pub fn read_index(state: &ronin_state::State, tables: &[Table]) -> u64 {
 /// `GET /v1/job/:job_id`: the job, at its own `ModifyIndex` (recorded
 /// `system.json`, step `gcj-dead`: read after another job's later write,
 /// it answers at its own). A missing job answers at the jobs table's
-/// index.
+/// index. A dispatched child's `Payload` is shown decoded, `null` when
+/// empty ([`decoded_payload`]).
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when the namespace has no such job.
@@ -73,13 +75,29 @@ pub async fn job(
             index,
             known_leader: api.known_leader(),
         })?;
+        let shown = decoded_payload(job.as_ref());
         Ok(json_read(
             job.modify_index,
             api.known_leader(),
-            job.as_ref(),
+            shown.as_ref().unwrap_or(job.as_ref()),
         ))
     })
     .await
+}
+
+/// `job` as `GET /v1/job/:id` shows it, when that differs from the stored
+/// job: its stored payload, a snappy block, decoded, and `null` when that
+/// is empty (recorded `backlog` `child-hello`, `child-none`; plan Q133).
+/// The versions and the event stream show the stored block. A payload
+/// that is no snappy block is shown as stored.
+#[must_use]
+pub fn decoded_payload(job: &Job) -> Option<Job> {
+    let stored = job.payload.as_ref()?;
+    let decoded = snappy_decode(&stored.0)?;
+    Some(Job {
+        payload: (!decoded.is_empty()).then_some(Bytes(decoded)),
+        ..job.clone()
+    })
 }
 
 /// `GET /v1/job/:job_id/versions`: the stored versions, newest first, and
@@ -199,7 +217,9 @@ pub async fn submission(
     .await
 }
 
-/// `GET /v1/job/:job_id/summary`: the stored job summary.
+/// `GET /v1/job/:job_id/summary`: the stored job summary, at its own
+/// `ModifyIndex` (recorded `backlog` `da-summary`, plan Q130); a missing
+/// one at the summaries table's index.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when none is stored (plan Q9).
@@ -218,7 +238,11 @@ pub async fn summary(
                 index,
                 known_leader: api.known_leader(),
             })?;
-        Ok(json_read(index, api.known_leader(), summary.as_ref()))
+        Ok(json_read(
+            summary.modify_index,
+            api.known_leader(),
+            summary.as_ref(),
+        ))
     })
     .await
 }
@@ -287,7 +311,7 @@ pub async fn list(
                 (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
             })
             .collect();
-        let (page, next) = list_page(stubs, &l)?;
+        let (page, next) = list_page(stubs, &l, fields_of::<Job>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -314,9 +338,10 @@ pub async fn evaluations(
     .await
 }
 
-/// `GET /v1/job/:job_id/allocations`: the allocations of the current job
-/// (with `all` also of earlier jobs with the same ID), as stubs without
-/// their resources and with the allocation's own node name, as recorded.
+/// `GET /v1/job/:job_id/allocations`: the allocations of the current job,
+/// as stubs without their resources and with the allocation's own node
+/// name, as recorded. `all` is taken with any value and changes nothing
+/// (recorded `backlog-client` `pa-all-*`, plan Q131).
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] for a malformed `index` or `wait` (plan Q36).
@@ -331,11 +356,8 @@ pub async fn allocations(
         let current = state.job(&q.namespace, &job_id).map(|j| j.create_index);
         let stubs: Vec<AllocListStub> = state
             .allocs_by_job(&q.namespace, &job_id)
-            // Without `all`, only allocations of the current job: none when the
-            // job is gone.
-            .filter(|a| {
-                q.all || current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c))
-            })
+            // Only allocations of the current job: none when the job is gone.
+            .filter(|a| current.is_some_and(|c| a.job.as_ref().map(|j| j.create_index) == Some(c)))
             .map(|a| stub(a, false))
             .collect();
         Ok(json_read(index, api.known_leader(), &stubs))
@@ -344,7 +366,8 @@ pub async fn allocations(
 }
 
 /// `GET /v1/job/:job_id/deployment`: the job's newest deployment, or
-/// `null` (plan Q9).
+/// `null` (plan Q9), at the deployments table's index, not the
+/// deployment's own (recorded `backlog` `da-deployment`, plan Q130).
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when the namespace has no such job.

@@ -7,12 +7,13 @@
 //! A node's allocations are full allocations, as recorded.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use indexmap::IndexMap;
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
 use ronin_state::Table;
+use ronin_structs::filter::fields_of;
 use ronin_structs::{Allocation, Node, NodeListStub};
 use ronin_structs::{DrainSpec, Evaluation, NodeEligibilityUpdateResponse, NodeUpdateResponse};
 use serde::Deserialize;
@@ -21,6 +22,7 @@ use std::sync::Arc;
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::listing::{Key, ListQuery, json_list, list_page, uuid_prefix};
+use crate::query::{Os, Query, Resources, go_bool_param};
 
 /// 500: a node read without an ID (recorded, plan Q65).
 pub const ERR_NO_NODE_ID: &str = "missing node ID";
@@ -42,10 +44,10 @@ pub struct NodeQuery {
     #[serde(default)]
     pub prefix: String,
     /// Whether stubs carry the node's resources.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "go_bool_param::<Resources, _>")]
     pub resources: bool,
     /// Whether stubs carry the node's OS name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "go_bool_param::<Os, _>")]
     pub os: bool,
 }
 
@@ -121,13 +123,15 @@ pub async fn list(
                 )
             })
             .collect();
-        let (page, next) = list_page(stubs, &l)?;
+        let (page, next) = list_page(stubs, &l, fields_of::<Node>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
 }
 
-/// `GET /v1/node/:node_id`: the node.
+/// `GET /v1/node/:node_id`: the node, at its own `ModifyIndex` (recorded
+/// `backlog-client` `node`, plan Q130); a missing one at the nodes
+/// table's index.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when there is none with that ID.
@@ -146,7 +150,11 @@ pub async fn read(
             index,
             known_leader: api.known_leader(),
         })?;
-        Ok(json_read(index, api.known_leader(), node.as_ref()))
+        Ok(json_read(
+            node.modify_index,
+            api.known_leader(),
+            node.as_ref(),
+        ))
     })
     .await
 }

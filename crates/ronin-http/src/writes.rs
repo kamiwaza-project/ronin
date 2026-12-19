@@ -6,7 +6,7 @@
 //! as recorded.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_jobspec::validate::validate;
 use ronin_server::commit::{CommitError, Submission, Write};
@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::Api;
 use crate::jobs::{ERR_BAD_BODY, submitted_job};
+use crate::query::{Purge, Query, go_bool_param};
 use crate::response::{ApiError, Scope, json_write};
 
 /// The body of a registration (public API docs: `Job` and `Submission`;
@@ -142,6 +143,7 @@ pub(crate) fn refused(api: &Api, e: &LogError) -> ApiError {
 #[serde(default)]
 pub struct DeregisterQuery {
     /// Whether to delete the job instead of stopping it.
+    #[serde(deserialize_with = "go_bool_param::<Purge, _>")]
     pub purge: bool,
 }
 

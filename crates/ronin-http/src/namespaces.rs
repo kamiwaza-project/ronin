@@ -11,11 +11,12 @@
 //! write checks the name and refusals (recorded 500 texts, Q81, Q82).
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_server::commit::Write;
 use ronin_state::Table;
 use ronin_structs::Namespace;
+use ronin_structs::filter::fields_of;
 use serde::Deserialize;
 
 use crate::Api;
@@ -23,6 +24,7 @@ use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::ERR_BAD_BODY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::node_pools::written;
+use crate::query::Query;
 use crate::reads::read_index;
 use crate::response::{ApiError, json_read};
 use crate::writes::refused;
@@ -58,7 +60,7 @@ pub async fn list(
             filter: q.filter.clone(),
             ..ListQuery::default()
         };
-        let (page, _) = list_page(items, &l)?;
+        let (page, _) = list_page(items, &l, fields_of::<Namespace>())?;
         json_list(index, api.known_leader(), &page, None)
     })
     .await

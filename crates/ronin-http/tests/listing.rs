@@ -220,6 +220,7 @@ impl serde::Serialize for Counted {
 fn only_answered_items_are_serialized() {
     use ronin_http::listing::{ListQuery, count_matching, list_page};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    const N: &[&str] = &["N"];
     let n = std::sync::Arc::new(AtomicUsize::new(0));
     let items = |n: &std::sync::Arc<AtomicUsize>| -> Vec<(Vec<String>, Counted)> {
         (1..=5)
@@ -231,7 +232,7 @@ fn only_answered_items_are_serialized() {
         next_token: Some("k2".into()),
         ..ListQuery::default()
     };
-    let (page, next) = list_page(items(&n), &paged).unwrap();
+    let (page, next) = list_page(items(&n), &paged, N).unwrap();
     assert_eq!(
         page,
         vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 3})]
@@ -243,7 +244,7 @@ fn only_answered_items_are_serialized() {
         reverse: true,
         ..paged.clone()
     };
-    let (page, next) = list_page(items(&n), &reversed).unwrap();
+    let (page, next) = list_page(items(&n), &reversed, N).unwrap();
     assert_eq!(
         page,
         vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 1})]
@@ -255,7 +256,7 @@ fn only_answered_items_are_serialized() {
         filter: Some("N != 3".into()),
         ..paged
     };
-    let (page, next) = list_page(items(&n), &filtered).unwrap();
+    let (page, next) = list_page(items(&n), &filtered, N).unwrap();
     assert_eq!(
         page,
         vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 4})]
@@ -268,7 +269,7 @@ fn only_answered_items_are_serialized() {
     );
 
     let all: Vec<Counted> = items(&n).into_iter().map(|(_, c)| c).collect();
-    assert_eq!(count_matching(&all, &ListQuery::default()).unwrap(), 5);
+    assert_eq!(count_matching(&all, &ListQuery::default(), N).unwrap(), 5);
     assert_eq!(
         n.swap(0, Ordering::SeqCst),
         0,
@@ -278,14 +279,14 @@ fn only_answered_items_are_serialized() {
         filter: Some("N != 2 and N != 4".into()),
         ..ListQuery::default()
     };
-    assert_eq!(count_matching(&all, &odd).unwrap(), 3);
+    assert_eq!(count_matching(&all, &odd, N).unwrap(), 3);
     assert_eq!(n.swap(0, Ordering::SeqCst), 5);
     let bad = ListQuery {
         filter: Some("N matches x".into()),
         ..ListQuery::default()
     };
-    assert!(count_matching(&all, &bad).is_err());
-    assert!(list_page(items(&n), &bad).is_err());
+    assert!(count_matching(&all, &bad, N).is_err());
+    assert!(list_page(items(&n), &bad, N).is_err());
 }
 
 mod paging {
@@ -612,4 +613,89 @@ mod paging {
         let r = get(common::api(&store), "/v1/evaluations/count?per_page=1").await;
         assert_eq!(json_of(r).await["Count"], 5, "count ignores paging");
     }
+}
+
+/// Q132's text for an unknown first selector part `field`.
+fn unknown_field(field: &str) -> String {
+    format!(
+        "failed to read result page: error finding value in datum: /{field} at part 0: couldn't find key: struct field with name \"{field}\""
+    )
+}
+
+// req: API-003 (a filter naming a field the listed type does not have is
+// a 400 with go-bexpr's text, recorded `backlog` `filter-jobs-unknown`
+// and `filter-evaluations-unknown`; the known fields are the full type's,
+// not the stub's: `backlog-client` `allocations-filter-stub-key`)
+#[tokio::test]
+async fn an_unknown_filter_field_is_a_400() {
+    for (uri, filter, field) in [
+        ("/v1/jobs", "Bogus == \"pending\"", "Bogus"),
+        ("/v1/evaluations", "Nope == \"x\"", "Nope"),
+        ("/v1/evaluations/count", "Nope == \"x\"", "Nope"),
+        ("/v1/allocations", "JobVersion == 0", "JobVersion"),
+        // `JobSummary` is a key of the job stub, not of the job.
+        ("/v1/jobs", "JobSummary is empty", "JobSummary"),
+        // The first unknown selector the evaluation meets.
+        ("/v1/jobs", "Priority == 50 and Nope == 1", "Nope"),
+        ("/v1/nodes", "Nope is empty", "Nope"),
+    ] {
+        let r = get(
+            common::api(&store()),
+            &format!("{uri}?filter={}", q(filter)),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri} {filter}");
+        assert_eq!(text(r).await, unknown_field(field), "{uri} {filter}");
+    }
+    // A known field filters as before (recorded `filter-jobs-match`), and
+    // a nested part of a known field is no error.
+    assert_eq!(
+        listed(&format!("/v1/jobs?filter={}", q("ID == \"web\"")), "ID").await,
+        ["web"]
+    );
+    assert_eq!(
+        listed(
+            &format!("/v1/allocations?filter={}", q("Job.Version == 0")),
+            "ID"
+        )
+        .await,
+        Vec::<String>::new()
+    );
+}
+
+// req: API-005 (a field the item type has but an item leaves out, an
+// `omitempty` key, is no error: it has no value there; the recorded
+// `jobs` step filters on `ParentID == ""`)
+#[tokio::test]
+async fn an_optional_field_left_out_is_no_error() {
+    // `ParentID` is set on no job: every job matches `== ""`.
+    assert_eq!(
+        listed(&format!("/v1/jobs?filter={}", q("ParentID == \"\"")), "ID").await,
+        ["api", "web"]
+    );
+    // `DeploymentID` and `NextEval` are left out of every evaluation
+    // stored here (omitempty), and known to the type.
+    assert_eq!(
+        listed(
+            &format!("/v1/evaluations?filter={}", q("DeploymentID is empty")),
+            "ID"
+        )
+        .await,
+        ["e1", "e2", "e3"]
+    );
+    assert_eq!(
+        listed(
+            &format!("/v1/evaluations?filter={}", q("NextEval == \"x\"")),
+            "ID"
+        )
+        .await,
+        Vec::<String>::new()
+    );
+    // An empty list answers `[]` whatever its filter names.
+    let r = get(
+        common::api(&StateStore::new()),
+        &format!("/v1/jobs?filter={}", q("Bogus == 1")),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
 }

@@ -550,3 +550,55 @@ async fn a_closed_broker_ends_the_stream() {
     assert!(end.is_none(), "no more lines");
     assert_eq!(broker.subscribers(), 0);
 }
+
+// req: API-002 (a dispatched child's payload: `GET /v1/job/:id` shows it
+// decoded, and `null` without one; `/versions` and the event stream show
+// the stored snappy block: recorded `backlog` `child-hello`, `child-none`,
+// `child-hello-versions`, `payload-events`; plan Q133)
+#[tokio::test]
+async fn a_payload_reads_decoded() {
+    let (api, _log) = writable_api_with_pools();
+    write_ok(&api, "PUT", "/v1/node/pools", &json!({"Name": "empty"})).await;
+    let mut parent = job("pj", "default");
+    parent["Job"]["Type"] = json!("batch");
+    parent["Job"]["ParameterizedJob"] = json!({"Payload": "optional"});
+    write_ok(&api, "PUT", "/v1/jobs", &parent).await;
+    let dispatch = async |body: Value| {
+        let r = send(api.clone(), "POST", "/v1/job/pj/dispatch", &body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{body}");
+        common::json_of(r).await["DispatchedJobID"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let hello = dispatch(json!({"Payload": "aGVsbG8="})).await;
+    // The test API's IDs are not random: a template tells them apart.
+    let none = dispatch(json!({"IdPrefixTemplate": "none"})).await;
+    assert_ne!(hello, none);
+    let read = async |uri: String| {
+        let r = send(api.clone(), "GET", &uri, &Value::Null).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        common::json_of(r).await
+    };
+    let path = |id: &str| format!("/v1/job/{}", id.replace('/', "%2F"));
+    assert_eq!(read(path(&hello)).await["Payload"], "aGVsbG8=");
+    assert_eq!(read(path(&none)).await["Payload"], Value::Null);
+    let versions = read(format!("{}/versions", path(&hello))).await;
+    assert_eq!(versions["Versions"][0]["Payload"], "BRBoZWxsbw==");
+    let versions = read(format!("{}/versions", path(&none))).await;
+    assert_eq!(versions["Versions"][0]["Payload"], "AA==");
+    let r = open(&api, "/v1/event/stream?index=1&topic=Job").await;
+    let mut body = r.into_body();
+    let mut streamed = std::collections::BTreeMap::new();
+    for l in lines_until_quiet(&mut body).await.iter().skip(1) {
+        let frame: Value = serde_json::from_str(l).unwrap();
+        for e in frame["Events"].as_array().unwrap() {
+            streamed.insert(
+                e["Key"].as_str().unwrap().to_owned(),
+                e["Payload"]["Job"]["Payload"].clone(),
+            );
+        }
+    }
+    assert_eq!(streamed[&hello], "BRBoZWxsbw==");
+    assert_eq!(streamed[&none], "AA==");
+}

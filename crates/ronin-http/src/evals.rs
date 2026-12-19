@@ -25,12 +25,13 @@
 use std::collections::BTreeSet;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
 use ronin_state::Table;
 use ronin_structs::filter;
+use ronin_structs::filter::fields_of;
 use ronin_structs::{AllocListStub, Evaluation, EvaluationStub};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,7 @@ use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{
     ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,
 };
+use crate::query::{Query, Related, go_bool_param};
 use crate::reads::read_index;
 use crate::response::{ApiError, default_namespace, json_read, json_write, namespace};
 use crate::writes::refused;
@@ -56,7 +58,7 @@ pub struct EvalQuery {
     #[serde(default)]
     pub prefix: String,
     /// Whether an evaluation lists its related ones.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "go_bool_param::<Related, _>")]
     pub related: bool,
 }
 
@@ -225,7 +227,7 @@ pub async fn list(
             .into_iter()
             .map(|e| (index_key(e.create_index, &e.id), e))
             .collect();
-        let (page, next) = list_page(evals, &l)?;
+        let (page, next) = list_page(evals, &l, fields_of::<Evaluation>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -247,7 +249,8 @@ pub async fn count(
         let index = read_index(state, &[Table::Evals]);
         let evals = listed(state, &q)?;
         let body = EvalCount {
-            count: u64::try_from(count_matching(&evals, &l)?).unwrap_or(u64::MAX),
+            count: u64::try_from(count_matching(&evals, &l, fields_of::<Evaluation>())?)
+                .unwrap_or(u64::MAX),
             index,
             known_leader: api.known_leader(),
             ..EvalCount::default()

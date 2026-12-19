@@ -18,7 +18,7 @@
 //! index 0 when there is none (Q89).
 
 use axum::body::to_bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::header::{CONTENT_TYPE, VARY};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -40,6 +40,7 @@ use crate::blocking::{BlockingQuery, blocking};
 use crate::conventions::redirect_to;
 use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal};
 use crate::listing::{Key, ListQuery, json_list, list_page};
+use crate::query::Query;
 use crate::response::{
     ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write, multierror,
 };
@@ -81,11 +82,7 @@ fn first_selector(expr: &Expr) -> &[String] {
 /// The reference's answer to a filter over a page with entries: its
 /// evaluator finds no field (recorded `list-filter-*`).
 fn unreadable(selector: &[String]) -> ApiError {
-    let first = selector.first().map_or("", String::as_str);
-    ApiError::BadRequest(format!(
-        "failed to read result page: error finding value in datum: /{} at part 0: couldn't find key: struct field with name \"{first}\"",
-        selector.join("/")
-    ))
+    ApiError::BadFilterField(selector.to_vec())
 }
 
 /// `GET /v1/vars`: the variables' metadata (module docs).
@@ -121,7 +118,7 @@ pub async fn list(
             filter: None,
             ..l.clone()
         };
-        let (page, next) = list_page(items, &paging)?;
+        let (page, next) = list_page(items, &paging, &[])?;
         if let (Some(f), false) = (&filter, page.is_empty()) {
             return Err(unreadable(first_selector(f.expr())));
         }

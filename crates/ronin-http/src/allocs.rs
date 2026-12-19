@@ -5,10 +5,11 @@
 //! query namespace (`*` for all) and the ID prefix, by ID. Stubs carry the
 //! allocation's own node name, and its resources only with `resources`.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_scheduler::plan::alloc_stub;
 use ronin_state::Table;
+use ronin_structs::filter::fields_of;
 use ronin_structs::{AllocListStub, Allocation};
 use serde::Deserialize;
 
@@ -16,6 +17,7 @@ use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, index_key, json_list, list_page, uuid_prefix};
+use crate::query::{Query, Resources, go_bool_param};
 
 /// 500: an allocation read without an ID (recorded, plan Q65; other IDs
 /// that are no UUID stay a 404).
@@ -37,7 +39,7 @@ pub struct AllocQuery {
     #[serde(default)]
     pub prefix: String,
     /// Whether stubs carry the allocated resources.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "go_bool_param::<Resources, _>")]
     pub resources: bool,
 }
 
@@ -81,13 +83,15 @@ pub async fn list(
             .into_iter()
             .map(|a| (index_key(a.create_index, &a.id), stub(a, q.resources)))
             .collect();
-        let (page, next) = list_page(stubs, &l)?;
+        let (page, next) = list_page(stubs, &l, fields_of::<Allocation>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
 }
 
-/// `GET /v1/allocation/:alloc_id`: the allocation.
+/// `GET /v1/allocation/:alloc_id`: the allocation, at its own
+/// `ModifyIndex` (recorded `backlog-client` `pa-allocation`, plan Q130);
+/// a missing one at the allocations table's index.
 ///
 /// # Errors
 /// [`ApiError::NotFound`] when there is none with that ID.
@@ -106,7 +110,11 @@ pub async fn read(
             index,
             known_leader: api.known_leader(),
         })?;
-        Ok(json_read(index, api.known_leader(), alloc.as_ref()))
+        Ok(json_read(
+            alloc.modify_index,
+            api.known_leader(),
+            alloc.as_ref(),
+        ))
     })
     .await
 }

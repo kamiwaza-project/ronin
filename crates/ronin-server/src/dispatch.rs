@@ -174,6 +174,59 @@ pub fn snappy_block(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The bytes of the snappy block `block` (format description of the
+/// public `google/snappy` project): literals and copies with 1-, 2- and
+/// 4-byte offsets. `None` when it is no block: a copy reaching before
+/// the start, a short element, or a length other than its preamble's.
+#[must_use]
+pub fn snappy_decode(block: &[u8]) -> Option<Vec<u8>> {
+    let mut input = block.iter().copied();
+    let mut want: u64 = 0;
+    let mut shift = 0;
+    loop {
+        let b = input.next()?;
+        want |= u64::from(b & 0x7f).checked_shl(shift)?;
+        if b < 0x80 {
+            break;
+        }
+        // Past 63 bits `checked_shl` ends it.
+        shift += 7;
+    }
+    let want = usize::try_from(want).ok()?;
+    let mut out: Vec<u8> = Vec::with_capacity(want.min(block.len().saturating_mul(32)));
+    while let Some(tag) = input.next() {
+        let high = usize::from(tag >> 2);
+        let (len, offset) = match tag & 3 {
+            0 => {
+                let len = match high {
+                    60..=63 => le(high - 59, &mut input)?,
+                    _ => high,
+                } + 1;
+                for _ in 0..len {
+                    out.push(input.next()?);
+                }
+                continue;
+            }
+            1 => (4 + (high & 7), ((high >> 3) << 8) + le(1, &mut input)?),
+            2 => (1 + high, le(2, &mut input)?),
+            _ => (1 + high, le(4, &mut input)?),
+        };
+        // Offset 0 reads past the end, which `get` refuses.
+        let start = out.len().checked_sub(offset)?;
+        for i in start..start + len {
+            out.push(*out.get(i)?);
+        }
+    }
+    (out.len() == want).then_some(out)
+}
+
+/// The next `n` bytes of `input` as a little-endian number.
+fn le(n: usize, input: &mut impl Iterator<Item = u8>) -> Option<usize> {
+    (0..n).try_fold(0usize, |acc, i| {
+        Some(acc + (usize::from(input.next()?) << (8 * i)))
+    })
+}
+
 /// The low byte of `n`.
 fn low_byte(n: u64) -> u8 {
     n.to_le_bytes().first().copied().unwrap_or(0)

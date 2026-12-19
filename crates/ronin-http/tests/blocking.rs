@@ -555,3 +555,172 @@ async fn an_index_ahead_waits_past_changes() {
     clock.advance(Duration::from_secs(17));
     assert_eq!(index_of(&done(r).await), written);
 }
+
+/// Single reads answer at their object's own `ModifyIndex`, a 404 at the
+/// table's (recorded `backlog` `da-deployment-read`, `da-summary`,
+/// `backlog-client` `pa-allocation`, `node`; plan Q130). A blocking read
+/// at the object's index waits for that object: a write of another object
+/// of the same table does not wake it.
+mod single_reads_answer_the_objects_index {
+    use super::*;
+
+    /// Reads `uri` (another object of its table was written after it) and
+    /// `missing`, then blocks on `uri` at its index: `other` must not wake
+    /// it, `own` must.
+    async fn check(
+        api: &Api,
+        log: &LocalLog,
+        uri: &str,
+        own_index: u64,
+        missing: &str,
+        other: Write,
+        own: Write,
+    ) {
+        let r = done(get(api, uri)).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        let table = log.reader().snapshot().index();
+        assert!(own_index < table, "{uri}: another object was written later");
+        assert_eq!(index_of(&r), own_index, "{uri} answers its own index");
+        let r = done(get(api, missing)).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(index_of(&r), table, "{missing} answers the table's index");
+        let waiting = get(api, &with_index(&format!("{uri}?wait=1m"), own_index));
+        settle().await;
+        assert!(!waiting.is_finished(), "{uri} answered early");
+        let (other_index, _) = log.write(other).await.unwrap();
+        settle().await;
+        assert!(
+            !waiting.is_finished(),
+            "{uri}: another object's write at {other_index} woke it"
+        );
+        let (written, _) = log.write(own).await.unwrap();
+        let r = done_for(uri, waiting).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        assert_eq!(index_of(&r), written, "{uri} wakes on its own write");
+    }
+
+    fn a_deployment(id: &str, status: &str) -> Deployment {
+        Deployment {
+            id: id.into(),
+            namespace: "default".into(),
+            job_id: "web".into(),
+            status: status.into(),
+            ..Default::default()
+        }
+    }
+
+    fn placed(allocs: Vec<Allocation>, deployment: Option<Deployment>) -> Write {
+        Write::Plan(
+            PlanQueue::default().ticket(),
+            PlanResult {
+                committed: PlanRequest {
+                    upsert: indexmap::IndexMap::from([("n1".to_string(), allocs)]),
+                    deployment,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+    }
+
+    // req: API-004 (a deployment read answers the deployment's index)
+    #[tokio::test]
+    async fn deployment() {
+        let (api, log, _clock) = setup().await;
+        plan(&log, vec![], Some(a_deployment("d1", "running"))).await;
+        let own = log
+            .reader()
+            .snapshot()
+            .deployment("d1")
+            .unwrap()
+            .modify_index;
+        plan(&log, vec![], Some(a_deployment("d2", "running"))).await;
+        check(
+            &api,
+            &log,
+            "/v1/deployment/d1",
+            own,
+            "/v1/deployment/nope",
+            placed(vec![], Some(a_deployment("d2", "paused"))),
+            placed(vec![], Some(a_deployment("d1", "paused"))),
+        )
+        .await;
+    }
+
+    // req: API-004 (a job summary read answers the summary's index)
+    #[tokio::test]
+    async fn summary() {
+        let (api, log, _clock) = setup().await;
+        let own = log
+            .reader()
+            .snapshot()
+            .job_summary("default", "web")
+            .unwrap()
+            .modify_index;
+        let register = |id: &str, priority| Write::Register {
+            job: Box::new(job(id, priority)),
+            eval_id: None,
+            submission: ronin_server::commit::Submission::Carried,
+        };
+        log.write(register("other", 50)).await.unwrap();
+        check(
+            &api,
+            &log,
+            "/v1/job/web/summary",
+            own,
+            "/v1/job/nope/summary",
+            register("other", 60),
+            placed(vec![alloc("a2")], None),
+        )
+        .await;
+    }
+
+    // req: API-004 (an allocation read answers the allocation's index)
+    #[tokio::test]
+    async fn allocation() {
+        let (api, log, _clock) = setup().await;
+        let own = log.reader().snapshot().alloc("a1").unwrap().modify_index;
+        plan(&log, vec![alloc("a2")], None).await;
+        check(
+            &api,
+            &log,
+            "/v1/allocation/a1",
+            own,
+            "/v1/allocation/nope",
+            placed(vec![alloc("a3")], None),
+            Write::StopAlloc {
+                alloc_id: "a1".into(),
+                eval_id: "s1".into(),
+            },
+        )
+        .await;
+    }
+
+    // req: API-004 (a node read answers the node's index)
+    #[tokio::test]
+    async fn node() {
+        let (api, log, _clock) = setup().await;
+        let own = log.reader().snapshot().node("n1").unwrap().modify_index;
+        log.write(Write::UpsertNode(Box::new(Node {
+            id: "n2".into(),
+            scheduling_eligibility: "eligible".into(),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+        let eligibility = |id: &str| Write::Eligibility {
+            node_id: id.into(),
+            eligibility: "ineligible".into(),
+        };
+        check(
+            &api,
+            &log,
+            "/v1/node/n1",
+            own,
+            "/v1/node/nope",
+            eligibility("n2"),
+            eligibility("n1"),
+        )
+        .await;
+    }
+}

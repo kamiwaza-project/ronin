@@ -13,11 +13,17 @@
 //! value when `==`, `!=`, `is [not] empty` or `[not] in` follows). Numbers
 //! compare as integers when both sides are, else as floats. A `matches`
 //! value is a regular expression, compiled here.
+//!
+//! A filter [`Filter::with_fields`] the known fields of the listed type
+//! ([`fields_of`]) refuses a selector whose first part is none of them
+//! (plan Q132): the reference's evaluator finds no such struct field. A
+//! known field that an item leaves out (an `omitempty` key) has no value.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use regex::Regex;
+use serde::de::{self, DeserializeOwned, Deserializer, Visitor};
 use serde_json::Value;
 
 /// The deepest nesting of parentheses and `not` a filter may have
@@ -32,6 +38,7 @@ pub const MAX_TERMS: usize = 256;
 pub struct Filter {
     expr: Expr,
     regexes: HashMap<String, Regex>,
+    fields: Option<&'static [&'static str]>,
 }
 
 /// The expression tree.
@@ -88,6 +95,9 @@ pub enum FilterError {
         /// What is wrong.
         message: String,
     },
+    /// The selector's first part is no field of the listed type; the
+    /// selector as written, by part.
+    UnknownField(Vec<String>),
 }
 
 impl fmt::Display for FilterError {
@@ -95,6 +105,12 @@ impl fmt::Display for FilterError {
         match self {
             Self::Parse { at, message } => write!(f, "{message} at {at}"),
             Self::Eval { selector, message } => write!(f, "{selector}: {message}"),
+            Self::UnknownField(selector) => write!(
+                f,
+                "{}: unknown field {}",
+                selector.join("/"),
+                selector.first().map_or("", String::as_str)
+            ),
         }
     }
 }
@@ -108,13 +124,25 @@ impl Filter {
         &self.expr
     }
 
+    /// This filter, knowing that the listed items have only `fields`
+    /// (module docs).
+    #[must_use]
+    pub fn with_fields(self, fields: &'static [&'static str]) -> Self {
+        Self {
+            fields: Some(fields),
+            ..self
+        }
+    }
+
     /// Whether `item` (the JSON object a route answers) matches (plan
     /// Q33). Both sides of `and` and `or` are evaluated, so an error is
     /// never hidden.
     ///
     /// # Errors
     /// [`FilterError::Eval`] when a match does not apply to its field's
-    /// type, or its value does not parse as that type.
+    /// type, or its value does not parse as that type;
+    /// [`FilterError::UnknownField`] for a selector whose first part is
+    /// not among [`Filter::with_fields`]'s fields.
     pub fn matches(&self, item: &Value) -> Result<bool, FilterError> {
         self.eval(&self.expr, item)
     }
@@ -135,6 +163,13 @@ impl Filter {
                 op,
                 value,
             } => {
+                if let Some(fields) = self.fields
+                    && !selector
+                        .first()
+                        .is_some_and(|first| fields.contains(&first.as_str()))
+                {
+                    return Err(FilterError::UnknownField(selector.clone()));
+                }
                 let field = selector
                     .iter()
                     .try_fold(item, |v, seg| v.get(seg.as_str()))
@@ -253,7 +288,45 @@ pub fn parse(src: &str) -> Result<Filter, FilterError> {
     Ok(Filter {
         expr,
         regexes: p.regexes,
+        fields: None,
     })
+}
+
+/// The wire keys of the struct `T`, `omitempty` ones included: the field
+/// names its `Deserialize` asks for. None for a type that is no struct.
+#[must_use]
+pub fn fields_of<T: DeserializeOwned>() -> &'static [&'static str] {
+    let mut probe = FieldProbe(&[]);
+    // The probe always refuses: only the names it saw count.
+    let _ = T::deserialize(&mut probe);
+    probe.0
+}
+
+/// A deserializer that records the field names a struct asks for.
+struct FieldProbe(&'static [&'static str]);
+
+impl<'de> Deserializer<'de> for &mut FieldProbe {
+    type Error = de::value::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+        Err(de::Error::custom("no struct"))
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0 = fields;
+        Err(de::Error::custom("probed"))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map enum identifier ignored_any
+    }
 }
 
 fn parse_error(at: usize, message: &str) -> FilterError {

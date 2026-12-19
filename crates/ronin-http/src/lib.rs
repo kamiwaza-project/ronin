@@ -33,6 +33,7 @@ pub mod namespaces;
 pub mod node_pools;
 pub mod nodes;
 pub mod operator;
+pub mod query;
 pub mod raft;
 pub mod reads;
 pub mod response;

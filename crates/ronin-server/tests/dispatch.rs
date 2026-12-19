@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use ronin_server::dispatch::{
-    DispatchError, DispatchRequest, MAX_PAYLOAD, dispatched_child, snappy_block,
+    DispatchError, DispatchRequest, MAX_PAYLOAD, dispatched_child, snappy_block, snappy_decode,
 };
 use ronin_structs::go::Bytes;
 use ronin_structs::{Job, ParameterizedJobConfig};
@@ -275,4 +275,70 @@ fn payloads_are_stored_as_snappy_blocks() {
     // A 128-byte input: the varint's continuation bit.
     assert_eq!(snappy_block(&[0; 128])[..2], [0x80, 0x01]);
     assert_eq!(snappy_block(&[0; 127])[..1], [0x7f]);
+}
+
+// req: API-002 (a stored payload decodes back: ronin's literal blocks and
+// snappy's copies with 1-, 2- and 4-byte offsets; anything else is no
+// block; plan Q133)
+#[test]
+fn snappy_blocks_decode() {
+    for data in [
+        &b""[..],
+        b"hello",
+        &[7; 61],
+        &[1; 257],
+        &vec![3; (1 << 16) + 1],
+    ] {
+        assert_eq!(snappy_decode(&snappy_block(data)).unwrap(), data);
+    }
+    assert_eq!(snappy_decode(&[0]).unwrap(), b"");
+    // "abcabcabca": a literal "abc", then a copy of 7 at offset 3 (1-byte
+    // offset form: length 4 + 3, offset high bits 0).
+    assert_eq!(
+        snappy_decode(&[10, 2 << 2, b'a', b'b', b'c', (3 << 2) | 1, 3]).unwrap(),
+        b"abcabcabca"
+    );
+    // A 1-byte-offset copy whose offset has high bits: offset 256 + 1.
+    let data: Vec<u8> = (0..257u16)
+        .map(|i| u8::try_from(i % 256).unwrap())
+        .collect();
+    let mut long = snappy_block(&data);
+    long[0] = 0x85; // 261 bytes in all
+    long[1] = 0x02;
+    long.extend([(1 << 5) | 1, 1]);
+    let mut want = data.clone();
+    want.extend([0, 1, 2, 3]);
+    assert_eq!(snappy_decode(&long).unwrap(), want);
+    // 2- and 4-byte offsets: copies of 2 at offset 2.
+    assert_eq!(
+        snappy_decode(&[4, 1 << 2, b'x', b'y', (1 << 2) | 2, 2, 0]).unwrap(),
+        b"xyxy"
+    );
+    assert_eq!(
+        snappy_decode(&[4, 1 << 2, b'x', b'y', (1 << 2) | 3, 2, 0, 0, 0]).unwrap(),
+        b"xyxy"
+    );
+    // Literal lengths in 3 and 4 bytes after the tag.
+    assert_eq!(
+        snappy_decode(&[2, 62 << 2, 1, 0, 0, b'h', b'i']).unwrap(),
+        b"hi"
+    );
+    assert_eq!(
+        snappy_decode(&[2, 63 << 2, 1, 0, 0, 0, b'h', b'i']).unwrap(),
+        b"hi"
+    );
+    for bad in [
+        &[][..],                           // no preamble
+        &[0x80],                           // a varint cut short
+        &[0xff; 11],                       // a varint too long
+        &[2, 1 << 2, b'h'],                // a literal cut short
+        &[3, 1 << 2, b'h', b'i'],          // a length other than the preamble's
+        &[1, 1 << 2, b'h', b'i'],          // longer than the preamble
+        &[4, 0, b'x', (3 << 2) | 2, 2, 0], // a copy before the start
+        &[4, 0, b'x', (3 << 2) | 2, 0, 0], // offset 0
+        &[4, 0, b'x', (3 << 2) | 2, 1],    // an offset cut short
+        &[2, 60 << 2],                     // a literal length cut short
+    ] {
+        assert_eq!(snappy_decode(bad), None, "{bad:?}");
+    }
 }
