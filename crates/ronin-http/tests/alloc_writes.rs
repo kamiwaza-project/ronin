@@ -36,6 +36,7 @@ async fn with_alloc() -> (Api, Arc<LocalLog>) {
     log.write(Write::Register {
         job: Box::new(job.clone()),
         eval_id: None,
+        submission: None,
     })
     .await
     .unwrap();

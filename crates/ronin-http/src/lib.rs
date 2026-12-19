@@ -398,6 +398,7 @@ fn routes(api: Api) -> Router {
         )
         .route("/v1/job/{job_id}/versions", get(reads::versions))
         .route("/v1/job/{job_id}/summary", get(reads::summary))
+        .route("/v1/job/{job_id}/submission", get(reads::submission))
         .route("/v1/job/{job_id}/evaluations", get(reads::evaluations))
         .route("/v1/job/{job_id}/allocations", get(reads::allocations))
         .route("/v1/job/{job_id}/deployment", get(reads::deployment))

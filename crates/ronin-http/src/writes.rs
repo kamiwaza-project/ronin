@@ -12,7 +12,8 @@ use ronin_jobspec::validate::validate;
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
 use ronin_structs::{
-    AllocStopResponse, JobDeregisterResponse, JobRegisterResponse, NodeEligibilityUpdateResponse,
+    AllocStopResponse, JobDeregisterResponse, JobRegisterResponse, JobSubmission,
+    NodeEligibilityUpdateResponse,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,13 +22,39 @@ use crate::Api;
 use crate::jobs::{ERR_BAD_BODY, submitted_job};
 use crate::response::{ApiError, Scope, json_write};
 
-/// The body of a registration (public API docs: `Job`; the rest is
-/// ignored).
+/// The body of a registration (public API docs: `Job` and `Submission`;
+/// the rest is ignored).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct RegisterBody {
     #[serde(rename = "Job")]
     job: Option<Value>,
+    #[serde(rename = "Submission")]
+    submission: Option<JobSubmission>,
+}
+
+/// The largest job source kept, in bytes: a larger one is discarded with a
+/// warning (the server configuration docs' `job_max_source_size` default,
+/// `"1M"`; recorded: 1,000,000 bytes are kept, 1,000,001 are not; plan
+/// Q124).
+pub const MAX_SOURCE_SIZE: usize = 1_000_000;
+
+/// The register answer's `Warnings` for a discarded source of `size`
+/// bytes (observed text; the sizes as megabytes with one decimal are
+/// provisional, plan Q124).
+#[must_use]
+pub fn source_warning(size: usize) -> String {
+    format!(
+        "1 warning:\n\n* job source size of {} MB exceeds maximum of {} MB and will be discarded",
+        megabytes(size),
+        megabytes(MAX_SOURCE_SIZE)
+    )
+}
+
+/// `bytes` as megabytes (10^6 bytes) with one decimal, rounded.
+fn megabytes(bytes: usize) -> String {
+    let tenths = bytes.saturating_add(50_000) / 100_000;
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// `PUT`/`POST /v1/jobs`: registers the job (plan Q24). Periodic and
@@ -46,6 +73,11 @@ pub async fn register(
     let request: RegisterBody =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
     let job = submitted_job(request.job, scope, &given, &api.region)?;
+    // An oversized source is discarded, and the job registered without it.
+    let (submission, warnings) = match request.submission {
+        Some(s) if s.source.len() > MAX_SOURCE_SIZE => (None, source_warning(s.source.len())),
+        s => (s.map(Box::new), String::new()),
+    };
     let problems = validate(&job);
     if !problems.is_empty() {
         return Err(ApiError::Invalid(problems));
@@ -57,6 +89,7 @@ pub async fn register(
         .write(Write::Register {
             job: Box::new(job),
             eval_id: eval_id.clone(),
+            submission,
         })
         .await
         .map_err(|e| refused(&api, &e))?;
@@ -65,6 +98,7 @@ pub async fn register(
         eval_id: eval_id.unwrap_or_default(),
         index,
         job_modify_index: index,
+        warnings,
         // KnownLeader stays false, as recorded.
         ..JobRegisterResponse::default()
     };

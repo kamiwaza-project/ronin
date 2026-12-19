@@ -1148,3 +1148,135 @@ mod answers {
         }
     }
 }
+
+mod submission {
+    use super::*;
+    use common::recorded;
+
+    /// [`web`] with the `Submission` of the recorded `sj-v0` (`system.toml`).
+    fn web_with_source(source: &str) -> Value {
+        let mut body = web(1);
+        body["Submission"] = json!({
+            "Source": source, "Format": "hcl2", "Variables": "x = 1",
+            "VariableFlags": {"a": "1"}, "Unknown": true
+        });
+        body
+    }
+
+    // req: API-002 (the submission's keys and values, recorded
+    // `system.toml` sj-submission-0), API-004 (`X-Nomad-Index` is its
+    // `JobModifyIndex`)
+    #[tokio::test]
+    async fn the_submission_reads_as_recorded() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(3)).await;
+        let reg = ok(&api, "PUT", "/v1/jobs", &web_with_source("job \"sj\" {}")).await;
+        assert_eq!(reg["Warnings"], "");
+        let r = common::get(api.clone(), "/v1/job/web/submission?version=1").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let index = r.headers()["x-nomad-index"].to_str().unwrap().to_owned();
+        assert_eq!(r.headers()["content-type"], "application/json");
+        assert!(r.headers().get("x-nomad-knownleader").is_some());
+        let got = json_of(r).await;
+        let mut want = recorded("system", "sj-submission-0")["body"].clone();
+        want["JobID"] = json!("web");
+        want["JobModifyIndex"] = reg["JobModifyIndex"].clone();
+        want["Version"] = json!(1);
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&got), keys(&want));
+        assert_eq!(got, want);
+        assert_eq!(index, got["JobModifyIndex"].to_string());
+        // A blocking query that saw an earlier index answers at once
+        // (recorded `sj-blocking`; the test clock never ends a wait).
+        let r = common::get(
+            api.clone(),
+            "/v1/job/web/submission?version=1&index=1&wait=10ms",
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()["x-nomad-index"].to_str().unwrap(), index);
+        // Another method is refused.
+        let (status, _) =
+            status_and_text(&api, "PUT", "/v1/job/web/submission?version=1", &json!({})).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    // req: API-003 (a missing submission is 404 `job source not found` at
+    // index 0, with the read headers; recorded `system.toml`)
+    #[tokio::test]
+    async fn a_missing_submission_is_404_at_index_0() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        ok(&api, "PUT", "/v1/jobs", &web_with_source("s")).await;
+        for uri in [
+            "/v1/job/web/submission?version=0",
+            "/v1/job/web/submission?version=7",
+            "/v1/job/nope/submission?version=1",
+            "/v1/job/web/submission?version=1&namespace=other",
+        ] {
+            let r = common::get(api.clone(), uri).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(r.headers()["x-nomad-index"], "0", "{uri}");
+            assert!(r.headers().get("x-nomad-knownleader").is_some(), "{uri}");
+            assert_eq!(text(r).await, "job source not found", "{uri}");
+        }
+    }
+
+    // req: API-003 (a `version` that is missing, not a number or negative
+    // is 400 without index headers; recorded `system.toml`)
+    #[tokio::test]
+    async fn a_bad_version_is_400() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web_with_source("s")).await;
+        for uri in [
+            "/v1/job/web/submission",
+            "/v1/job/web/submission?version=abc",
+            "/v1/job/web/submission?version=-1",
+        ] {
+            let r = common::get(api.clone(), uri).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri}");
+            assert!(r.headers().get("x-nomad-index").is_none(), "{uri}");
+            assert_eq!(
+                text(r).await,
+                "Unable to parse job submission version parameter",
+                "{uri}"
+            );
+        }
+    }
+
+    // req: API-002 (a source over 1,000,000 bytes is discarded with the
+    // observed warning; exactly 1,000,000 is kept; plan Q124)
+    #[tokio::test]
+    async fn an_oversized_source_is_discarded_with_a_warning() {
+        let (api, _log) = writable_api();
+        let reg = ok(
+            &api,
+            "PUT",
+            "/v1/jobs",
+            &web_with_source(&"a".repeat(1_000_001)),
+        )
+        .await;
+        assert_eq!(
+            reg["Warnings"],
+            "1 warning:\n\n* job source size of 1.0 MB exceeds maximum of 1.0 MB and will be discarded"
+        );
+        let r = common::get(api.clone(), "/v1/job/web/submission?version=0").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+        let (api, _log) = writable_api();
+        let reg = ok(
+            &api,
+            "PUT",
+            "/v1/jobs",
+            &web_with_source(&"a".repeat(1_000_000)),
+        )
+        .await;
+        assert_eq!(reg["Warnings"], "");
+        let r = common::get(api.clone(), "/v1/job/web/submission?version=0").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            json_of(r).await["Source"].as_str().unwrap().len(),
+            1_000_000
+        );
+    }
+}

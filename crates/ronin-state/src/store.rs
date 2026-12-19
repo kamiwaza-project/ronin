@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use ronin_structs::{
-    Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
+    Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
 };
 
@@ -408,6 +408,7 @@ impl Txn<'_> {
             Record::Alloc(v) => self.upsert_alloc_arc(&Arc::new(v)),
             Record::JobSummary(v) => self.upsert_job_summary(v),
             Record::JobVersion(v) => self.upsert_job_version(v),
+            Record::JobSubmission(v) => self.upsert_job_submission(v),
             Record::Deployment(v) => self.upsert_deployment_arc(&Arc::new(v)),
             Record::NodePool(v) => self.upsert_node_pool_arc(Arc::new(v)),
             Record::Namespace(v) => self.upsert_namespace(v),
@@ -555,6 +556,31 @@ impl Txn<'_> {
             Table::JobVersion,
             &[WatchKey::JobVersions(namespace.to_owned(), id.to_owned())],
         );
+        Some(old)
+    }
+
+    /// Inserts or replaces the submission of one job version (keyed by its
+    /// `Namespace`, `JobID` and `Version`; plan Q124).
+    pub fn upsert_job_submission(&mut self, submission: impl Into<Arc<JobSubmission>>) {
+        let s: Arc<JobSubmission> = submission.into();
+        self.state
+            .job_submissions
+            .insert((s.namespace.clone(), s.job_id.clone(), s.version), s);
+        self.touch(Table::JobSubmission, &[]);
+    }
+
+    /// Removes the submission of one job version and returns it.
+    pub fn delete_job_submission(
+        &mut self,
+        namespace: &str,
+        id: &str,
+        version: u64,
+    ) -> Option<Arc<JobSubmission>> {
+        let old =
+            self.state
+                .job_submissions
+                .remove(&(namespace.to_owned(), id.to_owned(), version))?;
+        self.touch(Table::JobSubmission, &[]);
         Some(old)
     }
 

@@ -441,6 +441,7 @@ fn register(namespace: &str) -> Write {
             ..Default::default()
         }),
         eval_id: Some("ev1".into()),
+        submission: None,
     }
 }
 

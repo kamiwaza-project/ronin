@@ -135,6 +135,7 @@ fn register() -> Write {
     Write::Register {
         job: Box::new(job()),
         eval_id: Some("e1".into()),
+        submission: None,
     }
 }
 

@@ -1371,6 +1371,7 @@ mod register {
             Write::Register {
                 job: Box::new(job),
                 eval_id: eval_id.map(String::from),
+                submission: None,
             },
             NOW,
         )
@@ -2060,6 +2061,7 @@ mod deferred_minors {
         let register = |job: Job| Write::Register {
             job: Box::new(job),
             eval_id: None,
+            submission: None,
         };
         at(&mut store, 1, register(grouped()));
         at(
@@ -2122,6 +2124,7 @@ mod revert_and_stability {
             Write::Register {
                 job: Box::new(job),
                 eval_id: None,
+                submission: None,
             },
         )
         .unwrap();
@@ -2377,6 +2380,7 @@ mod scale {
             Write::Register {
                 job: Box::new(sized(1, scaling)),
                 eval_id: None,
+                submission: None,
             },
         )
         .unwrap();
@@ -2560,6 +2564,7 @@ mod dispatch {
             Write::Register {
                 job: Box::new(job),
                 eval_id: None,
+                submission: None,
             },
         )
         .unwrap();
@@ -2732,6 +2737,7 @@ mod forced_launches {
             Write::Register {
                 job: Box::new(parent(stop)),
                 eval_id: None,
+                submission: None,
             },
         )
         .unwrap();
@@ -2957,4 +2963,267 @@ fn an_autopilot_cas_mismatch_takes_an_index_and_changes_nothing() {
     assert_eq!(a.updated, Some(true));
     let cfg = txn.state().autopilot_config().unwrap().clone();
     assert_eq!((cfg.create_index, cfg.modify_index), (5, 5));
+}
+
+mod submissions {
+    use super::*;
+    use ronin_server::commit::{CommitError, JOB_TRACKED_VERSIONS, VersionRef};
+    use ronin_structs::JobSubmission;
+
+    fn sent(source: &str) -> Box<JobSubmission> {
+        Box::new(JobSubmission {
+            source: source.into(),
+            format: "hcl2".into(),
+            variables: "x = 1".into(),
+            variable_flags: Some(IndexMap::from([("a".to_owned(), "1".to_owned())])),
+            ..Default::default()
+        })
+    }
+
+    /// `job()` at priority `priority`: each priority is another version.
+    fn at_priority(priority: i64) -> Job {
+        Job { priority, ..job() }
+    }
+
+    fn write(store: &mut StateStore, w: Write) -> Result<Applied, CommitError> {
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        if txn.state().namespace("default").is_none() {
+            txn.upsert_namespace(ronin_structs::Namespace {
+                name: "default".into(),
+                ..Default::default()
+            });
+        }
+        let applied = apply(&mut txn, w, NOW)?;
+        txn.commit();
+        Ok(applied)
+    }
+
+    fn register(store: &mut StateStore, job: Job, submission: Option<Box<JobSubmission>>) {
+        write(
+            store,
+            Write::Register {
+                job: Box::new(job),
+                eval_id: None,
+                submission,
+            },
+        )
+        .unwrap();
+    }
+
+    fn deregister(store: &mut StateStore, purge: bool) {
+        write(
+            store,
+            Write::Deregister {
+                namespace: "default".into(),
+                job_id: "web".into(),
+                purge,
+                eval_id: format!("dr{}", store.reader().snapshot().index()),
+            },
+        )
+        .unwrap();
+    }
+
+    fn revert(store: &mut StateStore, version: u64) -> Result<Applied, CommitError> {
+        write(
+            store,
+            Write::Revert {
+                namespace: "default".into(),
+                job_id: "web".into(),
+                target: VersionRef::Number(version),
+                enforce_prior: None,
+                eval_id: "rv".into(),
+            },
+        )
+    }
+
+    /// `(Version, JobModifyIndex, Source)` of each stored submission.
+    fn stored(store: &StateStore) -> Vec<(u64, u64, String)> {
+        store
+            .reader()
+            .snapshot()
+            .job_submissions("default", "web")
+            .map(|s| (s.version, s.job_modify_index, s.source.clone()))
+            .collect()
+    }
+
+    fn versions(store: &StateStore) -> Vec<u64> {
+        store
+            .reader()
+            .snapshot()
+            .job_versions("default", "web")
+            .map(|j| j.version)
+            .collect()
+    }
+
+    // req: STS-4 (a registration stores its submission as the job's
+    // version, at the write's index, with the job's ID and namespace)
+    #[test]
+    fn a_registration_stores_its_submission() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("X")));
+        let s = store.reader().snapshot();
+        let got = s.job_submission("default", "web", 0).unwrap();
+        assert_eq!(
+            got.as_ref(),
+            &JobSubmission {
+                job_id: "web".into(),
+                namespace: "default".into(),
+                version: 0,
+                job_modify_index: 1,
+                ..*sent("X")
+            }
+        );
+        assert_eq!(s.table_index(ronin_state::Table::JobSubmission), 1);
+    }
+
+    // req: STS-4 (a new version written without a submission carries the
+    // previous one forward as its own; recorded `system.toml` sj-v1,
+    // sj-stop)
+    #[test]
+    fn a_new_version_carries_the_submission_forward() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("X")));
+        register(&mut store, at_priority(60), None);
+        deregister(&mut store, false);
+        assert_eq!(
+            stored(&store),
+            [(0, 1, "X".into()), (1, 2, "X".into()), (2, 3, "X".into())]
+        );
+        // One sent with a changed registration replaces it.
+        register(&mut store, at_priority(70), Some(sent("Y")));
+        assert_eq!(stored(&store)[3], (3, 4, "Y".into()));
+    }
+
+    // req: STS-4 (an unchanged registration writes no version and keeps
+    // the stored submission; recorded `system.toml` sj-unchanged)
+    #[test]
+    fn an_unchanged_registration_keeps_the_stored_submission() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("X")));
+        register(&mut store, job(), Some(sent("Y")));
+        assert_eq!(stored(&store), [(0, 1, "X".into())]);
+    }
+
+    // req: STS-4 (a revert copies the submission of the version it
+    // reverts to; recorded `system.toml` sj-revert)
+    #[test]
+    fn a_revert_copies_the_reverted_version() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("A")));
+        register(&mut store, at_priority(60), Some(sent("B")));
+        revert(&mut store, 0).unwrap();
+        assert_eq!(
+            stored(&store),
+            [(0, 1, "A".into()), (1, 2, "B".into()), (2, 3, "A".into())]
+        );
+    }
+
+    // req: STS-4 (a version without a submission carries none forward,
+    // and a revert to it copies none)
+    #[test]
+    fn a_version_without_a_submission_has_none_to_carry() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), None);
+        register(&mut store, at_priority(60), Some(sent("B")));
+        revert(&mut store, 0).unwrap();
+        assert_eq!(stored(&store), [(1, 2, "B".into())]);
+        register(&mut store, at_priority(70), None);
+        assert_eq!(stored(&store), [(1, 2, "B".into())]);
+    }
+
+    // req: STS-4 (a purge deletes every submission of the job; recorded
+    // `system.toml` sj-purged)
+    #[test]
+    fn a_purge_deletes_every_submission() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("X")));
+        register(&mut store, at_priority(60), None);
+        deregister(&mut store, true);
+        assert_eq!(stored(&store), []);
+    }
+
+    // req: STS-4 (a job registered again after its purge starts without
+    // the old source)
+    #[test]
+    fn a_purged_job_registered_again_has_no_old_source() {
+        let mut store = StateStore::new();
+        register(&mut store, job(), Some(sent("X")));
+        deregister(&mut store, true);
+        register(&mut store, job(), None);
+        assert_eq!(stored(&store), []);
+        assert_eq!(versions(&store), [0]);
+    }
+
+    // req: STS-4 (a job keeps its six newest versions and their
+    // submissions; recorded `system.toml` pv-versions, plan Q125)
+    #[test]
+    fn only_six_versions_are_kept() {
+        assert_eq!(JOB_TRACKED_VERSIONS, 6);
+        let mut store = StateStore::new();
+        for v in 0..9 {
+            register(
+                &mut store,
+                at_priority(50 + v),
+                Some(sent(&format!("# {v}"))),
+            );
+        }
+        assert_eq!(versions(&store), [3, 4, 5, 6, 7, 8]);
+        let kept: Vec<u64> = stored(&store).into_iter().map(|(v, _, _)| v).collect();
+        assert_eq!(kept, [3, 4, 5, 6, 7, 8]);
+        assert_eq!(stored(&store)[0], (3, 4, "# 3".into()));
+        // A stop prunes too.
+        deregister(&mut store, false);
+        assert_eq!(versions(&store), [4, 5, 6, 7, 8, 9]);
+        assert_eq!(stored(&store)[5], (9, 10, "# 8".into()));
+    }
+
+    // req: STS-4 (a revert to a pruned version is refused as one to an
+    // unknown version; plan Q125)
+    #[test]
+    fn a_revert_to_a_pruned_version_is_refused() {
+        let mut store = StateStore::new();
+        for v in 0..7 {
+            register(&mut store, at_priority(50 + v), None);
+        }
+        assert_eq!(versions(&store), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            revert(&mut store, 0).unwrap_err(),
+            CommitError::NotFound {
+                what: ronin_server::commit::WHAT_JOB_VERSION,
+                id: "web".into()
+            }
+        );
+        revert(&mut store, 1).unwrap();
+        assert_eq!(versions(&store), [2, 3, 4, 5, 6, 7]);
+    }
+
+    // req: STS-4 (a scale that writes a new version carries the
+    // submission forward; plan Q124, provisional)
+    #[test]
+    fn a_scale_carries_the_submission_forward() {
+        let grouped = Job {
+            task_groups: Some(vec![ronin_structs::TaskGroup {
+                name: "g".into(),
+                count: 1,
+                ..Default::default()
+            }]),
+            ..job()
+        };
+        let mut store = StateStore::new();
+        register(&mut store, grouped, Some(sent("X")));
+        write(
+            &mut store,
+            Write::Scale {
+                namespace: "default".into(),
+                job_id: "web".into(),
+                group: "g".into(),
+                count: 3,
+                enforce_index: None,
+                eval_id: "sc".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(stored(&store), [(0, 1, "X".into()), (1, 2, "X".into())]);
+    }
 }

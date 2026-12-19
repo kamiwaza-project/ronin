@@ -543,3 +543,54 @@ fn the_autopilot_config_is_a_singleton() {
     assert!(r.autopilot_config().is_none());
     assert!(Table::ALL.iter().all(|t| t.name() != "autopilot_config"));
 }
+
+// req: STS-4 (job submissions by namespace, job and version; plan Q124)
+#[test]
+fn job_submissions_by_job_and_version() {
+    let sub = |ns: &str, id: &str, version: u64| ronin_structs::JobSubmission {
+        namespace: ns.into(),
+        job_id: id.into(),
+        version,
+        ..Default::default()
+    };
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    for s in [
+        sub("default", "web", 1),
+        sub("default", "web", 0),
+        sub("default", "web-2", 0),
+        sub("dev", "web", 0),
+    ] {
+        txn.upsert_job_submission(s);
+    }
+    let s = txn.commit();
+    let versions = |s: &ronin_state::State, ns, id| -> Vec<u64> {
+        s.job_submissions(ns, id).map(|x| x.version).collect()
+    };
+    assert_eq!(versions(&s, "default", "web"), [0, 1]);
+    assert_eq!(versions(&s, "dev", "web"), [0]);
+    assert_eq!(versions(&s, "default", "we"), Vec::<u64>::new());
+    assert_eq!(
+        s.job_submission("default", "web-2", 0).unwrap().job_id,
+        "web-2"
+    );
+    assert!(s.job_submission("default", "web", 2).is_none());
+    assert_eq!(s.table_index(Table::JobSubmission), 1);
+    assert!(!Table::ALL.contains(&Table::JobSubmission));
+
+    let mut txn = store.txn(2).unwrap();
+    assert_eq!(
+        txn.delete_job_submission("default", "web", 0)
+            .unwrap()
+            .version,
+        0
+    );
+    assert!(txn.delete_job_submission("default", "web", 0).is_none());
+    let s = txn.commit();
+    assert_eq!(versions(&s, "default", "web"), [1]);
+    assert_eq!(s.table_index(Table::JobSubmission), 2);
+    // A delete of a missing one moves nothing.
+    let mut txn = store.txn(3).unwrap();
+    assert!(txn.delete_job_submission("default", "nope", 0).is_none());
+    assert_eq!(txn.commit().table_index(Table::JobSubmission), 2);
+}

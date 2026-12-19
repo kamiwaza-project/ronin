@@ -267,3 +267,91 @@ fn a_decoded_snapshot_installs_at_a_later_index() {
         .unwrap();
     assert_eq!(s.table_index(Table::Evals), 12);
 }
+
+fn submission(job: &str, version: u64) -> ronin_structs::JobSubmission {
+    ronin_structs::JobSubmission {
+        format: "hcl2".into(),
+        job_id: job.into(),
+        job_modify_index: 4,
+        namespace: "default".into(),
+        source: format!("job {job:?} {{}}"),
+        variable_flags: Some([("a".to_owned(), "1".to_owned())].into_iter().collect()),
+        variables: "x = 1".into(),
+        version,
+    }
+}
+
+// req: SNAP-001, SNAP-002 (job submissions are record 29, a map with the
+// keys in the observed order, and no index record; plan Q124)
+#[test]
+fn submissions_round_trip_a_snapshot() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(4).unwrap();
+    txn.upsert_job_submission(submission("web", 0));
+    txn.upsert_job_submission(submission("web", 1));
+    let s = txn.commit();
+    assert_eq!(s.table_index(Table::JobSubmission), 4);
+
+    let mut out = Vec::new();
+    s.write_snapshot(&mut out).unwrap();
+    let mut expected = vec![0x80];
+    rec(&mut expected, 29, &submission("web", 0));
+    rec(&mut expected, 29, &submission("web", 1));
+    assert_eq!(out, expected);
+
+    let (value, _) = ronin_codec::from_slice_partial::<ronin_codec::Value>(&out[2..]).unwrap();
+    let ronin_codec::Value::Map(entries) = value else {
+        panic!("not a map: {value:?}")
+    };
+    let keys: Vec<String> = entries
+        .iter()
+        .map(|(k, _)| match k {
+            ronin_codec::Value::Raw(b) => String::from_utf8(b.clone()).unwrap(),
+            other => panic!("key {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "Format",
+            "JobID",
+            "JobModifyIndex",
+            "Namespace",
+            "Source",
+            "VariableFlags",
+            "Variables",
+            "Version"
+        ]
+    );
+
+    let r = StateStore::new().restore(9, &out).unwrap();
+    assert_eq!(
+        r.job_submission("default", "web", 1).map(AsRef::as_ref),
+        Some(&submission("web", 1))
+    );
+    let versions: Vec<u64> = r
+        .job_submissions("default", "web")
+        .map(|s| s.version)
+        .collect();
+    assert_eq!(versions, [0, 1]);
+    assert_eq!(r.job_submissions("default", "api").count(), 0);
+    assert_eq!(r.opaque_records().count(), 0);
+    // No index record: the table is at the restore's index.
+    assert_eq!(r.table_index(Table::JobSubmission), 9);
+    let mut again = Vec::new();
+    r.write_snapshot(&mut again).unwrap();
+    assert_eq!(again, out);
+}
+
+// req: SNAP-001 (a snapshot without record 29 restores with no
+// submissions)
+#[test]
+fn a_capture_without_submissions_restores() {
+    let mut bin = vec![0x80];
+    rec(&mut bin, 1, &job("web"));
+    let s = StateStore::new().restore(3, &bin).unwrap();
+    assert!(s.job("default", "web").is_some());
+    assert_eq!(s.job_submissions("default", "web").count(), 0);
+    assert!(s.job_submission("default", "web", 0).is_none());
+    assert_eq!(s.table_index(Table::JobSubmission), 0);
+}

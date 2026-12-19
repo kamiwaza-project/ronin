@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use ronin_codec::Value;
 use ronin_structs::{
-    Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
+    Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
 };
 use serde::Serialize;
@@ -35,6 +35,7 @@ mod kind {
     pub const JOB_VERSION: u8 = 9;
     pub const DEPLOYMENT: u8 = 10;
     pub const NODE_POOL: u8 = 28;
+    pub const JOB_SUBMISSION: u8 = 29;
     pub const SCHEDULER_CONFIG: u8 = 13;
     pub const NAMESPACE: u8 = 64;
 }
@@ -90,6 +91,7 @@ pub(crate) enum Record {
     NodePool(NodePool),
     Namespace(Namespace),
     SchedulerConfig(SchedulerConfiguration),
+    JobSubmission(JobSubmission),
     /// A record type the store does not model, kept as encoded.
     Opaque(u8, Arc<[u8]>),
 }
@@ -132,6 +134,7 @@ impl<'a> Records<'a> {
             kind::NODE_POOL => typed(body, Record::NodePool),
             kind::NAMESPACE => typed(body, Record::Namespace),
             kind::SCHEDULER_CONFIG => typed(body, Record::SchedulerConfig),
+            kind::JOB_SUBMISSION => typed(body, Record::JobSubmission),
             _ => {
                 let (_, used) = ronin_codec::from_slice_partial::<Value>(body)?;
                 let raw = body.get(..used).unwrap_or_default();
@@ -227,6 +230,8 @@ impl State {
             out.write_all(&[*kind])?;
             out.write_all(raw)?;
         }
+        // Last, as in the 2.0.7 capture (after record 30).
+        records(out, kind::JOB_SUBMISSION, self.job_submissions.values())?;
         Ok(())
     }
 

@@ -49,6 +49,7 @@ async fn setup() -> (Api, Arc<LocalLog>, Arc<FakeClock>) {
     log.write(Write::Register {
         job: Box::new(job("web", 50)),
         eval_id: Some("e1".into()),
+        submission: None,
     })
     .await
     .unwrap();
@@ -190,6 +191,7 @@ async fn blocking_on_an_empty_table() {
         log.write(Write::Register {
             job: Box::new(job(id, 50)),
             eval_id: None,
+            submission: None,
         })
         .await
         .unwrap();
@@ -214,6 +216,7 @@ async fn a_change_wakes_the_query() {
         .write(Write::Register {
             job: Box::new(job("web", 70)),
             eval_id: None,
+            submission: None,
         })
         .await
         .unwrap();
@@ -314,6 +317,7 @@ async fn every_read_route_blocks() {
     let register = || Write::Register {
         job: Box::new(job("web", 60)),
         eval_id: None,
+        submission: None,
     };
     let evaluate = || Write::Evaluate {
         namespace: "default".into(),
@@ -412,6 +416,7 @@ async fn a_404_blocks_too() {
     log.write(Write::Register {
         job: Box::new(job("nope", 50)),
         eval_id: None,
+        submission: None,
     })
     .await
     .unwrap();
@@ -449,6 +454,7 @@ async fn a_dropped_request_unregisters() {
     log.write(Write::Register {
         job: Box::new(job("other", 50)),
         eval_id: None,
+        submission: None,
     })
     .await
     .unwrap();
@@ -512,6 +518,7 @@ async fn closed_connection_unregisters(headers: &str) {
     log.write(Write::Register {
         job: Box::new(job("other", 50)),
         eval_id: None,
+        submission: None,
     })
     .await
     .unwrap();
@@ -530,6 +537,7 @@ async fn an_index_ahead_waits_past_changes() {
         .write(Write::Register {
             job: Box::new(job("web", 80)),
             eval_id: None,
+            submission: None,
         })
         .await
         .unwrap();

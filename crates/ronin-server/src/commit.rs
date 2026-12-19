@@ -24,7 +24,7 @@ use ronin_state::{State, Txn};
 use ronin_structs::go::{Bytes, GoTime};
 use ronin_structs::{
     AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, DrainSpec, DrainStrategy,
-    Evaluation, Job, Namespace, Node, NodeEvent, NodePool, SchedulerConfiguration,
+    Evaluation, Job, JobSubmission, Namespace, Node, NodeEvent, NodePool, SchedulerConfiguration,
 };
 
 use crate::Leader;
@@ -70,6 +70,11 @@ pub const DESC_DEPLOYMENT_CANCELLED: &str = "Cancelled by the scheduler";
 /// gone (provisional).
 pub const DESC_DEPLOYMENT_JOB_STOPPED: &str = "Cancelled because job is stopped";
 
+/// How many versions of a job are kept: a write that adds one deletes the
+/// oldest beyond these, with their submissions (the server configuration
+/// docs' `job_tracked_versions` default; recorded, plan Q125).
+pub const JOB_TRACKED_VERSIONS: usize = 6;
+
 /// One write: the unit the log applies at one index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Write {
@@ -108,6 +113,10 @@ pub enum Write {
         job: Box<Job>,
         /// The evaluation's ID.
         eval_id: Option<String>,
+        /// The submitted source, if one within the limit was sent; the
+        /// commit sets its `JobID`, `Namespace`, `Version` and
+        /// `JobModifyIndex` (plan Q124).
+        submission: Option<Box<JobSubmission>>,
     },
     /// A node registers or updates itself (the client RPC to come; the dev
     /// agent's tests use it).
@@ -458,9 +467,15 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             ensure_pool(txn, &n.node_pool);
             applied.nodes.push(node(txn, *n));
         }
-        Write::Register { job, eval_id } => {
+        Write::Register {
+            job,
+            eval_id,
+            submission,
+        } => {
             check_job_home(txn.state(), &job)?;
-            register(txn, *job, eval_id, TRIGGER_JOB_REGISTER, now, &mut applied);
+            let source = Source::Sent(submission);
+            let r = Registration::new(*job, eval_id, TRIGGER_JOB_REGISTER, source);
+            register(txn, r, now, &mut applied);
         }
         Write::Deregister {
             namespace,
@@ -574,7 +589,8 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
         } => {
             let job = scaled(txn, (&namespace, &job_id), &group, count, enforce_index)?;
             let eval_id = (!is_parent(&job)).then_some(eval_id);
-            register(txn, job, eval_id, TRIGGER_JOB_SCALING, now, &mut applied);
+            let r = Registration::new(job, eval_id, TRIGGER_JOB_SCALING, Source::Sent(None));
+            register(txn, r, now, &mut applied);
         }
         Write::Dispatch {
             namespace,
@@ -585,14 +601,10 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             eval_id,
         } => {
             let child = dispatchable(txn, (&namespace, &parent_id), &request, now_unix, &suffix)?;
-            register(
-                txn,
-                child,
-                Some(eval_id),
-                TRIGGER_JOB_REGISTER,
-                now,
-                &mut applied,
-            );
+            // A dispatched child is a new job: it has no source (plan Q124).
+            let source = Source::Sent(None);
+            let r = Registration::new(child, Some(eval_id), TRIGGER_JOB_REGISTER, source);
+            register(txn, r, now, &mut applied);
         }
         Write::Stability {
             namespace,
@@ -966,15 +978,34 @@ fn drains(
     }
 }
 
+/// Where the submission of a newly written job version comes from (plan
+/// Q124).
+#[derive(Debug)]
+enum Source {
+    /// The one sent with the write; without one, the previous version's,
+    /// carried forward.
+    Sent(Option<Box<JobSubmission>>),
+    /// The one of this stored version (a revert).
+    Of(u64),
+}
+
 /// Registers `job` at the write's index: version stored with it, status
-/// `pending`, submitted `now`; returns it as written.
-fn register_job(txn: &mut Txn<'_>, job: Job, now: i64) -> Arc<Job> {
-    register_job_as(txn, job, JOB_PENDING, now)
+/// `pending`, submitted `now`, its submission from `source`; returns it as
+/// written.
+fn register_job(txn: &mut Txn<'_>, job: Job, source: Source, now: i64) -> Arc<Job> {
+    register_job_as(txn, job, JOB_PENDING, source, now)
 }
 
 /// [`register_job`] with `status`.
-fn register_job_as(txn: &mut Txn<'_>, mut job: Job, status: &str, now: i64) -> Arc<Job> {
+fn register_job_as(
+    txn: &mut Txn<'_>,
+    mut job: Job,
+    status: &str,
+    source: Source,
+    now: i64,
+) -> Arc<Job> {
     let index = txn.index();
+    let previous = txn.state().job(&job.namespace, &job.id).map(|j| j.version);
     job.create_index = created(
         txn.state()
             .job(&job.namespace, &job.id)
@@ -988,7 +1019,48 @@ fn register_job_as(txn: &mut Txn<'_>, mut job: Job, status: &str, now: i64) -> A
     let job = Arc::new(job);
     txn.upsert_job_version(Arc::clone(&job));
     txn.upsert_job(Arc::clone(&job));
+    track_version(txn, &job, previous, source);
     job
+}
+
+/// After `job` is written over the stored version `previous` (none for a
+/// new job): when it is a new version, stores its submission from `source`
+/// as its own (plan Q124) and deletes the versions beyond
+/// [`JOB_TRACKED_VERSIONS`], oldest first, with their submissions (plan
+/// Q125). An unchanged version keeps its stored submission.
+fn track_version(txn: &mut Txn<'_>, job: &Job, previous: Option<u64>, source: Source) {
+    if previous == Some(job.version) {
+        return;
+    }
+    let (ns, id) = (job.namespace.as_str(), job.id.as_str());
+    let stored = |txn: &Txn<'_>, v: Option<u64>| {
+        v.and_then(|v| txn.state().job_submission(ns, id, v))
+            .map(|s| s.as_ref().clone())
+    };
+    let submission = match source {
+        Source::Sent(Some(sent)) => Some(*sent),
+        Source::Sent(None) => stored(txn, previous),
+        Source::Of(v) => stored(txn, Some(v)),
+    };
+    if let Some(s) = submission {
+        txn.upsert_job_submission(JobSubmission {
+            job_id: job.id.clone(),
+            namespace: job.namespace.clone(),
+            version: job.version,
+            job_modify_index: job.job_modify_index,
+            ..s
+        });
+    }
+    let versions: Vec<u64> = txn
+        .state()
+        .job_versions(ns, id)
+        .map(|j| j.version)
+        .collect();
+    let excess = versions.len().saturating_sub(JOB_TRACKED_VERSIONS);
+    for v in versions.into_iter().take(excess) {
+        txn.delete_job_version(ns, id, v);
+        txn.delete_job_submission(ns, id, v);
+    }
 }
 
 /// A new `pending` evaluation `id` of `job`, triggered by `trigger`.
@@ -1008,26 +1080,39 @@ fn job_eval(id: String, job: &Job, trigger: &str, now: i64) -> Evaluation {
     }
 }
 
+/// What [`register`] writes.
+struct Registration {
+    job: Job,
+    eval_id: Option<String>,
+    trigger: &'static str,
+    source: Source,
+}
+
+impl Registration {
+    fn new(job: Job, eval_id: Option<String>, trigger: &'static str, source: Source) -> Self {
+        Self {
+            job,
+            eval_id,
+            trigger,
+            source,
+        }
+    }
+}
+
 /// A job registration (plan Q24): its version is the stored one when
 /// nothing but registration's own fields changed, the next one when
-/// something did, 0 for a new job; with `eval_id`, a `job-register`
-/// evaluation (`trigger`).
-fn register(
-    txn: &mut Txn<'_>,
-    mut job: Job,
-    eval_id: Option<String>,
-    trigger: &str,
-    now: i64,
-    applied: &mut Applied,
-) {
+/// something did, 0 for a new job; with `eval_id`, an evaluation
+/// triggered by `trigger`.
+fn register(txn: &mut Txn<'_>, r: Registration, now: i64, applied: &mut Applied) {
+    let mut job = r.job;
     job.version = match txn.state().job(&job.namespace, &job.id) {
         None => 0,
         Some(stored) if job_diff(Some(stored), &job, None).r#type == DIFF_NONE => stored.version,
         Some(stored) => stored.version + 1,
     };
-    let job = register_job(txn, job, now);
-    if let Some(id) = eval_id {
-        let e = job_eval(id, &job, trigger, now);
+    let job = register_job(txn, job, r.source, now);
+    if let Some(id) = r.eval_id {
+        let e = job_eval(id, &job, r.trigger, now);
         applied.evals.push(eval(txn, e));
     }
     applied.jobs.push(job);
@@ -1155,6 +1240,7 @@ fn revert_job(
     if old.version == current.version {
         return Err(CommitError::Rejected(ERR_REVERT_CURRENT.to_owned()));
     }
+    let old_version = old.version;
     let job = Job {
         version: current.version + 1,
         stable: false,
@@ -1163,7 +1249,7 @@ fn revert_job(
     };
     // A revert registers too: not into a namespace or pool gone since.
     check_job_home(txn.state(), &job)?;
-    let job = register_job(txn, job, now);
+    let job = register_job(txn, job, Source::Of(old_version), now);
     if !is_parent(&job) {
         let e = job_eval(eval_id, &job, TRIGGER_JOB_REGISTER, now);
         applied.evals.push(eval(txn, e));
@@ -1232,7 +1318,7 @@ fn deregister(
             stop: true,
             ..stored
         };
-        let job = register_job_as(txn, job, &status, now);
+        let job = register_job_as(txn, job, &status, Source::Sent(None), now);
         let e = job_eval(eval_id, &job, TRIGGER_JOB_DEREGISTER, now);
         applied.jobs.push(job);
         e
@@ -1318,7 +1404,8 @@ fn stop_alloc(
     Ok(job)
 }
 
-/// Deletes the job `namespace`/`id` with its versions and summary.
+/// Deletes the job `namespace`/`id` with its versions, their submissions
+/// (plan Q124) and its summary.
 fn remove_job(txn: &mut Txn<'_>, (namespace, id): (&str, &str), applied: &mut Applied) {
     let versions: Vec<u64> = txn
         .state()
@@ -1327,6 +1414,14 @@ fn remove_job(txn: &mut Txn<'_>, (namespace, id): (&str, &str), applied: &mut Ap
         .collect();
     for v in versions {
         txn.delete_job_version(namespace, id, v);
+    }
+    let submitted: Vec<u64> = txn
+        .state()
+        .job_submissions(namespace, id)
+        .map(|s| s.version)
+        .collect();
+    for v in submitted {
+        txn.delete_job_submission(namespace, id, v);
     }
     txn.delete_job_summary(namespace, id);
     txn.delete_job(namespace, id);
@@ -1352,7 +1447,8 @@ fn launch_child(
     now: i64,
     applied: &mut Applied,
 ) {
-    let child = register_job(txn, launch.child.as_ref().clone(), now);
+    // A periodic child is a new job: it has no source (plan Q124).
+    let child = register_job(txn, launch.child.as_ref().clone(), Source::Sent(None), now);
     let e = job_eval(eval_id, &child, TRIGGER_PERIODIC_JOB, now);
     applied.evals.push(eval(txn, e));
     applied.jobs.push(child);
@@ -1519,6 +1615,7 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
     ) else {
         return;
     };
+    let previous = current.version;
     let job = Arc::new(Job {
         version: current.version + 1,
         stable: false,
@@ -1530,6 +1627,7 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
     });
     txn.upsert_job_version(Arc::clone(&job));
     txn.upsert_job(Arc::clone(&job));
+    track_version(txn, &job, Some(previous), Source::Of(version));
     applied.jobs.push(job);
 }
 

@@ -129,6 +129,7 @@ impl Stack {
         let write = Write::Register {
             job: Box::new(cf()),
             eval_id: Some(eval_id.into()),
+            submission: None,
         };
         self.log.write(write).await.unwrap().0
     }

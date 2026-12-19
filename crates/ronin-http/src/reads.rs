@@ -139,6 +139,59 @@ pub async fn versions(
     .await
 }
 
+/// 400: a submission read whose `version` is missing, not a number or
+/// negative (recorded `system.toml`).
+pub const ERR_SUBMISSION_VERSION: &str = "Unable to parse job submission version parameter";
+/// What a missing submission is called in its 404 (`job source not found`,
+/// recorded `system.toml`).
+pub const WHAT_JOB_SOURCE: &str = "job source";
+
+/// The query of a submission read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SubmissionQuery {
+    /// The job version, in decimal digits.
+    pub version: Option<String>,
+}
+
+/// `GET /v1/job/:job_id/submission?version=n`: the source submitted for
+/// the job's version `n` (plan Q124), at its `JobModifyIndex`.
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a `version` that is not a version;
+/// [`ApiError::NotFound`] at index 0 when that version has no source
+/// (recorded).
+pub async fn submission(
+    State(api): State<Api>,
+    Path(job_id): Path<String>,
+    Query(q): Query<ReadQuery>,
+    Query(v): Query<SubmissionQuery>,
+    Query(b): Query<BlockingQuery>,
+) -> Result<Response, ApiError> {
+    // Decimal digits only (`u64::from_str` would take a leading `+`).
+    let version: u64 = v
+        .version
+        .as_deref()
+        .filter(|v| !v.starts_with('+'))
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::BadRequest(ERR_SUBMISSION_VERSION.to_owned()))?;
+    blocking(&api, &b, &[Table::JobSubmission], |state| {
+        let found =
+            state
+                .job_submission(&q.namespace, &job_id, version)
+                .ok_or(ApiError::NotFound {
+                    what: WHAT_JOB_SOURCE,
+                    index: 0,
+                    known_leader: api.known_leader(),
+                })?;
+        Ok(json_read(
+            found.job_modify_index,
+            api.known_leader(),
+            found.as_ref(),
+        ))
+    })
+    .await
+}
+
 /// `GET /v1/job/:job_id/summary`: the stored job summary.
 ///
 /// # Errors

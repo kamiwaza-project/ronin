@@ -6,7 +6,7 @@ use imbl::{OrdMap, OrdSet};
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 use ronin_structs::{
-    Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
+    Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration,
 };
 
@@ -49,6 +49,8 @@ pub struct State {
     pub(crate) jobs_by_parent: Index<NsKey>,
     pub(crate) job_versions: OrdMap<(String, String, u64), Arc<Job>>,
     pub(crate) job_summaries: OrdMap<NsKey, Arc<JobSummary>>,
+    /// Job submissions by `(namespace, job ID, version)` (plan Q124).
+    pub(crate) job_submissions: OrdMap<(String, String, u64), Arc<JobSubmission>>,
 
     pub(crate) evals: OrdMap<String, Arc<Evaluation>>,
     pub(crate) evals_by_job: Index<NsKey>,
@@ -217,6 +219,32 @@ impl State {
         self.job_versions
             .range((ns.clone(), id.clone(), 0)..=(ns, id, u64::MAX))
             .map(|(_, j)| j)
+    }
+
+    /// The submission (source) of version `version` of the job `id` in
+    /// `namespace` (plan Q124).
+    #[must_use]
+    pub fn job_submission(
+        &self,
+        namespace: &str,
+        id: &str,
+        version: u64,
+    ) -> Option<&Arc<JobSubmission>> {
+        self.job_submissions
+            .get(&(namespace.to_owned(), id.to_owned(), version))
+    }
+
+    /// The stored submissions of the job `id` in `namespace`, oldest
+    /// version first.
+    pub fn job_submissions(
+        &self,
+        namespace: &str,
+        id: &str,
+    ) -> impl Iterator<Item = &Arc<JobSubmission>> {
+        let (ns, id) = ns_key(namespace, id);
+        self.job_submissions
+            .range((ns.clone(), id.clone(), 0)..=(ns, id, u64::MAX))
+            .map(|(_, s)| s)
     }
 
     /// The summary of the job `id` in `namespace`.

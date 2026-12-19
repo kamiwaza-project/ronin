@@ -273,6 +273,7 @@ fn a_revert_needs_the_namespace() {
         Write::Register {
             job: Box::new(job),
             eval_id: None,
+            submission: None,
         },
     )
     .unwrap();

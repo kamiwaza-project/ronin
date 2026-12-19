@@ -31,6 +31,10 @@ pub enum Table {
     /// Variables: held in memory only until the keyring milestone, so not
     /// in [`Table::ALL`] (snapshots), plan Q85.
     Variables,
+    /// Job submissions (the submitted sources) by job and version. Nomad's
+    /// snapshots carry no index record for them, so they are not in
+    /// [`Table::ALL`] (plan Q124).
+    JobSubmission,
 }
 
 impl Table {
@@ -63,6 +67,7 @@ impl Table {
             Self::NodePools => "node_pools",
             Self::SchedulerConfig => "scheduler_config",
             Self::Variables => "variables",
+            Self::JobSubmission => "job_submission",
         }
     }
 
@@ -95,6 +100,9 @@ mod tests {
         assert!(!Table::ALL.contains(&Table::SchedulerConfig));
         assert!(!Table::ALL.contains(&Table::Variables));
         assert_eq!(Table::from_name("variables"), None);
+        assert_eq!(Table::JobSubmission.name(), "job_submission");
+        assert!(!Table::ALL.contains(&Table::JobSubmission));
+        assert_eq!(Table::from_name("job_submission"), None);
     }
 
     #[test]

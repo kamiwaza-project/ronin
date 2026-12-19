@@ -51,7 +51,19 @@ fn recorded_snapshot_restores_with_consistent_indexes() {
     assert!(s.namespace("default").is_some());
     assert_eq!(s.node_pools().count(), 2);
     let opaque: Vec<u8> = s.opaque_records().map(|(k, _)| k).collect();
-    assert_eq!(opaque, [14, 22, 22, 23, 30, 29, 29, 29, 29, 29]);
+    assert_eq!(opaque, [14, 22, 22, 23, 30]);
+    // The job submissions (record 29) are modelled (plan Q124): one per
+    // stored version.
+    let submissions: usize = s
+        .jobs()
+        .map(|j| s.job_submissions(&j.namespace, &j.id).count())
+        .sum();
+    assert_eq!(submissions, 5);
+    for j in s.jobs() {
+        for sub in s.job_submissions(&j.namespace, &j.id) {
+            assert!(s.job_version(&j.namespace, &j.id, sub.version).is_some());
+        }
+    }
     // The scheduler configuration (record 13) is modelled (plan Q93).
     let cfg = s.scheduler_config().unwrap();
     assert_eq!(cfg.scheduler_algorithm, "binpack");
