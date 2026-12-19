@@ -56,6 +56,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H18 | Event stream | `/v1/event/stream` (API-007): events from every committed write (a change journal in `Txn`), an event broker of 100 frames in the dev agent, the `index`, `topic` and `namespace` filters and 30-second heartbeats, recorded against 2.0.7 | — (ACL checks, the non-OSS topics, the buffer setting and client-driven events wait for Phase 2/3 and the agent configuration doc) |
 | H19 | Scheduler parity | the dev agent's writes for a job it cannot place match the recorded 2.0.7 sequence (the blocked evaluation on its own, the plan carrying the evaluation, the completion), the deployment watcher's evaluations, job status while blocked and while stopping, the periodic and parameterized defaults and the answers' headers; `events` joins the compat-api defaults | — (placements on real nodes, the client and Raft; the job-status rule stays provisional until the probes in Q119 are recorded) |
 | H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7; `system` joins the compat-api defaults | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
+| H21 | Recording the backlog | the open recording questions of H6–H20 settled against 2.0.7: the recorder keeps repeated headers; single reads of deployments, summaries, allocations and nodes answer the object's own index; boolean query parameters parse as Go's `strconv.ParseBool`; a filter naming an unknown field is a 400; a job without `Name` takes its `ID`; dispatch payloads read decoded; a scale to the current count writes a version again; deleting an evaluation by ID refreshes a dispatched child's parent; variables answer both `Vary` values; `backlog` joins the compat-api defaults | — (the event buffer's start between frames, and replays that need a client) |
 
 ## Open Questions
 
@@ -3819,3 +3820,220 @@ Not in H20:
 - **Reconfiguring the workers mid-evaluation:** replacing every worker must not drop or double-process the evaluation in hand (Task 101, `a_reconfigure_waits_for_the_evaluation_in_hand`).
 - **Reverting to a version that pruning removed:** it is refused, not reverted to a half-present job (Task 98, `a_revert_to_a_pruned_version_is_refused`).
 - **A job purged and registered again under the same ID:** the old sources do not reappear (Task 98, `a_purged_job_registered_again_has_no_old_source`).
+
+## H21: Recording the backlog
+
+H6–H20 left questions open: rules marked provisional because nothing showed them, and recordings that waited for the reference. This milestone settles them. On 2026-12-19 they were observed black-box (CR-2) with `curl` and the event stream against the `nomad-reference` compose service (`-dev`, with its client). Jobs were registered in an empty pool, as `events.toml` and `system.toml` do, unless a placement was the point. Tasks 103 and 104 turn the observations into recordings, and the recording wins where it differs.
+
+The user chose H21 on 2026-12-19.
+
+**What ronin has today:**
+- The recorder (`xtask/src/fixtures.rs`, `HttpTransport`) collects a response's headers into a `BTreeMap<String, String>`, so the last of a repeated header wins. `variables.json` therefore shows `vary: Origin` where the reference sent `Vary: Accept-Encoding` and `Vary: Origin`, and Q121 read that as "in place of".
+- Job and evaluation single reads answer the object's own `ModifyIndex` (Task 102). Deployment, summary, allocation and node single reads answer their table's index (Q128, "Unverified").
+- Boolean query parameters deserialize as serde's `bool`: only `true` and `false` (Q11).
+- A filter naming a field the item does not have is "no value" (Q33), except in the variables routes, which already answer go-bexpr's 400 (`variables.rs`).
+- A job without `Name` keeps an empty name (Q6).
+- Dispatch payloads are stored snappy-encoded, and every read shows the stored bytes (Q120).
+- A scale to a group's current count writes nothing but its evaluation (Task 102, Q124).
+- A delete of evaluations by ID refreshes the status of each affected job, but not a dispatched or periodic child's parent (H20 final review, deferred).
+
+### H21 Observed
+
+Probed 2026-12-19 against `hashicorp/nomad:2.0.7` (`-dev`), unplaceable jobs in pool `empty`:
+
+- **Repeated headers:** every `/v1/var/...` and `/v1/vars` answer, success or error, `GET`, `PUT` and `DELETE` alike, carries two `Vary` lines, `Accept-Encoding` and then `Origin`. Writes and errors compress under `Accept-Encoding: gzip` (`PUT` 200, `DELETE` 204, a 400 for a bad body, a 409 for `cas`). A path ending in `/` is a variable of its own: `PUT /v1/var/a/b/` is 200 and the list shows `a/b/` next to `a/d`, and `GET /v1/var/a/d/` is 404.
+- **Single reads:** each answers at the object's own `ModifyIndex`, not the table's:
+  - a deployment read 64 while the deployments table was at 68;
+  - a job summary 65, jobs at 69;
+  - an allocation 73, allocations at 77;
+  - the node 10, nodes at 77.
+- **Boolean query parameters:** `diffs` and `meta` take what Go's `strconv.ParseBool` takes: `1`, `t`, `T`, `TRUE`, `true` and `True` are true, `0`, `f`, `F`, `FALSE`, `false` and `False` are false, and an empty value is false. Anything else is 500 `Failed to parse value of "diffs" (yes) as a bool: strconv.ParseBool: parsing "yes": invalid syntax` (`meta` the same with its name). `all` on `/v1/job/:id/allocations` answered 200 for `1`, `t`, `TRUE` and `yes`.
+- **Filters:** a filter naming an unknown field is 400 `failed to read result page: error finding value in datum: /<Field> at part 0: couldn't find key: struct field with name "<Field>"`, `<Field>` the name as written (probed with `Status` misspelled on `/v1/jobs` and `JobID` misspelled on `/v1/evaluations`).
+- **Job name:** a job registered without `Name` reads back with `Name` equal to its `ID`.
+- **Payloads:** a dispatch with `Payload` `aGVsbG8=` (`hello`) stores `BRBoZWxsbw==` as the event stream shows it, which is ronin's one-literal snappy block. `GET /v1/job/:child` shows `aGVsbG8=`, the decompressed bytes. A dispatch without a payload, with `""` or with `null` streams `AA==` and reads `null`.
+- **Unchanged registration:** a service job registered at 12 turned `running` at 15 (its default `Update` gives it a deployment). Registered again unchanged, it answered `{"EvalCreateIndex": 21, "Index": 21, "JobModifyIndex": 15}`. The answer's `JobModifyIndex` is the job's `ModifyIndex`, not its `JobModifyIndex` 12. The job and its version 0 kept `ModifyIndex` 15 and `JobModifyIndex` 12.
+- **Scale:**
+  - A batch job at version 0 (49) scaled to its current count 1 answered `{"EvalCreateIndex": 56, "Index": 57, "JobModifyIndex": 55}` and wrote version 1 at 55. A same-count scale is a write, with three ranks: the job, then its evaluation, then the answer's `Index`.
+  - A scale of a job with an active deployment is 400 `job scaling blocked due to active deployment`.
+- **Job status (Q119's probes):**
+  - A service job with `Update.MaxParallel` 0 (no deployment) that cannot be placed stays `pending` with its blocked evaluation.
+  - A job whose deployment is paused stays `running`.
+  - A stopped job keeps `running` while its `job-deregister` evaluation is pending (broker paused), and is `dead` once the broker resumes.
+  - Meanwhile `DELETE /v1/namespace/ns2` is 500 `1 error occurred:\n\t* namespace "ns2" has non-terminal jobs in regions: [global]\n\n`, and `DELETE /v1/node/pool/p2` is 500 with `node pool "p2" has non-terminal jobs in regions: [global]` in the same frame.
+  - A deployment failed by hand (`PUT /v1/deployment/fail/:id`) gets `ModifyTime` stamped and `StatusDescription` `Deployment marked as failed`. Its watcher evaluation is `complete`, with `CreateTime` and `ModifyTime` set and no `JobModifyIndex`. The job's blocked evaluation is `canceled`, and the job turns `dead` in a later write.
+- **Deregister evaluations:** the purge of a batch job, and the stop of a system and of a sysbatch job, each write a `job-deregister` evaluation of type `service`.
+- **Evaluation delete by ID:** with the broker paused, deleting a pending dispatched child's only evaluation:
+  - turned the child `dead` at the delete's index 125;
+  - moved the parent's summary from `Children {Pending: 1}` to `{Dead: 1}` at 125;
+  - left the parent at `running` and its `ModifyIndex`;
+  - sent no event: the stream has no frame at 125.
+
+### Not in H21
+
+- The event buffer's start for an index between two frames (`Buffer::start`, H18): no request provokes it reliably.
+- Replays that need a client: the allocation and node index steps are recorded in `backlog-client`, which is no compat-api default.
+
+### H21 Open Questions
+
+- **Q129 (repeated headers, ronin's recorder):** the recorder keeps a repeated response header as one value, its lines joined with `", "` in the order received, as an HTTP client may combine them. The replay compares ronin's answers the same way. Recordings made before H21 keep their values until re-recorded. Task 103 re-records `variables` and `events`. Revises Q121's `Vary: Origin` "in place of" to "after `Accept-Encoding`".
+- **Q130 (single reads, recorded):**
+  - `GET /v1/deployment/:id`, `/v1/job/:id/summary`, `/v1/allocation/:id` and `/v1/node/:id` answer at the object's own `ModifyIndex`, as job and evaluation reads do (Task 102). A 404 answers at the table's index.
+  - Blocking reads of them wait for the object itself (`blocking::answers_after`).
+  - Provisional: the deployment's `/allocations` and the node's `/allocations` lists keep the table's index (lists, like `/v1/jobs`).
+- **Q131 (boolean query parameters, recorded for `diffs` and `meta`; revises Q11):**
+  - Every boolean query parameter parses as Go's `strconv.ParseBool` (the table in Observed), with an empty value false.
+  - Any other value is 500 `Failed to parse value of "<name>" (<value>) as a bool: strconv.ParseBool: parsing "<value>": invalid syntax`.
+  - Provisional: the same for the other boolean parameters (`resources`, `os`, `related` and the rest; `stale` is a presence flag and stays one), and `all` per Task 104's recording.
+- **Q132 (filters naming an unknown field, recorded for jobs and evaluations; revises Q33):** a filter whose selector names a field the item has no key for is 400 `failed to read result page: error finding value in datum: /<Field> at part 0: couldn't find key: struct field with name "<Field>"`, before any item is answered. `<Field>` is the selector's first part. Provisional: the same for every filtered list, and for a nested unknown part, the first unknown part with its path.
+- **Q133 (job name and payloads, recorded; settles Q6 and Q120's payload):**
+  - Registration and `job plan` fill an empty `Name` with the job's `ID`.
+  - The stored payload stays snappy-encoded, and the event stream shows it so.
+  - Reads of a job (`/v1/job/:id`, versions) show the decoded bytes, and `null` for an empty payload.
+  - A dispatch with `Payload` `""` or `null` is a dispatch without one.
+- **Q134 (writes, recorded):**
+  - An unchanged registration answers `JobModifyIndex` with the stored job's `ModifyIndex`, and rewrites neither the job nor its version. This revises Q124's provisional half, and corrects Task 102's "the stored `JobModifyIndex`".
+  - A scale writes a new version even when the count is unchanged, revising Task 102.
+    - The answer has three ranks: `JobModifyIndex` (the job), `EvalCreateIndex` (its evaluation), and `Index` after both.
+    - ronin may take the last index with a write of its own: scaling events are still not stored (Q42).
+    - Provisional: a scale that changes the count answers the same way.
+  - A scale of a job with an active deployment is 400 `job scaling blocked due to active deployment` (`ERR_SCALE_DEPLOYMENT`, now recorded).
+  - Q126's `job-deregister` type `service` holds for a batch purge and for system and sysbatch stops (now recorded).
+  - Q119's rules hold as probed, including the namespace and pool refusals while a stop's evaluation is pending. Task 104 compares ronin's texts with them.
+  - A delete of evaluations by ID:
+    - refreshes the summary of every affected job's parent (a dispatched or periodic child's), at the delete's index;
+    - leaves the parent's status and `ModifyIndex` as they are;
+    - sends no event, not even for the job status it changes (Q128's "unverified" line, now recorded).
+- **Q135 (variables, recorded; revises Q121):**
+  - Every variables answer carries `Vary: Accept-Encoding` and then `Vary: Origin`, errors and redirects included, and compresses like any other answer.
+  - A path ending in `/` is its own variable: no redirect, no trimming.
+
+### H21 Interfaces
+
+- **`xtask`:**
+  - `HttpTransport::send` and `stream` collect headers with `join_repeated`.
+  - `join_repeated(headers: &http::HeaderMap) -> BTreeMap<String, String>` joins a repeated name's values with `", "` in order.
+- **`ronin-http`:**
+  - `query::go_bool(name: &str, value: &str) -> Result<bool, ApiError>` gives Q131's parse and its 500. Every boolean query parameter goes through it, through a serde `deserialize_with` named `go_bool_param`.
+  - `ApiError::BadFilterField` names Q132's text. `ronin_structs::filter::Filter::matches` reports an unknown first selector part as `FilterError::UnknownField(String)`.
+- **`ronin-server`:**
+  - `Write::Scale` writes the job version whatever the count.
+  - `delete_evals` refreshes parents' summaries.
+- **Scenarios:**
+  - `fixtures/api/scenarios/backlog.toml`: client-free, a compat-api default after Task 107.
+  - `fixtures/api/scenarios/backlog-client.toml`: placements on the dev client, recorded only.
+
+### Task 103: Repeated headers, variables and events re-recorded
+
+**Files:**
+- Modify `xtask/src/fixtures.rs`: header collection in `HttpTransport`, and the replay's header comparison.
+- Re-record `fixtures/api/recorded/variables.json` and `events.json`.
+- Modify `fixtures/api/scenarios/events.toml`: H18's observed edge steps, and `Hash` volatile, which it already is.
+- Modify `crates/ronin-http/src/variables.rs` or `conventions.rs`, whichever adds `Vary`.
+- Update `docs/protocol/schema/samples.toml` for new samples.
+
+- [ ] **Step 1: test** `repeated_headers_are_joined_in_order` in `xtask/src/fixtures.rs`. A `HeaderMap` with `vary: Accept-Encoding` and `vary: Origin` becomes `{"vary": "Accept-Encoding, Origin"}`, and one with a single value is unchanged. Run → FAIL.
+- [ ] **Step 2: implement** `join_repeated`, and use it in `send` and `stream`. Run → PASS.
+- [ ] **Step 3: events steps.** Add to `events.toml` the requests Q115 lists as observed:
+  - `index=1` with `Accept-Encoding: gzip` on an error: `index=abc`, gzipped 400;
+  - `HEAD` 405;
+  - `index=99999999999999999999` (out of range);
+  - `index=+1` (`" 1"`, invalid syntax).
+- [ ] **Step 4: record** `variables` and `events` twice each with `fixtures/api/record.sh`, and diff the pairs. Map new samples, and run `./dev cargo xtask schema-check`.
+- [ ] **Step 5: ronin.**
+  - Test `variables_answer_both_vary_values` in `crates/ronin-http/tests/variables.rs`. A `PUT`, a `GET`, a `DELETE`, a 400 and a 409, each under `Accept-Encoding: gzip`, answer `vary` lines `["Accept-Encoding", "Origin"]` in that order and `content-encoding: gzip`.
+  - Test `a_trailing_slash_is_its_own_variable`: `PUT /v1/var/a/b/` is 200, and the list holds `a/b/`.
+  - Run → FAIL where ronin differs, then fix.
+  - Run `./dev compat-api variables events` → 0 violations.
+- [ ] **Step 6:** write Q129 and Q135 into `docs/protocol/http-api.md`, then run the gates, coverage and mutants. **Commit** `feat(fixtures): repeated headers kept; variables and events re-recorded`.
+
+### Task 104: Record the backlog
+
+**Files:**
+- Create `fixtures/api/scenarios/backlog.toml` (dev reference, client-free, every job in pool `empty`).
+- Create `fixtures/api/scenarios/backlog-client.toml` (dev reference, pool `default`, placements on the client).
+- Their recordings.
+- `docs/protocol/schema/samples.toml`.
+- `docs/protocol/http-api.md`: a "Backlog" section with the Observed facts and the covered-routes rows.
+- `fixtures/api/deviations.toml` where ronin cannot match.
+
+- [ ] **Step 1: write `backlog.toml`** in this order. Steps that wait use `wait`. Index headers are kept for every read.
+  1. Booleans: register batch `dv`, then register it changed. Read `/v1/job/dv/versions` with `diffs` = `true`, `1`, `T`, `True`, `0`, `F`, `false`, the empty value, `yes` and `x`. Read `/v1/jobs` with `meta` = `1` and `yes`.
+  2. Filters: `/v1/jobs?filter=Bogus == "pending"`, `/v1/evaluations?filter=Nope == "x"`, and one filter that matches (`ID == "dv"`).
+  3. Name: register `noname` without `Name`, and read it.
+  4. Payloads: register parameterized `pj`. Capture the jobs index. Dispatch with `aGVsbG8=`, with `{}`, with `""` and with `null`, and read each child. Read the event stream from the captured index, topic `Job`.
+  5. Unchanged registration: register service `ur`, unplaceable with the default `Update`, and wait until it is `running`. Register it again unchanged, then read it and its versions.
+  6. Scale: register batch `sc` and wait for its blocked evaluation. Scale `g` to 1, the same count, and read the job and its versions. Then scale to 2. Scale `ur`, whose deployment is active: expect 400.
+  7. Deregister types: register `bj` (batch), `sy` (system) and `sb` (sysbatch). Purge `bj`, stop `sy` and `sb`, then read `/v1/evaluations?filter=TriggeredBy == "job-deregister"`.
+  8. Status probes: register service `mp0` with `Update.MaxParallel` 0, then read it once its blocked evaluation is there. Register service `pd`, pause its deployment, and read the job and the deployment.
+  9. With the broker paused:
+     - create namespace `ns2` and pool `p2`;
+     - register `nj` there, then stop it;
+     - read it;
+     - delete `ns2`, then `p2` (expect two 500s);
+     - dispatch a child of `pj`;
+     - capture the index;
+     - delete the child's evaluation by ID;
+     - read the child, `pj`, `pj`'s summary, and the event stream from the captured index.
+
+     Resume the broker, and read `nj` once it is `dead`.
+  10. Single reads: register `da` and then `db`, both service, unplaceable. Read `da`'s deployment and summary, and `/v1/deployments` and `/v1/jobs` with their index headers.
+  11. Fail by hand: register service `fd`, fail its deployment, then read the deployment, `fd`'s evaluations and `fd` once it is `dead`.
+- [ ] **Step 2: write `backlog-client.toml`**, with `profile` the dev reference default:
+  - register services `pa` and then `pb` in pool `default`, and wait until both allocations run;
+  - read `pa`'s allocation, `/v1/allocations`, the node and `/v1/nodes`, with their index headers;
+  - register `pa` changed (a second version), and wait for its new allocation;
+  - read `/v1/job/pa/allocations` with `all` = `true`, `1`, `yes`, `false` and empty.
+- [ ] **Step 3:** record each twice with `fixtures/api/record.sh` and diff the pairs. Compare with Observed, and correct Q129–Q135 where they differ. Write the `all` rule into Q131 from step 2's recording.
+- [ ] **Step 4:** map the samples, run `./dev cargo xtask schema-check`, and write the docs. **Commit** `feat(fixtures): backlog scenarios`.
+
+### Task 105: Reads
+
+**Files:**
+- `crates/ronin-http/src/` (`deployments.rs`, `reads.rs`, `allocs.rs`, `nodes.rs`, `listing.rs`, `lib.rs` for `ApiError`, a new `query.rs` if none fits).
+- `crates/ronin-structs/src/filter.rs`.
+- Tests in `crates/ronin-http/tests/` beside each route's tests.
+
+- [ ] **Step 1: tests (RED):**
+  - `single_reads_answer_the_objects_index`, one per route. Write a second object of the same table, then read the first, expecting its `ModifyIndex`. A 404 answers the table's index.
+  - `boolean_parameters_parse_as_go_does`. For `diffs`: `1`, `T`, `True` are true; `0`, `F` and empty are false; `yes` is 500 with Q131's exact text. The same for `meta`.
+  - `an_unknown_filter_field_is_a_400`, on `/v1/jobs` and `/v1/evaluations`, with Q132's exact text.
+  - `an_optional_field_left_out_is_no_error`: a field the item type has but one item leaves out (an `omitempty` key) is no 400; the filter treats it as no value there.
+  - In `single_reads_answer_the_objects_index`, a blocking case per route: `index` set to the object's index waits until that object changes, and a write to another object of the table does not wake it.
+  - `a_payload_reads_decoded`: a child dispatched with `aGVsbG8=` reads `aGVsbG8=` and streams `BRBoZWxsbw==`, and one without a payload reads `null`.
+- [ ] **Step 2: implement** per Q130–Q133 and the Interfaces. Run → PASS.
+- [ ] **Step 3:** the gates, coverage and mutants. **Commit** `fix: single reads, boolean parameters, filter fields and payload reads as recorded`.
+
+### Task 106: Writes
+
+**Files:**
+- `crates/ronin-jobspec/src/canonical.rs` (Name).
+- `crates/ronin-server/src/commit.rs` (scale, delete_evals).
+- `crates/ronin-http/src/writes.rs` and `job_routes.rs` (answers).
+- Tests beside them.
+
+- [ ] **Step 1: tests (RED):**
+  - `a_missing_name_takes_the_id`: canonicalize and register.
+  - `an_unchanged_registration_answers_the_jobs_modify_index`: a job whose `ModifyIndex` differs from its `JobModifyIndex` (its status moved).
+  - `a_same_count_scale_writes_a_version`. Version 1 is written, and the answer has `JobModifyIndex` < `EvalCreateIndex` < `Index`. A second same-count scale with `EnforceIndex` set to the first answer's `JobModifyIndex` is accepted. Replace Task 102's `a_same_count_scale_answers_the_stored_job_modify_index` with it.
+  - `a_delete_by_id_refreshes_the_parent_summary`. A dispatched child's evaluation is deleted. The child is `dead`, and the parent's summary `Children` moves from `Pending` to `Dead` at the delete's index. The parent's status and `ModifyIndex` are unchanged, and no event is sent for the write. A second case does the same for a periodic child: the periodic parent's summary refreshes, and its next launch is still scheduled.
+- [ ] **Step 2: implement** per Q133–Q134. Then compare the namespace and pool refusal texts with Task 104's recording, and fix them where they differ. Run → PASS.
+- [ ] **Step 3:** the gates, coverage and mutants. **Commit** `fix: names, scale, unchanged registrations and eval deletes as recorded`.
+
+### Task 107: Replay and close
+
+**Files:**
+- `devenv/scripts/compat-api.sh` (`backlog` as the 12th default).
+- The plan: the H21 row, Q6, Q11, Q33, Q42, Q119–Q121, Q124, Q126 and Q128 marked settled or revised, pointing at Q129–Q135.
+- `docs/protocol/http-api.md`.
+
+- [ ] **Step 1:** run `./dev compat-api backlog`, and fix every violation in ronin. Add a deviation only for what ronin cannot do without a client. Then run all 12 defaults → 0 violations, five times for `backlog`.
+- [ ] **Step 2:** update the earlier Q-entries as listed. Every rule that H21's recordings settle loses "provisional".
+- [ ] **Step 3:** the full suite, the gates, coverage and mutants. **Commit** `test: the backlog scenario replays against the dev agent`.
+
+### H21 Review Focus
+
+- **A blocking read of a deployment, summary, allocation or node:** answering at the object's index must not make a client blocked on the table's index spin or miss a change (Task 105, `single_reads_answer_the_objects_index` with a blocking case: `index` = the object's index waits until that object changes).
+- **A boolean parameter that old clients send as `true`:** the Go parse must keep `true`/`false` working on every route that had them (Task 105, `boolean_parameters_parse_as_go_does` over every converted route).
+- **A filter over a list whose items lack an optional key:** an unknown-field 400 must not fire for a field the item type has but one item leaves out (Task 105, `an_optional_field_left_out_is_no_error`).
+- **Scaling twice to the same count with `EnforceIndex`:** the second must accept the first's answered `JobModifyIndex` (Task 106, in `a_same_count_scale_writes_a_version`).
+- **Deleting the evaluation of a periodic child:** the periodic parent's summary refreshes too, and its launches go on (Task 106, `a_delete_by_id_refreshes_the_parent_summary` with a periodic case).
