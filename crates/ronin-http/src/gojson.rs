@@ -336,6 +336,15 @@ pub fn unmarshal(kind: &str, field: &str, go_type: &str) -> String {
     format!("json: cannot unmarshal {kind} into Go struct field .{field} of type {go_type}")
 }
 
+/// Go's text for a body of `kind` that does not fit the whole request,
+/// the Go type `go_type` (recorded and observed texts, for example
+/// `structs.EvalDeleteRequest` and `api.AgentSchedulerWorkerConfigRequest`,
+/// `docs/protocol/http-api.md`).
+#[must_use]
+pub fn value_unmarshal(kind: &str, go_type: &str) -> String {
+    format!("json: cannot unmarshal {kind} into Go value of type {go_type}")
+}
+
 /// Go's text for an element of `kind` at `index` (zero-based) of the
 /// array field `field` whose elements are `go_type`: the path has no "Go
 /// struct field" (observed on the 2.0.7 reference for `.EvalIDs.1` and

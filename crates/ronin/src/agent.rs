@@ -213,7 +213,12 @@ impl DevAgent {
         );
         let leader_handle = handle.clone();
         let workers = WorkerPool::start(
-            &WorkerConfig::default(),
+            // The dev agent always leads, so it pauses its share from the
+            // start (plan Q123).
+            &WorkerConfig {
+                leading: true,
+                ..WorkerConfig::default()
+            },
             WorkerDeps {
                 source: Arc::new(handle),
                 processor: Arc::new(processor),
@@ -223,8 +228,6 @@ impl DevAgent {
             },
             supervisor.child("workers"),
         );
-        // The dev agent always leads, so it pauses its share (plan Q123).
-        workers.set_leading(true);
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
         let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
         let cluster = Arc::new(dev_cluster(&agent, &region, leader, &*clock));

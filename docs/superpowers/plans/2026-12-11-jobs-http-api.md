@@ -3563,8 +3563,12 @@ Not in H20:
     - a missing or `null` count is 0;
     - keys match without case, and a later key wins;
     - a wrong-typed element is `.enabled_schedulers.<i>`, and a `null` element is `""`, which validation refuses.
+    - Provisional, not probed, from the public `encoding/json` docs (https://pkg.go.dev/encoding/json#Unmarshal: `null` "has no effect" on a non-pointer value and sets a slice to nil):
+      - a `null` count after an earlier one keeps the earlier value;
+      - a later `"enabled_schedulers":null` empties the list.
+    - Provisional, by analogy with the probed `.enabled_schedulers.0` and Task 100's `.EvalIDs.<i>`: the element text for other kinds and indexes, for example `["_core",{}]` gives `.enabled_schedulers.1`.
   - The CPU limit is `std::thread::available_parallelism()`.
-  - An update is a no-op when the count and the name set are unchanged, and otherwise replaces every worker. The replaced workers finish and ack the evaluation in hand (as a dropped pool's do), and the update waits for them.
+  - An update is a no-op when the count and the name set are unchanged, and otherwise replaces every worker. The new workers start at once. The replaced workers finish and ack the evaluation in hand (as a dropped pool's do), and the update waits for them. Dropping the update while it waits (a client gone) leaves the new workers and the configuration in place (Task 101 fix round).
   - The routes reach the pool through `Schedulers`, whose reads are async as well (Task 101): a reconfiguration holds the pool while it waits, and a read waits for it.
   - The configuration lives in memory until the agent stops (the docs: "until the node is restarted").
   - The statuses (provisional where not observed):
@@ -3573,7 +3577,8 @@ Not in H20:
     - processing one is `Started`/`Scheduling`;
     - a backoff after a failure is `Started`/`Backoff`;
     - a stopped worker is not listed.
-- **Q123 (the leader's share, recorded):** a pool whose server leads pauses its ⌊3n/4⌋ oldest workers. They are paused the same way `set_paused` pauses a worker: one holding an evaluation finishes it first. The dev agent always leads, so it always pauses its share. With one worker, none is paused.
+- **Q123 (the leader's share, recorded):** a pool whose server leads pauses its ⌊3n/4⌋ oldest workers. They are paused the same way `set_paused` pauses a worker: one holding an evaluation finishes it first. The dev agent always leads, so it always pauses its share from the start (`WorkerConfig.leading`). With one worker, none is paused.
+  - Open, for leader step-down: the dev agent's pool lock is held while a reconfiguration waits for the evaluation in hand. A future `set_leading(false)` on step-down must not take that lock behind such a wait, because the evaluation's processor may be waiting on the stepping-down leader's plan applier. `set_leading` needs only `&self`, so call it without waiting behind a reconfiguration.
 - **Q124 (job submissions; recorded, except where marked):**
   - Stored per job and version, they are written, carried forward, copied by a revert, deleted by a purge, and discarded over 1,000,000 bytes of `Source`, as observed.
   - Provisional:

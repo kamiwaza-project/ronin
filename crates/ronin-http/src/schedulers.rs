@@ -12,10 +12,16 @@
 //!
 //! None carries index headers. A refused write is a 400 `Invalid request`,
 //! followed by Go's decoder text when the body did not decode. The body is
-//! read as Go's decoder reads it ([`crate::gojson`]): keys match without
-//! case, a repeated key's later value wins, a `null` count leaves it as it
-//! was (0 when missing), a `null` list empties it, and a `null` element is
-//! `""`, which no scheduler is named.
+//! read as Go's decoder reads it ([`crate::gojson`]).
+//!
+//! - Observed on the 2.0.7 reference (`docs/protocol/http-api.md`): keys
+//!   match without case, a repeated key's later value wins, a missing or
+//!   `null` count is 0, and a `null` element fails validation.
+//! - From the public `encoding/json` docs
+//!   (<https://pkg.go.dev/encoding/json#Unmarshal>: `null` "has no effect"
+//!   on a non-pointer value and sets a slice to nil), not probed: a `null`
+//!   count after an earlier one keeps the earlier value, and a `null`
+//!   list empties it (plan Q122, provisional).
 
 use axum::Json;
 use axum::body::Bytes;
@@ -24,7 +30,7 @@ use axum::response::{IntoResponse, Response};
 use ronin_server::{WorkerState, WorkerStatus};
 use serde::{Serialize, Serializer};
 
-use crate::gojson::{self, Node, element_unmarshal, fold_eq, unmarshal};
+use crate::gojson::{self, Node, element_unmarshal, fold_eq, unmarshal, value_unmarshal};
 use crate::response::ApiError;
 use crate::{Api, SchedulerSettings, SchedulerWorker};
 
@@ -170,10 +176,7 @@ fn decode(raw: &[u8]) -> Result<Option<SchedulerSettings>, String> {
         Node::Null => return Ok(None),
         Node::Object(members) => members,
         other => {
-            return Err(format!(
-                "json: cannot unmarshal {} into Go value of type {GO_CONFIG_REQUEST}",
-                other.kind()
-            ));
+            return Err(value_unmarshal(other.kind(), GO_CONFIG_REQUEST));
         }
     };
     let mut num: i64 = 0;
@@ -181,7 +184,7 @@ fn decode(raw: &[u8]) -> Result<Option<SchedulerSettings>, String> {
     for (key, node) in members {
         if fold_eq(&key, "num_schedulers") {
             num = match node {
-                // `null` leaves the count as it was.
+                // `null` has no effect on an `int` (encoding/json docs).
                 Node::Null => num,
                 // Go names the number it cannot take (observed).
                 Node::Number(n) => n

@@ -271,6 +271,8 @@ async fn the_config_reads_and_writes_as_recorded() {
             0,
             vec!["service", "_core"],
         ),
+        // Provisional (Q122, encoding/json docs): a later `null` count has
+        // no effect.
         (
             r#"{"num_schedulers":1,"num_schedulers":null,"enabled_schedulers":["_core"]}"#,
             1,
@@ -367,6 +369,7 @@ async fn config_refusals_are_invalid_request() {
             "Invalid request: json: cannot unmarshal number into .enabled_schedulers.0 of type string"
                 .to_owned(),
         ),
+        // Provisional (Q122, by analogy): another kind at another index.
         (
             r#"{"num_schedulers":2,"enabled_schedulers":["_core",{}]}"#,
             "Invalid request: json: cannot unmarshal object into .enabled_schedulers.1 of type string"
@@ -376,6 +379,8 @@ async fn config_refusals_are_invalid_request() {
             r#"{"num_schedulers":2,"enabled_schedulers":[null,"_core"]}"#,
             "Invalid request".to_owned(),
         ),
+        // Provisional (Q122, encoding/json docs): a later `null` list
+        // empties it, so `_core` is missing.
         (
             r#"{"num_schedulers":2,"enabled_schedulers":["_core"],"enabled_schedulers":null}"#,
             "Invalid request".to_owned(),

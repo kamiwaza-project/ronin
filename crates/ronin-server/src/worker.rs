@@ -128,6 +128,10 @@ pub struct WorkerConfig {
     pub backoff_base: Duration,
     /// Longest backoff.
     pub backoff_max: Duration,
+    /// Whether the pool's server leads from the start
+    /// ([`WorkerPool::set_leading`]): its share is paused before the
+    /// workers first run.
+    pub leading: bool,
 }
 
 impl Default for WorkerConfig {
@@ -141,6 +145,7 @@ impl Default for WorkerConfig {
             dequeue_timeout: Duration::from_secs(5),
             backoff_base: Duration::from_millis(100),
             backoff_max: Duration::from_secs(30),
+            leading: false,
         }
     }
 }
@@ -264,7 +269,7 @@ impl WorkerPool {
         });
         let (control, _) = watch::channel(Control {
             paused: false,
-            leading: false,
+            leading: config.leading,
             num_schedulers: config.num_schedulers,
             enabled: config.enabled_schedulers.clone().into(),
         });
@@ -333,9 +338,14 @@ impl WorkerPool {
     /// Changes the number of workers and the scheduler types they dequeue
     /// (plan Q122). The same count with the same set of types, in any
     /// order, changes nothing, not even the stored order. Anything else
-    /// replaces every worker: the old ones finish the evaluation in hand,
-    /// this waits for them, then the new ones start. After shutdown, no
-    /// workers are started.
+    /// replaces every worker: the new ones start at once, and the old ones
+    /// finish the evaluation in hand while this waits for them. After
+    /// shutdown, no workers are started.
+    ///
+    /// Cancellation safe: the configuration and the new workers are in
+    /// place before the first await, so dropping this future (a client
+    /// gone mid-request) only stops the waiting; the old workers still
+    /// finish and stop on their own.
     pub async fn reconfigure(&mut self, num_schedulers: usize, enabled_schedulers: Vec<String>) {
         let set = |names: &[String]| names.iter().cloned().collect::<BTreeSet<String>>();
         let unchanged = {
@@ -345,19 +355,21 @@ impl WorkerPool {
         if unchanged {
             return;
         }
+        // Retired before the control changes: a retiring worker checks
+        // its token before it looks at the new settings.
         let old = std::mem::take(&mut self.workers);
         for w in &old {
             w.retire.cancel();
-        }
-        for w in old {
-            // A worker ends only by cancellation; its result says nothing.
-            drop(w.task.await);
         }
         self.control.send_modify(|c| {
             c.enabled = enabled_schedulers.into();
             c.num_schedulers = num_schedulers;
         });
         self.grow(num_schedulers);
+        for w in old {
+            // A worker ends only by cancellation; its result says nothing.
+            drop(w.task.await);
+        }
     }
 
     /// The configured number of workers and the scheduler types they

@@ -1631,13 +1631,27 @@ async fn scheduler_workers_over_a_socket() {
     let replaced = workers(&r);
     assert!(replaced.iter().all(|w| two.iter().all(|t| t.0 != w.0)));
 
-    request(
+    let r = request(
         addr,
         "PUT",
         config,
         r#"{"num_schedulers":0,"enabled_schedulers":["_core"]}"#,
     )
     .await;
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    let answer = json(&r);
+    assert_eq!(
+        answer["enabled_schedulers"],
+        serde_json::json!(["_core"]),
+        "{r}"
+    );
+    assert_eq!(answer["num_schedulers"], 0, "{r}");
+    assert!(
+        answer["server_id"].as_str().unwrap().ends_with(".global"),
+        "{r}"
+    );
+    // The read agrees with the answer.
+    assert_eq!(json(&request(addr, "GET", config, "").await), answer);
     let r = request(addr, "GET", "/v1/agent/schedulers", "").await;
     assert_eq!(json(&r)["schedulers"], serde_json::json!([]), "{r}");
     agent.stop().await.unwrap();

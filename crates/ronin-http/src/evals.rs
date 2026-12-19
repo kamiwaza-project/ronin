@@ -34,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{self, Node, check_scalar, element_unmarshal, fold_eq, unmarshal};
+use crate::gojson::{
+    self, Node, check_scalar, element_unmarshal, fold_eq, unmarshal, value_unmarshal,
+};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{
     ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,
@@ -293,10 +295,7 @@ fn delete_body(raw: &[u8]) -> Result<DeleteBody, String> {
         Node::Null => return Ok(DeleteBody::default()),
         Node::Object(members) => members,
         other => {
-            return Err(format!(
-                "json: cannot unmarshal {} into Go value of type {GO_DELETE_REQUEST}",
-                other.kind()
-            ));
+            return Err(value_unmarshal(other.kind(), GO_DELETE_REQUEST));
         }
     };
     let mut body = DeleteBody::default();

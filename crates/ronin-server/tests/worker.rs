@@ -369,6 +369,7 @@ async fn backoff_is_capped() {
         backoff_base: Duration::from_millis(500),
         backoff_max: Duration::from_secs(1),
         dequeue_timeout: DEQUEUE_TIMEOUT,
+        ..WorkerConfig::default()
     };
     s.restart(&config);
     s.fake.fail("f", 3);
@@ -624,7 +625,7 @@ fn names(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
 
-// req: STS-4 (plan Q123: the leader pauses its 3n/4 oldest workers)
+// req: spec 05 §3 (scheduler workers: the leader pauses its 3n/4 oldest, plan Q123)
 #[tokio::test]
 async fn a_leading_pool_pauses_three_quarters() {
     let want = [0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7];
@@ -660,7 +661,7 @@ async fn a_leading_pool_pauses_three_quarters() {
     s.shutdown().await;
 }
 
-// req: STS-4 (plan Q122: an unchanged update changes nothing)
+// req: spec 05 §3 (scheduler workers: an unchanged update changes nothing, plan Q122)
 #[tokio::test]
 async fn an_unchanged_reconfigure_keeps_the_workers() {
     let mut s = Setup::new(2, &["service", "batch", "_core"]).await;
@@ -676,7 +677,7 @@ async fn an_unchanged_reconfigure_keeps_the_workers() {
     s.shutdown().await;
 }
 
-// req: STS-4 (plan Q122: any other update replaces every worker)
+// req: spec 05 §3 (scheduler workers: any other update replaces every worker, plan Q122)
 #[tokio::test]
 async fn a_changed_reconfigure_replaces_every_worker() {
     let mut s = Setup::new(2, &["service", "batch", "_core"]).await;
@@ -699,7 +700,8 @@ async fn a_changed_reconfigure_replaces_every_worker() {
     s.shutdown().await;
 }
 
-// req: STS-4 (plan Q122: a replaced worker finishes the evaluation in hand)
+// req: spec 05 §3 (scheduler workers: a replaced worker finishes the evaluation in
+// hand, plan Q122)
 #[tokio::test]
 async fn a_reconfigure_waits_for_the_evaluation_in_hand() {
     let mut s = Setup::new(1, &["service"]).await;
@@ -723,8 +725,8 @@ async fn a_reconfigure_waits_for_the_evaluation_in_hand() {
     s.shutdown().await;
 }
 
-// req: STS-4 (plan Q122: a replaced worker that is idle, paused or backing
-// off stops at once)
+// req: spec 05 §3 (scheduler workers: a replaced worker that is idle, paused or
+// backing off stops at once, plan Q122)
 #[tokio::test]
 async fn a_reconfigure_stops_idle_paused_and_backing_off_workers() {
     let mut s = Setup::new(1, &["service"]).await;
@@ -739,5 +741,69 @@ async fn a_reconfigure_stops_idle_paused_and_backing_off_workers() {
     until("dequeuing", || s.states() == [WorkerState::Dequeuing]).await;
     s.pool.reconfigure(1, names(&["service"])).await;
     assert_eq!(s.pool.statuses().len(), 1);
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (scheduler workers: a dropped reconfigure leaves the new
+// workers running and the configuration in step with them, plan Q122)
+#[tokio::test]
+async fn a_dropped_reconfigure_keeps_the_new_workers() {
+    let mut s = Setup::new(1, &["service"]).await;
+    let old = s.pool.statuses()[0].id.clone();
+    s.commit(eval("hold", "service"));
+    until("scheduling", || s.states() == [WorkerState::Scheduling]).await;
+    {
+        let reconfigure = s.pool.reconfigure(2, names(&["service", "_core"]));
+        tokio::pin!(reconfigure);
+        tokio::select! {
+            biased;
+            () = &mut reconfigure => panic!("did not wait for the evaluation"),
+            () = settle() => {}
+        }
+        // Dropped here, as when the client goes away mid-request.
+    }
+    let ids: Vec<String> = s.pool.statuses().into_iter().map(|w| w.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.contains(&old));
+    assert_eq!(s.pool.config(), (2, names(&["service", "_core"])));
+    // The new workers schedule while the old one still holds its evaluation.
+    s.commit(eval("next", "service"));
+    until("next processed", || {
+        s.fake.seen().contains(&"next".to_owned())
+    })
+    .await;
+    // The old worker still finishes and acks its evaluation.
+    s.fake.release.send_replace(true);
+    until("acked", || s.settled()).await;
+    assert_eq!(sorted(s.fake.seen()), ["hold", "next"]);
+    // The same update again is a no-op that keeps the new workers.
+    s.pool.reconfigure(2, names(&["_core", "service"])).await;
+    let again: Vec<String> = s.pool.statuses().into_iter().map(|w| w.id).collect();
+    assert_eq!(again, ids);
+    s.shutdown().await;
+}
+
+// req: spec 05 §3 (scheduler workers: a pool that leads from the start lists
+// its share paused before the workers first run, plan Q123)
+#[tokio::test]
+async fn a_pool_leading_from_the_start_lists_its_share_paused() {
+    let mut s = Setup::new(0, &["service"]).await;
+    s.restart(&WorkerConfig {
+        num_schedulers: 4,
+        enabled_schedulers: names(&["service"]),
+        dequeue_timeout: DEQUEUE_TIMEOUT,
+        leading: true,
+        ..WorkerConfig::default()
+    });
+    // At once, without yielding to the workers.
+    assert_eq!(
+        s.states(),
+        [
+            WorkerState::Paused,
+            WorkerState::Paused,
+            WorkerState::Paused,
+            WorkerState::Dequeuing
+        ]
+    );
     s.shutdown().await;
 }
