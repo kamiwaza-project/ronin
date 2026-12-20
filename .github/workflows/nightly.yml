@@ -21,7 +21,7 @@ jobs:
         run: |
           image=$(sed -n 's/^image = "\(.*\)"$/\1/p' devenv/image.lock)
           digest=$(sed -n 's/^digest = "\(.*\)"$/\1/p' devenv/image.lock)
-          [ "$image" != "localhost/rsmad-dev" ] || { echo "::error::image.lock pins a local build"; exit 1; }
+          [ "$image" = "ghcr.io/kiyome-project/kiyome-dev" ] || { echo "::error::image.lock must pin ghcr.io/kiyome-project/kiyome-dev"; exit 1; }
           echo "ref=$image@$digest" >> "$GITHUB_OUTPUT"
 
   mutants:

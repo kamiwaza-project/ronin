@@ -31,11 +31,30 @@ jobs:
         run: |
           image=$(sed -n 's/^image = "\(.*\)"$/\1/p' devenv/image.lock)
           digest=$(sed -n 's/^digest = "\(.*\)"$/\1/p' devenv/image.lock)
-          if [ "$image" = "localhost/rsmad-dev" ]; then
-            echo "::error file=devenv/image.lock::image.lock pins a local build; run the dev-image workflow to publish and pin a registry image"
+          if [ "$image" != "ghcr.io/kiyome-project/kiyome-dev" ]; then
+            echo "::error file=devenv/image.lock::image.lock must pin ghcr.io/kiyome-project/kiyome-dev (the shared dev image built in kiyome-crates)"
             exit 1
           fi
           echo "ref=$image@$digest" >> "$GITHUB_OUTPUT"
+
+  # ./dev and devenv/tools.toml are shared: they must equal kiyome-crates at the tag Cargo.toml pins.
+  dev-sync:
+    name: dev-sync
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: dev and devenv/tools.toml match kiyome-crates
+        run: |
+          tags=$(sed -n 's/^kiyome-[a-z]* = { git = "https:\/\/github.com\/kiyome-project\/kiyome-crates", tag = "\(.*\)" }$/\1/p' Cargo.toml | sort -u)
+          if [ "$(printf '%s\n' "$tags" | grep -c .)" != 1 ]; then
+            echo "::error file=Cargo.toml::expected one kiyome-crates tag, found: $tags"
+            exit 1
+          fi
+          git clone --quiet --depth 1 --branch "$tags" https://github.com/kiyome-project/kiyome-crates.git "$RUNNER_TEMP/kiyome-crates"
+          cmp dev "$RUNNER_TEMP/kiyome-crates/dev"
+          cmp devenv/tools.toml "$RUNNER_TEMP/kiyome-crates/devenv/tools.toml"
 
   lint:
     needs: image
@@ -51,6 +70,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo deny check
+      # --db: the default location under /opt/cargo is read-only for the dev user.
+      - run: cargo audit --deny warnings --db /opt/cargo/advisory-dbs/audit
       - run: cargo machete
       - run: typos
       - run: cargo xtask layers
@@ -59,8 +80,7 @@ jobs:
       - run: cargo xtask gotemplate-golden --check
       - run: cargo xtask schema-check
       - run: cargo xtask structs-gen --check
-      - run: shellcheck dev devenv/tests/smoke.sh devenv/scripts/*.sh devenv/reference/*.sh fixtures/api/record.sh && shellcheck -s bash devenv/tests/*.bats
-      - run: hadolint devenv/Containerfile
+      - run: shellcheck dev devenv/scripts/*.sh devenv/reference/*.sh fixtures/api/record.sh
 
   test:
     needs: image
@@ -79,10 +99,6 @@ jobs:
         run: devenv/scripts/compat-api.sh
       - name: compat-cli, the recorded CLI runs replayed (spec 08)
         run: devenv/scripts/compat-cli.sh
-      - name: Dev wrapper tests (DEV-010)
-        run: bats devenv/tests
-      - name: Dev image smoke test (DEV-010)
-        run: devenv/tests/smoke.sh
 
   coverage:
     needs: image

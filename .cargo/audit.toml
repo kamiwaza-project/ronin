@@ -1,0 +1,10 @@
+# cargo-audit policy; CI runs `cargo audit --deny warnings`. Every ignore is
+# justified here; re-review when the crate that pulls it in is bumped.
+[advisories]
+ignore = [
+  # basic-toml unmaintained (no patched release): only askama's derive macro
+  # uses it, at build time, to read askama's own config (ronin-ui). cargo-deny
+  # does not flag it either (`unmaintained = "workspace"`: transitive only).
+  # Drop when askama moves off basic-toml.
+  "RUSTSEC-2026-0374",
+]
