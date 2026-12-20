@@ -25,6 +25,7 @@ pub mod deployments;
 pub mod evals;
 pub mod events;
 pub mod gojson;
+pub mod job_paths;
 pub mod job_routes;
 pub mod jobs;
 pub mod listing;
@@ -56,6 +57,7 @@ use ronin_server::log::Log;
 use ronin_server::worker::BoxFuture;
 use ronin_state::StateReader;
 use serde::Serialize;
+use tower::ServiceExt as _;
 
 /// What the routes work with.
 #[derive(Debug, Clone)]
@@ -264,7 +266,7 @@ pub fn router(api: Api) -> Router {
     // redirects sit outside the routes' layers, compressed only (plan Q65).
     let bare = axum::routing::any(conventions::redirect)
         .layer(axum::middleware::from_fn(conventions::compress));
-    Router::new()
+    let routes = Router::new()
         .route("/v1/job", bare.clone())
         .route("/v1/node", bare.clone())
         .route("/v1/allocation", bare.clone())
@@ -275,7 +277,9 @@ pub fn router(api: Api) -> Router {
         .route("/v1/event/stream", axum::routing::any(events::stream))
         .fallback_service(routes(api.clone()))
         .layer(axum::middleware::from_fn(conventions::without_allow))
-        .with_state(api)
+        .with_state(api);
+    // A job ID's `/` is encoded before any route matches (plan Q136).
+    Router::new().fallback_service(routes.map_request(job_paths::encode_job_id))
 }
 
 /// The operator, agent and system routes (plan H15, H16, H20).

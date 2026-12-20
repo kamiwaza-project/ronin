@@ -455,6 +455,65 @@ fn a_terminal_deployment_does_not_count() {
     assert_eq!(blocked_with("successful"), "pending");
 }
 
+// req: STS-2 (a job that had a deployment has run: without allocations
+// and with nothing waiting it is `dead` (recorded `backlog` `fd-dead`,
+// the failed deployment's job); one that never had a deployment or an
+// allocation stays `pending` (recorded `backlog` `jobs`: `sb`, whose
+// stop's completion at 44 turned it `dead`); plan Q134)
+#[test]
+fn a_job_that_had_a_deployment_has_run() {
+    let status = |deployed: Option<&str>, evals: Vec<Evaluation>| {
+        let mut store = store_with(job(&["g"]), vec![], evals);
+        if let Some(d) = deployed {
+            let mut txn = store.txn(2).unwrap();
+            txn.upsert_deployment(deployment(d));
+            txn.commit();
+        }
+        let s = store.reader().snapshot();
+        job_status(&s, s.job("default", "web").unwrap())
+    };
+    for ended in ["complete", "canceled", "failed"] {
+        let evals = || vec![eval("e", ended, 1, &[])];
+        assert_eq!(status(Some("failed"), evals()), "dead", "{ended}");
+        assert_eq!(status(Some("successful"), evals()), "dead", "{ended}");
+        assert_eq!(status(None, evals()), "pending", "{ended}");
+    }
+    assert_eq!(
+        status(Some("failed"), vec![eval("b", "blocked", 1, &[])]),
+        "pending"
+    );
+}
+
+// req: STS-2 (a stopped system job is `dead` at once, without waiting
+// for its `job-deregister` evaluation: recorded `backlog` `jobs`, `sy`
+// dead at its stop's index 41; a sysbatch job waits, `sb` dead at 44;
+// plan Q134)
+#[test]
+fn a_stopped_system_job_is_dead_at_once() {
+    for (kind, want) in [
+        ("system", "dead"),
+        ("sysbatch", "pending"),
+        ("service", "pending"),
+    ] {
+        let stopped = Job {
+            stop: true,
+            r#type: kind.into(),
+            ..job(&["g"])
+        };
+        let stop = Evaluation {
+            triggered_by: "job-deregister".into(),
+            ..eval("s", "pending", 1, &[])
+        };
+        let store = store_with(stopped, vec![], vec![stop]);
+        let s = store.reader().snapshot();
+        assert_eq!(
+            job_status(&s, s.job("default", "web").unwrap()),
+            want,
+            "{kind}"
+        );
+    }
+}
+
 // req: STS-2 (a stopped job keeps its status while its `job-deregister`
 // evaluation is pending, and is `dead` at its completion; plan Q119,
 // recorded `events.json` indexes 28 to 30)

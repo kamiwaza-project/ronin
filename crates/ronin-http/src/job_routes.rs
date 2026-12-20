@@ -38,8 +38,9 @@ pub const ERR_REVERT_BOTH: &str = "specify either JobVersion or TaggedVersion";
 pub const ERR_SCALE_NO_GROUP: &str = "missing task group name";
 /// 400: a negative scaling count (provisional text, plan Q42).
 pub const ERR_SCALE_NEGATIVE: &str = "scaling count can't be negative";
-/// 400: a scale with neither `Message` nor `Error` (the docs require one;
-/// provisional text, plan Q42).
+/// 400: a scale without `Count` that has neither `Message` nor `Error`
+/// (a count needs neither, recorded `scale-same`; provisional text, plan
+/// Q42).
 pub const ERR_SCALE_NO_MESSAGE: &str = "one of Message or Error is required";
 
 /// `body` as JSON of `T`; malformed is a 400.
@@ -301,10 +302,12 @@ pub async fn scale(
     if request.count.is_some_and(|c| c < 0) {
         return bad(ERR_SCALE_NEGATIVE);
     }
-    if request.message.is_empty() && request.error.is_empty() {
-        return bad(ERR_SCALE_NO_MESSAGE);
-    }
     let Some(count) = request.count else {
+        // A count needs no message (recorded `backlog` `scale-same`); an
+        // event alone does (provisional, plan Q42).
+        if request.message.is_empty() && request.error.is_empty() {
+            return bad(ERR_SCALE_NO_MESSAGE);
+        }
         // Only a scaling event, which is not stored: nothing to write.
         let state = api.reader().snapshot();
         let job = state

@@ -1240,8 +1240,9 @@ mod outbox_parts {
         );
         assert_eq!(
             (j.status.as_str(), j.submit_time),
-            ("pending", 7),
-            "the status is the refreshed one: nothing runs"
+            ("dead", 7),
+            "the status is the refreshed one: nothing runs or waits, and \
+             the job had a deployment (plan Q134, `fd-dead`)"
         );
     }
 

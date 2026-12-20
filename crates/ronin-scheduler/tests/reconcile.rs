@@ -555,6 +555,28 @@ fn destructive_updates_roll_with_a_deployment() {
     assert!(r.deployment.is_none());
 }
 
+// req: SCH-001 (a failed deployment of this version places no missing
+// allocation either: recorded `backlog` `fd-evaluations`, the watcher's
+// evaluation with `Place` 0 and `QueuedAllocations` 0)
+#[test]
+fn a_failed_deployment_places_no_missing_allocations() {
+    let j = rolling(2, 1, 0);
+    let failed_dep = deployment(2, "failed", DeploymentState::default());
+    let r = run(&cluster(vec![]), Some(&j), Some(&failed_dep));
+    assert!(r.place.is_empty(), "{:?}", places(&r));
+    assert_eq!(desired(&r).place, 0);
+    assert!(r.deployment.is_none());
+    // An older version's failed deployment does not hold the new one back.
+    let old_dep = deployment(1, "failed", DeploymentState::default());
+    let r = run(&cluster(vec![]), Some(&j), Some(&old_dep));
+    assert_eq!(desired(&r).place, 2);
+    // Nor does a failed deployment that does not track the group.
+    let mut other = deployment(2, "failed", DeploymentState::default());
+    other.task_groups = Some(IndexMap::new());
+    let r = run(&cluster(vec![]), Some(&j), Some(&other));
+    assert_eq!(desired(&r).place, 2);
+}
+
 // req: SCH-001 (canaries wait for promotion)
 #[test]
 fn canaries_wait_for_promotion() {

@@ -56,7 +56,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H18 | Event stream | `/v1/event/stream` (API-007): events from every committed write (a change journal in `Txn`), an event broker of 100 frames in the dev agent, the `index`, `topic` and `namespace` filters and 30-second heartbeats, recorded against 2.0.7 | — (ACL checks, the non-OSS topics, the buffer setting and client-driven events wait for Phase 2/3 and the agent configuration doc) |
 | H19 | Scheduler parity | the dev agent's writes for a job it cannot place match the recorded 2.0.7 sequence (the blocked evaluation on its own, the plan carrying the evaluation, the completion), the deployment watcher's evaluations, job status while blocked and while stopping, the periodic and parameterized defaults and the answers' headers; `events` joins the compat-api defaults | — (placements on real nodes, the client and Raft; the job-status rule stays provisional until the probes in Q119 are recorded) |
 | H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7; `system` joins the compat-api defaults | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
-| H21 | Recording the backlog | the open recording questions of H6–H20 settled against 2.0.7: the recorder keeps repeated headers; single reads of deployments, summaries, allocations and nodes answer the object's own index; boolean query parameters parse as Go's `strconv.ParseBool`; a filter naming an unknown field is a 400; a job without `Name` takes its `ID`; dispatch payloads read decoded; a scale to the current count writes a version again; deleting an evaluation by ID refreshes a dispatched child's parent; variables answer both `Vary` values; `backlog` joins the compat-api defaults | — (the event buffer's start between frames, and replays that need a client) |
+| H21 | Recording the backlog | the open recording questions of H6–H20 settled against 2.0.7: the recorder keeps repeated headers; single reads of deployments, summaries, allocations and nodes answer the object's own index; boolean query parameters parse as Go's `strconv.ParseBool`; a filter naming an unknown field is a 400; a job without `Name` takes its `ID`; dispatch payloads read decoded; a scale to the current count writes a version again; deleting an evaluation by ID refreshes a dispatched child's parent; variables answer both `Vary` values; `backlog` joins the compat-api defaults (done 2026-12-20, Task 107: 12 defaults; Q136 job IDs with `/`, Q137 the replay's findings) | — (the event buffer's start between frames, and replays that need a client) |
 
 ## Open Questions
 
@@ -89,7 +89,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
     - `Migrate` for groups that are not service.
     - Every block not listed here.
 
-- **Q6 (open, for the protocol team):** whether a job without `Name` takes its `ID` as name. The `register-invalid` fixture (no `Name`, only `Missing job task groups` reported) fits both "Name defaults to ID" and "Name is not validated". Until it is recorded, a missing name stays empty, and shows as `Name: ""` in a plan diff.
+- **Q6 (settled by Q133, H21):** a job without `Name` takes its `ID` as name (recorded `backlog` `noname-read`; registration and `job plan` fill it). The question as first asked: whether a job without `Name` takes its `ID` as name. The `register-invalid` fixture (no `Name`, only `Missing job task groups` reported) fits both "Name defaults to ID" and "Name is not validated". Until it is recorded, a missing name stays empty, and shows as `Name: ""` in a plan diff.
 - **Q5 addendum (2026-12-11, review minors):** zeros fall back to the default where the docs say so or a zero cannot mean anything: `Priority` 0 → 50 (docs: "will fallback to `job_default_priority`"), `Datacenters` `[]` → `["*"]`, task `CPU` 0 → 100 unless the task reserves `Cores`, `MemoryMB` 0 → 300. A missing `Region` is the servers' region, not `global`.
 
 ## Review Focus
@@ -293,7 +293,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
   - `diffs=true` fills `Diffs`. Each version is diffed with the next older one, and the oldest has none, so `Diffs` holds one entry fewer than `Versions`. With `diff_version=N`, each other version is diffed against version N instead. Both are provisional. Diffs use `job_diff` without `Updates`; the docs' sample shows `"Updates": null`.
   - `index`, `wait`, `stale`, `filter`, `per_page`, `next_token` and `reverse` are accepted and ignored until blocking queries and pagination land.
 
-- **Q11 (open, for the protocol team):** boolean query parameters (`meta`, `all`, `diffs`) accept only `true` and `false`; another value such as `1` is a 400. Whether Nomad also accepts `1`, `t` or `TRUE` is not recorded, so a lenient parser could diverge just as well. Record one request with `?all=1`.
+- **Q11 (settled by Q131, H21):** boolean query parameters parse as Go's `strconv.ParseBool` (recorded for `diffs` and `meta`, `backlog` `diffs-*`, `meta-*`), any other value a 500; `all` on `/v1/job/:id/allocations` is not parsed at all (`backlog-client` `pa-all-*`). The rule as first written: boolean query parameters (`meta`, `all`, `diffs`) accept only `true` and `false`; another value such as `1` is a 400. Whether Nomad also accepts `1`, `t` or `TRUE` is not recorded, so a lenient parser could diverge just as well. Record one request with `?all=1`.
 
 ### Task 6: The recorded state and the job routes
 
@@ -985,7 +985,8 @@ Only the `list-filtered` step of `evaluations.toml` is recorded. Everything else
     - or a bare word (no whitespace or parentheses), such as `50` or `true`.
   - **Keywords:** lowercase only.
   - **`matches`:** the value is a regular expression (Rust `regex`; its syntax is close to Go's RE2), searched unanchored. A regex that does not compile is a parse error.
-- **Q33 (filter semantics, provisional):** a filter is evaluated against the JSON object the route answers for each item: its stub, or the evaluation itself. Field names are the JSON keys.
+- **Q33 (filter semantics, provisional; revised by Q132, H21):** a filter is evaluated against the JSON object the route answers for each item: its stub, or the evaluation itself. Field names are the JSON keys.
+  - Revised by Q132 (recorded `backlog` `filter-jobs-unknown`, `filter-evaluations-unknown`; `backlog-client` `allocations-filter-stub-key`): a selector naming a field the item's full type has no key for is a 400, not "no value", and the filter runs over the full object while the list answers the stub. "No value" below now covers only a key the type has but the item leaves out or sets `null`.
   - **No value:** a selector whose path is missing, or that reaches `null`, has no value. It is not an error, because JSON alone cannot tell a missing map key from an unknown field.
   - **`==` / `!=`:**
     - a string compares as a string;
@@ -1212,11 +1213,12 @@ Nothing here is recorded. Field names and parameters come from the public docs; 
   - `Desired` is the group's `Count` in the current job. `Placed`, `Healthy` and `Unhealthy` are the group's `PlacedAllocs`, `HealthyAllocs` and `UnhealthyAllocs` in the job's newest deployment for its current version (0 without one). `Running` counts the job's allocations in the group with client status `running` and desired status `run`. `Events` is `null`: the schema has no scaling events (scaling events are not stored, Q42).
   - `JobStopped` is the job's `Stop`. It blocks on `Jobs`, `Deployment` and `Allocs`, and its index is the greatest of the three (Q7, Q36). A missing job is 404 `job not found`.
 - **Q42 (scale, provisional beyond the docs):**
-  - Body `{Count, Target: {Group}, Message, Error, Meta, EnforceIndex, JobModifyIndex, PolicyOverride}`. `PolicyOverride` is ignored (Sentinel is Enterprise). Route checks, each 400: no `Target.Group` (`ERR_SCALE_NO_GROUP = "missing task group name"`); a negative `Count` (`ERR_SCALE_NEGATIVE = "scaling count can't be negative"`); neither `Message` nor `Error` (`ERR_SCALE_NO_MESSAGE = "one of Message or Error is required"`, per the docs).
+  - Body `{Count, Target: {Group}, Message, Error, Meta, EnforceIndex, JobModifyIndex, PolicyOverride}`. `PolicyOverride` is ignored (Sentinel is Enterprise). Route checks, each 400: no `Target.Group` (`ERR_SCALE_NO_GROUP = "missing task group name"`); a negative `Count` (`ERR_SCALE_NEGATIVE = "scaling count can't be negative"`); neither `Message` nor `Error` on a scale without `Count` (`ERR_SCALE_NO_MESSAGE = "one of Message or Error is required"`, per the docs; provisional). A scale with a `Count` needs neither (recorded `backlog` `scale-same`, `scale-two`, found in Task 107's replay).
   - `Message`, `Error` and `Meta` describe a scaling event; ronin does not store scaling events yet (no schema type), so they are accepted and dropped.
   - Without `Count`, nothing is written: the answer has `EvalID: ""`, `EvalCreateIndex: 0`, the current `JobModifyIndex` and `Index` = the state's index.
-  - In the write, each 400 with its text: a group the job does not have (`ERR_SCALE_NO_SUCH_GROUP = "task group not found in job"`); an active deployment (status `running`) of the job (`ERR_SCALE_DEPLOYMENT = "job scaling blocked due to active deployment"`, the docs' 400); a `Count` outside the group's `Scaling.Min`/`Max` when the group has a scaling policy (`ERR_SCALE_BOUNDS = "count is outside the scaling policy's bounds"`); `EnforceIndex` with a `JobModifyIndex` other than the job's (`ERR_SCALE_INDEX = "job modify index does not match"`). A missing job is 404.
-  - Effect: the job with the group's new count is registered by register's version rule (Q24; an unchanged count keeps the version), with an evaluation triggered by `TRIGGER_JOB_SCALING = "job-scaling"` (provisional, next to the other triggers). The answer is register's shape.
+  - In the write, each 400 with its text: a group the job does not have (`ERR_SCALE_NO_SUCH_GROUP = "task group not found in job"`); an active deployment (status `running`) of the job (`ERR_SCALE_DEPLOYMENT = "job scaling blocked due to active deployment"`, the docs' 400, recorded `backlog` `scale-deploying`, Q134); a `Count` outside the group's `Scaling.Min`/`Max` when the group has a scaling policy (`ERR_SCALE_BOUNDS = "count is outside the scaling policy's bounds"`); `EnforceIndex` with a `JobModifyIndex` other than the job's (`ERR_SCALE_INDEX = "job modify index does not match"`). A missing job is 404.
+  - Effect: the job with the group's new count is registered by register's version rule (Q24), with an evaluation triggered by `TRIGGER_JOB_SCALING = "job-scaling"` (provisional, next to the other triggers). The answer is register's shape.
+  - Revised by Q134 (H21, recorded `backlog` `scale-same`, `scale-two`): a scale writes a new version even when the count is unchanged; the job, its evaluation and the answer's `Index` are three ranks; the answer carries `KnownLeader: true`.
 - **Q43 (validate, provisional):** the body is `{Job}` as in register; a body without a `Job` key is taken as the job itself (the docs say the body "contains the entire job file"). The job is canonicalized and validated as in register. The answer is 200 `{DriverConfigValidated: false, ValidationErrors, Warnings: "", Error}`: `ValidationErrors` is the list of problems (`null` when none) and `Error` their multierror text (`""` when none). Driver configs are not validated (no client), hence `false`. A malformed body is 400 `ERR_BAD_BODY`. No index headers (nothing is read from the state).
 - **Q44 (periodic force, provisional):** the route asks the leader's dispatcher for a forced launch and writes it itself, so the answer can carry its evaluation. A missing job is 404 `job not found`; every other `ForceError` is a 500 with its text, and without a leader handle the answer is 500 `ERR_NO_LEADER = "No cluster leader"`. The child and its `periodic-job` evaluation are written as the outbox's launches are (Task 20). The answer is `{EvalCreateIndex, EvalID, Index}` plus the write meta fields (Q46).
 - **Q45 (dispatch, provisional beyond the docs):**
@@ -3313,7 +3315,7 @@ Not in H19:
   - A resumed deployment is evaluated in the same write as its status change (recorded).
   - A watcher evaluation carries `CreateTime` and `ModifyTime` (the write's time) and no `JobModifyIndex` (zero, left out). Recorded for the resume (21); every other watcher evaluation (health, promotion, failure by hand) is stamped the same way (provisional).
   - Pause and resume set every group's `RequireProgressBy` to the write's time plus the group's `ProgressDeadline` (provisional: recorded only as set, from the pause on, with times normalized; 20, 21).
-- **Q119 (job status; revises Q30; provisional):**
+- **Q119 (job status; revises Q30; recorded by H21 where Q134 and Q137 say so, provisional otherwise):**
   - A job that is not stopped is:
     - `running` with a non-terminal allocation, or as a periodic or parameterized parent (as before);
     - `running` with a non-terminal deployment (`running`, `paused`, `pending`; recorded for `running`);
@@ -3321,18 +3323,15 @@ Not in H19:
     - `dead` after it ran (as before).
   - A stopped job keeps its status while a `job-deregister` evaluation of it is pending, and is `dead` after (recorded). Meanwhile it counts as live, so deleting its namespace or node pool is refused until that evaluation ends (indefinitely while the broker is paused), and garbage collection and `prohibit_overlap` treat it as live (provisional).
   - A deployment that turns terminal on its own write recomputes its job's status in that write (provisional). Its creation and its other status changes do not (recorded: the plan that creates it, 4, leaves the job `pending`).
-  - To record when the reference is up:
-    - a service job without an `update` block (no deployment) that cannot be placed;
-    - a paused deployment's job;
-    - a stop whose evaluation is still pending at a read;
-    - deleting the namespace or node pool of a stopped job whose `job-deregister` evaluation is still pending (the broker paused).
+  - Recorded by H21 (Q134; `backlog` `mp0-read`, `pd-read`, `nj-stopped`, `nj-dead`, `ns2-delete`, `p2-delete`): a service job with `Update.MaxParallel` 0 that cannot be placed stays `pending`; a paused deployment's job stays `running`; a stop keeps the job's status while its evaluation is pending; the namespace and node pool of such a job cannot be deleted (500, the recorded texts).
+  - Added by Task 107's replay (Q137, recorded): a job that had a deployment has run, so without allocations and with nothing waiting it is `dead` (`fd-dead`); a stopped system job (not sysbatch) is `dead` at once (`backlog` `jobs`: `sy` at its stop's index). Still provisional: GC and `prohibit_overlap` treating a stopping job as live, and the recompute on a deployment's terminal write.
 - **Q120 (defaults and children, recorded):**
   - Registration fills `Periodic.TimeZone` with `"UTC"` when it is empty and `ParameterizedJob.Payload` with `"optional"` when it is empty. An explicit value stays.
   - A dispatched child keeps its parent's `ParameterizedJob`. It is still no parameterized parent (provisional, ronin's earlier answers kept): dispatching from it is refused (`job is not parameterized`), and the job list stub says `ParameterizedJob: false` for it.
   - Schedules still read an empty time zone as UTC, so restored jobs without it behave the same.
-  - A child dispatched without a payload stores `Payload` `"AA=="`, one zero byte (recorded, 17). ronin reads it as the snappy block format's encoding of an empty input and stores every payload in that format, as one literal per 64 KiB (Task 96, provisional): a real compressor may store a compressible payload in fewer bytes. To record: a dispatch with a payload.
+  - A child dispatched without a payload stores `Payload` `"AA=="`, one zero byte (recorded, 17). ronin reads it as the snappy block format's encoding of an empty input and stores every payload in that format, as one literal per 64 KiB (Task 96, provisional): a real compressor may store a compressible payload in fewer bytes. Settled by Q133 (H21, recorded `backlog` `payload-events`, `child-hello`, `child-hello-versions`): the snappy block is what the reference stores and streams (`BRBoZWxsbw==` for `hello`), `GET /v1/job/:id` shows the decoded bytes, `/versions` the stored ones. Whether a real compressor stores a compressible payload in fewer bytes stays unrecorded.
 - **Q121 (answers, recorded):**
-  - `PUT` and `DELETE /v1/var/:path` answer `Vary: Origin` in place of `Vary: Accept-Encoding`. Whether they compress is unrecorded, so they keep compressing. Their error answers say `Vary: Origin` too, except the trailing-slash redirect and the 413 for an oversized body, which answer before the route (provisional; only successes are recorded).
+  - Revised by Q129 and Q135 (H21, re-recorded `variables`): every variables answer carries `Vary: Accept-Encoding` and then `Vary: Origin`, errors included, and compresses; the 307 for a path with `//` carries `Vary: Accept-Encoding` only (`path-double-slash`), and a path ending in `/` is its own variable. The 413 for an oversized body, answered before the route, stays provisional. The first reading, "`Vary: Origin` in place of `Vary: Accept-Encoding`", was the recorder keeping the last of two header lines.
   - Periodic force, dispatch and stable answer only `X-Nomad-Index` from the query meta.
   - The bodies have only the recorded keys: force `{EvalCreateIndex, EvalID, Index}`, dispatch `{DispatchedJobID, EvalCreateIndex, EvalID, Index, JobCreateIndex}`, stable `{"Index"}` (recorded, steps `force`, `dispatch`, `stable`). The other unrecorded write answers keep Q46's meta fields (provisional).
   - `evaluate` writes its evaluation with the job's `ModifyIndex` as `JobModifyIndex`, and answers it (recorded: `events.json` 8, after the job turned `running` at 5; `evaluations.json` `force-evaluate`). This revises Q26.
@@ -3590,7 +3589,7 @@ Not in H20:
     - a dispatched or periodic child has none;
     - a changed registration whose source was discarded as oversized stores none for its new version (unrecorded): the previous version's is not carried forward, so `/v1/job/:id/submission?version=n` never serves a source the spec did not come from. Older versions keep theirs, and the write prunes as any new version does (`commit::Submission::Discarded`).
   - Snapshots carry them as record 29, with no table-index record.
-  - An unchanged registration writes neither the job nor its version: its answer's `JobModifyIndex` is the stored one, and only its evaluation is written, at a new index, naming that `JobModifyIndex` (recorded `sj-unchanged` and `sj-versions`, found in Task 102's replay). Provisional: the job object itself is not rewritten (no read shows it), and a scale to the group's current count is such an unchanged write, answering the stored `JobModifyIndex` (which an `EnforceIndex` scale then accepts). Provisional as well: an unchanged registration of a periodic or parameterized parent is an empty write, with no evaluation and no `Job` event.
+  - An unchanged registration writes neither the job nor its version: its answer's `JobModifyIndex` is the stored one, and only its evaluation is written, at a new index, naming that `JobModifyIndex` (recorded `sj-unchanged` and `sj-versions`, found in Task 102's replay). Revised by Q134 (H21, recorded `backlog` `ur-again`, `ur-read`, `ur-versions`, `scale-same`): the answer's `JobModifyIndex` is the stored job's `ModifyIndex`, the job and its version are not rewritten, and a scale to the group's current count is no unchanged write: it writes a new version. Provisional as well: an unchanged registration of a periodic or parameterized parent is an empty write, with no evaluation and no `Job` event.
   - A revert answers with the read headers, `X-Nomad-KnownLeader: false` and `X-Nomad-LastContact: 0`, unlike register (recorded `sj-revert`, Task 102).
 - **Q125 (version retention; recorded):**
   - A job keeps its six newest versions (`JOB_TRACKED_VERSIONS`).
@@ -3610,7 +3609,7 @@ Not in H20:
   - Only deleted jobs emit events: a job a collection writes but keeps (a status refresh) emits none.
   - A deviation: the reference writes even when nothing is collected; ronin does not.
   - Found in Task 102's replay of the GC part:
-    - a `job-deregister` evaluation (stop or purge) is of type `service` whatever the job's type (`commit::DEREGISTER_EVAL_TYPE`). Recorded only for the stop of batch job `gcj` (`events-after-gc`) and for service jobs; provisional for the purge of a batch job and for system and sysbatch jobs. Consequences in ronin: the service scheduler runs these evaluations, the broker queues them under `service`, and the GC ages a stopped batch job's deregister evaluation by `eval_threshold`, not `batch_eval_threshold` (`gc.rs`, which keys on the evaluation's type);
+    - a `job-deregister` evaluation (stop or purge) is of type `service` whatever the job's type (`commit::DEREGISTER_EVAL_TYPE`). Recorded for the stop of batch job `gcj` (`events-after-gc`), for service jobs, and by H21 for the purge of a batch job and the stops of a system and a sysbatch job (Q134, `backlog` `deregister-evaluations`). Consequences in ronin: the service scheduler runs these evaluations (chosen by the evaluation's type, not the job's, since Task 107: `sy-stop-done` and `sb-stop-done` annotate every group, Q137), the broker queues them under `service`, and the GC ages a stopped batch job's deregister evaluation by `eval_threshold`, not `batch_eval_threshold` (`gc.rs`, which keys on the evaluation's type);
     - `GET /v1/job/:id` answers at the job's own `ModifyIndex`, not the jobs table's (recorded `gcj-dead`, read after `svc` was stopped at a later index); a missing job answers at the table's index.
 - **Q127 (reconcile; recorded):**
   - One write recomputes and writes every job's summary at its index, and moves the summary table's index even when there are no jobs.
@@ -3626,18 +3625,18 @@ Not in H20:
   - Observed on the 2.0.7 reference, 2026-12-19 — `docs/protocol/http-api.md` (`DELETE /v1/evaluations`), and agreeing with the recording (`del-by-id` 40, `del-filter` 41, `pv-evals-after` 40):
     - a body that is no JSON object (nor `null`) is `json: cannot unmarshal <kind> into Go value of type structs.EvalDeleteRequest` (`GO_DELETE_REQUEST`);
     - an `EvalIDs` element of the wrong type is `json: cannot unmarshal <kind> into .EvalIDs.<i> of type string`, `i` zero-based, without "Go struct field";
-    - a delete by ID writes at a new index, moves the evaluations' table index and writes the new status of each affected job (a pending service job without allocations whose only evaluation was deleted is `dead`, at the delete's index), leaving the summaries alone;
+    - a delete by ID writes at a new index, moves the evaluations' table index and writes the new status of each affected job (a pending service job without allocations whose only evaluation was deleted is `dead`, at the delete's index), leaving the summaries alone; revised by Q134 (H21, recorded `backlog` `pj-summary-after-delete`): the summary of an affected child's parent is refreshed at the delete's index;
     - a delete by filter takes a new index, which it answers, but moves no table index and writes no job; the evaluations are deleted all the same;
     - a deleted evaluation's 404 answers the evaluations' table index.
   - `GET /v1/evaluation/:id` answers at the evaluation's own `ModifyIndex`, not the table's (recorded `pv-eval-still`, read after `del-by-id` moved the table; found in Task 102's replay). Provisional: with `related` as well.
-  - Unverified: `GET /v1/allocation/:id`, `/v1/node/:id`, `/v1/deployment/:id` and `/v1/job/:id/summary` still answer at their table's index. Every recording of them fits either rule (the object's `ModifyIndex` equals the table's there), so a probe that writes another object first would settle it.
+  - Settled by Q130 (H21, recorded `backlog` `da-deployment-read`, `da-summary`; `backlog-client` `pa-allocation`, `node`): `GET /v1/allocation/:id`, `/v1/node/:id`, `/v1/deployment/:id` and `/v1/job/:id/summary` answer at the object's own `ModifyIndex` too.
   - Provisional:
     - only evaluations are deleted, not their allocations;
     - the leader drops deleted evaluations from the broker and the blocked tracker, so resuming does not deliver them; a run's writes committed after its evaluation was deleted do not write it back (not its completion, nor a cancel or failure of it), while its new follow-ups are written;
     - after a delete by ID a job's status is computed as if it had run (`dead` with nothing live or waiting), beyond the one observed case;
     - the IDs are checked in order and the first bad one answers (a short ID, then a missing one); a 36-character ID that is no UUID answers `eval not found`;
     - an empty `EvalIDs` or `Filter` counts as not given, and an ID named twice is deleted and counted once;
-    - a delete by ID that changes a job's status emits no `Job` event (unverified: no recording watched the event stream across one).
+    - a delete by ID that changes a job's status emits no `Job` event (recorded by H21, Q134: `backlog` `delete-events`).
   - A filter that does not parse answers 500 with ronin's filter error text (a deviation from go-bexpr's text).
 
 ### H20 Interfaces
@@ -3914,8 +3913,20 @@ Probed 2026-12-19 against `hashicorp/nomad:2.0.7` (`-dev`), unplaceable jobs in 
     - sends no event, not even for the job status it changes (Q128's "unverified" line, now recorded).
     - Recorded by Task 104: `Children` `{Pending: 5}` became `{Pending: 4, Dead: 1}` at the delete's index (`backlog` `pj-summary-before-delete`, `pj-summary-after-delete`, `delete-events`).
 - **Q135 (variables, recorded; revises Q121):**
-  - Every variables answer carries `Vary: Accept-Encoding` and then `Vary: Origin`, errors and redirects included, and compresses like any other answer.
+  - Every variables answer carries `Vary: Accept-Encoding` and then `Vary: Origin`, errors included, and compresses like any other answer.
+  - Corrected by Task 107: the 307 for a path with `//` is the exception, with `Vary: Accept-Encoding` only (recorded `variables` `path-double-slash`). The earlier "redirects included" was wrong.
   - A path ending in `/` is its own variable: no redirect, no trimming.
+- **Q136 (job IDs containing `/`; Task 107):** a dispatched or periodic child's ID holds a `/` (`pj/dispatch-1797717531-8567fb69`), and the recorded requests send it unencoded (`backlog` `child-hello`, `child-hello-versions`). Before routing, `job_paths::encode_job_id` percent-encodes the `/` of the ID, so the one-segment routes match and their `Path` decodes it again.
+  - The rule: the rest of the path after `/v1/job/` that ends in `/<sub-route>` (`evaluate`, `versions`, `summary`, `submission`, `evaluations`, `allocations`, `deployment`, `deployments`, `plan`, `revert`, `scale`, `stable`, `periodic/force`, `dispatch`, `dispatch/payload`) after a non-empty ID is that sub-route of the ID, whatever the method; any other rest is the ID as a whole, the job's own route. So `POST /v1/job/pj/dispatch` dispatches `pj` (recorded `dispatch-hello`), and `GET /v1/job/pj/dispatch-…/versions` lists the child's versions (recorded).
+  - Provisional (unrecorded): `GET /v1/job/pj/dispatch` is the dispatch route's 405, not a read of a job `pj/dispatch`; a job whose own ID ends in a sub-route's name (`a/versions`) is reachable only percent-encoded; an encoded `%2F` stays part of the ID; `/v1/job/a/` and `/v1/job/a/bogus` read the jobs `a/` and `a/bogus` (404 `job not found` with the read headers, where they were axum's empty 404 before); a path with an empty segment (`//`) is left as it is.
+- **Q137 (Task 107's replay of `backlog`, recorded):** what the dev agent did differently, each fixed in ronin with a test:
+  - a scale with a `Count` needs no `Message` or `Error` (`scale-same`; Q42);
+  - a failed deployment of the job's version places no missing allocation: its watcher evaluation has `Place` 0 and `QueuedAllocations` 0, so no new blocked evaluation is made and the old one is canceled (`fd-evaluations`; `reconcile::fill`);
+  - a job that had a deployment has run: with no allocation and nothing waiting it is `dead`, here in the write that completes the watcher's evaluation (`fd-dead`; `summary::status_of`); a job that never had a deployment or an allocation stays `pending` (`sb`, `dead` only at its stop's completion, 44);
+  - a stopped system job (not sysbatch) is `dead` at once, in its stop's write (`backlog` `jobs`: `sy` at 41; provisional for one with live allocations);
+  - the evaluation's type picks the scheduler: a stopped system or sysbatch job's `job-deregister` evaluation (type `service`) runs the service scheduler, which annotates every group with zeros and queues 0 (`sy-stop-done`, `sb-stop-done`);
+  - a job `Update` with `MaxParallel` 0 gets no `Stagger` default; one that leaves `MaxParallel` out or sets it gets both (`mp0-read`; `system` `svc-dead`). The group's update is filled as before.
+  - No deviation was added: every step replays against the client-free dev agent.
 
 ### H21 Interfaces
 
@@ -3925,6 +3936,7 @@ Probed 2026-12-19 against `hashicorp/nomad:2.0.7` (`-dev`), unplaceable jobs in 
 - **`ronin-http`:**
   - `query::go_bool(name: &str, value: &str) -> Result<bool, ApiError>` gives Q131's parse and its 500. Every boolean query parameter goes through it, through a serde `deserialize_with` named `go_bool_param`.
   - `ApiError::BadFilterField` names Q132's text. `ronin_structs::filter::Filter::matches` reports an unknown first selector part as `FilterError::UnknownField(String)`.
+  - `job_paths::{encoded_path, encode_job_id, SUB_ROUTES}` (Task 107, Q136): `router` maps every request through `encode_job_id` before any route matches.
 - **`ronin-server`:**
   - `Write::Scale` writes the job version whatever the count.
   - `delete_evals` refreshes parents' summaries.
@@ -4036,9 +4048,9 @@ Probed 2026-12-19 against `hashicorp/nomad:2.0.7` (`-dev`), unplaceable jobs in 
 - The plan: the H21 row, Q6, Q11, Q33, Q42, Q119–Q121, Q124, Q126 and Q128 marked settled or revised, pointing at Q129–Q135.
 - `docs/protocol/http-api.md`.
 
-- [ ] **Step 1:** run `./dev compat-api backlog`, and fix every violation in ronin. Add a deviation only for what ronin cannot do without a client. Then run all 12 defaults → 0 violations, five times for `backlog`.
-- [ ] **Step 2:** update the earlier Q-entries as listed. Every rule that H21's recordings settle loses "provisional".
-- [ ] **Step 3:** the full suite, the gates, coverage and mutants. **Commit** `test: the backlog scenario replays against the dev agent`.
+- [x] **Step 1:** run `./dev compat-api backlog`, and fix every violation in ronin. Add a deviation only for what ronin cannot do without a client. Then run all 12 defaults → 0 violations, five times for `backlog`. (Q136, Q137; no deviation.)
+- [x] **Step 2:** update the earlier Q-entries as listed. Every rule that H21's recordings settle loses "provisional".
+- [x] **Step 3:** the full suite, the gates, coverage and mutants. **Commit** `test: the backlog scenario replays against the dev agent`.
 
 ### H21 Review Focus
 

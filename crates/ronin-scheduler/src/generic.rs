@@ -150,13 +150,20 @@ fn reconciled<V: ClusterView>(
     input: &EvalInput<'_>,
 ) -> Result<(Reconciled, bool), Unsupported> {
     let eval = input.eval;
-    let kind = input
-        .job
-        .map_or(eval.r#type.as_str(), |j| j.r#type.as_str());
-    let system = SYSTEM_TYPES.contains(&kind);
-    if !system && !GENERIC_TYPES.contains(&kind) {
-        return Err(Unsupported::JobType(kind.to_owned()));
+    let job_type = input.job.map_or("", |j| j.r#type.as_str());
+    // The evaluation's type picks the scheduler: a stopped system job's
+    // `job-deregister` evaluation is `service` and runs the service
+    // scheduler (recorded `backlog` `sy-stop-done`, `sb-stop-done`).
+    let kind = if eval.r#type.is_empty() {
+        job_type
+    } else {
+        eval.r#type.as_str()
+    };
+    let known = |t: &str| SYSTEM_TYPES.contains(&t) || GENERIC_TYPES.contains(&t);
+    if let Some(unknown) = [job_type, kind].into_iter().find(|t| !known(t)) {
+        return Err(Unsupported::JobType(unknown.to_owned()));
     }
+    let system = SYSTEM_TYPES.contains(&kind);
     let r = if system {
         reconcile_system(
             view,

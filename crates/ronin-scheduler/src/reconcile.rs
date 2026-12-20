@@ -486,9 +486,20 @@ impl GroupCtx<'_> {
         *slots = kept;
     }
 
-    /// Places new allocations up to `count` at the lowest free indexes.
+    /// Places new allocations up to `count` at the lowest free indexes;
+    /// none while this version's deployment of the group failed (recorded
+    /// `backlog` `fd-evaluations`: the watcher's evaluation places 0).
     fn fill(&self, slots: &[Slot<'_>], count: usize, out: &mut Reconciled) -> usize {
-        let missing = count.saturating_sub(slots.len());
+        let failed = self
+            .current
+            .filter(|d| d.status == "failed")
+            .and_then(|d| self.state(d))
+            .is_some();
+        let missing = if failed {
+            0
+        } else {
+            count.saturating_sub(slots.len())
+        };
         let mut indexes = Indexes::of(slots.iter().map(Slot::name));
         for _ in 0..missing {
             let index = indexes.claim();

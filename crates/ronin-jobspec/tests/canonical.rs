@@ -260,6 +260,30 @@ fn only_service_and_system_jobs_get_an_update_strategy() {
     }
 }
 
+// req: JS-004 (a job `Update` with `MaxParallel` 0 gets no `Stagger`,
+// one that leaves `MaxParallel` out or sets it gets both defaults; its
+// group's update is filled as always: recorded `backlog` `mp0-read`,
+// `system` `svc-dead`)
+#[test]
+fn a_zero_max_parallel_job_update_gets_no_stagger() {
+    for kind in ["service", "system"] {
+        let mut raw = batch(kind);
+        raw["Update"] = json!({"MaxParallel": 0});
+        let j = job(&raw);
+        assert_eq!((j.update.max_parallel, j.update.stagger), (0, 0), "{kind}");
+        raw["Update"] = json!({"MaxParallel": 2});
+        let u = job(&raw).update;
+        assert_eq!((u.max_parallel, u.stagger), (2, 30 * SECOND), "{kind}");
+        raw["Update"] = json!({"Canary": 1});
+        let u = job(&raw).update;
+        assert_eq!((u.max_parallel, u.stagger), (1, 30 * SECOND), "{kind}");
+    }
+    let mut raw = batch("service");
+    raw["Update"] = json!({"MaxParallel": 0});
+    let group = job(&raw).task_groups.unwrap()[0].update.clone().unwrap();
+    assert_eq!((group.max_parallel, group.stagger), (0, 30 * SECOND));
+}
+
 // req: JS-004 (zeros the docs give defaults for: job priority, datacenters,
 // task CPU and memory)
 #[test]

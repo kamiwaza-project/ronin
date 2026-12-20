@@ -577,6 +577,33 @@ mod scale {
             (status, body.as_str()),
             (StatusCode::NOT_FOUND, "job not found")
         );
+        // An `Error` alone describes an event too.
+        let got = ok(
+            &api,
+            "POST",
+            "/v1/job/web/scale",
+            &json!({"Target": {"Group": "g"}, "Error": "why"}),
+        )
+        .await;
+        assert_eq!(got["EvalID"], "");
+    }
+
+    // req: API-003 (a scale with a count needs no Message or Error:
+    // recorded `backlog` `scale-same`, `scale-two`)
+    #[tokio::test]
+    async fn a_count_needs_no_message() {
+        let (api, _log) = writable_api();
+        ok(&api, "PUT", "/v1/jobs", &web(1)).await;
+        let got = ok(
+            &api,
+            "POST",
+            "/v1/job/web/scale",
+            &json!({"Count": 2, "Target": {"Group": "g"}}),
+        )
+        .await;
+        assert_ne!(got["EvalID"], "");
+        let job = ok(&api, "GET", "/v1/job/web", &Value::Null).await;
+        assert_eq!(job["TaskGroups"][0]["Count"], 2);
     }
 
     // req: API-003 (scale request errors: 400 texts of Q42, 404 for a
@@ -595,10 +622,7 @@ mod scale {
                 json!({"Count": -1, "Target": {"Group": "g"}, "Message": "x"}),
                 ERR_SCALE_NEGATIVE,
             ),
-            (
-                json!({"Count": 1, "Target": {"Group": "g"}}),
-                ERR_SCALE_NO_MESSAGE,
-            ),
+            (json!({"Target": {"Group": "g"}}), ERR_SCALE_NO_MESSAGE),
             (
                 json!({"Count": 1, "Target": {"Group": "nope"}, "Message": "x"}),
                 "task group not found in job",
@@ -1128,6 +1152,143 @@ mod dispatch {
         ] {
             let (status, text) = status_and_text(&api, "POST", uri, &body).await;
             assert_eq!((status, text.as_str()), want, "{uri} {body}");
+        }
+    }
+
+    /// Job IDs containing `/` (a dispatched or periodic child's) on the
+    /// `/v1/job/` routes, sent unencoded as the reference's clients send
+    /// them (recorded `backlog` `child-hello`, `child-hello-versions`;
+    /// plan Q136).
+    mod slashed_ids {
+        use super::*;
+
+        /// An API with `param` and one dispatched child, and its ID.
+        async fn with_child() -> (Api, String) {
+            let (api, _log) = writable_api();
+            ok(&api, "PUT", "/v1/jobs", &param("optional", &[])).await;
+            let got = dispatched(&api, "/v1/job/param/dispatch", &json!({})).await;
+            let id = got["DispatchedJobID"].as_str().unwrap().to_owned();
+            assert!(id.starts_with("param/dispatch-"), "{id}");
+            (api, id)
+        }
+
+        // req: API-001 (a child's read, versions, summary, evaluations,
+        // allocations and deployments take its unencoded ID; recorded
+        // `child-hello`, `child-hello-versions`)
+        #[tokio::test]
+        async fn the_routes_of_a_child_take_its_unencoded_id() {
+            let (api, id) = with_child().await;
+            let job = ok(&api, "GET", &format!("/v1/job/{id}"), &Value::Null).await;
+            assert_eq!(job["ID"], json!(id));
+            let versions = ok(&api, "GET", &format!("/v1/job/{id}/versions"), &Value::Null).await;
+            assert_eq!(versions["Versions"][0]["ID"], json!(id));
+            let summary = ok(&api, "GET", &format!("/v1/job/{id}/summary"), &Value::Null).await;
+            assert_eq!(summary["JobID"], json!(id));
+            let evals = ok(
+                &api,
+                "GET",
+                &format!("/v1/job/{id}/evaluations"),
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(evals[0]["JobID"], json!(id));
+            for sub in ["allocations", "deployments"] {
+                let list = ok(&api, "GET", &format!("/v1/job/{id}/{sub}"), &Value::Null).await;
+                assert_eq!(list, json!([]), "{sub}");
+            }
+        }
+
+        // req: API-001 (the parent's dispatch is still the dispatch route
+        // beside its children's longer IDs; recorded `dispatch-hello`)
+        #[tokio::test]
+        async fn the_parents_dispatch_is_still_routed() {
+            let (api, _first) = with_child().await;
+            let got = dispatched(&api, "/v1/job/param/dispatch", &json!({})).await;
+            let second = got["DispatchedJobID"].as_str().unwrap();
+            assert!(second.starts_with("param/dispatch-"), "{second}");
+            assert!(got["EvalID"].as_str().is_some(), "{got}");
+        }
+
+        // req: API-001 (a child is stopped by its unencoded ID)
+        #[tokio::test]
+        async fn a_child_is_stopped_by_its_unencoded_id() {
+            let (api, id) = with_child().await;
+            ok(&api, "DELETE", &format!("/v1/job/{id}"), &Value::Null).await;
+            let job = ok(&api, "GET", &format!("/v1/job/{id}"), &Value::Null).await;
+            assert_eq!(job["Stop"], true);
+        }
+
+        // req: API-001 (plan Q136: the ID before a sub-route's name, or the
+        // whole rest, has its `/` encoded; other paths are left alone)
+        #[test]
+        fn encoded_paths() {
+            use ronin_http::job_paths::{SUB_ROUTES, encoded_path};
+            for sub in SUB_ROUTES {
+                assert_eq!(
+                    encoded_path(&format!("/v1/job/p/periodic-1/{sub}")).as_deref(),
+                    Some(format!("/v1/job/p%2Fperiodic-1/{sub}").as_str()),
+                    "{sub}"
+                );
+                assert_eq!(encoded_path(&format!("/v1/job/p/{sub}")), None, "{sub}");
+                assert_eq!(encoded_path(&format!("/v1/job//{sub}")), None, "{sub}");
+            }
+            for (path, want) in [
+                ("/v1/job/p/periodic-1", Some("/v1/job/p%2Fperiodic-1")),
+                ("/v1/job/a/b/c", Some("/v1/job/a%2Fb%2Fc")),
+                ("/v1/job/a//versions", None),
+                ("/v1/job/a//b", None),
+                ("/v1/job/a/", Some("/v1/job/a%2F")),
+                ("/v1/job/a/xversions", Some("/v1/job/a%2Fxversions")),
+                ("/v1/job/a", None),
+                ("/v1/job/", None),
+                ("/v1/jobs/a/b", None),
+                ("/v1/var/a/b", None),
+            ] {
+                assert_eq!(encoded_path(path).as_deref(), want, "{path}");
+            }
+        }
+
+        // req: API-001 (provisional rule, plan Q136: a path ending in a
+        // sub-route's name is that sub-route of the ID before it, whatever
+        // the method; any other path is the job read of the whole rest)
+        #[tokio::test]
+        async fn a_trailing_sub_route_name_wins() {
+            let (api, id) = with_child().await;
+            // `GET …/param/dispatch` is the dispatch route, not a read of
+            // the job `param/dispatch`.
+            let (status, text) =
+                status_and_text(&api, "GET", "/v1/job/param/dispatch", &Value::Null).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (StatusCode::METHOD_NOT_ALLOWED, "Invalid method")
+            );
+            // A job named `a/versions` is read only percent-encoded;
+            // unencoded, the path is the versions of `a`.
+            let mut named = web(1);
+            named["Job"]["ID"] = json!("a/versions");
+            named["Job"]["Name"] = json!("a/versions");
+            ok(&api, "PUT", "/v1/jobs", &named).await;
+            let (status, _) =
+                status_and_text(&api, "GET", "/v1/job/a/versions", &Value::Null).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            let job = ok(&api, "GET", "/v1/job/a%2Fversions", &Value::Null).await;
+            assert_eq!(job["ID"], "a/versions");
+            // No sub-route's name at the end: the whole rest is the ID.
+            let (status, text) =
+                status_and_text(&api, "GET", "/v1/job/a/bogus", &Value::Null).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (StatusCode::NOT_FOUND, "job not found")
+            );
+            let (status, text) = status_and_text(&api, "GET", "/v1/job/param/", &Value::Null).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (StatusCode::NOT_FOUND, "job not found")
+            );
+            // The query stays with the path.
+            let r = common::get(api.clone(), &format!("/v1/job/{id}/versions?pretty")).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert!(common::text(r).await.ends_with("}\n"));
         }
     }
 }

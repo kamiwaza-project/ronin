@@ -589,6 +589,44 @@ fn other(id: &str, node: &str, cpu: i64) -> Allocation {
     a
 }
 
+// req: SCH-001 (a stopped system or sysbatch job's `job-deregister`
+// evaluation is of type `service` and runs the service scheduler: every
+// group annotated, all zeros but its stops, and queued 0; recorded
+// `backlog` `sy-stop-done`, `sb-stop-done`, plan Q126)
+#[test]
+fn a_service_deregister_of_a_system_job_runs_the_service_scheduler() {
+    for kind in ["system", "sysbatch"] {
+        let j = job(kind, vec![group("g", 100)]);
+        let stopped = Job {
+            stop: true,
+            ..j.clone()
+        };
+        let e = Evaluation {
+            triggered_by: "job-deregister".into(),
+            ..eval("service")
+        };
+        let input = EvalInput {
+            eval: &e,
+            job: Some(&stopped),
+            deployment: None,
+            params: SchedulerParams {
+                algorithm: Algorithm::Binpack,
+                oversubscription: false,
+                node_limit: 100,
+                preemption: ronin_scheduler::select::Preemption::default(),
+            },
+            now: NOW,
+        };
+        let (p, o) = process(&nodes(2), &input, &Seeded::new(1)).unwrap();
+        assert!(p.place.is_empty() && p.stop.is_empty(), "{kind}");
+        let desired = o.annotations.desired_tg_updates.as_ref().unwrap();
+        let g = desired["g"].as_ref().unwrap();
+        assert_eq!((g.place, g.stop, g.ignore), (0, 0, 0), "{kind}");
+        assert_eq!(o.queued.get("g"), Some(&0), "{kind}");
+        assert_eq!(o.status, EvalStatus::Complete);
+    }
+}
+
 // req: SCH-001 (system and sysbatch evaluations end to end)
 #[test]
 fn a_system_job_is_placed_on_every_node_and_complete() {

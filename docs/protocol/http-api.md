@@ -288,6 +288,13 @@ How the scenarios avoid the reference's races:
   - so do `GET /v1/allocation/:id` and `GET /v1/node/:id` (`backlog-client` `pa-allocation`, `node`), against `/v1/allocations` and `/v1/nodes` (`allocations`, `nodes`);
   - `GET /v1/job/:id/deployment` keeps the deployments table's index (`da-deployment`);
   - `GET /v1/job/:id/versions` answers at the job's `ModifyIndex` (`diffs-true`, `ur-versions`).
+- **Job IDs with `/`.** A dispatched child's ID (`pj/dispatch-<time>-<suffix>`) is sent unencoded in the path, and the reference serves it: `GET /v1/job/pj/dispatch-…` and `…/versions` (`child-hello`, `child-hello-versions`), while `POST /v1/job/pj/dispatch` dispatches `pj` (`dispatch-hello`). So a path under `/v1/job/` that ends in a sub-route's name after a non-empty ID is that sub-route of the ID, and any other rest is the job ID as a whole (plan Q136; the cases the recording does not show, such as `GET /v1/job/pj/dispatch` or a job named `a/versions`, are ronin's provisional reading of that rule).
+- **What the replay against ronin's dev agent showed** (plan Q137, Task 107; read from the steps above):
+  - a scale with a `Count` and neither `Message` nor `Error` is accepted (`scale-same`);
+  - after a deployment is failed by hand, the watcher's evaluation places nothing (`Place` 0, `QueuedAllocations` `{"g": 0}`) and makes no blocked evaluation (`fd-evaluations`);
+  - the stopped system job `sy` is `dead` at its stop's index 41, while the sysbatch job `sb` turns `dead` at its stop's completion, 44 (`jobs`);
+  - the `job-deregister` evaluations of the system and sysbatch stops annotate the group with zeros and queue 0, as the service scheduler does for a stopped job (`sy-stop-done`, `sb-stop-done`);
+  - a job `Update` of `{"MaxParallel": 0}` reads back with `Stagger` 0, while its group's update has the defaults, `Stagger` 30 s included (`mp0-read`); `{"MaxParallel": 1}` gets `Stagger` 30 s (`system` `svc-dead`).
 
 ## Covered routes
 

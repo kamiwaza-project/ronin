@@ -11,9 +11,10 @@
 //!   for service jobs: the job's namespace, node pool, priority, region,
 //!   type and datacenters; the job `Update` (`MaxParallel`, `Stagger`
 //!   only; also for system jobs, whose pacing reads it, not for batch
-//!   jobs); the group's count, ephemeral disk, migrate, reschedule, restart
-//!   and update blocks; the task's kill timeout, logs, restart policy (the
-//!   group's) and workload identity;
+//!   jobs; no `Stagger` when `MaxParallel` is 0, recorded `backlog`
+//!   `mp0-read`); the group's count, ephemeral disk, migrate, reschedule,
+//!   restart and update blocks; the task's kill timeout, logs, restart
+//!   policy (the group's) and workload identity;
 //! - public jobspec docs (2.1.x pages): restart and reschedule for batch
 //!   jobs (sysbatch restarts as batch, provisional), no reschedule for
 //!   system and sysbatch jobs, and task resources (100 MHz, 300 MB).
@@ -62,11 +63,14 @@ pub fn canonicalize(raw: &Value, region: &str) -> Result<Job, serde_json::Error>
             .unwrap_or_default()
             .to_owned();
         if matches!(kind.as_str(), "service" | "system") {
-            fill_block(
-                j,
-                "Update",
-                &json!({"MaxParallel": 1, "Stagger": 30 * SECOND}),
-            );
+            fill_block(j, "Update", &json!({"MaxParallel": 1}));
+            // `MaxParallel` 0 turns updates off: no `Stagger` then
+            // (recorded `backlog` `mp0-read`).
+            if let Some(Value::Object(update)) = j.get_mut("Update")
+                && update.get("MaxParallel").and_then(Value::as_i64) != Some(0)
+            {
+                fill(update, &json!({"Stagger": 30 * SECOND}));
+            }
         }
         fill_empty_string(j, "Periodic", "TimeZone", "UTC");
         fill_empty_string(j, "ParameterizedJob", "Payload", "optional");
