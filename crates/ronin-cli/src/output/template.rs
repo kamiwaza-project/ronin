@@ -95,7 +95,8 @@ fn failed(e: &TemplateError) -> String {
     let text = if matches!(e, TemplateError::Parse { .. } | TemplateError::Lex { .. }) {
         text.replacen("template: ", "template: :", 1)
     } else {
-        // shortcut: execution errors keep gotmpl's text, which differs from Go's; fix once a recording has one.
+        // Errors over a named struct match Go's (cli-job-reads/job-status-template, job-inspect-template).
+        // shortcut: errors over untyped maps (nested structs, alloc and eval status -t) keep gotmpl's text; fix once recorded.
         text
     };
     format!("{ERR_FORMATTING} {text}")

@@ -1,7 +1,7 @@
 //! Looking a job, allocation or evaluation up by ID prefix
 //! (`docs/protocol/cli.md`, "Prefixes (Q13)").
 //!
-//! An ID that equals the prefix wins over longer matches
+//! The one ID that equals the prefix wins over longer matches
 //! (`cli-job-reads/job-status`: `web` beside `web2`); otherwise one match is
 //! the ID, none is an error and several are listed. A match gives the stub's
 //! ID and namespace: the reads after it send `namespace=<ns>`
@@ -146,8 +146,8 @@ async fn list(
     serde_json::from_slice(&resp.body).map_err(|e| fail(&e))
 }
 
-/// The ID and namespace of the item whose ID equals `prefix`, else of the
-/// only match; no match is `<none> "<prefix>" found`, several are `many`.
+/// The ID and namespace of the only item whose ID equals `prefix`, else of
+/// the only match; no match is `<none> "<prefix>" found`, several are `many`.
 fn pick(
     items: &[Value],
     prefix: &str,
@@ -155,8 +155,11 @@ fn pick(
     many: impl FnOnce(&[Value]) -> CliError,
 ) -> Result<(String, String), CliError> {
     let found = |i: &Value| (cell(i, "ID"), cell(i, "Namespace"));
-    if let Some(exact) = items.iter().find(|i| cell(i, "ID") == prefix) {
-        return Ok(found(exact));
+    // Only a unique exact ID wins: the same ID in several namespaces
+    // (`-namespace=*`) falls through to `many` (Q13, unrecorded).
+    let exact: Vec<_> = items.iter().filter(|i| cell(i, "ID") == prefix).collect();
+    if let [one] = exact[..] {
+        return Ok(found(one));
     }
     match items {
         // shortcut: Rust's {:?} quoting stands in for Go's %q; differs only for unusual characters, fix once recorded.
@@ -349,6 +352,16 @@ mod tests {
         assert_eq!(got.unwrap(), ("<uuid:2>".into(), "default".into()));
         let (got, _) = recorded_lookup(Kind::Eval, "cli-alloc-eval", "eval-status");
         assert_eq!(got.unwrap(), ("<uuid:1>".into(), "default".into()));
+        // The same ID in two namespaces (`-namespace=*`) lists both (Q13, unrecorded).
+        let twice = serde_json::json!([
+            {"ID": "web", "Namespace": "a"},
+            {"ID": "web", "Namespace": "b"},
+            {"ID": "web2", "Namespace": "a"},
+        ]);
+        let got = pick(twice.as_array().unwrap(), "web", ERR_NO_JOB, |m| {
+            CliError::Failed(m.len().to_string())
+        });
+        assert_eq!(got, Err(CliError::Failed("3".into())));
     }
 
     // req: CLI-002 (no match and a failed lookup print the recorded errors,
