@@ -6,6 +6,7 @@
 //! (nodes and jobs that name no pool). A dev agent writes them before
 //! anything else, at index 1, as the reference does (Q71).
 
+use ronin_jobspec::validate::{Problem, multierror as frame};
 use ronin_state::StateStore;
 use ronin_structs::NodePool;
 use sha2::{Digest, Sha256};
@@ -49,20 +50,12 @@ pub fn validate(pool: &NodePool) -> Result<(), String> {
     Ok(())
 }
 
-/// `errors` as Go's multierror prints them (recorded).
+/// `errors` as Go's multierror prints them (recorded). The frame is
+/// [`ronin_jobspec::validate::multierror`]'s, each error a plain item.
 #[must_use]
 pub fn multierror(errors: &[String]) -> String {
-    let mut text = if errors.len() == 1 {
-        "1 error occurred:".to_owned()
-    } else {
-        format!("{} errors occurred:", errors.len())
-    };
-    for e in errors {
-        text.push_str("\n\t* ");
-        text.push_str(e);
-    }
-    text.push_str("\n\n");
-    text
+    let items: Vec<Problem> = errors.iter().cloned().map(Problem::Text).collect();
+    frame(&items)
 }
 
 /// A pool's hash (provisional, plan Q73: the reference's derivation is not

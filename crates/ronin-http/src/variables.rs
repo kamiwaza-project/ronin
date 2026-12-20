@@ -182,10 +182,14 @@ pub async fn no_path() -> Result<Response, ApiError> {
 }
 
 /// The largest variable write body read: well above the 64 KiB of items
-/// (ronin's own limit; final review of H14). A larger body is refused as
-/// the item size check refuses (`ERR_TOO_BIG`): the reference reads any
-/// body and answers that (recorded `over-one-mib`, 1 MiB + 1 byte; bodies
-/// up to 256 MiB answered alike by `curl`, H23 Task 114).
+/// (ronin's own limit; final review of H14). Any body over it is refused
+/// as the item size check refuses (`ERR_TOO_BIG`), before every other
+/// check: a malformed body, `namespace=*`, a bad `cas` and the rest; only
+/// the `//` redirect comes first (provisional, plan Q135). The reference
+/// reads any body and answers that for oversized items (recorded
+/// `over-one-mib`, 1 MiB + 1 byte; bodies up to 256 MiB answered alike by
+/// `curl`, H23 Task 114); that it would read a larger body whose items are
+/// small is inferred, not observed.
 pub const MAX_BODY: usize = 1024 * 1024;
 
 /// 400: a set without items (recorded `no-items`, `empty-items`).

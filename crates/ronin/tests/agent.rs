@@ -1308,8 +1308,9 @@ async fn snapshot_routes_over_a_socket() {
 }
 
 // req: API-009 (over a socket: a job registered without a node has its
-// evaluation blocked and, with its deployment, is running (plan Q119), and both forms of `/v1/metrics` say so with
-// the agent's node name; plan Q107–Q110)
+// evaluation blocked and, with its deployment, is running (plan Q119), and
+// both forms of `/v1/metrics` say so with the agent's node name; plan
+// Q107–Q110)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_over_a_socket() {
     let args = AgentArgs {

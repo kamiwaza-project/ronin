@@ -14,6 +14,7 @@ indexmap.workspace = true
 jiff.workspace = true
 ronin-core.workspace = true
 ronin-fsm.workspace = true
+ronin-jobspec.workspace = true
 ronin-scheduler.workspace = true
 ronin-state.workspace = true
 ronin-structs.workspace = true

@@ -471,11 +471,12 @@ mod scale {
     }
 
     // req: API-002 (a scale to the current count writes the job as a new
-    // version; the answer has the recorded keys and KnownLeader, and ranks the job's write, then its evaluation's,
-    // then its own index, one apart with nothing else writing; a second
-    // same-count scale enforcing the first answer's JobModifyIndex is
-    // accepted: recorded `backlog` `scale-same`, `scale-same-done`,
-    // `sc-read`, `sc-versions`, `scale-two`; plan Q134)
+    // version; the answer has the recorded keys and KnownLeader, and ranks
+    // the job's write, then its evaluation's, then its own index, one apart
+    // with nothing else writing; a second same-count scale enforcing the
+    // first answer's JobModifyIndex is accepted: recorded `backlog`
+    // `scale-same`, `scale-same-done`, `sc-read`, `sc-versions`,
+    // `scale-two`; plan Q134)
     #[tokio::test]
     async fn a_same_count_scale_writes_a_version() {
         let (api, log) = writable_api();

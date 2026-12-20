@@ -787,7 +787,8 @@ async fn a_blocking_read_waits_for_its_own_variable() {
 // req: VAR-001 (a body far over the 64 KiB limit is refused before it is
 // buffered whole, with the item size refusal the reference answers: no
 // 413, recorded `variables` `over-one-mib`, a body of 1 MiB + 1 byte; H23
-// Task 114)
+// Task 114; any body over 1 MiB, before every other check, provisional,
+// plan Q135)
 #[tokio::test]
 async fn an_oversized_body_is_refused_as_too_big() {
     let (api, _log) = common::writable_api_with_pools();
@@ -803,6 +804,18 @@ async fn an_oversized_body_is_refused_as_too_big() {
         text(r).await,
         "RPC Error:: 400,variables are limited to 64KiB in total size"
     );
+    // Any body over the limit, before every other check: malformed,
+    // `namespace=*`, a bad `cas` (provisional, plan Q135).
+    let over = vec![b'{'; ronin_http::variables::MAX_BODY + 1];
+    for uri in ["/v1/var/x", "/v1/var/x?namespace=*", "/v1/var/x?cas=nope"] {
+        let r = common::send_raw(api.clone(), "PUT", uri, &over).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(
+            text(r).await,
+            "RPC Error:: 400,variables are limited to 64KiB in total size",
+            "{uri}"
+        );
+    }
     // At the limit the body is read and parsed: spaces alone are no item
     // size refusal.
     let body = vec![b' '; ronin_http::variables::MAX_BODY];
@@ -901,8 +914,9 @@ fn vary_lines(r: &Response) -> Vec<&str> {
 // req: API-004 (every variables answer, success or error, carries `Vary:
 // Accept-Encoding` and then `Vary: Origin`, compressed as any other; the
 // `//` redirect only `Vary: Accept-Encoding`; recorded `variables.json`,
-// `events.json`; plan Q135; the 405s, recorded `list-delete`, H23 Task
-// 114)
+// `events.json`; plan Q135; the `DELETE /v1/vars` 405 recorded
+// `list-delete`, H23 Task 114; the `POST /v1/var/x` 405 provisional: no
+// recording shows it)
 #[tokio::test]
 async fn variables_answer_both_vary_values() {
     let (api, _log) = common::writable_api_with_pools();
@@ -916,6 +930,7 @@ async fn variables_answer_both_vary_values() {
         ("PUT", "/v1/var/x?cas=1", r#"{"Items": {"a": "c"}}"#, 409),
         ("DELETE", "/v1/var/x", "", 204),
         ("DELETE", "/v1/vars", "", 405),
+        // Provisional: no recording has a POST to a variable.
         ("POST", "/v1/var/x", "", 405),
     ] {
         let r = gzipped(&api, method, uri, body).await;

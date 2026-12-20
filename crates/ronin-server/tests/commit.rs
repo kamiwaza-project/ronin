@@ -1243,7 +1243,7 @@ mod outbox_parts {
             (j.status.as_str(), j.submit_time),
             ("dead", 7),
             "the status is the refreshed one: nothing runs or waits, and \
-             the job had a deployment (plan Q134, `fd-dead`)"
+             the job had a deployment (plan Q137, `fd-dead`)"
         );
     }
 

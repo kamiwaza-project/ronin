@@ -73,9 +73,10 @@ pub enum ApiError {
         /// Whether a leader is known.
         known_leader: bool,
     },
-    /// 500: the request failed validation.
-    #[error("{}", multierror(.0))]
-    Invalid(Vec<String>),
+    /// 500: the request failed validation; the problems in Go's
+    /// multierror frame ([`validate::multierror`]).
+    #[error("{}", validate::multierror(.0))]
+    Invalid(Vec<Problem>),
     /// 500 with this text: the request was refused.
     #[error("{0}")]
     Refused(String),
@@ -119,7 +120,7 @@ impl From<JoinError> for ApiError {
 impl From<Unsupported> for ApiError {
     fn from(u: Unsupported) -> Self {
         let Unsupported::JobType(kind) = u;
-        Self::Invalid(vec![format!("{INVALID_TYPE}: {kind}")])
+        Self::Invalid(vec![Problem::Text(format!("{INVALID_TYPE}: {kind}"))])
     }
 }
 

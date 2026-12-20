@@ -12,7 +12,10 @@
 # `ModifyIndex` is two writes past its `CreateIndex`, the second
 # registration, so that the node's index does not move during the
 # recording (H23 Task 114: neither the list's index nor a `ModifyIndex`
-# that differs from `CreateIndex` tells the two `ready` states apart).
+# that differs from `CreateIndex` tells the two `ready` states apart). The
+# wait assumes that no other write to the node lands between its creation
+# and its `ready`: one would make the first `ready` two writes past
+# `CreateIndex` already, and the wait end before the second registration.
 # Each placement waits until its deployment is `successful` (healthy after
 # `MinHealthyTime`), so that no read races an allocation's health update.
 name = "backlog-client"

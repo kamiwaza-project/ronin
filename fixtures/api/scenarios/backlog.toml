@@ -16,9 +16,10 @@
 # blocked evaluation makes the leader cancel the older one in a write of its
 # own, which comes before or after the completion from run to run: no step
 # reads the canceled evaluation or a list of evaluations before later writes,
-# so its index is never seen and the ranks stay put. The stream reads name only the Job, Evaluation
-# and Deployment topics: the dev reference's client registers its node again
-# once per recording, at a step that varies, and its frames are left out.
+# so its index is never seen and the ranks stay put. The stream reads name
+# only the Job, Evaluation and Deployment topics: the dev reference's client
+# registers its node again once per recording, at a step that varies, and
+# its frames are left out.
 name = "backlog"
 description = "booleans, unknown filter fields, names, payloads, unchanged registrations, scale, status probes, eval delete, single reads"
 

@@ -8,7 +8,7 @@
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use ronin_jobspec::validate::{Problem, validate, warnings as warnings_of};
+use ronin_jobspec::validate::{validate, warnings as warnings_of};
 use ronin_server::commit::{CommitError, Submission, Write};
 use ronin_server::log::LogError;
 use ronin_structs::{
@@ -96,9 +96,7 @@ pub async fn register(
     };
     let problems = validate(&job);
     if !problems.is_empty() {
-        return Err(ApiError::Invalid(
-            problems.iter().map(Problem::text).collect(),
-        ));
+        return Err(ApiError::Invalid(problems));
     }
     // The job's warnings first, the discarded source's last (provisional,
     // plan Q142).

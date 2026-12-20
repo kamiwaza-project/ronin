@@ -424,7 +424,8 @@ impl State {
     }
 
     /// The variables whose path starts with `prefix`, in `namespace` or in
-    /// every namespace (`None`), by namespace then path.
+    /// every namespace (`None`), by namespace then path. In one namespace
+    /// the matching paths are adjacent, so the walk stops after the last.
     pub fn variables<'a>(
         &'a self,
         namespace: Option<&'a str>,
@@ -433,7 +434,9 @@ impl State {
         let start = ns_key(namespace.unwrap_or_default(), prefix);
         self.variables
             .range(start..)
-            .take_while(move |((ns, _), _)| namespace.is_none_or(|n| n == ns))
+            .take_while(move |((ns, path), _)| {
+                namespace.is_none_or(|n| n == ns && path.starts_with(prefix))
+            })
             .filter(move |((_, path), _)| path.starts_with(prefix))
             .map(|(_, v)| v)
     }

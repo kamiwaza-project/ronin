@@ -2086,6 +2086,7 @@ dependencies = [
  "proptest",
  "ronin-core",
  "ronin-fsm",
+ "ronin-jobspec",
  "ronin-scheduler",
  "ronin-state",
  "ronin-structs",

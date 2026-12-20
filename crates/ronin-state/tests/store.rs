@@ -440,8 +440,9 @@ fn children_by_parent() {
     assert!(s.children("default", "q").next().is_none());
 }
 
-// req: STS-2, VAR-001 (variables by namespace and path; a delete writes the
-// table even for a missing path; plan Q85)
+// req: STS-2, VAR-001 (variables by namespace and path, a namespace's walk
+// ending after its last match; a delete writes the table even for a
+// missing path; plan Q85)
 #[test]
 fn variables_by_namespace_and_prefix() {
     use ronin_structs::variable::Variable;
@@ -450,6 +451,7 @@ fn variables_by_namespace_and_prefix() {
     for (ns, path) in [
         ("default", "a/b"),
         ("default", "a/c"),
+        ("default", "a0"),
         ("default", "b"),
         ("dev", "a/x"),
     ] {
@@ -462,6 +464,10 @@ fn variables_by_namespace_and_prefix() {
             .collect()
     };
     assert_eq!(paths(Some("default"), "a/"), ["default:a/b", "default:a/c"]);
+    assert_eq!(
+        paths(Some("default"), "a"),
+        ["default:a/b", "default:a/c", "default:a0"]
+    );
     assert_eq!(paths(None, "a/"), ["default:a/b", "default:a/c", "dev:a/x"]);
     assert_eq!(paths(Some("dev"), ""), ["dev:a/x"]);
     assert_eq!(paths(Some("ghost"), ""), Vec::<String>::new());

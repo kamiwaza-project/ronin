@@ -1,6 +1,9 @@
 //! The job routes the public Jobs and Validate API docs list beyond
 //! register, stop, evaluate and plan (jobs HTTP API plan H9, Q39–Q47).
-//! None is recorded; every rule beyond the docs is provisional.
+//! Recorded since: `/v1/validate/job` (`validation`, Q145), `scale`
+//! (`backlog`), `dispatch` (`backlog`, `events`), `stable` and
+//! `periodic/force` (`events`) and `revert` (`system`). A rule no recording
+//! shows stays provisional, as the docs or the plan's question says.
 
 use axum::Json;
 use axum::body::Bytes;

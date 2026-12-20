@@ -394,8 +394,8 @@ impl<'s> Object<'s> {
 
 /// The first `bound` objects of `context` in `scope` whose ID starts with
 /// `prefix`, in ID order. Each table is read in its own order; only the
-/// objects of several namespaces are merged and sorted (by ID, a duplicate
-/// in namespace order).
+/// objects of several namespaces are merged, keeping the first `bound` by
+/// ID (a duplicate in namespace order).
 fn objects<'s>(
     state: &'s ronin_state::State,
     scope: &'s Scope,
@@ -404,11 +404,21 @@ fn objects<'s>(
     bound: usize,
 ) -> Vec<Object<'s>> {
     let first = |objects: &mut dyn Iterator<Item = Object<'s>>| objects.take(bound).collect();
+    // The first `bound` by ID, kept as the objects arrive: an object goes
+    // after every kept one with its ID, so a duplicate stays in namespace
+    // order, as a stable sort of the whole table would leave it.
     let merged = |objects: &mut dyn Iterator<Item = Object<'s>>| {
-        let mut objects: Vec<Object<'s>> = objects.collect();
-        objects.sort_by(|a, b| a.id().cmp(b.id()));
-        objects.truncate(bound);
-        objects
+        let mut top: Vec<Object<'s>> = Vec::with_capacity(bound);
+        for object in objects {
+            let at = top.partition_point(|kept| kept.id() <= object.id());
+            if at < bound {
+                if top.len() == bound {
+                    top.pop();
+                }
+                top.insert(at, object);
+            }
+        }
+        top
     };
     let named = |object: &Object<'_>| object.id().starts_with(prefix);
     match (context, scope) {

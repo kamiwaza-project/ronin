@@ -908,14 +908,31 @@ fn send_until(
                     )
                 },
             );
-            let gap = wait.gap.as_ref().map_or_else(String::new, |g| {
-                format!(
-                    " with {} at least {} above {}",
-                    g.pointer, g.at_least, g.from
-                )
-            });
+            let (gap, last_gap) = wait.gap.as_ref().map_or_else(
+                || (String::new(), String::new()),
+                |g| {
+                    let seen = |p: &str| {
+                        parsed
+                            .pointer(p)
+                            .map_or_else(|| "missing".to_owned(), Value::to_string)
+                    };
+                    (
+                        format!(
+                            " with {} at least {} above {}",
+                            g.pointer, g.at_least, g.from
+                        ),
+                        format!(
+                            ", {} {}, {} {}",
+                            g.pointer,
+                            seen(&g.pointer),
+                            g.from,
+                            seen(&g.from)
+                        ),
+                    )
+                },
+            );
             bail!(
-                "step {:?}: {} did not become {}{above}{gap} after {attempt} attempts (last: {}{last_index})",
+                "step {:?}: {} did not become {}{above}{gap} after {attempt} attempts (last: {}{last_index}{last_gap})",
                 step.name,
                 wait.pointer,
                 wait.equals,
@@ -1762,7 +1779,13 @@ wait = { pointer = "/0/Status", equals = "ready", attempts = 1, gap = { pointer 
         )]);
         assert_eq!(
             record(&s, "http://x", &fake).unwrap_err().to_string(),
-            r#"step "node": /0/Status did not become "ready" with /0/ModifyIndex at least 2 above /0/CreateIndex after 1 attempts (last: "ready")"#
+            r#"step "node": /0/Status did not become "ready" with /0/ModifyIndex at least 2 above /0/CreateIndex after 1 attempts (last: "ready", /0/ModifyIndex 9, /0/CreateIndex 8)"#
+        );
+        // A number left out is named as missing.
+        let fake = Fake::new(vec![(200, &[], r#"[{"Status":"ready","ModifyIndex":9}]"#)]);
+        assert_eq!(
+            record(&s, "http://x", &fake).unwrap_err().to_string(),
+            r#"step "node": /0/Status did not become "ready" with /0/ModifyIndex at least 2 above /0/CreateIndex after 1 attempts (last: "ready", /0/ModifyIndex 9, /0/CreateIndex missing)"#
         );
     }
 

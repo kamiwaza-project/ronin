@@ -15,6 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use http_body_util::BodyExt;
 use ronin_http::response::{ApiError, Scope, json_read, json_write, multierror};
+use ronin_jobspec::validate::Problem;
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -68,9 +69,9 @@ async fn not_found_is_plain_text_with_headers() {
 // req: API-003 (validation errors are a 500 with Go's multierror text)
 #[tokio::test]
 async fn validation_errors_are_a_500_multierror() {
-    let r = axum::response::IntoResponse::into_response(ApiError::Invalid(vec![
+    let r = axum::response::IntoResponse::into_response(ApiError::Invalid(vec![Problem::Text(
         "Missing job task groups".into(),
-    ]));
+    )]));
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         header(&r, "content-type"),
@@ -157,7 +158,10 @@ async fn an_unsupported_type_is_invalid() {
     let e = ApiError::from(ronin_scheduler::generic::Unsupported::JobType(
         "cron".into(),
     ));
-    assert_eq!(e, ApiError::Invalid(vec!["Invalid job type: cron".into()]));
+    assert_eq!(
+        e,
+        ApiError::Invalid(vec![Problem::Text("Invalid job type: cron".into())])
+    );
 }
 
 fn is_error<E: std::error::Error>(_: &E) {}
@@ -178,8 +182,18 @@ fn errors_display_their_text() {
         "job not found"
     );
     assert_eq!(
-        ApiError::Invalid(vec!["a".into()]).to_string(),
+        ApiError::Invalid(vec![Problem::Text("a".into())]).to_string(),
         "1 error occurred:\n\t* a\n\n"
+    );
+    // Nested items print their own frame (recorded `validation`
+    // `count-negative`).
+    let nested = Problem::Group {
+        name: "grp".into(),
+        problems: vec![Problem::Text("Task group count can't be negative".into())],
+    };
+    assert_eq!(
+        ApiError::Invalid(vec![nested]).to_string(),
+        "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task group count can't be negative\n\n\n\n"
     );
 }
 
