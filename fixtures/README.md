@@ -171,7 +171,7 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
 | A number under a key in `measured_keys`, in a body or `-json` stdout | `0` |
 | An `Allocation Time` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`) | `<measured>` |
-| Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` | two spaces |
+| Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` or a `<measured>` | two spaces |
 | In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex` |
 | A JSON block in text output (a line `{` to the next line `}`) | its Go maps sorted like `-json` output |
 

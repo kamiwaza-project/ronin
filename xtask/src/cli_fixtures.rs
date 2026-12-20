@@ -220,9 +220,9 @@ impl IdMap {
 /// nanoseconds show [`MASKED_NANOS`]; an IPv4 address outside 127.0.0.0/8,
 /// with or without a port, has every digit replaced by `0`
 /// (`10.89.5.2:4647` → `00.00.0.0:0000`). Relative times (`15s ago`)
-/// become `<ago>`, and in a block (lines between blank lines) with one,
-/// every run of spaces is cut to two. Measured values, an `Allocation Time` line's value and a
-/// memory amount before `/`, become `<measured>`.
+/// become `<ago>`; measured values, an `Allocation Time` line's value and a
+/// memory amount before `/`, become `<measured>`. In a block (lines between
+/// blank lines) with either, every run of spaces is cut to two.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = UUID.replace_all(text, |c: &regex::Captures<'_>| {
         format!("<uuid:{}>", map.uuid(&c[0]))
@@ -247,12 +247,14 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     });
     let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
     let out = AGO.replace_all(&out, "<ago>");
-    // A relative time's width varies, and with it the padding of its table
-    // or key block: there, runs of spaces are cut to two.
+    let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
+    let out = MEMORY_USED.replace_all(&out, "<measured>/");
+    // A relative time's or measured value's width varies, and with it the
+    // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
         .split("\n\n")
         .map(|block| {
-            if block.contains("<ago>") {
+            if block.contains("<ago>") || block.contains("<measured>") {
                 SPACES.replace_all(block, "  ").into_owned()
             } else {
                 block.to_owned()
@@ -260,8 +262,6 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
-    let out = MEMORY_USED.replace_all(&out, "<measured>/");
     IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
         if c[0].starts_with("127.") {
             c[0].to_owned()
@@ -1305,7 +1305,16 @@ mod tests {
                 "Allocation Time     = 96.625µs\n0/50 MHz  1.4 MiB/32 MiB  300 MiB",
                 &mut map
             ),
-            "Allocation Time     = <measured>\n0/50 MHz  <measured>/32 MiB  300 MiB"
+            "Allocation Time  = <measured>\n0/50 MHz  <measured>/32 MiB  300 MiB"
+        );
+        // A header padded for a long measured cell and one padded for a
+        // short cell normalise equal.
+        let long =
+            "CPU       Memory          Disk     Addresses\n0/50 MHz  1.4 MiB/32 MiB  300 MiB  ";
+        let short = "CPU       Memory      Disk     Addresses\n0/50 MHz  0 B/32 MiB  300 MiB  ";
+        assert_eq!(
+            normalize_cli(long, &mut map),
+            normalize_cli(short, &mut map)
         );
         assert_eq!(normalize_cli("1m5s ago|2h3m ago", &mut map), "<ago>|<ago>");
         // Times keep their width, fraction length and offset.
