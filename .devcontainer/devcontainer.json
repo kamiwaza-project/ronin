@@ -1,7 +1,7 @@
 {
   // Dev Containers configuration (docs/spec/13-dev-environment.md, DEV-005).
-  // "image" is rewritten by `./dev image build|sync` and the dev-image workflow so
-  // it always matches devenv/image.lock.
+  // The image is built in kiyome-crates; "image" is rewritten by `./dev image sync`
+  // so it always matches devenv/image.lock.
   "name": "ronin",
   "image": "ghcr.io/kiyome-project/kiyome-dev@sha256:d2da16552f10151efc6a8905cdc4d5c03a46aeaa99055229733d2a21afb441dc",
   "runArgs": ["--userns=keep-id", "--init"],

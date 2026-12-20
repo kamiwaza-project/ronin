@@ -29,7 +29,7 @@ The only prerequisite is [Podman](https://podman.io/) ≥ 6.1. On macOS or Windo
 | `devenv/` | Dev environment: pinned image digest and tool versions, compose profiles, scripts |
 | `dev` | The dev wrapper script, shared with kiyome-crates |
 
-Protocol-neutral crates (`kiyome-core`, `kiyome-codec`, `kiyome-raft`, …), the dev image and `./dev` live in [kiyome-crates](https://github.com/kiyome-project/kiyome-crates) and are shared with unsu ([ADR-0016](docs/adr/0016-shared-crates.md)).
+Protocol-neutral crates (`kiyome-core`, `kiyome-codec`, …; `kiyome-raft` is added when ronin wires Raft), the dev image and `./dev` live in [kiyome-crates](https://github.com/kiyome-project/kiyome-crates) and are shared with unsu ([ADR-0016](docs/adr/0016-shared-crates.md)).
 
 ## Contributing
 

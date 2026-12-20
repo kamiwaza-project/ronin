@@ -60,7 +60,7 @@ ronin/
 └─ docs/ (spec, protocol, adr)
 ```
 
-Dependency direction: `{kiyome-core, kiyome-codec, kiyome-gotypes, kiyome-bexpr}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, kiyome-raft}` ← `{server, client}` ← `{http, ui}` ← `ronin`. `ronin-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `ronin-scheduler`).
+Dependency direction: `{kiyome-core, kiyome-codec, kiyome-gotypes, kiyome-bexpr}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, kiyome-raft}` (kiyome-raft: not yet a dependency; added when ronin wires Raft) ← `{server, client}` ← `{http, ui}` ← `ronin`. `ronin-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `ronin-scheduler`).
 
 ### Shared crates
 
@@ -71,7 +71,7 @@ Protocol-neutral code lives in the public repository [kiyome-crates](https://git
 | `kiyome-core` | Clock/Rng/IdGen traits (ARC-7), task supervisor |
 | `kiyome-codec` | msgpack codec matching Go's wire encoding |
 | `kiyome-testkit` | test-only: fake clock, seeded RNG, sequential IDs, wire fixtures |
-| `kiyome-raft` | openraft integration: network, log store, snapshots |
+| `kiyome-raft` | openraft integration: network, log store, snapshots; not yet a dependency, added when ronin wires Raft |
 | `kiyome-gotypes` | Go value semantics of the wire types (`GoZero`, `GoTime`, `Bytes`, durations); re-exported as `ronin_structs::{go, duration}` |
 | `kiyome-bexpr` | go-bexpr filter expressions; re-exported as `ronin_structs::filter` |
 | `kiyome-xtask` | the repository gates behind `cargo xtask`, configured by `xtask.toml` |

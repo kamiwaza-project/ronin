@@ -94,7 +94,13 @@ where
 {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
     if !is_ronin_command(&args) {
-        return kiyome_xtask::run(args, &mut { out }, &mut { err });
+        let help = is_top_level_help(&args);
+        let (mut shared_out, mut shared_err) = (&mut *out, &mut *err);
+        let code = kiyome_xtask::run(args, &mut shared_out, &mut shared_err);
+        if code == 0 && help {
+            let _ = out.write_all(RONIN_HELP.as_bytes());
+        }
+        return code;
     }
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
@@ -114,9 +120,8 @@ where
     }
 }
 
-/// True for `gotemplate-golden` and `fixtures cli-*`: the first two words
-/// that are neither options nor the value of `--root`.
-fn is_ronin_command(args: &[OsString]) -> bool {
+/// The first two words that are neither options nor the value of `--root`.
+fn words(args: &[OsString]) -> Vec<std::borrow::Cow<'_, str>> {
     let mut words = Vec::new();
     let mut rest = args.iter().skip(1).map(|a| a.to_string_lossy());
     while let Some(arg) = rest.next() {
@@ -129,12 +134,31 @@ fn is_ronin_command(args: &[OsString]) -> bool {
             break;
         }
     }
-    match words.as_slice() {
+    words
+}
+
+/// True for `gotemplate-golden` and `fixtures cli-*`.
+fn is_ronin_command(args: &[OsString]) -> bool {
+    match words(args).as_slice() {
         [first, ..] if first == "gotemplate-golden" => true,
         [first, second] => first == "fixtures" && second.starts_with("cli-"),
         _ => false,
     }
 }
+
+/// True for the top-level help (`--help`, `-h` or `help` without a command).
+fn is_top_level_help(args: &[OsString]) -> bool {
+    match words(args).as_slice() {
+        [] => args.iter().skip(1).any(|a| a == "--help" || a == "-h"),
+        [only] => only == "help",
+        _ => false,
+    }
+}
+
+/// Appended to the shared top-level help: the commands only ronin has.
+const RONIN_HELP: &str = "\nronin's own commands (see `xtask <command> --help`):\n  \
+                          gotemplate-golden                          Generate (or check) Go text/template goldens for ronin-gotemplate\n  \
+                          fixtures cli-proxy|cli-plan|cli-assemble   Record black-box CLI fixtures\n";
 
 /// The nearest ancestor of the current directory that holds `xtask.toml`,
 /// as in `kiyome_xtask`.
@@ -230,6 +254,14 @@ mod tests {
         let (code, out, _) = run_args(&["xtask", "--help"]);
         assert_eq!(code, 0);
         assert!(out.contains("coverage-gate"), "delegated: {out}");
+        assert!(out.ends_with(RONIN_HELP), "ronin's commands named: {out}");
+        let (_, out, _) = run_args(&["xtask", "help"]);
+        assert!(out.ends_with(RONIN_HELP));
+        let (_, out, _) = run_args(&["xtask", "layers", "--help"]);
+        assert!(
+            !out.contains("gotemplate-golden"),
+            "subcommand help unchanged"
+        );
         let (code, _, err) = run_args(&["xtask", "bogus"]);
         assert_eq!(code, 2);
         assert!(err.contains("bogus"));

@@ -23,6 +23,12 @@
       "automerge": false
     },
     {
+      "description": "kiyome-crates tags move dev and devenv/tools.toml too (dev-sync), so a person reviews them.",
+      "matchPackageNames": ["/^kiyome-/"],
+      "groupName": "kiyome-crates",
+      "automerge": false
+    },
+    {
       "description": "GitHub Actions in one PR.",
       "matchManagers": ["github-actions"],
       "groupName": "github actions",
