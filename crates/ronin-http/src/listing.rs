@@ -17,7 +17,9 @@
 //! A route names the fields of the type it lists in full
 //! ([`ronin_structs::filter::fields_of`]): a filter whose selector starts
 //! with any other name is [`ApiError::BadFilterField`] while the list has
-//! items, even when the answered stub has that key (recorded `backlog`
+//! items, even when the answered stub has that key. A list of stubs
+//! ([`list_stubs`]) filters the full objects and answers their stubs
+//! (recorded `backlog`
 //! `filter-jobs-unknown`, `backlog-client` `allocations-filter-stub-key`;
 //! plan Q132, provisional for the lists other than jobs, evaluations and
 //! allocations).
@@ -25,6 +27,7 @@
 use axum::http::HeaderValue;
 use axum::response::Response;
 use ronin_structs::filter::{self, Filter};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -226,15 +229,54 @@ pub fn list_page<K: Into<Key>, T: Serialize>(
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let filter = parsed(q, fields)?;
     let (keys, items): (Vec<Key>, Vec<T>) = items.into_iter().map(|(k, t)| (k.into(), t)).unzip();
-    page(keys, filter.as_ref(), q, &mut |i| items.get(i).map(to_json))
+    page(
+        keys,
+        filter.as_ref(),
+        q,
+        &mut |i| items.get(i).map(to_json),
+        None,
+    )
 }
 
-/// [`list_page`] over the items' `keys`, once for every item type.
+/// [`list_page`] for a list that answers stubs: each item is its key, the
+/// full object `F` and its stub. The filter runs over the full object,
+/// whose fields are the known ones, and the page answers the stubs
+/// (recorded `backlog-client` `allocations-filter-stub-key`, plan Q132).
+/// A full object is serialized only for a filter.
+///
+/// # Errors
+/// As [`count_matching`].
+pub fn list_stubs<K: Into<Key>, F: Serialize + DeserializeOwned, T: Serialize>(
+    items: Vec<(K, &F, T)>,
+    q: &ListQuery,
+) -> Result<(Vec<Value>, Option<String>), ApiError> {
+    let filter = parsed(q, filter::fields_of::<F>())?;
+    let mut keys = Vec::with_capacity(items.len());
+    let mut full = Vec::with_capacity(items.len());
+    let mut stubs = Vec::with_capacity(items.len());
+    for (k, f, t) in items {
+        keys.push(k.into());
+        full.push(f);
+        stubs.push(t);
+    }
+    page(
+        keys,
+        filter.as_ref(),
+        q,
+        &mut |i| full.get(i).map(|f| to_json(*f)),
+        Some(&mut |i| stubs.get(i).map(to_json)),
+    )
+}
+
+/// [`list_page`] over the items' `keys`, once for every item type: `item`
+/// gives an item's JSON for the filter, and `answer` (when not `item`) the
+/// JSON the page answers.
 fn page(
     keys: Vec<Key>,
     filter: Option<&Filter>,
     q: &ListQuery,
     item: &mut dyn FnMut(usize) -> Option<Value>,
+    answer: Option<&mut dyn FnMut(usize) -> Option<Value>>,
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let shape = keys.first().cloned();
     // The matched positions ascend: pair each with its key.
@@ -272,10 +314,13 @@ fn page(
     } else {
         None
     };
-    let values = page
-        .into_iter()
-        .filter_map(|(i, _, value)| value.or_else(|| item(i)))
-        .collect();
+    let values = match answer {
+        Some(answer) => page.into_iter().filter_map(|(i, _, _)| answer(i)).collect(),
+        None => page
+            .into_iter()
+            .filter_map(|(i, _, value)| value.or_else(|| item(i)))
+            .collect(),
+    };
     Ok((values, next))
 }
 

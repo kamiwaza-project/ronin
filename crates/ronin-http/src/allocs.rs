@@ -9,14 +9,13 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_scheduler::plan::alloc_stub;
 use ronin_state::Table;
-use ronin_structs::filter::fields_of;
 use ronin_structs::{AllocListStub, Allocation};
 use serde::Deserialize;
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{Key, ListQuery, index_key, json_list, list_page, uuid_prefix};
+use crate::listing::{Key, ListQuery, index_key, json_list, list_stubs, uuid_prefix};
 use crate::query::{Query, Resources, go_bool_param};
 
 /// 500: an allocation read without an ID (recorded, plan Q65; other IDs
@@ -79,11 +78,11 @@ pub async fn list(
             .collect();
         // By `(CreateIndex, ID)` (plan Q62).
         allocs.sort_by(|a, b| (a.create_index, &a.id).cmp(&(b.create_index, &b.id)));
-        let stubs: Vec<(Key, AllocListStub)> = allocs
+        let stubs: Vec<(Key, &Allocation, AllocListStub)> = allocs
             .into_iter()
-            .map(|a| (index_key(a.create_index, &a.id), stub(a, q.resources)))
+            .map(|a| (index_key(a.create_index, &a.id), a, stub(a, q.resources)))
             .collect();
-        let (page, next) = list_page(stubs, &l, fields_of::<Allocation>())?;
+        let (page, next) = list_stubs(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

@@ -227,6 +227,18 @@ path = "/v1/deployment/pause/${dep}"
 body = '{"DeploymentID": "${dep}", "Pause": false}'
 expect_status = 200
 
+# The resume's evaluation completes and the job's older blocked evaluation
+# is canceled (by the newer one) in writes of their own, whose order varies
+# in the reference. Wait for both before the next write, so that `stable`
+# comes after them. The count answers at the evaluations table's index,
+# the later of the two whichever came first. Three: the job's first blocked
+# evaluation, canceled at its second registration, also counts.
+[[step]]
+name = "resume-settled"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22cf%22%20and%20%28Status%20%3D%3D%20%22canceled%22%20or%20%28TriggeredBy%20%3D%3D%20%22deployment-watcher%22%20and%20Status%20%3D%3D%20%22complete%22%29%29"
+expect_status = 200
+wait = { pointer = "/Count", equals = 3, attempts = 60, interval_ms = 250 }
+
 [[step]]
 name = "stable"
 method = "PUT"

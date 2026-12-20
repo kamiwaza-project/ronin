@@ -567,9 +567,11 @@ mod single_reads_answer_the_objects_index {
     /// Reads `uri` (another object of its table was written after it) and
     /// `missing`, then blocks on `uri` at its index: `other` must not wake
     /// it, `own` must.
+    #[allow(clippy::too_many_arguments)]
     async fn check(
         api: &Api,
         log: &LocalLog,
+        table: ronin_state::Table,
         uri: &str,
         own_index: u64,
         missing: &str,
@@ -578,16 +580,24 @@ mod single_reads_answer_the_objects_index {
     ) {
         let r = done(get(api, uri)).await;
         assert_eq!(r.status(), StatusCode::OK, "{uri}");
-        let table = log.reader().snapshot().index();
-        assert!(own_index < table, "{uri}: another object was written later");
+        let latest = log.reader().snapshot().index();
+        assert!(
+            own_index < latest,
+            "{uri}: another object was written later"
+        );
         assert_eq!(index_of(&r), own_index, "{uri} answers its own index");
         let r = done(get(api, missing)).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{missing}");
-        assert_eq!(index_of(&r), table, "{missing} answers the table's index");
+        assert_eq!(index_of(&r), latest, "{missing} answers the table's index");
         let waiting = get(api, &with_index(&format!("{uri}?wait=1m"), own_index));
         settle().await;
         assert!(!waiting.is_finished(), "{uri} answered early");
         let (other_index, _) = log.write(other).await.unwrap();
+        assert_eq!(
+            log.reader().snapshot().table_index(table),
+            other_index,
+            "{uri}: the other write moved the table"
+        );
         settle().await;
         assert!(
             !waiting.is_finished(),
@@ -638,6 +648,7 @@ mod single_reads_answer_the_objects_index {
         check(
             &api,
             &log,
+            ronin_state::Table::Deployment,
             "/v1/deployment/d1",
             own,
             "/v1/deployment/nope",
@@ -666,10 +677,20 @@ mod single_reads_answer_the_objects_index {
         check(
             &api,
             &log,
+            ronin_state::Table::JobSummary,
             "/v1/job/web/summary",
             own,
             "/v1/job/nope/summary",
-            register("other", 60),
+            // A placement for `other` rewrites its summary.
+            placed(
+                vec![Allocation {
+                    id: "o1".into(),
+                    job_id: "other".into(),
+                    job: Some(Box::new(job("other", 50))),
+                    ..alloc("o1")
+                }],
+                None,
+            ),
             placed(vec![alloc("a2")], None),
         )
         .await;
@@ -684,6 +705,7 @@ mod single_reads_answer_the_objects_index {
         check(
             &api,
             &log,
+            ronin_state::Table::Allocs,
             "/v1/allocation/a1",
             own,
             "/v1/allocation/nope",
@@ -715,6 +737,7 @@ mod single_reads_answer_the_objects_index {
         check(
             &api,
             &log,
+            ronin_state::Table::Nodes,
             "/v1/node/n1",
             own,
             "/v1/node/nope",

@@ -379,6 +379,7 @@
 "events/deployment" = "Deployment"
 "events/pause" = "-" # deployment write reply: type not extracted yet
 "events/resume" = "-" # deployment write reply: type not extracted yet
+"events/resume-settled" = "EvalCountResponse"
 "events/stable" = "-" # job stability reply: type not extracted yet
 "events/namespace" = "-" # recorder wrapper {raw}
 "events/scheduler" = "-" # operator reply: type not extracted yet

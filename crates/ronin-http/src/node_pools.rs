@@ -26,7 +26,7 @@ use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{Key, ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, json_list, list_page, list_stubs};
 use crate::nodes::node_stub;
 use crate::query::Query;
 use crate::reads::{job_stub, read_index};
@@ -108,9 +108,9 @@ pub async fn nodes(
         let index = nodes.iter().map(|n| n.modify_index).max().unwrap_or(0);
         let stubs: Vec<_> = nodes
             .into_iter()
-            .map(|n| (Key::Text(vec![n.id.clone()]), node_stub(n, false, false)))
+            .map(|n| (Key::Text(vec![n.id.clone()]), n, node_stub(n, false, false)))
             .collect();
-        let (page, next) = list_page(stubs, &l, fields_of::<Node>())?;
+        let (page, next) = list_stubs(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -153,10 +153,10 @@ pub async fn jobs(
                     .max(j.modify_index)
                     .max(summary.map_or(0, |s| s.modify_index));
                 let key = Key::Text(vec![j.namespace.clone(), j.id.clone()]);
-                (key, job_stub(j, summary.map(AsRef::as_ref), false))
+                (key, j, job_stub(j, summary.map(AsRef::as_ref), false))
             })
             .collect();
-        let (page, next) = list_page(stubs, &l, fields_of::<Job>())?;
+        let (page, next) = list_stubs(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

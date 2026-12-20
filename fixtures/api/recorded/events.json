@@ -5217,6 +5217,30 @@
       }
     },
     {
+      "name": "resume-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22cf%22%20and%20%28Status%20%3D%3D%20%22canceled%22%20or%20%28TriggeredBy%20%3D%3D%20%22deployment-watcher%22%20and%20Status%20%3D%3D%20%22complete%22%29%29"
+      },
+      "response": {
+        "body": {
+          "Count": 3,
+          "Index": "<index:24>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:24>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
       "name": "stable",
       "request": {
         "body": {

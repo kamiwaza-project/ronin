@@ -653,14 +653,113 @@ async fn an_unknown_filter_field_is_a_400() {
         listed(&format!("/v1/jobs?filter={}", q("ID == \"web\"")), "ID").await,
         ["web"]
     );
-    assert_eq!(
-        listed(
-            &format!("/v1/allocations?filter={}", q("Job.Version == 0")),
-            "ID"
-        )
-        .await,
-        Vec::<String>::new()
-    );
+}
+
+/// Jobs, allocations and nodes whose full objects carry fields their
+/// stubs lack: `api` has task groups and `Meta`, its allocation `a1`
+/// carries it at version 0, and node `n1` has attributes; all in the pool
+/// `default`.
+fn full_store() -> StateStore {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    let api = Job {
+        id: "api".into(),
+        name: "api".into(),
+        namespace: "default".into(),
+        node_pool: "default".into(),
+        r#type: "service".into(),
+        task_groups: Some(vec![ronin_structs::TaskGroup {
+            name: "g".into(),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    txn.upsert_job(api.clone());
+    txn.upsert_job(Job {
+        id: "web".into(),
+        name: "web".into(),
+        task_groups: None,
+        ..api.clone()
+    });
+    for (id, job) in [("a1", Some(Box::new(api))), ("a2", None)] {
+        txn.upsert_alloc(Allocation {
+            id: id.into(),
+            namespace: "default".into(),
+            job_id: "api".into(),
+            job,
+            ..Default::default()
+        });
+    }
+    for (id, attributes) in [
+        (
+            "n1",
+            Some(indexmap::IndexMap::from([(
+                "kernel.name".to_owned(),
+                "linux".to_owned(),
+            )])),
+        ),
+        ("n2", None),
+    ] {
+        txn.upsert_node(Node {
+            id: id.into(),
+            node_pool: "default".into(),
+            attributes,
+            ..Default::default()
+        });
+    }
+    txn.commit();
+    store
+}
+
+// req: API-005 (a filter runs over the full object, not the stub the list
+// answers: a field only the full object carries filters, and the answer
+// is still the stub; plan Q132, recorded `backlog-client`
+// `allocations-filter-stub-key`)
+#[tokio::test]
+async fn a_filter_reads_the_full_object() {
+    let store = full_store();
+    let ids = async |uri: &str| {
+        let r = get(common::api(&store), uri).await;
+        assert_eq!(r.status(), StatusCode::OK, "{uri}");
+        let list = json_of(r).await;
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["ID"].as_str().unwrap().to_owned(),
+                    v.get("Job").is_some() || v.get("TaskGroups").is_some(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let stub = |id: &str| (id.to_owned(), false);
+    for (uri, filter, want) in [
+        ("/v1/allocations", "Job.Version == 0", vec![stub("a1")]),
+        ("/v1/allocations", "Job.Version == 1", vec![]),
+        ("/v1/jobs", "TaskGroups is not empty", vec![stub("api")]),
+        (
+            "/v1/nodes",
+            "Attributes[\"kernel.name\"] == linux",
+            vec![stub("n1")],
+        ),
+        (
+            "/v1/node/pool/default/nodes",
+            "Attributes is empty",
+            vec![stub("n2")],
+        ),
+        (
+            "/v1/node/pool/default/jobs",
+            "TaskGroups is empty",
+            vec![stub("web")],
+        ),
+    ] {
+        assert_eq!(
+            ids(&format!("{uri}?filter={}", q(filter))).await,
+            want,
+            "{uri} {filter}"
+        );
+    }
 }
 
 // req: API-005 (a field the item type has but an item leaves out, an

@@ -13,7 +13,6 @@ use indexmap::IndexMap;
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
 use ronin_state::Table;
-use ronin_structs::filter::fields_of;
 use ronin_structs::{Allocation, Node, NodeListStub};
 use ronin_structs::{DrainSpec, Evaluation, NodeEligibilityUpdateResponse, NodeUpdateResponse};
 use serde::Deserialize;
@@ -21,7 +20,7 @@ use std::sync::Arc;
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::listing::{Key, ListQuery, json_list, list_page, uuid_prefix};
+use crate::listing::{Key, ListQuery, json_list, list_stubs, uuid_prefix};
 use crate::query::{Os, Query, Resources, go_bool_param};
 
 /// 500: a node read without an ID (recorded, plan Q65).
@@ -114,16 +113,17 @@ pub async fn list(
     blocking(&api, &b, &[Table::Nodes], |state| {
         let index = read_index(state, &[Table::Nodes]);
         let prefix = uuid_prefix(&q.prefix, PREFIX_LEAD)?;
-        let stubs: Vec<(Key, NodeListStub)> = state
+        let stubs: Vec<(Key, &Node, NodeListStub)> = state
             .nodes_by_prefix(&prefix)
             .map(|n| {
                 (
                     Key::Text(vec![n.id.clone()]),
+                    n.as_ref(),
                     node_stub(n, q.resources, q.os),
                 )
             })
             .collect();
-        let (page, next) = list_page(stubs, &l, fields_of::<Node>())?;
+        let (page, next) = list_stubs(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

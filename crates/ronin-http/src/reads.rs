@@ -11,7 +11,6 @@ use axum::response::Response;
 use ronin_scheduler::diff::job_diff;
 use ronin_server::dispatch::snappy_decode;
 use ronin_state::Table;
-use ronin_structs::filter::fields_of;
 use ronin_structs::go::Bytes;
 use std::sync::Arc;
 
@@ -24,7 +23,7 @@ use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::jobs::NAMESPACE_ANY;
-use crate::listing::{Key, ListQuery, json_list, list_page};
+use crate::listing::{Key, ListQuery, json_list, list_stubs};
 use crate::query::{Diffs, Meta, Query, go_bool_param};
 use crate::response::{ApiError, default_namespace, json_read, namespace};
 
@@ -299,7 +298,7 @@ pub async fn list(
         } else {
             state.jobs_by_prefix(&q.namespace, &q.prefix).collect()
         };
-        let stubs: Vec<(Key, JobListStub)> = jobs
+        let stubs: Vec<(Key, &Job, JobListStub)> = jobs
             .into_iter()
             .map(|j| {
                 let summary = state.job_summary(&j.namespace, &j.id);
@@ -308,10 +307,14 @@ pub async fn list(
                 } else {
                     vec![j.id.clone()]
                 });
-                (key, job_stub(j, summary.map(AsRef::as_ref), q.meta))
+                (
+                    key,
+                    j.as_ref(),
+                    job_stub(j, summary.map(AsRef::as_ref), q.meta),
+                )
             })
             .collect();
-        let (page, next) = list_page(stubs, &l, fields_of::<Job>())?;
+        let (page, next) = list_stubs(stubs, &l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
