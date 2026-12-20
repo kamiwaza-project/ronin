@@ -1,0 +1,6147 @@
+{
+  "scenario": "search",
+  "steps": [
+    {
+      "name": "pool",
+      "request": {
+        "body": {
+          "Name": "empty"
+        },
+        "method": "PUT",
+        "path": "/v1/node/pools"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "apps",
+      "request": {
+        "body": {
+          "Name": "apps"
+        },
+        "method": "PUT",
+        "path": "/v1/namespace"
+      },
+      "response": {
+        "body": {
+          "raw": ""
+        },
+        "headers": {
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:2>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "alpha",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "alpha",
+            "Name": "alpha",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "web-grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "server-task",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:3>",
+          "EvalID": "<uuid:1>",
+          "Index": "<index:3>",
+          "JobModifyIndex": "<index:3>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:3>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "alpha-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:1>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:2>",
+          "CreateIndex": "<index:3>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "web-grp": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:1>",
+          "JobID": "alpha",
+          "JobModifyIndex": "<index:3>",
+          "ModifyIndex": "<index:4>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "web-grp": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "web-grp": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:4>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "alpine",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "alpine",
+            "Name": "alpine",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "web-grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "server-task",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:5>",
+          "EvalID": "<uuid:3>",
+          "Index": "<index:5>",
+          "JobModifyIndex": "<index:5>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:5>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "alpine-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:3>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:4>",
+          "CreateIndex": "<index:5>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "web-grp": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:3>",
+          "JobID": "alpine",
+          "JobModifyIndex": "<index:5>",
+          "ModifyIndex": "<index:6>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "web-grp": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "web-grp": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:6>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "beta",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "beta",
+            "Name": "beta",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:7>",
+          "EvalID": "<uuid:5>",
+          "Index": "<index:7>",
+          "JobModifyIndex": "<index:7>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:7>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "beta-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:5>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:6>",
+          "CreateIndex": "<index:7>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:5>",
+          "JobID": "beta",
+          "JobModifyIndex": "<index:7>",
+          "ModifyIndex": "<index:8>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:8>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "alpaca",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "alpaca",
+            "Name": "alpaca",
+            "Namespace": "apps",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:9>",
+          "EvalID": "<uuid:7>",
+          "Index": "<index:9>",
+          "JobModifyIndex": "<index:9>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:9>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "alpaca-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:7>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:8>",
+          "CreateIndex": "<index:9>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:7>",
+          "JobID": "alpaca",
+          "JobModifyIndex": "<index:9>",
+          "ModifyIndex": "<index:10>",
+          "ModifyTime": "<time>",
+          "Namespace": "apps",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:10>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "runner",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "runner",
+            "Name": "runner",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    },
+                    "Services": [
+                      {
+                        "Name": "svc-runner",
+                        "Provider": "nomad"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:11>",
+          "EvalID": "<uuid:9>",
+          "Index": "<index:11>",
+          "JobModifyIndex": "<index:11>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": "1 warning:\n\n* task \"t\" in group \"g\" defines services, but has no shutdown_delay set"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:11>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "runner-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:9>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:10>",
+          "CreateIndex": "<index:11>",
+          "CreateTime": "<time>",
+          "DeploymentID": "<uuid:11>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:9>",
+          "JobID": "runner",
+          "JobModifyIndex": "<index:11>",
+          "ModifyIndex": "<index:13>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "service"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:13>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "runner-deployment",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/job/runner/deployment"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:12>",
+          "CreateTime": "<time>",
+          "EvalPriority": 50,
+          "ID": "<uuid:11>",
+          "IsMultiregion": false,
+          "JobCreateIndex": "<index:11>",
+          "JobID": "runner",
+          "JobModifyIndex": "<index:11>",
+          "JobSpecModifyIndex": "<index:11>",
+          "JobVersion": 0,
+          "ModifyIndex": "<index:12>",
+          "ModifyTime": 0,
+          "Namespace": "default",
+          "Status": "running",
+          "StatusDescription": "Deployment is running",
+          "TaskGroups": {
+            "g": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "DesiredCanaries": 0,
+              "DesiredTotal": 1,
+              "HealthyAllocs": 0,
+              "PlacedAllocs": 0,
+              "PlacedCanaries": null,
+              "ProgressDeadline": 600000000000,
+              "Promoted": false,
+              "RequireProgressBy": null,
+              "UnhealthyAllocs": 0
+            }
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "ab",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "ab",
+            "Name": "ab",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:14>",
+          "EvalID": "<uuid:12>",
+          "Index": "<index:14>",
+          "JobModifyIndex": "<index:14>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:14>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "ab-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:12>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:13>",
+          "CreateIndex": "<index:14>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:12>",
+          "JobID": "ab",
+          "JobModifyIndex": "<index:14>",
+          "ModifyIndex": "<index:15>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:15>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "abz",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "abz",
+            "Name": "abz",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:16>",
+          "EvalID": "<uuid:14>",
+          "Index": "<index:16>",
+          "JobModifyIndex": "<index:16>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:16>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "abz-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:14>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:15>",
+          "CreateIndex": "<index:16>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:14>",
+          "JobID": "abz",
+          "JobModifyIndex": "<index:16>",
+          "ModifyIndex": "<index:17>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:17>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "abxxx",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "abxxx",
+            "Name": "abxxx",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:18>",
+          "EvalID": "<uuid:16>",
+          "Index": "<index:18>",
+          "JobModifyIndex": "<index:18>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "abxxx-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:16>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:17>",
+          "CreateIndex": "<index:18>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:16>",
+          "JobID": "abxxx",
+          "JobModifyIndex": "<index:18>",
+          "ModifyIndex": "<index:19>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:19>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "var",
+      "request": {
+        "body": {
+          "Items": {
+            "k": "v"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/var/app/db"
+      },
+      "response": {
+        "body": {
+          "CreateIndex": "<index:20>",
+          "CreateTime": "<time>",
+          "Items": {
+            "k": "v"
+          },
+          "ModifyIndex": "<index:20>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "Path": "app/db"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding, Origin",
+          "x-nomad-index": "<index:20>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-al",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "alpha",
+              "alpine"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-al-apps",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search?namespace=apps"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "alpaca"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-al-any",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search?namespace=*"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "alpaca",
+              "alpha",
+              "alpine"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-al-nope",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search?namespace=nope"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-al-body-apps",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Namespace": "apps",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "alpaca"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-ab",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "ab"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "ab",
+              "abxxx",
+              "abz"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-empty-namespaces",
+      "request": {
+        "body": {
+          "Context": "namespaces",
+          "Prefix": ""
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:2>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "namespaces": [
+              "apps",
+              "default"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "namespaces": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-empty-node-pools",
+      "request": {
+        "body": {
+          "Context": "node_pools",
+          "Prefix": ""
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:1>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "node_pools": [
+              "all",
+              "default",
+              "empty"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "node_pools": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-empty-vars",
+      "request": {
+        "body": {
+          "Context": "vars",
+          "Prefix": ""
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "vars": [
+              "app/db"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "vars": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-app-vars",
+      "request": {
+        "body": {
+          "Context": "vars",
+          "Prefix": "app"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "vars": [
+              "app/db"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "vars": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-zz-deployment",
+      "request": {
+        "body": {
+          "Context": "deployment",
+          "Prefix": "zz"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:12>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {},
+          "NextToken": "",
+          "Truncations": {}
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-g-all",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Prefix": "g"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "allocs": null,
+            "deployment": null,
+            "evals": null,
+            "host_volumes": null,
+            "jobs": null,
+            "namespaces": null,
+            "node_pools": null,
+            "nodes": null,
+            "plugins": null,
+            "scaling_policy": null,
+            "vars": null,
+            "volumes": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": false,
+            "host_volumes": false,
+            "jobs": false,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-post",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "al"
+        },
+        "method": "POST",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "alpha",
+              "alpine"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-eval-id",
+      "request": {
+        "body": {
+          "Context": "evals",
+          "Prefix": "<uuid:9>"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:19>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "evals": [
+              "<uuid:9>"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "evals": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:19>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-deployment-id",
+      "request": {
+        "body": {
+          "Context": "deployment",
+          "Prefix": "<uuid:11>"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:12>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "deployment": [
+              "<uuid:11>"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "deployment": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "context-bogus",
+      "request": {
+        "body": {
+          "Context": "bogus",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "raw": "context must be one of [allocs jobs nodes node_pools evals deployment plugins volumes scaling_policy vars namespaces host_volumes] or 'all' for all contexts; got \"bogus\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "context-variables",
+      "request": {
+        "body": {
+          "Context": "variables",
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "raw": "context must be one of [allocs jobs nodes node_pools evals deployment plugins volumes scaling_policy vars namespaces host_volumes] or 'all' for all contexts; got \"variables\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "context-missing",
+      "request": {
+        "body": {
+          "Prefix": "al"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "raw": "context must be one of [allocs jobs nodes node_pools evals deployment plugins volumes scaling_policy vars namespaces host_volumes] or 'all' for all contexts; got \"\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "prefix-get",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "prefix-no-body",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "raw": "Request body is empty"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "prefix-broken-body",
+      "request": {
+        "body": {
+          "text": "{"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "raw": "unexpected EOF"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "fuzzy-alp",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "alp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "alpha",
+                "Scope": [
+                  "default",
+                  "alpha"
+                ]
+              },
+              {
+                "ID": "alpine",
+                "Scope": [
+                  "default",
+                  "alpine"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-alp-any",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "alp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy?namespace=*"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "alpha",
+                "Scope": [
+                  "default",
+                  "alpha"
+                ]
+              },
+              {
+                "ID": "alpaca",
+                "Scope": [
+                  "apps",
+                  "alpaca"
+                ]
+              },
+              {
+                "ID": "alpine",
+                "Scope": [
+                  "default",
+                  "alpine"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-ALP",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "ALP"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "alpha",
+                "Scope": [
+                  "default",
+                  "alpha"
+                ]
+              },
+              {
+                "ID": "alpine",
+                "Scope": [
+                  "default",
+                  "alpine"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-lph",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "lph"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "alpha",
+                "Scope": [
+                  "default",
+                  "alpha"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-ab",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "ab"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "ab",
+                "Scope": [
+                  "default",
+                  "ab"
+                ]
+              },
+              {
+                "ID": "abz",
+                "Scope": [
+                  "default",
+                  "abz"
+                ]
+              },
+              {
+                "ID": "abxxx",
+                "Scope": [
+                  "default",
+                  "abxxx"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-grp",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "grp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "groups": [
+              {
+                "ID": "web-grp",
+                "Scope": [
+                  "default",
+                  "alpha"
+                ]
+              },
+              {
+                "ID": "web-grp",
+                "Scope": [
+                  "default",
+                  "alpine"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-task",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "task"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "tasks": [
+              {
+                "ID": "server-task",
+                "Scope": [
+                  "default",
+                  "alpha",
+                  "web-grp"
+                ]
+              },
+              {
+                "ID": "server-task",
+                "Scope": [
+                  "default",
+                  "alpine",
+                  "web-grp"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-sleep",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "sleep"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "commands": [
+              {
+                "ID": "/bin/sleep",
+                "Scope": [
+                  "default",
+                  "alpha",
+                  "web-grp",
+                  "server-task"
+                ]
+              },
+              {
+                "ID": "/bin/sleep",
+                "Scope": [
+                  "default",
+                  "alpine",
+                  "web-grp",
+                  "server-task"
+                ]
+              },
+              {
+                "ID": "/bin/sleep",
+                "Scope": [
+                  "default",
+                  "runner",
+                  "g",
+                  "t"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-svc-run",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "svc-run"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:18>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "services": [
+              {
+                "ID": "svc-runner",
+                "Scope": [
+                  "default",
+                  "runner",
+                  "g",
+                  "t"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:18>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-emp-node-pools",
+      "request": {
+        "body": {
+          "Context": "node_pools",
+          "Text": "emp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:1>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "node_pools": [
+              {
+                "ID": "empty",
+                "Scope": [
+                  "empty"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "node_pools": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:1>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-app-vars",
+      "request": {
+        "body": {
+          "Context": "vars",
+          "Text": "app"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "vars": [
+              {
+                "ID": "app/db",
+                "Scope": [
+                  "default",
+                  "app/db"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "vars": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-app-namespaces",
+      "request": {
+        "body": {
+          "Context": "namespaces",
+          "Text": "app"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:2>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "namespaces": [
+              {
+                "ID": "apps"
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "namespaces": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:2>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-alp-evals",
+      "request": {
+        "body": {
+          "Context": "evals",
+          "Text": "alp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:19>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "evals": []
+          },
+          "NextToken": "",
+          "Truncations": {
+            "evals": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:19>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-alp-deployment",
+      "request": {
+        "body": {
+          "Context": "deployment",
+          "Text": "alp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:12>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "deployment": []
+          },
+          "NextToken": "",
+          "Truncations": {
+            "deployment": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:12>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-alp-plugins",
+      "request": {
+        "body": {
+          "Context": "plugins",
+          "Text": "alp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": 0,
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {},
+          "NextToken": "",
+          "Truncations": {
+            "plugins": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-zzzz-all",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Text": "zzzz"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "deployment": [],
+            "evals": [],
+            "host_volumes": [],
+            "scaling_policy": [],
+            "volumes": []
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": false,
+            "host_volumes": false,
+            "jobs": false,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-short",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "a"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "raw": "fuzzy search query must be at least 2 characters, got 1"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "fuzzy-context-bogus",
+      "request": {
+        "body": {
+          "Context": "bogus",
+          "Text": "alp"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "raw": "context must be one of [allocs jobs nodes node_pools evals deployment plugins volumes scaling_policy vars namespaces host_volumes] or 'all' for all contexts; got \"bogus\""
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "fuzzy-get",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding"
+        },
+        "status": 405
+      }
+    },
+    {
+      "name": "t01",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t01",
+            "Name": "t01",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:21>",
+          "EvalID": "<uuid:18>",
+          "Index": "<index:21>",
+          "JobModifyIndex": "<index:21>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:21>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t01-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:18>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:19>",
+          "CreateIndex": "<index:21>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:18>",
+          "JobID": "t01",
+          "JobModifyIndex": "<index:21>",
+          "ModifyIndex": "<index:22>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:22>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t02",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t02",
+            "Name": "t02",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:23>",
+          "EvalID": "<uuid:20>",
+          "Index": "<index:23>",
+          "JobModifyIndex": "<index:23>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:23>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t02-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:20>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:21>",
+          "CreateIndex": "<index:23>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:20>",
+          "JobID": "t02",
+          "JobModifyIndex": "<index:23>",
+          "ModifyIndex": "<index:24>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:24>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t03",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t03",
+            "Name": "t03",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:25>",
+          "EvalID": "<uuid:22>",
+          "Index": "<index:25>",
+          "JobModifyIndex": "<index:25>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:25>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t03-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:22>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:23>",
+          "CreateIndex": "<index:25>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:22>",
+          "JobID": "t03",
+          "JobModifyIndex": "<index:25>",
+          "ModifyIndex": "<index:26>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:26>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t04",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t04",
+            "Name": "t04",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:27>",
+          "EvalID": "<uuid:24>",
+          "Index": "<index:27>",
+          "JobModifyIndex": "<index:27>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:27>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t04-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:24>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:25>",
+          "CreateIndex": "<index:27>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:24>",
+          "JobID": "t04",
+          "JobModifyIndex": "<index:27>",
+          "ModifyIndex": "<index:28>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:28>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t05",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t05",
+            "Name": "t05",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:29>",
+          "EvalID": "<uuid:26>",
+          "Index": "<index:29>",
+          "JobModifyIndex": "<index:29>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:29>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t05-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:26>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:27>",
+          "CreateIndex": "<index:29>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:26>",
+          "JobID": "t05",
+          "JobModifyIndex": "<index:29>",
+          "ModifyIndex": "<index:30>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:30>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t06",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t06",
+            "Name": "t06",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:31>",
+          "EvalID": "<uuid:28>",
+          "Index": "<index:31>",
+          "JobModifyIndex": "<index:31>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:31>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t06-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:28>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:29>",
+          "CreateIndex": "<index:31>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:28>",
+          "JobID": "t06",
+          "JobModifyIndex": "<index:31>",
+          "ModifyIndex": "<index:32>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:32>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t07",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t07",
+            "Name": "t07",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:33>",
+          "EvalID": "<uuid:30>",
+          "Index": "<index:33>",
+          "JobModifyIndex": "<index:33>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:33>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t07-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:30>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:31>",
+          "CreateIndex": "<index:33>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:30>",
+          "JobID": "t07",
+          "JobModifyIndex": "<index:33>",
+          "ModifyIndex": "<index:34>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:34>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t08",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t08",
+            "Name": "t08",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:35>",
+          "EvalID": "<uuid:32>",
+          "Index": "<index:35>",
+          "JobModifyIndex": "<index:35>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:35>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t08-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:32>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:33>",
+          "CreateIndex": "<index:35>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:32>",
+          "JobID": "t08",
+          "JobModifyIndex": "<index:35>",
+          "ModifyIndex": "<index:36>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:36>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t09",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t09",
+            "Name": "t09",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:37>",
+          "EvalID": "<uuid:34>",
+          "Index": "<index:37>",
+          "JobModifyIndex": "<index:37>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:37>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t09-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:34>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:35>",
+          "CreateIndex": "<index:37>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:34>",
+          "JobID": "t09",
+          "JobModifyIndex": "<index:37>",
+          "ModifyIndex": "<index:38>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:38>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t10",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t10",
+            "Name": "t10",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:39>",
+          "EvalID": "<uuid:36>",
+          "Index": "<index:39>",
+          "JobModifyIndex": "<index:39>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:39>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t10-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:36>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:37>",
+          "CreateIndex": "<index:39>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:36>",
+          "JobID": "t10",
+          "JobModifyIndex": "<index:39>",
+          "ModifyIndex": "<index:40>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:40>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t11",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t11",
+            "Name": "t11",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:41>",
+          "EvalID": "<uuid:38>",
+          "Index": "<index:41>",
+          "JobModifyIndex": "<index:41>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:41>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t11-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:38>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:39>",
+          "CreateIndex": "<index:41>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:38>",
+          "JobID": "t11",
+          "JobModifyIndex": "<index:41>",
+          "ModifyIndex": "<index:42>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:42>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t12",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t12",
+            "Name": "t12",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:43>",
+          "EvalID": "<uuid:40>",
+          "Index": "<index:43>",
+          "JobModifyIndex": "<index:43>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:43>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t12-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:40>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:41>",
+          "CreateIndex": "<index:43>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:40>",
+          "JobID": "t12",
+          "JobModifyIndex": "<index:43>",
+          "ModifyIndex": "<index:44>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:44>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t13",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t13",
+            "Name": "t13",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:45>",
+          "EvalID": "<uuid:42>",
+          "Index": "<index:45>",
+          "JobModifyIndex": "<index:45>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:45>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t13-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:42>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:43>",
+          "CreateIndex": "<index:45>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:42>",
+          "JobID": "t13",
+          "JobModifyIndex": "<index:45>",
+          "ModifyIndex": "<index:46>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:46>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t14",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t14",
+            "Name": "t14",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:47>",
+          "EvalID": "<uuid:44>",
+          "Index": "<index:47>",
+          "JobModifyIndex": "<index:47>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:47>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t14-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:44>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:45>",
+          "CreateIndex": "<index:47>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:44>",
+          "JobID": "t14",
+          "JobModifyIndex": "<index:47>",
+          "ModifyIndex": "<index:48>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:48>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t15",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t15",
+            "Name": "t15",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:49>",
+          "EvalID": "<uuid:46>",
+          "Index": "<index:49>",
+          "JobModifyIndex": "<index:49>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:49>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t15-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:46>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:47>",
+          "CreateIndex": "<index:49>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:46>",
+          "JobID": "t15",
+          "JobModifyIndex": "<index:49>",
+          "ModifyIndex": "<index:50>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:50>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t16",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t16",
+            "Name": "t16",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:51>",
+          "EvalID": "<uuid:48>",
+          "Index": "<index:51>",
+          "JobModifyIndex": "<index:51>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:51>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t16-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:48>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:49>",
+          "CreateIndex": "<index:51>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:48>",
+          "JobID": "t16",
+          "JobModifyIndex": "<index:51>",
+          "ModifyIndex": "<index:52>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:52>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t17",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t17",
+            "Name": "t17",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:53>",
+          "EvalID": "<uuid:50>",
+          "Index": "<index:53>",
+          "JobModifyIndex": "<index:53>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:53>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t17-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:50>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:51>",
+          "CreateIndex": "<index:53>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:50>",
+          "JobID": "t17",
+          "JobModifyIndex": "<index:53>",
+          "ModifyIndex": "<index:54>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:54>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t18",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t18",
+            "Name": "t18",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:55>",
+          "EvalID": "<uuid:52>",
+          "Index": "<index:55>",
+          "JobModifyIndex": "<index:55>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:55>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t18-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:52>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:53>",
+          "CreateIndex": "<index:55>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:52>",
+          "JobID": "t18",
+          "JobModifyIndex": "<index:55>",
+          "ModifyIndex": "<index:56>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:56>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t19",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t19",
+            "Name": "t19",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:57>",
+          "EvalID": "<uuid:54>",
+          "Index": "<index:57>",
+          "JobModifyIndex": "<index:57>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:57>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t19-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:54>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:55>",
+          "CreateIndex": "<index:57>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:54>",
+          "JobID": "t19",
+          "JobModifyIndex": "<index:57>",
+          "ModifyIndex": "<index:58>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:58>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t20",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t20",
+            "Name": "t20",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:59>",
+          "EvalID": "<uuid:56>",
+          "Index": "<index:59>",
+          "JobModifyIndex": "<index:59>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:59>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t20-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:56>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:57>",
+          "CreateIndex": "<index:59>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:56>",
+          "JobID": "t20",
+          "JobModifyIndex": "<index:59>",
+          "ModifyIndex": "<index:60>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:60>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t21",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t21",
+            "Name": "t21",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:61>",
+          "EvalID": "<uuid:58>",
+          "Index": "<index:61>",
+          "JobModifyIndex": "<index:61>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:61>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t21-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:58>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:59>",
+          "CreateIndex": "<index:61>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:58>",
+          "JobID": "t21",
+          "JobModifyIndex": "<index:61>",
+          "ModifyIndex": "<index:62>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:62>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t22",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t22",
+            "Name": "t22",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:63>",
+          "EvalID": "<uuid:60>",
+          "Index": "<index:63>",
+          "JobModifyIndex": "<index:63>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:63>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t22-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:60>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:61>",
+          "CreateIndex": "<index:63>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:60>",
+          "JobID": "t22",
+          "JobModifyIndex": "<index:63>",
+          "ModifyIndex": "<index:64>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:64>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t23",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t23",
+            "Name": "t23",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:65>",
+          "EvalID": "<uuid:62>",
+          "Index": "<index:65>",
+          "JobModifyIndex": "<index:65>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:65>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t23-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:62>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:63>",
+          "CreateIndex": "<index:65>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:62>",
+          "JobID": "t23",
+          "JobModifyIndex": "<index:65>",
+          "ModifyIndex": "<index:66>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:66>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t24",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t24",
+            "Name": "t24",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:67>",
+          "EvalID": "<uuid:64>",
+          "Index": "<index:67>",
+          "JobModifyIndex": "<index:67>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:67>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t24-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:64>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:65>",
+          "CreateIndex": "<index:67>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:64>",
+          "JobID": "t24",
+          "JobModifyIndex": "<index:67>",
+          "ModifyIndex": "<index:68>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:68>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t25",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "t25",
+            "Name": "t25",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:69>",
+          "EvalID": "<uuid:66>",
+          "Index": "<index:69>",
+          "JobModifyIndex": "<index:69>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:69>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "t25-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:66>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:67>",
+          "CreateIndex": "<index:69>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:66>",
+          "JobID": "t25",
+          "JobModifyIndex": "<index:69>",
+          "ModifyIndex": "<index:70>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:70>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-t",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "t"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:69>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              "t01",
+              "t02",
+              "t03",
+              "t04",
+              "t05",
+              "t06",
+              "t07",
+              "t08",
+              "t09",
+              "t10",
+              "t11",
+              "t12",
+              "t13",
+              "t14",
+              "t15",
+              "t16",
+              "t17",
+              "t18",
+              "t19",
+              "t20"
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:69>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-t1",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "t1"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:69>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "t10",
+                "Scope": [
+                  "default",
+                  "t10"
+                ]
+              },
+              {
+                "ID": "t11",
+                "Scope": [
+                  "default",
+                  "t11"
+                ]
+              },
+              {
+                "ID": "t12",
+                "Scope": [
+                  "default",
+                  "t12"
+                ]
+              },
+              {
+                "ID": "t13",
+                "Scope": [
+                  "default",
+                  "t13"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:69>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-t2",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "t2"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:69>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {},
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:69>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-t0",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "t0"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:69>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "t01",
+                "Scope": [
+                  "default",
+                  "t01"
+                ]
+              },
+              {
+                "ID": "t02",
+                "Scope": [
+                  "default",
+                  "t02"
+                ]
+              },
+              {
+                "ID": "t03",
+                "Scope": [
+                  "default",
+                  "t03"
+                ]
+              },
+              {
+                "ID": "t04",
+                "Scope": [
+                  "default",
+                  "t04"
+                ]
+              },
+              {
+                "ID": "t05",
+                "Scope": [
+                  "default",
+                  "t05"
+                ]
+              },
+              {
+                "ID": "t06",
+                "Scope": [
+                  "default",
+                  "t06"
+                ]
+              },
+              {
+                "ID": "t07",
+                "Scope": [
+                  "default",
+                  "t07"
+                ]
+              },
+              {
+                "ID": "t08",
+                "Scope": [
+                  "default",
+                  "t08"
+                ]
+              },
+              {
+                "ID": "t09",
+                "Scope": [
+                  "default",
+                  "t09"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:69>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

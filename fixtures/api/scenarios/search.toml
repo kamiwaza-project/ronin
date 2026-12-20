@@ -1,0 +1,845 @@
+# Search (jobs HTTP API plan H22, Task 108, Q138–Q141): prefix and fuzzy
+# search over every context, the namespace query, the errors, and the
+# 20-object limits. Routes and bodies:
+# https://developer.hashicorp.com/nomad/api-docs/search; the server's
+# `search` defaults: https://developer.hashicorp.com/nomad/docs/configuration/search.
+# Client-free: every job targets the pool `empty`, which has no nodes, and
+# no step waits on anything only a client writes. No prefix can match the
+# dev reference's node ID (no prefix is a run of hex digits, except the
+# whole IDs captured from this run), and no fuzzy text matches its name.
+# Each write waits until its evaluation is `complete`, read by ID, so that
+# no search races the scheduler.
+name = "search"
+description = "prefix and fuzzy search: contexts, namespaces, errors, scopes, order, limits"
+
+[normalize]
+headers = ["content-type", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact"]
+index_keys = [
+  "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
+  "EvalCreateIndex", "JobSpecModifyIndex", "PreviousEvalIndex", "LastContactIndex",
+]
+time_keys = ["SubmitTime", "CreateTime", "ModifyTime", "WaitUntil", "StatusUpdatedAt", "RequireProgressBy"]
+# A placement's measured duration. An evaluation's SnapshotIndex can be the
+# index of the dev reference's node registration (see events.toml).
+volatile_keys = ["AllocationTime", "SnapshotIndex"]
+addresses = true
+
+# --- 1. writes ---
+
+[[step]]
+name = "pool"
+method = "PUT"
+path = "/v1/node/pools"
+body = '{"Name":"empty"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "apps"
+method = "PUT"
+path = "/v1/namespace"
+body = '{"Name":"apps"}'
+expect_status = 200
+raw = true
+
+[[step]]
+name = "alpha"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"alpha","Name":"alpha","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"web-grp","Count":1,"Tasks":[{"Name":"server-task","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "alpha-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "alpine"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"alpine","Name":"alpine","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"web-grp","Count":1,"Tasks":[{"Name":"server-task","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "alpine-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "beta"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"beta","Name":"beta","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "beta-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "alpaca"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"alpaca","Name":"alpaca","Namespace":"apps","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "alpaca-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "runner"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"runner","Name":"runner","Type":"service","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32},"Services":[{"Name":"svc-runner","Provider":"nomad"}]}]}]}}'
+expect_status = 200
+capture = { re = "/EvalID" }
+
+[[step]]
+name = "runner-done"
+path = "/v1/evaluation/${re}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "runner-deployment"
+path = "/v1/job/runner/deployment"
+expect_status = 200
+capture = { dep = "/ID" }
+wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "ab"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"ab","Name":"ab","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "ab-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "abz"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"abz","Name":"abz","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "abz-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "abxxx"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"abxxx","Name":"abxxx","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "abxxx-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "var"
+method = "PUT"
+path = "/v1/var/app/db"
+body = '{"Items":{"k":"v"}}'
+expect_status = 200
+
+
+# --- 2. prefix search ---
+
+[[step]]
+name = "prefix-al"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"al","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-al-apps"
+method = "PUT"
+path = "/v1/search?namespace=apps"
+body = '{"Prefix":"al","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-al-any"
+method = "PUT"
+path = "/v1/search?namespace=*"
+body = '{"Prefix":"al","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-al-nope"
+method = "PUT"
+path = "/v1/search?namespace=nope"
+body = '{"Prefix":"al","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-al-body-apps"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"al","Context":"jobs","Namespace":"apps"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-ab"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"ab","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-empty-namespaces"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"","Context":"namespaces"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-empty-node-pools"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"","Context":"node_pools"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-empty-vars"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"","Context":"vars"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-app-vars"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"app","Context":"vars"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-zz-deployment"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"zz","Context":"deployment"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-g-all"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"g","Context":"all"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-post"
+method = "POST"
+path = "/v1/search"
+body = '{"Prefix":"al","Context":"jobs"}'
+expect_status = 200
+
+# A whole captured ID is a prefix of itself: the scenario format cannot cut
+# a shorter prefix from a capture, and evaluation and deployment IDs vary.
+[[step]]
+name = "prefix-eval-id"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"${re}","Context":"evals"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-deployment-id"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"${dep}","Context":"deployment"}'
+expect_status = 200
+
+
+# --- 3. errors ---
+
+[[step]]
+name = "context-bogus"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"al","Context":"bogus"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "context-variables"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"al","Context":"variables"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "context-missing"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"al"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "prefix-get"
+path = "/v1/search"
+expect_status = 405
+raw = true
+
+[[step]]
+name = "prefix-no-body"
+method = "PUT"
+path = "/v1/search"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "prefix-broken-body"
+method = "PUT"
+path = "/v1/search"
+body = '{'
+expect_status = 400
+raw = true
+
+
+# --- 4. fuzzy search ---
+
+[[step]]
+name = "fuzzy-alp"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"alp","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-alp-any"
+method = "PUT"
+path = "/v1/search/fuzzy?namespace=*"
+body = '{"Text":"alp","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-ALP"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"ALP","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-lph"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"lph","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-ab"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"ab","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-grp"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"grp","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-task"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"task","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-sleep"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"sleep","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-svc-run"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"svc-run","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-emp-node-pools"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"emp","Context":"node_pools"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-app-vars"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"app","Context":"vars"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-app-namespaces"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"app","Context":"namespaces"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-alp-evals"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"alp","Context":"evals"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-alp-deployment"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"alp","Context":"deployment"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-alp-plugins"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"alp","Context":"plugins"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-zzzz-all"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"zzzz","Context":"all"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-short"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"a","Context":"jobs"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "fuzzy-context-bogus"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"alp","Context":"bogus"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "fuzzy-get"
+path = "/v1/search/fuzzy"
+expect_status = 405
+raw = true
+
+
+# --- 5. limits ---
+
+[[step]]
+name = "t01"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t01","Name":"t01","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t01-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t02"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t02","Name":"t02","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t02-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t03"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t03","Name":"t03","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t03-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t04"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t04","Name":"t04","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t04-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t05"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t05","Name":"t05","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t05-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t06"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t06","Name":"t06","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t06-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t07"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t07","Name":"t07","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t07-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t08"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t08","Name":"t08","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t08-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t09"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t09","Name":"t09","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t09-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t10"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t10","Name":"t10","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t10-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t11"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t11","Name":"t11","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t11-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t12"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t12","Name":"t12","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t12-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t13"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t13","Name":"t13","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t13-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t14"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t14","Name":"t14","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t14-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t15"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t15","Name":"t15","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t15-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t16"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t16","Name":"t16","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t16-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t17"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t17","Name":"t17","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t17-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t18"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t18","Name":"t18","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t18-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t19"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t19","Name":"t19","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t19-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t20"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t20","Name":"t20","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t20-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t21"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t21","Name":"t21","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t21-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t22"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t22","Name":"t22","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t22-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t23"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t23","Name":"t23","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t23-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t24"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t24","Name":"t24","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t24-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "t25"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"t25","Name":"t25","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "t25-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
+name = "prefix-t"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"t","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-t1"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"t1","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-t2"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"t2","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-t0"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"t0","Context":"jobs"}'
+expect_status = 200

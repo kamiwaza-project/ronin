@@ -4083,6 +4083,8 @@ The user chose H22 on 2026-12-20.
 
 ### H22 Observed
 
+Task 108 recorded `fixtures/api/scenarios/search.toml` on 2026-12-20. The recording contradicts nothing below; it refines Q138–Q141, and `docs/protocol/http-api.md` ("Search") cites its steps.
+
 Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `empty` unless a placement was needed.
 
 **Routes:**
@@ -4165,7 +4167,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - **Q138 (routes and contexts, recorded):**
   - The methods, the errors and the answer headers are as in Observed.
   - The context list and its 500 text are verbatim.
-  - `Index` is the context's table index. For `all` it is the highest. For plugins, volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
+  - Errors carry no index headers, `Content-Type: text/plain; charset=utf-8` (recorded, Task 108).
+  - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest: recorded only where the variables' write was also the latest (`prefix-g-all`, `fuzzy-zzzz-all`), so "highest" rather than another table's is provisional. `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
 - **Q139 (prefix search):**
   - Recorded:
     - IDs are sorted;
@@ -4173,10 +4176,11 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - `null` when none match;
     - single-context maps hold one context, `all` maps hold twelve;
     - the namespace rules;
-    - UUID contexts match by string prefix.
+    - UUID contexts match by string prefix: recorded for whole captured IDs only (`prefix-eval-id`, `prefix-deployment-id`); the scenario format cannot cut a shorter prefix from a capture, so shorter hex prefixes rest on Observed.
+    - the one-character non-hex prefix `g` is `null` in every UUID context (`prefix-g-all`); the two-character `zz` drops `deployment` from both maps, answering `{}` and `{}` (`prefix-zz-deployment`).
   - Provisional:
-    - a UUID-context prefix with a non-hex character is `null`;
-    - an even-length one with a non-hex character drops the UUID contexts from both maps.
+    - a UUID-context prefix with a non-hex character other than the recorded `g` is `null`;
+    - an even-length one with a non-hex character drops the UUID contexts from both maps, beyond the recorded `zz` over `deployment` (under `all` it rests on Observed).
   - The unexplained `1`-under-`all` truncations are not modelled.
 - **Q140 (fuzzy search, recorded where observed):**
   - The 2-character minimum and its text.
@@ -4184,11 +4188,12 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - The Scope per kind and the derived keys of the `jobs` context.
   - The order: exact, then length, then ID.
   - The empty-key rules of `Matches`.
+  - Matches across namespaces under `*` follow the same order (`fuzzy-alp-any`); equal IDs keep the jobs' order (`fuzzy-sleep`).
+  - `Truncations` of the `jobs` context is `{"jobs": false}` when only derived keys matched (`fuzzy-grp`); a truncated derived key (`"commands": true`) rests on Observed (provisional).
   - The scan limit of 20 objects in ID order, with truncation `true` when the 21st object would have matched. Provisional where only the recorded steps show it.
   - Provisional:
-    - `limit_results` (100) is never reached first in the dev agent;
-    - matches across namespaces under `*` are ordered by the same key.
-- **Q141 (the empty contexts):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either).
+    - `limit_results` (100) is never reached first in the dev agent.
+- **Q141 (the empty contexts):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`).
 
 ### H22 Interfaces
 
@@ -4210,7 +4215,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - Update `docs/protocol/schema/samples.toml`.
 - Update `docs/protocol/http-api.md`: a "Search" section with Observed, and the covered-routes row.
 
-- [ ] **Step 1: write the scenario.** Index headers stay on every step. The dev reference has a node, `nomad-reference`, whose ID starts with a hex digit; ronin has no node. So:
+- [x] **Step 1: write the scenario.** Index headers stay on every step. The dev reference has a node, `nomad-reference`, whose ID starts with a hex digit; ronin has no node. So:
   - no prefix may match a node ID: use prefixes that start with a letter past `f`, or the exact contexts;
   - no fuzzy text may match `nomad-reference`.
 
@@ -4253,8 +4258,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   5. Limits: register `t01`–`t25`. Then:
      - prefix `t` over `jobs`;
      - fuzzy `t1`, `t2` and `t0` over `jobs`.
-- [ ] **Step 2:** record twice with `fixtures/api/record.sh fixtures/api/recorded fixtures/api/scenarios/search.toml`, record once more into a scratch directory, and diff. Compare with Observed, and correct Q138–Q141 where they differ.
-- [ ] **Step 3:** map the samples, run `./dev cargo xtask schema-check`, and write the docs. **Commit** `feat(fixtures): search scenario`.
+- [x] **Step 2:** record twice with `fixtures/api/record.sh fixtures/api/recorded fixtures/api/scenarios/search.toml`, record once more into a scratch directory, and diff. Compare with Observed, and correct Q138–Q141 where they differ.
+- [x] **Step 3:** map the samples, run `./dev cargo xtask schema-check`, and write the docs. **Commit** `feat(fixtures): search scenario`.
 
 ### Task 109: Prefix search
 
