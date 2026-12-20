@@ -21,6 +21,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 013 | msgpack codec: in-house serde codec with go-msgpack rules (`rmp-serde`/`rmpv` not byte-compatible) | Accepted |
 | 014 | Domain types generated from the wire schema (MPL v1.6.5 base + 2.0.7 overlay) | Accepted |
 | 015 | Project and binary renamed from `rsmad` to `ronin` (D-07) | Accepted |
+| 016 | Protocol-neutral crates, `xtask`, dev image and `./dev` shared with unsu in kiyome-crates (adopts unsu ADR-0006) | Accepted |
 
 ## Open questions
 
@@ -37,5 +38,5 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | OQ-09 | Secure-by-default deviations from 2.0 behaviour (e.g. join requires `agent:write`, as 2.1 will). Is that acceptable when it breaks strict 2.0 compatibility? | Phase 1 | Secure default, `compat_mode = "2.0"` switch |
 | OQ-10 | Should the UI support Enterprise-only pages as disabled stubs, or hide them? | Phase 3 | Hide |
 | OQ-11 | Is a documentation site needed (mdBook) and in which languages? | Phase 5 | mdBook, English |
-| OQ-12 | Which registry and org name for the dev image (e.g. `ghcr.io/<org>/ronin-dev`)? | Phase 0 | GitHub Container Registry under the project org |
+| OQ-12 | Which registry and org name for the dev image (e.g. `ghcr.io/<org>/ronin-dev`)? | Phase 0 | **Resolved 2026-12-20 (ADR-016):** `ghcr.io/kiyome-project/kiyome-dev`, built in kiyome-crates and shared with unsu. |
 | OQ-13 | ~~Client binaries: dynamic libseccomp with libcontainer, or fully static clients with own isolation?~~ | — | **Resolved 2026-10-15:** link dynamically (D-13, ADR-0006) |

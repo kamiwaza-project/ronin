@@ -19,3 +19,4 @@ MADR format. Index and status: [spec 12](../spec/12-decisions.md).
 | [0013](0013-msgpack-codec.md) | msgpack codec | Accepted |
 | [0014](0014-domain-model-generation.md) | Domain types generated from the wire schema | Accepted |
 | [0015](0015-project-name-ronin.md) | Project and binary name ronin | Accepted |
+| [0016](0016-shared-crates.md) | Shared crates in kiyome-crates | Accepted |

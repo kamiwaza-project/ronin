@@ -26,6 +26,7 @@ Rules:
    - identifiers in ronin follow Rust conventions and ronin's own domain model. Wire-visible names are the exception (JSON keys, msgpack field names, CLI flags), because they are interface facts.
 5. **CR-5** Black-box test suites MAY run against ronin as long as they are not distributed with it: the Terraform provider (MPL-2.0), nomad-pack, and Nomad's Go `api` package (BUSL, used non-productively). Confirmed by counsel (OQ-01).
 6. **CR-6** No HashiCorp logos, icons, color palettes or UI copy. The UI is designed from scratch on Tabler.
+7. **CR-7 (shared code).** Crates shared with unsu in kiyome-crates ([ADR-0016](../adr/0016-shared-crates.md)) stay clean for both products: a change to a shared crate follows the clean-room rules of every product that uses it, and its protocol facts cite the protocol doc of the product they come from.
 
 ## 3. Deliverables of the protocol team (Phase 0–1)
 
