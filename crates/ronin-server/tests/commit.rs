@@ -507,6 +507,8 @@ fn writes_of_keeps_the_outbox_order() {
             | Write::StopAlloc { .. }
             | Write::Revert { .. }
             | Write::Scale { .. }
+            | Write::ScalingEval { .. }
+            | Write::ScalingEvent { .. }
             | Write::Dispatch { .. }
             | Write::Forced { .. }
             | Write::Stability { .. }
@@ -1390,8 +1392,9 @@ mod register {
     }
 
     // req: STS-4 (an unchanged registration writes neither the job nor
-    // its version, and evaluates it at the stored JobModifyIndex:
-    // recorded `system.json`, steps `sj-unchanged` and `sj-versions`)
+    // its version, and its evaluation names no JobModifyIndex: recorded
+    // `system.json`, steps `sj-unchanged` and `sj-versions`; `backlog`
+    // `ur-again-done`; plan Q134)
     #[test]
     fn an_unchanged_registration_only_evaluates() {
         let mut store = StateStore::new();
@@ -1405,7 +1408,7 @@ mod register {
             before.job_version("apps", "api", 0)
         );
         let e = s.eval("r2").unwrap();
-        assert_eq!((e.create_index, e.job_modify_index), (2, 1));
+        assert_eq!((e.create_index, e.job_modify_index), (2, 0));
         assert_eq!(applied.jobs[0].job_modify_index, 1, "the stored job");
     }
 
@@ -2453,6 +2456,13 @@ mod scale {
             group: group.into(),
             count,
             enforce_index,
+        }
+    }
+
+    fn scaling_eval(job_id: &str) -> Write {
+        Write::ScalingEval {
+            namespace: "default".into(),
+            job_id: job_id.into(),
             eval_id: "sc".into(),
         }
     }
@@ -2463,28 +2473,93 @@ mod scale {
         (j.version, j.task_groups.as_ref().unwrap()[0].count)
     }
 
-    // req: STS-4 (a scale registers the job with the new count as the next
-    // version, with a job-scaling evaluation)
+    // req: STS-4 (a scale writes the job with the new count as the next
+    // version, without an evaluation; its job-scaling evaluation is the
+    // next write, naming the job's JobModifyIndex; a scaling event takes
+    // the index after and writes nothing: recorded `backlog` `scale-two`,
+    // `scale-two-done`; plan Q42, Q134)
     #[test]
     fn scale_registers_the_new_count() {
         let mut store = stored(None);
         let applied = write(&mut store, scale("g", 4, None)).unwrap();
         assert_eq!(current(&store), (1, 4));
+        assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 0));
+        assert_eq!(store.reader().snapshot().evals().count(), 0);
+        let applied = write(&mut store, scaling_eval("web")).unwrap();
         let s = store.reader().snapshot();
         let e = s.eval("sc").unwrap();
         assert_eq!(
-            (e.triggered_by.as_str(), e.job_modify_index),
-            (TRIGGER_JOB_SCALING, 2)
+            (
+                e.triggered_by.as_str(),
+                e.job_modify_index,
+                e.create_index,
+                e.status.as_str()
+            ),
+            (TRIGGER_JOB_SCALING, 2, 3, "pending")
         );
-        assert_eq!((applied.jobs.len(), applied.evals.len()), (1, 1));
+        assert_eq!((e.create_time, e.modify_time), (NOW, NOW));
+        assert_eq!(applied.evals.len(), 1);
+        let job = s.job("default", "web").unwrap();
+        assert_eq!(
+            (job.job_modify_index, job.modify_index),
+            (2, 2),
+            "a pending job stays as written (recorded `sc-read`)"
+        );
+        let before = store.reader().snapshot();
+        let applied = write(
+            &mut store,
+            Write::ScalingEvent {
+                namespace: "default".into(),
+                job_id: "web".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(applied, Applied::default());
+        let s = store.reader().snapshot();
+        assert_eq!(s.index(), 4);
+        for table in ronin_state::Table::ALL {
+            assert_eq!(s.table_index(table), before.table_index(table), "{table:?}");
+        }
     }
 
-    // req: STS-4 (the same count keeps the version, as register does)
+    // req: STS-4 (the same count writes a new version all the same:
+    // recorded `backlog` `scale-same`, `sc-versions`; plan Q134)
     #[test]
-    fn scale_to_the_same_count_keeps_the_version() {
+    fn scale_to_the_same_count_writes_a_version() {
         let mut store = stored(None);
-        write(&mut store, scale("g", 1, None)).unwrap();
-        assert_eq!(current(&store), (0, 1));
+        let applied = write(&mut store, scale("g", 1, None)).unwrap();
+        assert_eq!(current(&store), (1, 1));
+        let s = store.reader().snapshot();
+        let job = s.job("default", "web").unwrap();
+        assert_eq!((job.job_modify_index, job.modify_index), (2, 2));
+        assert_eq!(s.job_versions("default", "web").count(), 2);
+        assert_eq!(applied.jobs[0].job_modify_index, 2);
+        write(&mut store, scale("g", 1, Some(2))).unwrap();
+        assert_eq!(current(&store), (2, 1), "EnforceIndex the first's");
+    }
+
+    // req: STS-4 (a scaling evaluation of a parent, or of a job gone
+    // meanwhile, writes none)
+    #[test]
+    fn no_scaling_evaluation_without_a_job_to_evaluate() {
+        let mut store = StateStore::new();
+        write(
+            &mut store,
+            Write::Register {
+                job: Box::new(Job {
+                    periodic: Some(Box::default()),
+                    ..sized(1, None)
+                }),
+                eval_id: None,
+                submission: ronin_server::commit::Submission::Carried,
+            },
+        )
+        .unwrap();
+        for id in ["web", "gone"] {
+            let applied = write(&mut store, scaling_eval(id)).unwrap();
+            assert!(applied.evals.is_empty(), "{id}");
+        }
+        assert_eq!(store.reader().snapshot().evals().count(), 0);
     }
 
     // req: STS-4 (0 is a valid count)
@@ -2569,7 +2644,6 @@ mod scale {
             group: "g".into(),
             count: 1,
             enforce_index: None,
-            eval_id: "sc".into(),
         };
         assert!(matches!(
             write(&mut store, missing).unwrap_err(),
@@ -3311,7 +3385,6 @@ mod submissions {
                 group: "g".into(),
                 count: 3,
                 enforce_index: None,
-                eval_id: "sc".into(),
             },
         )
         .unwrap();
@@ -3681,6 +3754,139 @@ fn a_delete_by_id_refreshes_job_status() {
         s.table_index(Table::JobSummary),
         before.table_index(Table::JobSummary)
     );
+}
+
+/// A store at index 3 with the parent `parent` (as `kind` makes it) and
+/// its pending child `child` with the pending evaluation `ec`, summaries
+/// written.
+fn parent_and_child(parent: Job, child: &str) -> StateStore {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(3).unwrap();
+    let parent = Job {
+        status: "running".into(),
+        r#type: "batch".into(),
+        create_index: 2,
+        modify_index: 2,
+        job_modify_index: 2,
+        ..parent
+    };
+    let child = Job {
+        id: child.into(),
+        parent_id: parent.id.clone(),
+        periodic: None,
+        dispatched: parent.parameterized_job.is_some(),
+        status: "pending".into(),
+        create_index: 3,
+        modify_index: 3,
+        job_modify_index: 3,
+        ..parent.clone()
+    };
+    for j in [&parent, &child] {
+        txn.upsert_job_version(j.clone());
+        txn.upsert_job(j.clone());
+    }
+    txn.upsert_eval(Evaluation {
+        job_id: child.id.clone(),
+        r#type: "batch".into(),
+        ..eval("ec", "pending", 3)
+    });
+    for id in [&child.id, &parent.id] {
+        ronin_server::summary::refresh(&mut txn, "default", id);
+    }
+    txn.commit();
+    store
+}
+
+// req: STS-4 (a delete by ID that turns a dispatched or periodic child
+// `dead` refreshes its parent's summary at the delete's index, and only
+// that: the parent's status and ModifyIndex stay, nothing reports it to
+// the leader, whose periodic launches go on, and the write sends no
+// event: recorded `backlog` `pj-summary-before-delete`,
+// `child-after-delete`, `pj-after-delete`, `pj-summary-after-delete`,
+// `delete-events`; plan Q134)
+#[test]
+fn a_delete_by_id_refreshes_the_parent_summary() {
+    use ronin_server::events::{frames, tag};
+    use ronin_structs::{ParameterizedJobConfig, PeriodicConfig};
+    let dispatched = Job {
+        id: "pj".into(),
+        parameterized_job: Some(Box::new(ParameterizedJobConfig::default())),
+        ..job()
+    };
+    let periodic = Job {
+        id: "pp".into(),
+        periodic: Some(Box::new(PeriodicConfig {
+            enabled: true,
+            spec: "0 * * * *".into(),
+            spec_type: "cron".into(),
+            ..Default::default()
+        })),
+        ..job()
+    };
+    for (parent, child) in [
+        (dispatched, "pj/dispatch-1-0a1b2c3d"),
+        (periodic, "pp/periodic-1767225600"),
+    ] {
+        let id = parent.id.clone();
+        let mut store = parent_and_child(parent, child);
+        let before = store.reader().snapshot();
+        let children = |s: &ronin_state::State| {
+            let summary = s.job_summary("default", &id).unwrap();
+            let c = summary.children.as_deref().unwrap();
+            (c.pending, c.dead, summary.modify_index)
+        };
+        assert_eq!(children(&before), (1, 0, 3), "{id}");
+        let mut l = leader();
+        l.establish(&before);
+        let next = l.periodic().next_launch("default", &id);
+        assert_eq!(next.is_some(), id == "pp", "{id}");
+
+        let write = Write::DeleteEvals {
+            ids: vec!["ec".into()],
+            by_filter: false,
+        };
+        let emits = tag(&write);
+        let mut txn = store.txn(10).unwrap();
+        let applied = apply(&mut txn, write, NOW).unwrap();
+        assert!(frames(&emits, 10, &txn.changes()).is_empty(), "{id}");
+        txn.commit();
+        report(&mut l, &applied, 10);
+
+        let s = store.reader().snapshot();
+        let c = s.job("default", child).unwrap();
+        assert_eq!((c.status.as_str(), c.modify_index), ("dead", 10), "{id}");
+        assert_eq!(children(&s), (0, 1, 10), "{id}");
+        assert_eq!(s.job("default", &id), before.job("default", &id), "{id}");
+        assert!(applied.jobs.is_empty(), "{id}");
+        assert_eq!(l.periodic().next_launch("default", &id), next, "{id}");
+    }
+}
+
+// req: STS-4 (a child whose parent is gone, purged before it, is turned
+// `dead` all the same; there is no parent summary to write; plan Q134)
+#[test]
+fn a_delete_by_id_of_an_orphan_child() {
+    use ronin_structs::ParameterizedJobConfig;
+    let parent = Job {
+        id: "pj".into(),
+        parameterized_job: Some(Box::new(ParameterizedJobConfig::default())),
+        ..job()
+    };
+    let mut store = parent_and_child(parent, "pj/dispatch-1-0a1b2c3d");
+    let mut txn = store.txn(4).unwrap();
+    txn.delete_job("default", "pj");
+    txn.commit();
+    commit(
+        &mut store,
+        Write::DeleteEvals {
+            ids: vec!["ec".into()],
+            by_filter: false,
+        },
+    );
+    let s = store.reader().snapshot();
+    let c = s.job("default", "pj/dispatch-1-0a1b2c3d").unwrap();
+    assert_eq!(c.status, "dead");
+    assert!(s.job("default", "pj").is_none());
 }
 
 // req: STS-4 (a delete by filter deletes, but moves no table index and

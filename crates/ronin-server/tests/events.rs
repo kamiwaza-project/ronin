@@ -446,7 +446,9 @@ fn filter_keys_per_topic() {
 }
 
 // req: API-007 (namespaces, configurations, version stability, a summary
-// reconcile and an evaluation delete emit nothing)
+// reconcile, an evaluation delete and a scaling event emit nothing: no
+// frame at the delete's index in the recorded `backlog` `delete-events`;
+// plan Q134)
 #[test]
 fn writes_without_events() {
     let changes = [
@@ -479,6 +481,10 @@ fn writes_without_events() {
             ids: vec!["e".into()],
             by_filter: false,
         },
+        Write::ScalingEvent {
+            namespace: "default".into(),
+            job_id: "j".into(),
+        },
     ] {
         assert!(
             frames(&tag(&write), 9, &changes).is_empty(),
@@ -510,9 +516,11 @@ fn event_json_key_order() {
 fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool) {
     match write {
         Write::Plan(..) => (Some("PlanResult"), None, false),
-        Write::Evals(..) | Write::Cancel(_) | Write::Failed(_) | Write::Evaluations(_) => {
-            (Some("EvaluationUpdated"), None, false)
-        }
+        Write::Evals(..)
+        | Write::Cancel(_)
+        | Write::Failed(_)
+        | Write::Evaluations(_)
+        | Write::ScalingEval { .. } => (Some("EvaluationUpdated"), None, false),
         Write::Expired(_) | Write::UpsertNode(_) => (Some("NodeRegistration"), None, false),
         Write::Drain(_) => (
             Some("AllocationUpdateDesiredStatus"),
@@ -533,6 +541,7 @@ fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool)
         | Write::AutopilotConfig { .. }
         | Write::Stability { .. }
         | Write::ReconcileSummaries
+        | Write::ScalingEvent { .. }
         | Write::DeleteEvals { .. } => (None, None, false),
         Write::Deployments(_) => (Some("DeploymentStatusUpdate"), None, false),
         Write::SetVariable { .. } | Write::DeleteVariable { .. } | Write::LapseLocks(_) => {
@@ -651,7 +660,15 @@ fn every_write() -> Vec<Write> {
             group: s(),
             count: 1,
             enforce_index: None,
+        },
+        Write::ScalingEval {
+            namespace: s(),
+            job_id: s(),
             eval_id: s(),
+        },
+        Write::ScalingEvent {
+            namespace: s(),
+            job_id: s(),
         },
         Write::Dispatch {
             namespace: s(),
@@ -681,7 +698,7 @@ fn every_write() -> Vec<Write> {
 fn every_write_has_a_tag() {
     let writes = every_write();
     let variants: HashSet<_> = writes.iter().map(std::mem::discriminant).collect();
-    assert_eq!(variants.len(), 34, "one write per variant");
+    assert_eq!(variants.len(), 36, "one write per variant");
     for write in &writes {
         let (kind, node, split) = expected(write);
         let jobs_only = matches!(write, Write::Gc(_));

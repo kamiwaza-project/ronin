@@ -126,9 +126,13 @@ impl Tag {
 pub fn tag(write: &Write) -> Tag {
     match write {
         Write::Plan(..) => Tag::of(PLAN_RESULT),
-        Write::Evals(..) | Write::Cancel(_) | Write::Failed(_) | Write::Evaluations(_) => {
-            Tag::of(EVALUATION_UPDATED)
-        }
+        // A scale's evaluation is a write of its own (plan Q134; its type
+        // provisional).
+        Write::Evals(..)
+        | Write::Cancel(_)
+        | Write::Failed(_)
+        | Write::Evaluations(_)
+        | Write::ScalingEval { .. } => Tag::of(EVALUATION_UPDATED),
         Write::Expired(_) | Write::UpsertNode(_) => Tag::of(NODE_REGISTRATION),
         Write::Drain(_) => Tag {
             node_kind: Some(NODE_DRAIN),
@@ -161,12 +165,16 @@ pub fn tag(write: &Write) -> Tag {
             jobs_only: true,
             ..Tag::of(JOB_BATCH_DEREGISTERED)
         },
+        // A scaling event is not stored (plan Q42), and an evaluation
+        // delete sends nothing (no frame at its index in the recorded
+        // `backlog` `delete-events`, plan Q134).
         Write::UpsertNamespace(_)
         | Write::DeleteNamespace { .. }
         | Write::SchedulerConfig { .. }
         | Write::AutopilotConfig { .. }
         | Write::Stability { .. }
         | Write::ReconcileSummaries
+        | Write::ScalingEvent { .. }
         | Write::DeleteEvals { .. } => Tag::NONE,
     }
 }

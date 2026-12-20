@@ -234,7 +234,8 @@ fn null_values_are_missing() {
                        "Config": {"command": "/bin/true", "args": null}}]
         }]
     }));
-    assert_eq!((j.name.as_str(), j.stop), ("", false));
+    // A missing name takes the ID (Q133).
+    assert_eq!((j.name.as_str(), j.stop), ("n", false));
     let t = &j.task_groups.unwrap()[0].tasks.clone().unwrap()[0];
     let config = t.config.as_ref().unwrap();
     assert!(
@@ -329,4 +330,19 @@ fn an_explicit_payload_stays() {
     let mut raw = batch("batch");
     raw["ParameterizedJob"] = json!({"Payload": "required"});
     assert_eq!(job(&raw).parameterized_job.unwrap().payload, "required");
+}
+
+// req: JS-004 (a job without a name takes its ID: missing, `null` or
+// empty; a given name stays; recorded `backlog` `noname-read`, Q133)
+#[test]
+fn a_missing_name_takes_the_id() {
+    let mut raw = json!({"ID": "noname", "TaskGroups": []});
+    assert_eq!(job(&raw).name, "noname");
+    for empty in [Value::Null, json!("")] {
+        raw["Name"] = empty;
+        assert_eq!(job(&raw).name, "noname");
+    }
+    raw["Name"] = json!("given");
+    assert_eq!(job(&raw).name, "given");
+    assert_eq!(job(&json!({"Name": ""})).name, "", "no ID: nothing to take");
 }

@@ -52,6 +52,7 @@ pub fn canonicalize(raw: &Value, region: &str) -> Result<Job, serde_json::Error>
                 "Type": "service",
             }),
         );
+        fill_name(j);
         fill_zero(j, "Priority", &json!(50));
         fill_zero(j, "Datacenters", &json!(["*"]));
         let job_update = j.get("Update").cloned();
@@ -207,6 +208,18 @@ fn fill_empty_string(target: &mut Map<String, Value>, block: &str, field: &str, 
         if empty {
             b.insert(field.to_owned(), json!(value));
         }
+    }
+}
+
+/// Sets a missing or empty `Name` of the job `j` to its `ID`, when it has
+/// one (recorded `backlog` `noname-read`; jobs HTTP API plan Q133). Nulls
+/// are stripped before, so a `null` name is a missing one.
+fn fill_name(j: &mut Map<String, Value>) {
+    let Some(id) = j.get("ID").filter(|id| id.is_string()).cloned() else {
+        return;
+    };
+    if j.get("Name").is_none_or(|n| n.as_str() == Some("")) {
+        j.insert("Name".to_owned(), id);
     }
 }
 

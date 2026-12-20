@@ -44,7 +44,8 @@ use crate::namespaces;
 use crate::node_pools;
 use crate::periodic::Launch;
 use crate::summary::{
-    JOB_DEAD, JOB_PENDING, is_parent, reconcile, refresh, status_after_eval_delete, write_status,
+    JOB_DEAD, JOB_PENDING, is_parent, reconcile, refresh, refresh_summary,
+    status_after_eval_delete, write_status,
 };
 use crate::variables;
 pub use crate::variables::{VarConflict, VarOp};
@@ -265,8 +266,11 @@ pub enum Write {
         /// The evaluation's ID.
         eval_id: String,
     },
-    /// A task group's new count (plan Q42), with its evaluation's ID
-    /// (unused for periodic and parameterized parents).
+    /// A task group's new count (plan Q42): the job as a new version, even
+    /// when the count is unchanged, without an evaluation. A scale is three
+    /// writes, the job, then its [`Write::ScalingEval`], then its
+    /// [`Write::ScalingEvent`] (recorded `backlog` `scale-same`,
+    /// `scale-two`; plan Q134).
     Scale {
         /// The job's namespace.
         namespace: String,
@@ -278,8 +282,26 @@ pub enum Write {
         count: i64,
         /// The `JobModifyIndex` the job must have, if any.
         enforce_index: Option<u64>,
+    },
+    /// A scale's `job-scaling` evaluation of the job as stored, naming its
+    /// `JobModifyIndex`; none for a periodic or parameterized parent, or a
+    /// job gone meanwhile (plan Q134).
+    ScalingEval {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
         /// The evaluation's ID.
         eval_id: String,
+    },
+    /// A scale's scaling event, which ronin does not store (plan Q42): the
+    /// write writes nothing and takes the index the answer names (plan
+    /// Q134).
+    ScalingEvent {
+        /// The job's namespace.
+        namespace: String,
+        /// The job's ID.
+        job_id: String,
     },
     /// A dispatch of a parameterized job (plan Q45), with its evaluation's
     /// ID. The child is derived from the stored parent in the write
@@ -344,8 +366,8 @@ pub struct Applied {
     pub tickets: Vec<Ticket>,
     /// Evaluations written.
     pub evals: Vec<Arc<Evaluation>>,
-    /// Jobs written, and the stored job of a registration or scale that
-    /// changed nothing (its evaluation names it; plan Q124).
+    /// Jobs written, and the stored job of a registration that changed
+    /// nothing (its answer names its `ModifyIndex`; plan Q134).
     pub jobs: Vec<Arc<Job>>,
     /// Jobs removed, as `(namespace, id)`.
     pub removed_jobs: Vec<(String, String)>,
@@ -627,18 +649,24 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             group,
             count,
             enforce_index,
+        } => {
+            let mut job = scaled(txn, (&namespace, &job_id), &group, count, enforce_index)?;
+            job.version += 1;
+            let source = Source::Sent(Submission::Carried);
+            applied.jobs.push(register_job(txn, job, source, now));
+        }
+        Write::ScalingEval {
+            namespace,
+            job_id,
             eval_id,
         } => {
-            let job = scaled(txn, (&namespace, &job_id), &group, count, enforce_index)?;
-            let eval_id = (!is_parent(&job)).then_some(eval_id);
-            let r = Registration::new(
-                job,
-                eval_id,
-                TRIGGER_JOB_SCALING,
-                Source::Sent(Submission::Carried),
-            );
-            register(txn, r, now, &mut applied);
+            let job = txn.state().job(&namespace, &job_id).cloned();
+            if let Some(job) = job.filter(|j| !is_parent(j)) {
+                let e = job_eval(eval_id, &job, TRIGGER_JOB_SCALING, now);
+                applied.evals.push(eval(txn, e));
+            }
         }
+        Write::ScalingEvent { .. } => {}
         Write::Dispatch {
             namespace,
             parent_id,
@@ -1159,19 +1187,22 @@ impl Registration {
 fn register(txn: &mut Txn<'_>, r: Registration, now: i64, applied: &mut Applied) {
     let mut job = r.job;
     let stored = txn.state().job(&job.namespace, &job.id).cloned();
-    let job = match stored {
-        // Unchanged: neither the job nor its version is written, and the
-        // evaluation names the stored JobModifyIndex (recorded
-        // `system.json`, `sj-unchanged` and `sj-versions`; the job
-        // itself, provisional).
-        Some(stored) if job_diff(Some(&stored), &job, None).r#type == DIFF_NONE => stored,
+    let (job, unchanged) = match stored {
+        // Unchanged: neither the job nor its version is written (recorded
+        // `system.json`, `sj-unchanged` and `sj-versions`; `backlog`
+        // `ur-read`, `ur-versions`), and the evaluation names no
+        // JobModifyIndex (`backlog` `ur-again-done`; plan Q134).
+        Some(stored) if job_diff(Some(&stored), &job, None).r#type == DIFF_NONE => (stored, true),
         stored => {
             job.version = stored.map_or(0, |s| s.version + 1);
-            register_job(txn, job, r.source, now)
+            (register_job(txn, job, r.source, now), false)
         }
     };
     if let Some(id) = r.eval_id {
-        let e = job_eval(id, &job, r.trigger, now);
+        let mut e = job_eval(id, &job, r.trigger, now);
+        if unchanged {
+            e.job_modify_index = 0;
+        }
         applied.evals.push(eval(txn, e));
     }
     applied.jobs.push(job);
@@ -1715,8 +1746,10 @@ fn revert(txn: &mut Txn<'_>, d: &Deployment, version: u64, applied: &mut Applied
 /// `system.toml`, `del-by-id`, `del-filter`, `pv-evals-after`): a delete
 /// by ID moves the evaluations' index and writes the new status of each of
 /// their jobs, as if it had run ([`status_after_eval_delete`]), leaving
-/// the summaries alone; a delete by filter moves no table index and
-/// writes no job.
+/// their summaries alone, but writing the summary of each parent of a
+/// child whose status it changed (recorded `backlog`
+/// `pj-summary-after-delete`; plan Q134); a delete by filter moves no table
+/// index and writes no job.
 fn delete_evals(
     txn: &mut Txn<'_>,
     ids: &[String],
@@ -1749,12 +1782,16 @@ fn delete_evals(
     }
     jobs.sort();
     jobs.dedup();
+    let mut parents = Vec::new();
     for (namespace, id) in jobs {
         let Some(job) = txn.state().job(&namespace, &id).map(|j| j.as_ref().clone()) else {
             continue;
         };
         let status = status_after_eval_delete(txn.state(), &job);
         if job.status != status {
+            if !job.parent_id.is_empty() {
+                parents.push((namespace, job.parent_id.clone()));
+            }
             // The changed job does not go into `applied.jobs`: that would
             // make `refresh_touched` rewrite its summary, against the
             // observed "summaries left alone", and `job_committed` only
@@ -1762,6 +1799,15 @@ fn delete_evals(
             // status on a delete.
             write_status(txn, job, status);
         }
+    }
+    // A child's parent counts it in its summary: only that is written, at
+    // the delete's index; the parent itself, its status and its
+    // ModifyIndex stay (recorded `backlog` `pj-after-delete`,
+    // `pj-summary-after-delete`; plan Q134).
+    parents.sort();
+    parents.dedup();
+    for (namespace, id) in parents {
+        refresh_summary(txn, &namespace, &id);
     }
     Ok(())
 }

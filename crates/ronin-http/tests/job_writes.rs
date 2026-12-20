@@ -154,6 +154,131 @@ async fn versions_follow_changes() {
     );
 }
 
+/// The request body of the `backlog` scenario's step `step`, as recorded.
+fn backlog_request(step: &str) -> Value {
+    common::recording("backlog")["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == step)
+        .unwrap()["request"]["body"]
+        .clone()
+}
+
+/// A writable API as the `backlog` scenario starts: the built-in pools and
+/// its pool `empty` (step `pool`).
+async fn backlog_api() -> (Api, Arc<LocalLog>) {
+    let (api, log) = common::writable_api_with_pools();
+    let r = send(
+        api.clone(),
+        "PUT",
+        "/v1/node/pools",
+        &backlog_request("pool"),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    (api, log)
+}
+
+// req: API-002 (a job registered without `Name` reads back with its ID as
+// name: recorded `backlog` `noname`, `noname-read`; plan Q133)
+#[tokio::test]
+async fn a_missing_name_takes_the_id() {
+    let (api, _log) = backlog_api().await;
+    let body = backlog_request("noname");
+    assert!(body["Job"].get("Name").is_none());
+    register(&api, &body).await;
+    let read = json_of(common::get(api, "/v1/job/noname").await).await;
+    assert_eq!(
+        read["Name"],
+        recorded("backlog", "noname-read")["body"]["Name"]
+    );
+    assert_eq!(read["Name"], "noname");
+}
+
+// req: API-002 (an unchanged registration answers the job's ModifyIndex,
+// moved by its status, not its JobModifyIndex; it rewrites neither the job
+// nor its version, and its evaluation names no JobModifyIndex: recorded
+// `backlog` `ur-again`, `ur-again-done`, `ur-read`, `ur-versions`; plan
+// Q134)
+#[tokio::test]
+async fn an_unchanged_registration_answers_the_jobs_modify_index() {
+    use ronin_server::applier::{PlanQueue, PlanResult};
+    use ronin_server::plan_request::PlanRequest;
+    let (api, log) = backlog_api().await;
+    let body = backlog_request("ur");
+    let first = register(&api, &body).await;
+    let registered = first["Index"].as_u64().unwrap();
+    // An allocation turns the job `running` in a write of its own.
+    let stored = log
+        .reader()
+        .snapshot()
+        .job("default", "ur")
+        .unwrap()
+        .clone();
+    let a = ronin_structs::Allocation {
+        id: "a1".into(),
+        namespace: "default".into(),
+        job_id: "ur".into(),
+        node_id: "n1".into(),
+        task_group: "g".into(),
+        desired_status: "run".into(),
+        client_status: "running".into(),
+        job: Some(Box::new(stored.as_ref().clone())),
+        ..Default::default()
+    };
+    let plan = PlanResult {
+        committed: PlanRequest {
+            upsert: indexmap::IndexMap::from([("n1".to_string(), vec![a])]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (moved, _) = log
+        .write(ronin_server::commit::Write::Plan(
+            PlanQueue::default().ticket(),
+            plan,
+        ))
+        .await
+        .unwrap();
+    let before = log.reader().snapshot();
+    let job = before.job("default", "ur").unwrap();
+    assert_eq!(
+        (job.status.as_str(), job.modify_index, job.job_modify_index),
+        ("running", moved, registered)
+    );
+
+    let again = register(&api, &body).await;
+    let index = again["Index"].as_u64().unwrap();
+    assert!(index > moved);
+    assert_eq!(
+        again["JobModifyIndex"],
+        json!(moved),
+        "the job's ModifyIndex"
+    );
+    assert_eq!(again["EvalCreateIndex"], json!(index));
+    let s = log.reader().snapshot();
+    assert_eq!(s.job("default", "ur"), before.job("default", "ur"));
+    assert_eq!(
+        s.job_version("default", "ur", 0),
+        before.job_version("default", "ur", 0)
+    );
+    let eval = json_of(
+        common::get(
+            api,
+            &format!("/v1/evaluation/{}", again["EvalID"].as_str().unwrap()),
+        )
+        .await,
+    )
+    .await;
+    assert!(eval.get("JobModifyIndex").is_none(), "{eval}");
+    assert!(
+        recorded("backlog", "ur-again-done")["body"]
+            .get("JobModifyIndex")
+            .is_none()
+    );
+}
+
 // req: API-003 (the recorded invalid registration)
 #[tokio::test]
 async fn an_invalid_job_is_the_recorded_500() {

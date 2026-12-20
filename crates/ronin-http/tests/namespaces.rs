@@ -296,3 +296,54 @@ mod writes {
         let _ = log;
     }
 }
+
+/// The `backlog` scenario's step `step`: its request and its response.
+fn backlog_step(step: &str) -> (Value, Value) {
+    let s = common::recording("backlog")["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == step)
+        .unwrap()
+        .clone();
+    (s["request"].clone(), s["response"].clone())
+}
+
+// req: API-003 (a job stopped while its evaluation is pending keeps its
+// status, `pending`, and with it its namespace and pool: both deletes are
+// the recorded 500s; recorded `backlog` `nj-stopped`, `ns2-delete`,
+// `p2-delete`; plan Q119, Q134)
+#[tokio::test]
+async fn a_stopping_job_keeps_its_namespace_and_pool() {
+    let (api, _log) = common::writable_api_with_pools();
+    for step in ["ns2", "p2", "nj", "nj-stop"] {
+        let (request, _) = backlog_step(step);
+        let r = writes::call(
+            &api,
+            request["method"].as_str().unwrap(),
+            request["path"].as_str().unwrap(),
+            &request["body"].to_string(),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK, "{step}");
+    }
+    let (_, want) = backlog_step("nj-stopped");
+    let got = json_of(get(api.clone(), "/v1/job/nj?namespace=ns2").await).await;
+    for key in ["Status", "Stop"] {
+        assert_eq!(got[key], want["body"][key], "{key}");
+    }
+    assert_eq!(got["Status"], "pending");
+    for step in ["ns2-delete", "p2-delete"] {
+        let (request, want) = backlog_step(step);
+        let r = writes::call(&api, "DELETE", request["path"].as_str().unwrap(), "").await;
+        assert_eq!(
+            u64::from(r.status().as_u16()),
+            want["status"].as_u64().unwrap()
+        );
+        assert_eq!(
+            text(r).await,
+            want["body"]["raw"].as_str().unwrap(),
+            "{step}"
+        );
+    }
+}

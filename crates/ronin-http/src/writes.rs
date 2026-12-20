@@ -98,13 +98,14 @@ pub async fn register(
         })
         .await
         .map_err(|e| refused(&api, &e))?;
-    // An unchanged job keeps its JobModifyIndex (recorded `system.json`,
-    // `sj-unchanged`).
+    // The job's ModifyIndex: a written job's is the write's index, an
+    // unchanged one's its last change, its status's included (recorded
+    // `system.json` `sj-unchanged`; `backlog` `ur-again`; plan Q134).
     let job_modify_index = applied
         .jobs
         .iter()
         .find(|j| (&j.namespace, &j.id) == (&key.0, &key.1))
-        .map_or(index, |j| j.job_modify_index);
+        .map_or(index, |j| j.modify_index);
     let body = JobRegisterResponse {
         eval_create_index: if eval_id.is_some() { index } else { 0 },
         eval_id: eval_id.unwrap_or_default(),

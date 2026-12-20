@@ -442,9 +442,11 @@ mod scale {
                 "Warnings"
             ]
         );
+        let index = got["Index"].as_u64().unwrap();
         assert_eq!(
-            (&got["EvalCreateIndex"], &got["JobModifyIndex"]),
-            (&got["Index"], &got["Index"])
+            (&got["JobModifyIndex"], &got["EvalCreateIndex"]),
+            (&json!(index - 2), &json!(index - 1)),
+            "the job, its evaluation, then the answer (plan Q134)"
         );
         let eval = ok(
             &api,
@@ -468,26 +470,71 @@ mod scale {
         assert_ne!(put["EvalID"], "", "PUT, and Error instead of Message");
     }
 
-    // req: API-002 (a scale to the current count writes no job: the answer
-    // names the stored JobModifyIndex, which an EnforceIndex scale then
-    // accepts; plan Q124)
+    // req: API-002 (a scale to the current count writes the job as a new
+    // version; the answer ranks the job's write, then its evaluation's,
+    // then its own index, one apart with nothing else writing; a second
+    // same-count scale enforcing the first answer's JobModifyIndex is
+    // accepted: recorded `backlog` `scale-same`, `scale-same-done`,
+    // `sc-read`, `sc-versions`, `scale-two`; plan Q134)
     #[tokio::test]
-    async fn a_same_count_scale_answers_the_stored_job_modify_index() {
+    async fn a_same_count_scale_writes_a_version() {
         let (api, log) = writable_api();
         ok(&api, "PUT", "/v1/jobs", &web(1)).await;
         let got = ok(&api, "POST", "/v1/job/web/scale", &request(1)).await;
-        let stored = log
-            .reader()
-            .snapshot()
-            .job("default", "web")
-            .unwrap()
-            .job_modify_index;
-        assert_eq!(got["JobModifyIndex"], json!(stored));
-        assert_ne!(got["Index"], json!(stored), "the evaluation is new");
-        let enforced = json!({"Count": 2, "Target": {"Group": "g"}, "Message": "m",
+        let want = common::recorded("backlog", "scale-same")["body"].clone();
+        let rank = |v: &Value, key: &str| common::index_of(v[key].as_str().unwrap());
+        let job_index = got["JobModifyIndex"].as_u64().unwrap();
+        for (key, step) in [("EvalCreateIndex", 1), ("Index", 2)] {
+            assert_eq!(rank(&want, key) - rank(&want, "JobModifyIndex"), step);
+            assert_eq!(got[key], json!(job_index + step), "{key}");
+        }
+        let s = log.reader().snapshot();
+        let job = s.job("default", "web").unwrap();
+        assert_eq!(
+            (job.version, job.job_modify_index, job.modify_index),
+            (1, job_index, job_index)
+        );
+        assert_eq!(job.task_groups.as_ref().unwrap()[0].count, 1);
+        assert_eq!(s.job_versions("default", "web").count(), 2);
+        let eval = s.eval(got["EvalID"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (
+                eval.create_index,
+                eval.job_modify_index,
+                eval.triggered_by.as_str()
+            ),
+            (job_index + 1, job_index, "job-scaling")
+        );
+        assert_eq!(s.index(), job_index + 2);
+
+        let enforced = json!({"Count": 1, "Target": {"Group": "g"}, "Message": "m",
             "EnforceIndex": true, "JobModifyIndex": got["JobModifyIndex"]});
-        let again = status_and_text(&api, "POST", "/v1/job/web/scale", &enforced).await;
-        assert_eq!(again.0, StatusCode::OK, "{}", again.1);
+        let again = ok(&api, "POST", "/v1/job/web/scale", &enforced).await;
+        assert_eq!(again["JobModifyIndex"], json!(job_index + 3));
+        let s = log.reader().snapshot();
+        assert_eq!(s.job("default", "web").unwrap().version, 2);
+    }
+
+    // req: API-002 (a periodic parent's scale writes the job and the
+    // scaling event, and no evaluation: EvalID empty, EvalCreateIndex 0;
+    // the evaluation's write, empty, still takes its index; plan Q42,
+    // Q134, provisional)
+    #[tokio::test]
+    async fn a_parent_scale_writes_no_evaluation() {
+        let (api, log) = writable_api();
+        let mut parent = web(1);
+        parent["Job"]["Type"] = json!("batch");
+        parent["Job"]["Periodic"] = json!({"Enabled": true, "Spec": "@hourly"});
+        ok(&api, "PUT", "/v1/jobs", &parent).await;
+        let got = ok(&api, "POST", "/v1/job/web/scale", &request(2)).await;
+        let job_index = got["JobModifyIndex"].as_u64().unwrap();
+        assert_eq!(
+            (&got["EvalID"], &got["EvalCreateIndex"], &got["Index"]),
+            (&json!(""), &json!(0), &json!(job_index + 2))
+        );
+        let s = log.reader().snapshot();
+        assert_eq!(s.evals().count(), 0);
+        assert_eq!(s.job("default", "web").unwrap().version, 1);
     }
 
     // req: API-001 (without Count nothing is written: the answer names no

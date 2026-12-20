@@ -3043,7 +3043,7 @@ Not in H18:
   - Each object appears at most once per frame, with its last value in the transaction.
 - **Q113 (which writes emit which events; recorded where the table says so, provisional otherwise):**
   - The table above, with the job/evaluation split for the writes it names.
-  - ronin's scale is one write. It emits `JobRegistered` with the split, and no scaling event.
+  - ronin's scale is one write. It emits `JobRegistered` with the split, and no scaling event. Revised by H21 Task 106 (Q134): a scale is three writes, the job (`JobRegistered`), its evaluation (`EvaluationUpdated`, provisional: no recording streams a scale) and the scaling event, which stores nothing and emits nothing.
   - Provisional:
     - expired evaluations written as failed are `EvaluationUpdated`;
     - a node purge is `NodeDeregistration` (from the docs' type list);

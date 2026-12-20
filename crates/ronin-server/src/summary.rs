@@ -177,20 +177,38 @@ fn status_of(state: &State, job: &Job, ran: bool) -> &'static str {
 /// status if that changed; returns the job when its status changed (it is
 /// then reported). Nothing when the job is gone.
 pub fn refresh(txn: &mut Txn<'_>, namespace: &str, id: &str) -> Option<Arc<Job>> {
-    let index = txn.index();
     let job = txn.state().job(namespace, id)?.as_ref().clone();
-    let summary = job_summary(txn.state(), &job, index);
-    let changed = txn.state().job_summary(namespace, id).is_none_or(|old| {
-        JobSummary {
-            modify_index: index,
-            ..old.as_ref().clone()
-        } != summary
-    });
+    write_summary(txn, &job);
+    let status = job_status(txn.state(), &job);
+    (job.status != status).then(|| write_status(txn, job, status))
+}
+
+/// Writes the summary of the job `namespace`/`id` if it changed, and
+/// nothing else: a parent's whose child an evaluation delete turned
+/// `dead` (recorded `backlog` `pj-summary-after-delete`; jobs HTTP API
+/// plan Q134). Nothing when the job is gone.
+pub fn refresh_summary(txn: &mut Txn<'_>, namespace: &str, id: &str) {
+    if let Some(job) = txn.state().job(namespace, id).cloned() {
+        write_summary(txn, &job);
+    }
+}
+
+/// Writes the summary of `job` at the write's index if it changed.
+fn write_summary(txn: &mut Txn<'_>, job: &Job) {
+    let index = txn.index();
+    let summary = job_summary(txn.state(), job, index);
+    let changed = txn
+        .state()
+        .job_summary(&job.namespace, &job.id)
+        .is_none_or(|old| {
+            JobSummary {
+                modify_index: index,
+                ..old.as_ref().clone()
+            } != summary
+        });
     if changed {
         txn.upsert_job_summary(summary);
     }
-    let status = job_status(txn.state(), &job);
-    (job.status != status).then(|| write_status(txn, job, status))
 }
 
 /// Writes `job` with `status` at the write's index, its current version
