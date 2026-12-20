@@ -8,6 +8,9 @@
 name = "cli-lists"
 description = "status, job status, eval list and node status: tables, -verbose, -json, -t, pagination, filters"
 
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates"]
+
 [normalize]
 volatile_keys = ["stats"]
 
@@ -86,6 +89,13 @@ wait = { pointer = "/0/Status", equals = "complete" }
 name = "job-status"
 args = ['job', 'status']
 env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+# The Submit Date is in the CLI's local time zone (TZ); Asia/Kolkata has
+# no daylight saving time, so the offset stays +05:30 whenever recorded.
+[[step]]
+name = "status-time-zone"
+args = ['status']
+env = { NOMAD_CLI_SHOW_HINTS = "0", TZ = "Asia/Kolkata" }
 
 [[step]]
 name = "status-all-namespaces"

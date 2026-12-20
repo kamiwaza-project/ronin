@@ -38,7 +38,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::fixtures::{self, ADDR, Normalize, UUID, compile};
+use crate::fixtures::{self, Normalize, UUID, compile};
 
 /// A recorded sequence of CLI invocations.
 #[derive(Debug, Deserialize)]
@@ -54,6 +54,11 @@ pub struct CliScenario {
     /// UUIDs and addresses are always left to [`normalize_cli`].
     #[serde(default)]
     pub normalize: Normalize,
+    /// Keys whose values are Go maps: their members come in random order,
+    /// so the members of an object under one of these keys are sorted, in
+    /// bodies and in stdout. Every other object keeps its order as printed.
+    #[serde(default)]
+    pub map_keys: Vec<String>,
     /// Invocations, in order.
     #[serde(rename = "step")]
     pub steps: Vec<CliStep>,
@@ -120,7 +125,17 @@ static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
 static UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1\d{18}\b"));
 static AGO: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h|d))+ ago\b"));
-static IPV4: LazyLock<Regex> = LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"));
+static IPV4: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
+static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
+
+/// The date and time a masked RFC 3339 time shows.
+pub const MASKED_TIME: &str = "2000-01-01T00:00:00";
+/// The fraction a masked RFC 3339 time with a fraction shows: Go drops
+/// trailing zeros (`RFC3339Nano`), so the length follows the value.
+pub const MASKED_FRACTION: &str = ".999999999";
+/// The value masked Unix nanoseconds show (19 digits, like the times masked).
+pub const MASKED_NANOS: &str = "1000000000000000000";
 
 /// UUIDs seen so far in a recording, numbered in order of appearance.
 #[derive(Debug, Default)]
@@ -149,10 +164,15 @@ impl IdMap {
 /// Normalises CLI output or an exchange's text.
 ///
 /// A UUID becomes `<uuid:N>`, and an 8-character prefix of a UUID seen
-/// before becomes `<id8:N>` with the same N. RFC 3339 timestamps other than
-/// Go's zero time, and Unix nanoseconds, become `<time>`; relative times
-/// (`15s ago`) become `<ago>`; IPv4 addresses, with or without a port,
-/// become `<addr>`.
+/// before becomes `<id8:N>` with the same N. Times and addresses keep their
+/// width and format, so that table columns and time formats stay checked:
+/// an RFC 3339 time other than Go's zero time shows [`MASKED_TIME`], a
+/// fraction of any length [`MASKED_FRACTION`] and its offset as it was
+/// (`2026-12-20T15:18:10.12+01:00` → `2000-01-01T00:00:00.999999999+01:00`); Unix
+/// nanoseconds show [`MASKED_NANOS`]; an IPv4 address outside 127.0.0.0/8,
+/// with or without a port, has every digit replaced by `0`
+/// (`10.89.5.2:4647` → `00.00.0.0:0000`). Relative times (`15s ago`)
+/// become `<ago>`.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = UUID.replace_all(text, |c: &regex::Captures<'_>| {
         format!("<uuid:{}>", map.uuid(&c[0]))
@@ -162,16 +182,29 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
             .map_or_else(|| c[0].to_owned(), |n| format!("<id8:{n}>"))
     });
     let out = RFC3339.replace_all(&out, |c: &regex::Captures<'_>| {
-        if c[0].starts_with("0001-01-01T00:00:00") {
+        let time = &c[0];
+        if time.starts_with("0001-01-01T00:00:00") {
+            return time.to_owned();
+        }
+        let rest = time.get(MASKED_TIME.len()..).unwrap_or_default();
+        let offset = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+        let fraction = if rest.len() > offset.len() {
+            MASKED_FRACTION
+        } else {
+            ""
+        };
+        format!("{MASKED_TIME}{fraction}{offset}")
+    });
+    let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
+    let out = AGO.replace_all(&out, "<ago>");
+    IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
+        if c[0].starts_with("127.") {
             c[0].to_owned()
         } else {
-            "<time>".to_owned()
+            DIGIT.replace_all(&c[0], "0").into_owned()
         }
-    });
-    let out = UNIX_NANOS.replace_all(&out, "<time>");
-    let out = AGO.replace_all(&out, "<ago>");
-    let out = ADDR.replace_all(&out, "<addr>");
-    IPV4.replace_all(&out, "<addr>").into_owned()
+    })
+    .into_owned()
 }
 
 /// A JSON value that keeps the text of its scalars and keys.
@@ -277,16 +310,23 @@ impl<'a> RawParser<'a> {
 }
 
 impl RawJson<'_> {
-    fn sort(&mut self) {
+    /// Sorts the members of every object that is the value of a key in
+    /// `map_keys` (`is_map` for this value).
+    fn sort(&mut self, map_keys: &[String], is_map: bool) {
         match self {
             Self::Scalar(_) => {}
-            Self::Array(items) => items.iter_mut().for_each(Self::sort),
+            Self::Array(items) => {
+                for item in items {
+                    item.sort(map_keys, false);
+                }
+            }
             Self::Object(members) => {
-                members.sort_by_cached_key(|(k, _)| {
-                    serde_json::from_str::<String>(k).unwrap_or_default()
-                });
-                for (_, v) in members.iter_mut() {
-                    v.sort();
+                let decoded = |k: &str| serde_json::from_str::<String>(k).unwrap_or_default();
+                if is_map {
+                    members.sort_by_cached_key(|(k, _)| decoded(k));
+                }
+                for (k, v) in members.iter_mut() {
+                    v.sort(map_keys, map_keys.contains(&decoded(k)));
                 }
             }
         }
@@ -333,12 +373,13 @@ impl RawJson<'_> {
     }
 }
 
-/// Sorts the members of every object in a JSON text by key, keeping the
-/// text of every key and scalar: Go writes map keys in random order. Only
+/// Sorts the members of the Go maps in a JSON text, the objects under a key
+/// in `map_keys`, keeping the text of every key and scalar: Go writes map
+/// keys in random order. Struct objects keep their order as printed. Only
 /// compact text and Go's four-space `MarshalIndent` layout are rewritten;
 /// any other text, and trailing whitespace, stays as it is.
 #[must_use]
-pub fn sort_json(text: &str) -> String {
+pub fn sort_json(text: &str, map_keys: &[String]) -> String {
     let body = text.trim_end();
     let mut parser = RawParser { text: body, at: 0 };
     let Some(mut value) = parser.value().filter(|_| parser.at == body.len()) else {
@@ -348,7 +389,7 @@ pub fn sort_json(text: &str) -> String {
         let mut same = String::new();
         value.emit(indent, 0, &mut same);
         if same == body {
-            value.sort();
+            value.sort(map_keys, false);
             let mut sorted = String::new();
             value.emit(indent, 0, &mut sorted);
             sorted.push_str(text.get(body.len()..).unwrap_or_default());
@@ -751,6 +792,9 @@ pub fn serve(listener: TcpListener, proxy: Arc<Proxy>) -> Result<()> {
 
 // ----------------------------------------------------------------- assemble
 
+/// What the CLI's own address (`NOMAD_ADDR`, the proxy) becomes in its output.
+pub const CLI_ADDR: &str = "<cli-addr>";
+
 /// Response headers a recording keeps.
 const KEEP_HEADERS: [&str; 5] = [
     "content-type",
@@ -773,7 +817,7 @@ const KEEP_REQUEST_HEADERS: [&str; 4] = [
 /// # Errors
 /// Fails on unreadable inputs, a malformed log, a log step the scenario
 /// does not have, or a scenario step the log never started.
-pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path) -> Result<Value> {
+pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) -> Result<Value> {
     let mut exchanges: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let mut current: Option<String> = None;
     let mut by_step: HashMap<String, Vec<Value>> = HashMap::new();
@@ -811,14 +855,24 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path) -> Result<Value> 
     for step in &scenario.steps {
         let mut recorded = Vec::new();
         for entry in exchanges.remove(step.name.as_str()).unwrap_or_default() {
-            recorded.push(exchange(&entry, &scenario.normalize, &mut map));
+            recorded.push(exchange(&entry, scenario, &mut map));
         }
         let read = |ext: &str| {
             let path = raw.join(format!("{}.{ext}", step.name));
             std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
         };
-        let stdout = normalize_cli(&sort_json(&read("stdout")?), &mut map);
-        let stderr = normalize_cli(&read("stderr")?, &mut map);
+        // The CLI's own address (the proxy's) shows in hints; a replay puts
+        // its own address in its place.
+        let own = |text: String| {
+            if step.address_override {
+                text
+            } else {
+                text.replace(address, CLI_ADDR)
+            }
+        };
+        let stdout = own(read("stdout")?);
+        let stdout = normalize_cli(&sort_json(&stdout, &scenario.map_keys), &mut map);
+        let stderr = normalize_cli(&own(read("stderr")?), &mut map);
         let exit: i64 = read("exit")?
             .trim()
             .parse()
@@ -842,12 +896,16 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path) -> Result<Value> 
 }
 
 /// One logged exchange as recorded.
-fn exchange(entry: &Value, rules: &Normalize, map: &mut IdMap) -> Value {
+fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap) -> Value {
+    let (rules, maps) = (&scenario.normalize, scenario.map_keys.as_slice());
     let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
     let mut norm = |s: &str| normalize_cli(s, map);
     let path = norm(text("path"));
     let query = norm(text("query"));
-    let request_body = norm(&sort_json(&normalize_body(text("request_body"), rules)));
+    let request_body = norm(&sort_json(
+        &normalize_body(text("request_body"), rules),
+        maps,
+    ));
     let kept =
         |key: &str, keep: &[&str], norm: &mut dyn FnMut(&str) -> String| -> Map<String, Value> {
             entry
@@ -866,7 +924,7 @@ fn exchange(entry: &Value, rules: &Normalize, map: &mut IdMap) -> Value {
         };
     let request_headers = kept("request_headers", &KEEP_REQUEST_HEADERS, &mut norm);
     let headers = kept("headers", &KEEP_HEADERS, &mut norm);
-    let body = norm(&sort_json(&normalize_body(text("body"), rules)));
+    let body = norm(&sort_json(&normalize_body(text("body"), rules), maps));
     let mut out = Map::new();
     out.insert("method".into(), text("method").into());
     out.insert("path".into(), path.into());
@@ -914,10 +972,18 @@ mod tests {
         let mut map = IdMap::default();
         assert_eq!(normalize_cli("Created 15s ago", &mut map), "Created <ago>");
         assert_eq!(normalize_cli("1m5s ago|2h3m ago", &mut map), "<ago>|<ago>");
-        assert_eq!(normalize_cli("2026-12-20T14:59:01Z", &mut map), "<time>");
+        // Times keep their width, fraction length and offset.
+        assert_eq!(
+            normalize_cli("2026-12-20T14:59:01Z", &mut map),
+            "2000-01-01T00:00:00Z"
+        );
         assert_eq!(
             normalize_cli("2026-12-20T14:59:01.123456+01:00!", &mut map),
-            "<time>!"
+            "2000-01-01T00:00:00.999999999+01:00!"
+        );
+        assert_eq!(
+            normalize_cli("2026-12-20T10:34:45-05:00", &mut map),
+            "2000-01-01T00:00:00-05:00"
         );
         assert_eq!(
             normalize_cli("0001-01-01T00:00:00Z", &mut map),
@@ -925,7 +991,7 @@ mod tests {
         );
         assert_eq!(
             normalize_cli(r#""CreateTime": 1766242741123456789,"#, &mut map),
-            r#""CreateTime": <time>,"#
+            r#""CreateTime": 1000000000000000000,"#
         );
         assert_eq!(normalize_cli("ago 15 ago", &mut map), "ago 15 ago");
     }
@@ -934,8 +1000,11 @@ mod tests {
     fn addresses_are_normalised() {
         let mut map = IdMap::default();
         assert_eq!(
-            normalize_cli("http://127.0.0.1:4646/ui and 10.89.5.2 v2.0.7", &mut map),
-            "http://<addr>/ui and <addr> v2.0.7"
+            normalize_cli(
+                "http://127.0.0.1:4646/ui and 10.89.5.2 v2.0.7 10.89.5.12:4647",
+                &mut map
+            ),
+            "http://127.0.0.1:4646/ui and 00.00.0.0 v2.0.7 00.00.0.00:0000"
         );
     }
 
@@ -967,17 +1036,24 @@ mod tests {
     #[test]
     fn json_members_are_sorted_keeping_their_text() {
         // Go's MarshalIndent layout, with HTML escapes kept as they are.
-        let go = "[\n    {\n        \"b\": {\n            \"z\": [],\n            \"y\": {}\n        },\n        \"a\": \"\\u0026\",\n        \"c\": [\n            1,\n            true\n        ]\n    }\n]\n";
+        // Only objects under a map key are sorted; struct objects keep
+        // their order as printed.
+        let maps = ["b".to_owned(), "x\"y".to_owned()];
+        let go = "[\n    {\n        \"b\": {\n            \"z\": [],\n            \"y\": {\n                \"q\": 1,\n                \"p\": 2\n            }\n        },\n        \"a\": \"\\u0026\",\n        \"c\": [\n            1,\n            true\n        ]\n    }\n]\n";
         assert_eq!(
-            sort_json(go),
-            "[\n    {\n        \"a\": \"\\u0026\",\n        \"b\": {\n            \"y\": {},\n            \"z\": []\n        },\n        \"c\": [\n            1,\n            true\n        ]\n    }\n]\n"
+            sort_json(go, &maps),
+            "[\n    {\n        \"b\": {\n            \"y\": {\n                \"q\": 1,\n                \"p\": 2\n            },\n            \"z\": []\n        },\n        \"a\": \"\\u0026\",\n        \"c\": [\n            1,\n            true\n        ]\n    }\n]\n"
         );
         assert_eq!(
-            sort_json(r#"{"b":1,"a":{"d":"x\"y","c":null}}"#),
-            r#"{"a":{"c":null,"d":"x\"y"},"b":1}"#
+            sort_json(r#"{"z":1,"x\"y":{"d":"x\"y","c":null}}"#, &maps),
+            r#"{"z":1,"x\"y":{"c":null,"d":"x\"y"}}"#
         );
-        assert_eq!(sort_json("[]\n"), "[]\n");
-        assert_eq!(sort_json("7"), "7");
+        assert_eq!(
+            sort_json(r#"{"b":[{"z":1,"y":2}]}"#, &maps),
+            r#"{"b":[{"z":1,"y":2}]}"#
+        );
+        assert_eq!(sort_json("[]\n", &maps), "[]\n");
+        assert_eq!(sort_json("7", &maps), "7");
         // Other layouts, and text that is no JSON, stay.
         for text in [
             "{\"b\": 1, \"a\": 2}",
@@ -992,7 +1068,7 @@ mod tests {
             "{\"a\":1}x",
             "[,]",
         ] {
-            assert_eq!(sort_json(text), text);
+            assert_eq!(sort_json(text, &maps), text);
         }
     }
 
@@ -1065,6 +1141,7 @@ volatile_keys = ["stats"]
 name = "first"
 args = ["eval", "list"]
 env = { NOMAD_CLI_SHOW_HINTS = "0" }
+address_override = true
 [[step]]
 name = "second"
 args = ["status"]
@@ -1083,8 +1160,8 @@ usage = true
     #[test]
     fn assemble_splits_exchanges_by_step() {
         let dir = tempfile::tempdir().unwrap();
-        write_outputs(dir.path(), "first", "ID\n70d5e321\n", "", "0\n");
-        write_outputs(dir.path(), "second", "usage", "bad flag", "1\n");
+        write_outputs(dir.path(), "first", "ID\n70d5e321\n", "http://p:1", "0\n");
+        write_outputs(dir.path(), "second", "usage", "hint: http://p:1/ui", "1\n");
         let log = format!(
             "{}\n{}\n\n{}\n{}\n{}\n",
             json!({"step": "first"}),
@@ -1100,7 +1177,7 @@ usage = true
                 "request_headers": {}, "request_body": "", "headers": {},
                 "body": r#"{"stats":{"uptime":"5s"},"member":{"Addr":"10.89.5.2"}}"#}),
         );
-        let rec = assemble(&two_steps(), &log, dir.path()).unwrap();
+        let rec = assemble(&two_steps(), &log, dir.path(), "http://p:1").unwrap();
         assert_eq!(
             rec,
             json!({"name": "two", "steps": [
@@ -1111,15 +1188,15 @@ usage = true
                     "status": 200,
                     "headers": {"content-type": "application/json", "x-nomad-index": "7"},
                     "body": r#"[{"ID":"<uuid:1>"}]"#}],
-                 "stdout": "ID\n<id8:1>\n", "stderr": "", "exit": 0},
+                 "stdout": "ID\n<id8:1>\n", "stderr": "http://p:1", "exit": 0},
                 {"name": "second", "args": ["status"], "env": {}, "usage": true,
                  "exchanges": [
                     {"method": "GET", "path": "/v1/jobs", "query": "prefix=web", "request_headers": {},
                      "request_body": "{}", "status": 200, "headers": {}, "body": "[]"},
                     {"method": "GET", "path": "/v1/agent/self", "query": "", "request_headers": {},
                      "status": 200, "headers": {},
-                     "body": r#"{"member":{"Addr":"<addr>"},"stats":"<volatile>"}"#}],
-                 "stdout": "usage", "stderr": "bad flag", "exit": 1},
+                     "body": r#"{"member":{"Addr":"00.00.0.0"},"stats":"<volatile>"}"#}],
+                 "stdout": "usage", "stderr": "hint: <cli-addr>/ui", "exit": 1},
             ]})
         );
     }
@@ -1128,7 +1205,12 @@ usage = true
     fn assemble_rejects_inconsistent_inputs() {
         let dir = tempfile::tempdir().unwrap();
         let scenario = two_steps();
-        let err = |log: &str| format!("{:#}", assemble(&scenario, log, dir.path()).unwrap_err());
+        let err = |log: &str| {
+            format!(
+                "{:#}",
+                assemble(&scenario, log, dir.path(), "x").unwrap_err()
+            )
+        };
         assert!(err("nope").contains("log line 1"));
         assert!(err(r#"{"method":"GET"}"#).contains("before any step"));
         assert!(err(r#"{"step":"third"}"#).contains("does not"));

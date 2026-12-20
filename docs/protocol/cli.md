@@ -18,14 +18,21 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
 - `record.sh` runs on the host. For each scenario it restarts the `reference` compose profile, waits for a ready node, and starts the recording proxy (`cargo xtask fixtures cli-proxy`) in the dev container with port 4747 published (`PUBLISH=4747:4747 ./dev …`).
 - The reference CLI runs inside the reference container (`podman exec`, no tty) with `NOMAD_ADDR=http://host.containers.internal:4747`, so every request passes the proxy, which forwards it unchanged to the agent on `:4646` and logs the exchange. Steps with `address_override = true` bring their own address instead.
 - Before a step, the proxy runs the step's `setup` API calls (API scenario steps, with their `wait` rules) directly against the agent; they are not recorded. The list steps of `cli-lists` run only after the jobs' allocations run and their evaluations are complete; the two jobs are registered one after the other, because the second evaluation's `SnapshotIndex` otherwise races the first job's writes.
-- `cargo xtask fixtures cli-assemble` joins the proxy log with each step's stdout, stderr and exit code and normalises them (`normalize_cli` in `xtask/src/cli_fixtures.rs`): UUIDs become `<uuid:N>` by first appearance and an 8-character prefix of a known UUID `<id8:N>` with the same N; RFC 3339 times (not Go's zero time) and Unix nanoseconds become `<time>`; `15s ago` forms become `<ago>`; IPv4 addresses with or without port become `<addr>`. JSON objects in bodies and in stdout get their members sorted by key, keeping the text of every key and value, because Go writes map keys in random order (see `-json` below). A scenario's `[normalize] volatile_keys` apply to JSON bodies (`stats` of `/v1/agent/self`).
+- `cargo xtask fixtures cli-assemble` joins the proxy log with each step's stdout, stderr and exit code and normalises them (`normalize_cli` in `xtask/src/cli_fixtures.rs`). A replay must apply the same rules to ronin's output, after putting its own address in place of `<cli-addr>`:
+  - The CLI's own address (`NOMAD_ADDR`, the proxy's `http://host.containers.internal:4747`) becomes `<cli-addr>` in stdout and stderr, except in steps with `address_override`.
+  - UUIDs become `<uuid:N>` by first appearance, and an 8-character prefix of a known UUID `<id8:N>` with the same N.
+  - Times keep their width and format. An RFC 3339 time (not Go's zero time) shows `2000-01-01T00:00:00`, then `.999999999` if it had a fraction (Go drops trailing zeros, so the fraction's length follows the value), then its offset unchanged (`Z`, `+05:30`). Unix nanoseconds (19 digits) show `1000000000000000000`. Bodies therefore stay valid JSON.
+  - IPv4 addresses outside 127.0.0.0/8, with or without a port, keep their width: every digit becomes `0` (`10.89.5.2` → `00.00.0.0`, so the `Address` column keeps its width). Loopback addresses stay as they are. The node's address was `10.89.5.2` in every recording so far.
+  - `15s ago` forms become `<ago>`.
+  - The members of Go maps, the objects under a key in the scenario's `map_keys` (`Drivers`, `Attributes`, `QueuedAllocations`, `DesiredTGUpdates`), are sorted by key, in bodies and in stdout, keeping the text of every key and value, because Go writes map keys in random order (see `-json` below). Every other object, a struct's, keeps its key order as printed.
+  - A scenario's `[normalize] volatile_keys` apply to JSON bodies (`stats` of `/v1/agent/self`).
 - Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20.
 
 ## Observed (nomad 2.0.7)
 
 ### Global options and environment
 
-The general options, as the reference's usage text lists them (`cli-basics/unknown-flag`, stdout): `-address`, `-region`, `-namespace`, `-no-color`, `-force-color`, `-ca-cert`, `-ca-path`, `-client-cert`, `-client-key`, `-tls-server-name`, `-tls-skip-verify`, `-token`. The environment variables it names: `NOMAD_ADDR`, `NOMAD_REGION`, `NOMAD_NAMESPACE`, `NOMAD_CLI_NO_COLOR`, `NOMAD_CLI_FORCE_COLOR`, `NOMAD_CACERT`, `NOMAD_CAPATH`, `NOMAD_CLIENT_CERT`, `NOMAD_CLIENT_KEY`, `NOMAD_TLS_SERVER_NAME`, `NOMAD_SKIP_VERIFY`, `NOMAD_TOKEN`. The usage text gives the default address as `http://127.0.0.1:4646` (normalised to `http://<addr>` in the recording). `status` adds `-verbose` and `-ui`.
+The general options, as the reference's usage text lists them (`cli-basics/unknown-flag`, stdout): `-address`, `-region`, `-namespace`, `-no-color`, `-force-color`, `-ca-cert`, `-ca-path`, `-client-cert`, `-client-key`, `-tls-server-name`, `-tls-skip-verify`, `-token`. The environment variables it names: `NOMAD_ADDR`, `NOMAD_REGION`, `NOMAD_NAMESPACE`, `NOMAD_CLI_NO_COLOR`, `NOMAD_CLI_FORCE_COLOR`, `NOMAD_CACERT`, `NOMAD_CAPATH`, `NOMAD_CLIENT_CERT`, `NOMAD_CLIENT_KEY`, `NOMAD_TLS_SERVER_NAME`, `NOMAD_SKIP_VERIFY`, `NOMAD_TOKEN`. The usage text gives the default address as `http://127.0.0.1:4646`. `status` adds `-verbose` and `-ui`.
 
 - `NOMAD_ADDR` sets the address like `-address` (every recorded step reaches the proxy through it; `cli-basics/unsupported-scheme`).
 - `NOMAD_CLI_SHOW_HINTS=0` turns hints off (`cli-basics/hints-off`).
@@ -50,7 +57,7 @@ No request is sent for any of these.
 
 ### Transport errors
 
-- Refused connection: `Error querying jobs: Get "http://127.0.0.1:1/v1/jobs": dial tcp 127.0.0.1:1: connect: connection refused` (addresses normalised to `<addr>` in the recording), exit 1 (`cli-basics/refused-address`).
+- Refused connection: `Error querying jobs: Get "http://127.0.0.1:1/v1/jobs": dial tcp 127.0.0.1:1: connect: connection refused`, exit 1 (`cli-basics/refused-address`).
 - Unknown scheme: `Error querying jobs: Get "nope://x/v1/jobs": unsupported protocol scheme "nope"`, exit 1 (`cli-basics/unsupported-scheme`, set through `NOMAD_ADDR`).
 
 ### Requests
@@ -59,7 +66,8 @@ The client sends `User-Agent: Go-http-client/1.1` and `Accept-Encoding: gzip` (e
 
 | Command | Requests | Step |
 |---|---|---|
-| `status`, `job status` (no ID) | `GET /v1/jobs`, then `GET /v1/agent/self` when a hint is printed | `cli-lists/status`, `job-status` |
+| `status` | `GET /v1/jobs`, then `GET /v1/agent/self` when a hint is printed | `cli-lists/status` |
+| `job status` (no ID) | `GET /v1/jobs` (recorded with hints off only) | `cli-lists/job-status` |
 | `status -namespace=*` | `GET /v1/jobs?namespace=%2A` | `cli-lists/status-all-namespaces` |
 | `eval list` | `GET /v1/evaluations`, then `GET /v1/agent/self` when a hint is printed | `cli-lists/eval-list` |
 | `eval list -per-page 1` | `GET /v1/evaluations?per_page=1` | `cli-lists/eval-list-per-page` |
@@ -70,8 +78,8 @@ The client sends `User-Agent: Go-http-client/1.1` and `Accept-Encoding: gzip` (e
 
 ### Hints
 
-- A hint goes to stderr after the output: two newlines, then `==> <text>: <url>` and a newline. Texts: `View and manage Nomad jobs in the Web UI` (`/ui/jobs`, `status`, `job status`), `View evaluations in the Web UI` (`/ui/evaluations`, `eval list`), `View and manage Nomad clients in the Web UI` (`/ui/clients`, `node status`) (`cli-lists/status`, `eval-list`, `node-status`).
-- **The URL's base is the CLI's address**, not anything from the agent (Q6): through the proxy it is `http://host.containers.internal:4747/ui/jobs`, while the agent itself listens on `127.0.0.1:4646` (`cli-basics/hints-on`). The CLI still reads `GET /v1/agent/self` before printing a hint.
+- A hint goes to stderr after the output: two newlines, then `==> <text>: <url>` and a newline. Texts: `View and manage Nomad jobs in the Web UI` (`/ui/jobs`, `status`; `job status` is recorded with hints off only), `View evaluations in the Web UI` (`/ui/evaluations`, `eval list`), `View and manage Nomad clients in the Web UI` (`/ui/clients`, `node status`) (`cli-lists/status`, `eval-list`, `node-status`).
+- **The URL's base is the CLI's address**, not anything from the agent (Q6): through the proxy it is `http://host.containers.internal:4747/ui/jobs` (recorded as `<cli-addr>/ui/jobs`), while the agent itself listens on `127.0.0.1:4646` and its `/v1/agent/self` body does not name the proxy (`cli-basics/hints-on`). The CLI still reads `GET /v1/agent/self` before printing a hint.
 - No hint, and no `/v1/agent/self` request, after `-json` or `-t` output (`cli-lists/eval-list-json`, `eval-list-template`, `node-status-json`, with hints on), after `No evals found` (`cli-lists/empty-eval-list`), or with `NOMAD_CLI_SHOW_HINTS=0`. `No running jobs` does get one (`cli-lists/empty-status`).
 
 ### Empty lists
@@ -80,9 +88,9 @@ The client sends `User-Agent: Go-http-client/1.1` and `Accept-Encoding: gzip` (e
 
 ### Tables
 
-- A header row, then one row per item; columns are left-aligned and padded to the widest cell plus two spaces; the last column has no padding (the recordings' raw stdout; normalised IDs shift the alignment in the recorded text).
+- A header row, then one row per item; columns are left-aligned and padded to the widest cell plus two spaces; the last column has no padding (`cli-lists/node-status-verbose`: addresses and times keep their width in the recording; `<uuid:N>` and `<id8:N>` do not, so the ID column is narrower than its padding there).
 - Columns:
-  - `status`, `job status`: `ID  Type  Priority  Status  Submit Date`; with `-namespace=*` a `Namespace` column after `ID` (`cli-lists/status-all-namespaces`). `-verbose` changes nothing for job IDs (`cli-lists/status-verbose`). Jobs come in the order of the API body, which is by ID here. `Submit Date` is an RFC 3339 time.
+  - `status`, `job status`: `ID  Type  Priority  Status  Submit Date`; with `-namespace=*` a `Namespace` column after `ID` (`cli-lists/status-all-namespaces`). `-verbose` changes nothing for job IDs (`cli-lists/status-verbose`). Jobs come in the order of the API body, which is by ID here. `Submit Date` is an RFC 3339 time to the second in the CLI's local time zone: `Z` in the UTC container (`cli-lists/status`), `+05:30` with `TZ=Asia/Kolkata` (`cli-lists/status-time-zone`).
   - `eval list`: `ID  Priority  Triggered By  Job ID  Namespace  Node ID  Status  Placement Failures` (`cli-lists/eval-list`).
   - `node status`: `ID  Node Pool  DC  Name  Class  Drain  Eligibility  Status`; `-verbose` adds `Address` and `Version` after `Class` (`cli-lists/node-status`, `node-status-verbose`).
 - IDs are shortened to their first 8 characters; `-verbose` prints them whole (`cli-lists/eval-list-verbose`, `node-status-verbose`).
@@ -92,7 +100,7 @@ The client sends `User-Agent: Go-http-client/1.1` and `Accept-Encoding: gzip` (e
 ### `-json`
 
 - An array indented by four spaces, with a newline at the end (`cli-lists/eval-list-json`, `node-status-json`).
-- A struct's keys come in alphabetical order; a map's keys come in Go map order, which differs between runs (`Drivers` in `node-status-json`; the recordings sort them, see the procedure).
+- A struct's keys come in alphabetical order (the recordings keep that order: `cli-lists/eval-list-json`, `node-status-json`); a map's keys come in Go map order, which differs between runs (`Drivers` in `node-status-json`; the recordings sort the maps named in `map_keys`, see the procedure).
 - Keys the API body leaves out are printed with their zero values, and a key the CLI's type lacks is dropped; both are listed per type in `docs/protocol/cli-json.toml`. For `Evaluation`, 16 keys are added (`cli-lists/eval-list-json`). For `NodeListStub`, `HostVolumes` (`{}` in the body) is dropped (`cli-lists/node-status-json`).
 - `CreateTime` and `ModifyTime` stay integers (Unix nanoseconds).
 - **No HTML escaping** (Q5): the job ID `a&b<c` prints as `"JobID": "a&b<c"`, not as `&` and `<` (raw stdout of `cli-lists/eval-list-json`). The agent's body has it unescaped too.

@@ -183,6 +183,9 @@ enum FixturesCommand {
         raw: PathBuf,
         /// The recording to write.
         out: PathBuf,
+        /// The `NOMAD_ADDR` the steps ran with, as given to `cli-plan`.
+        #[arg(long, default_value = "http://host.containers.internal:4747")]
+        address: String,
     },
 }
 
@@ -427,12 +430,13 @@ fn fixtures_command(command: FixturesCommand, root: &Path, out: &mut dyn Write) 
             scenario,
             raw,
             out: file,
+            address,
         } => {
             let scenario = cli_fixtures::CliScenario::load(&root.join(scenario))?;
             let raw = root.join(raw);
             let log = std::fs::read_to_string(raw.join("log.jsonl"))
                 .with_context(|| format!("reading {}", raw.join("log.jsonl").display()))?;
-            let recording = cli_fixtures::assemble(&scenario, &log, &raw)?;
+            let recording = cli_fixtures::assemble(&scenario, &log, &raw, &address)?;
             let file = root.join(file);
             fixtures::write(&file, &recording)?;
             let steps = scenario.steps.len();

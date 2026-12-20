@@ -115,6 +115,7 @@ raw files stay in `target/cli-record/<scenario>/`.
 
 ```toml
 name = "cli-lists"                      # output file name; the same as the file's
+map_keys = ["Drivers"]                  # keys whose values are Go maps: their members are sorted
 [normalize]
 volatile_keys = ["stats"]               # JSON body keys whose values become "<volatile>"
                                         # (also time_keys, index_keys; UUIDs and addresses
@@ -144,8 +145,23 @@ A recording:
   "stdout": "…", "stderr": "", "exit": 0}]}
 ```
 
-`body` (and `request_body`, present when the request had one) is the decoded text, normalised: a
-time that was a JSON number is a bare `<time>`, one that was a string a quoted `"<time>"`. Kept
+`body` (and `request_body`, present when the request had one) is the decoded text, normalised by
+the same rules as stdout and stderr, which keep widths and formats and leave the JSON valid:
+
+| Value | Recorded as |
+|---|---|
+| The CLI's own address (`--address` of `cli-plan` and `cli-assemble`), in stdout and stderr of steps without `address_override` | `<cli-addr>` |
+| A UUID; an 8-character prefix of a known UUID | `<uuid:N>`; `<id8:N>` (same N) |
+| An RFC 3339 time other than `0001-01-01T00:00:00…` | `2000-01-01T00:00:00`, then `.999999999` if it had a fraction, then its offset as it was |
+| Unix nanoseconds (19 digits starting with 1) | `1000000000000000000` |
+| An IPv4 address outside 127.0.0.0/8, with or without port | every digit `0` (`00.00.0.0:0000`) |
+| `15s ago`, `1m5s ago`, … | `<ago>` |
+| The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
+
+A replay serves the bodies with each `<uuid:N>` restored to a fixed UUID (their 8-character
+prefixes must differ, or every `<id8:N>` collapses to the lowest N), puts its own address in place
+of `<cli-addr>`, and
+normalises ronin's output with the same rules (`normalize_cli`, `sort_json`). Kept
 response headers: `content-type`, `x-nomad-index`, `x-nomad-knownleader`, `x-nomad-lastcontact`,
 `x-nomad-nexttoken`; request headers: `user-agent`, `accept-encoding`, `x-nomad-token`,
 `content-type`. `schema-check` reads the JSON bodies, mapped by `"<METHOD> <path>"` in the `[cli]`
