@@ -12,7 +12,8 @@
 //! - `region` and `namespace` (default `default`) come from the query.
 //!
 //! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]); the jobs
-//! reads in [`reads`]; the event stream ([`events::stream`]).
+//! reads in [`reads`]; the event stream ([`events::stream`]); search
+//! ([`search`]).
 //!
 //! Blocking queries, ACL tokens and request forwarding come later.
 
@@ -39,6 +40,7 @@ pub mod raft;
 pub mod reads;
 pub mod response;
 pub mod schedulers;
+pub mod search;
 pub mod snapshot;
 pub mod status;
 pub mod system;
@@ -334,6 +336,10 @@ fn operator_and_agent_routes() -> Router<Api> {
             get(schedulers::config)
                 .put(schedulers::configure)
                 .post(schedulers::configure),
+        )
+        .route(
+            "/v1/search",
+            put(search::prefix_search).post(search::prefix_search),
         )
         .route("/v1/system/gc", put(system::gc))
         .route(
