@@ -1,0 +1,166 @@
+{
+  "name": "cli-job-plan",
+  "steps": [
+    {
+      "args": [
+        "job",
+        "plan",
+        "-json",
+        "/jobs/web-args.json"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Annotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":1,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"CreatedEvals\":null,\"Diff\":{\"Fields\":null,\"ID\":\"web\",\"Objects\":null,\"TaskGroups\":[{\"Fields\":null,\"Name\":\"g\",\"Objects\":null,\"Tasks\":[{\"Annotations\":[\"forces create/destroy update\"],\"Fields\":null,\"Name\":\"t\",\"Objects\":[{\"Fields\":[{\"Annotations\":null,\"Name\":\"args[0]\",\"New\":\"7200\",\"Old\":\"3600\",\"Type\":\"Edited\"},{\"Annotations\":null,\"Name\":\"command\",\"New\":\"/bin/sleep\",\"Old\":\"/bin/sleep\",\"Type\":\"None\"}],\"Name\":\"Config\",\"Objects\":null,\"Type\":\"Edited\"}],\"Type\":\"Edited\"}],\"Type\":\"Edited\",\"Updates\":{\"create/destroy update\":1}}],\"Type\":\"Edited\"},\"FailedTGAllocs\":null,\"Index\":1,\"JobModifyIndex\":1,\"NextPeriodicLaunch\":null,\"Warnings\":\"\"}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "1"
+          },
+          "method": "PUT",
+          "path": "/v1/job/web/plan",
+          "query": "",
+          "request_body": "{\"Job\":{\"Region\":null,\"Namespace\":null,\"ID\":\"web\",\"Name\":\"web\",\"Type\":\"service\",\"Priority\":null,\"AllAtOnce\":null,\"Datacenters\":[\"*\"],\"NodePool\":null,\"Constraints\":null,\"Affinities\":null,\"TaskGroups\":[{\"Name\":\"g\",\"Count\":1,\"Constraints\":null,\"Affinities\":null,\"Tasks\":[{\"Name\":\"t\",\"Driver\":\"raw_exec\",\"User\":\"\",\"Lifecycle\":null,\"Config\":{\"args\":[\"7200\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Affinities\":null,\"Env\":null,\"Services\":null,\"Resources\":{\"CPU\":50,\"Cores\":null,\"MemoryMB\":32,\"MemoryMaxMB\":null,\"DiskMB\":null,\"Networks\":null,\"Devices\":null,\"NUMA\":null,\"SecretsMB\":null,\"IOPS\":null},\"RestartPolicy\":null,\"Meta\":null,\"KillTimeout\":null,\"LogConfig\":null,\"Artifacts\":null,\"Vault\":null,\"Consul\":null,\"Templates\":null,\"DispatchPayload\":null,\"VolumeMounts\":null,\"Leader\":false,\"ShutdownDelay\":0,\"KillSignal\":\"\",\"Kind\":\"\",\"ScalingPolicies\":null,\"Secrets\":null,\"Identity\":null,\"Identities\":null,\"Actions\":null,\"Schedule\":null}],\"Spreads\":null,\"Volumes\":null,\"RestartPolicy\":null,\"Disconnect\":null,\"ReschedulePolicy\":null,\"EphemeralDisk\":null,\"Update\":null,\"Migrate\":null,\"Networks\":null,\"Meta\":null,\"Services\":null,\"ShutdownDelay\":null,\"MaxRunDuration\":null,\"StopAfterClientDisconnect\":null,\"MaxClientDisconnect\":null,\"Scaling\":null,\"Consul\":null,\"PreventRescheduleOnLost\":null}],\"Update\":{\"Stagger\":null,\"MaxParallel\":1,\"HealthCheck\":\"task_states\",\"MinHealthyTime\":1000000000,\"HealthyDeadline\":60000000000,\"ProgressDeadline\":120000000000,\"Canary\":null,\"AutoRevert\":null,\"AutoPromote\":null},\"Multiregion\":null,\"Spreads\":null,\"Periodic\":null,\"ParameterizedJob\":null,\"Reschedule\":null,\"Migrate\":null,\"Meta\":{\"v\":\"0\"},\"UI\":null,\"Stop\":null,\"ParentID\":null,\"Dispatched\":false,\"DispatchIdempotencyToken\":null,\"Payload\":null,\"ConsulNamespace\":null,\"VaultNamespace\":null,\"NomadTokenID\":null,\"Status\":null,\"StatusDescription\":null,\"Stable\":null,\"Version\":null,\"SubmitTime\":null,\"CreateIndex\":null,\"ModifyIndex\":null,\"JobModifyIndex\":null,\"VersionTag\":null},\"Diff\":true,\"PolicyOverride\":false,\"Region\":\"\",\"Namespace\":\"\",\"SecretID\":\"\"}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "plan-config",
+      "stderr": "",
+      "stdout": "+/- Job: \"web\"\n+/- Task Group: \"g\" (1 create/destroy update)\n  +/- Task: \"t\" (forces create/destroy update)\n    +/- Config {\n      +/- args[0]: \"3600\" => \"7200\"\n          command: \"/bin/sleep\"\n        }\n\nScheduler dry-run:\n- All tasks successfully allocated.\n\nJob Modify Index: 1\nTo submit the job with version verification run:\n\nnomad job run -check-index 1 /jobs/web-args.json\n\nWhen running the job with the check-index flag, the job will only be run if the\njob modify index given matches the server-side version. If the index has\nchanged, another user has modified the job and the plan's results are\npotentially invalid.\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "job",
+        "plan",
+        "-json",
+        "-verbose",
+        "/jobs/web-args.json"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Annotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":1,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"CreatedEvals\":null,\"Diff\":{\"Fields\":null,\"ID\":\"web\",\"Objects\":null,\"TaskGroups\":[{\"Fields\":null,\"Name\":\"g\",\"Objects\":null,\"Tasks\":[{\"Annotations\":[\"forces create/destroy update\"],\"Fields\":null,\"Name\":\"t\",\"Objects\":[{\"Fields\":[{\"Annotations\":null,\"Name\":\"args[0]\",\"New\":\"7200\",\"Old\":\"3600\",\"Type\":\"Edited\"},{\"Annotations\":null,\"Name\":\"command\",\"New\":\"/bin/sleep\",\"Old\":\"/bin/sleep\",\"Type\":\"None\"}],\"Name\":\"Config\",\"Objects\":null,\"Type\":\"Edited\"}],\"Type\":\"Edited\"}],\"Type\":\"Edited\",\"Updates\":{\"create/destroy update\":1}}],\"Type\":\"Edited\"},\"FailedTGAllocs\":null,\"Index\":1,\"JobModifyIndex\":1,\"NextPeriodicLaunch\":null,\"Warnings\":\"\"}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "1"
+          },
+          "method": "PUT",
+          "path": "/v1/job/web/plan",
+          "query": "",
+          "request_body": "{\"Job\":{\"Region\":null,\"Namespace\":null,\"ID\":\"web\",\"Name\":\"web\",\"Type\":\"service\",\"Priority\":null,\"AllAtOnce\":null,\"Datacenters\":[\"*\"],\"NodePool\":null,\"Constraints\":null,\"Affinities\":null,\"TaskGroups\":[{\"Name\":\"g\",\"Count\":1,\"Constraints\":null,\"Affinities\":null,\"Tasks\":[{\"Name\":\"t\",\"Driver\":\"raw_exec\",\"User\":\"\",\"Lifecycle\":null,\"Config\":{\"args\":[\"7200\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Affinities\":null,\"Env\":null,\"Services\":null,\"Resources\":{\"CPU\":50,\"Cores\":null,\"MemoryMB\":32,\"MemoryMaxMB\":null,\"DiskMB\":null,\"Networks\":null,\"Devices\":null,\"NUMA\":null,\"SecretsMB\":null,\"IOPS\":null},\"RestartPolicy\":null,\"Meta\":null,\"KillTimeout\":null,\"LogConfig\":null,\"Artifacts\":null,\"Vault\":null,\"Consul\":null,\"Templates\":null,\"DispatchPayload\":null,\"VolumeMounts\":null,\"Leader\":false,\"ShutdownDelay\":0,\"KillSignal\":\"\",\"Kind\":\"\",\"ScalingPolicies\":null,\"Secrets\":null,\"Identity\":null,\"Identities\":null,\"Actions\":null,\"Schedule\":null}],\"Spreads\":null,\"Volumes\":null,\"RestartPolicy\":null,\"Disconnect\":null,\"ReschedulePolicy\":null,\"EphemeralDisk\":null,\"Update\":null,\"Migrate\":null,\"Networks\":null,\"Meta\":null,\"Services\":null,\"ShutdownDelay\":null,\"MaxRunDuration\":null,\"StopAfterClientDisconnect\":null,\"MaxClientDisconnect\":null,\"Scaling\":null,\"Consul\":null,\"PreventRescheduleOnLost\":null}],\"Update\":{\"Stagger\":null,\"MaxParallel\":1,\"HealthCheck\":\"task_states\",\"MinHealthyTime\":1000000000,\"HealthyDeadline\":60000000000,\"ProgressDeadline\":120000000000,\"Canary\":null,\"AutoRevert\":null,\"AutoPromote\":null},\"Multiregion\":null,\"Spreads\":null,\"Periodic\":null,\"ParameterizedJob\":null,\"Reschedule\":null,\"Migrate\":null,\"Meta\":{\"v\":\"0\"},\"UI\":null,\"Stop\":null,\"ParentID\":null,\"Dispatched\":false,\"DispatchIdempotencyToken\":null,\"Payload\":null,\"ConsulNamespace\":null,\"VaultNamespace\":null,\"NomadTokenID\":null,\"Status\":null,\"StatusDescription\":null,\"Stable\":null,\"Version\":null,\"SubmitTime\":null,\"CreateIndex\":null,\"ModifyIndex\":null,\"JobModifyIndex\":null,\"VersionTag\":null},\"Diff\":true,\"PolicyOverride\":false,\"Region\":\"\",\"Namespace\":\"\",\"SecretID\":\"\"}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "plan-config-verbose",
+      "stderr": "",
+      "stdout": "+/- Job: \"web\"\n+/- Task Group: \"g\" (1 create/destroy update)\n  +/- Task: \"t\" (forces create/destroy update)\n    +/- Config {\n      +/- args[0]: \"3600\" => \"7200\"\n          command: \"/bin/sleep\"\n        }\n\nScheduler dry-run:\n- All tasks successfully allocated.\n\nJob Modify Index: 1\nTo submit the job with version verification run:\n\nnomad job run -check-index 1 /jobs/web-args.json\n\nWhen running the job with the check-index flag, the job will only be run if the\njob modify index given matches the server-side version. If the index has\nchanged, another user has modified the job and the plan's results are\npotentially invalid.\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "job",
+        "plan",
+        "-json",
+        "/jobs/web-meta-added.json"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Annotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":1,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"CreatedEvals\":null,\"Diff\":{\"Fields\":[{\"Annotations\":null,\"Name\":\"Meta[added]\",\"New\":\"x\",\"Old\":\"\",\"Type\":\"Added\"},{\"Annotations\":null,\"Name\":\"Meta[v]\",\"New\":\"1\",\"Old\":\"0\",\"Type\":\"Edited\"}],\"ID\":\"web\",\"Objects\":null,\"TaskGroups\":[{\"Fields\":null,\"Name\":\"g\",\"Objects\":null,\"Tasks\":[{\"Annotations\":null,\"Fields\":null,\"Name\":\"t\",\"Objects\":null,\"Type\":\"None\"}],\"Type\":\"None\",\"Updates\":{\"create/destroy update\":1}}],\"Type\":\"Edited\"},\"FailedTGAllocs\":null,\"Index\":1,\"JobModifyIndex\":1,\"NextPeriodicLaunch\":null,\"Warnings\":\"\"}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "1"
+          },
+          "method": "PUT",
+          "path": "/v1/job/web/plan",
+          "query": "",
+          "request_body": "{\"Job\":{\"Region\":null,\"Namespace\":null,\"ID\":\"web\",\"Name\":\"web\",\"Type\":\"service\",\"Priority\":null,\"AllAtOnce\":null,\"Datacenters\":[\"*\"],\"NodePool\":null,\"Constraints\":null,\"Affinities\":null,\"TaskGroups\":[{\"Name\":\"g\",\"Count\":1,\"Constraints\":null,\"Affinities\":null,\"Tasks\":[{\"Name\":\"t\",\"Driver\":\"raw_exec\",\"User\":\"\",\"Lifecycle\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Affinities\":null,\"Env\":null,\"Services\":null,\"Resources\":{\"CPU\":50,\"Cores\":null,\"MemoryMB\":32,\"MemoryMaxMB\":null,\"DiskMB\":null,\"Networks\":null,\"Devices\":null,\"NUMA\":null,\"SecretsMB\":null,\"IOPS\":null},\"RestartPolicy\":null,\"Meta\":null,\"KillTimeout\":null,\"LogConfig\":null,\"Artifacts\":null,\"Vault\":null,\"Consul\":null,\"Templates\":null,\"DispatchPayload\":null,\"VolumeMounts\":null,\"Leader\":false,\"ShutdownDelay\":0,\"KillSignal\":\"\",\"Kind\":\"\",\"ScalingPolicies\":null,\"Secrets\":null,\"Identity\":null,\"Identities\":null,\"Actions\":null,\"Schedule\":null}],\"Spreads\":null,\"Volumes\":null,\"RestartPolicy\":null,\"Disconnect\":null,\"ReschedulePolicy\":null,\"EphemeralDisk\":null,\"Update\":null,\"Migrate\":null,\"Networks\":null,\"Meta\":null,\"Services\":null,\"ShutdownDelay\":null,\"MaxRunDuration\":null,\"StopAfterClientDisconnect\":null,\"MaxClientDisconnect\":null,\"Scaling\":null,\"Consul\":null,\"PreventRescheduleOnLost\":null}],\"Update\":{\"Stagger\":null,\"MaxParallel\":1,\"HealthCheck\":\"task_states\",\"MinHealthyTime\":1000000000,\"HealthyDeadline\":60000000000,\"ProgressDeadline\":120000000000,\"Canary\":null,\"AutoRevert\":null,\"AutoPromote\":null},\"Multiregion\":null,\"Spreads\":null,\"Periodic\":null,\"ParameterizedJob\":null,\"Reschedule\":null,\"Migrate\":null,\"Meta\":{\"added\":\"x\",\"v\":\"1\"},\"UI\":null,\"Stop\":null,\"ParentID\":null,\"Dispatched\":false,\"DispatchIdempotencyToken\":null,\"Payload\":null,\"ConsulNamespace\":null,\"VaultNamespace\":null,\"NomadTokenID\":null,\"Status\":null,\"StatusDescription\":null,\"Stable\":null,\"Version\":null,\"SubmitTime\":null,\"CreateIndex\":null,\"ModifyIndex\":null,\"JobModifyIndex\":null,\"VersionTag\":null},\"Diff\":true,\"PolicyOverride\":false,\"Region\":\"\",\"Namespace\":\"\",\"SecretID\":\"\"}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "plan-meta-added",
+      "stderr": "",
+      "stdout": "+/- Job: \"web\"\n+   Meta[added]: \"x\"\n+/- Meta[v]:     \"0\" => \"1\"\n    Task Group: \"g\" (1 create/destroy update)\n      Task: \"t\"\n\nScheduler dry-run:\n- All tasks successfully allocated.\n\nJob Modify Index: 1\nTo submit the job with version verification run:\n\nnomad job run -check-index 1 /jobs/web-meta-added.json\n\nWhen running the job with the check-index flag, the job will only be run if the\njob modify index given matches the server-side version. If the index has\nchanged, another user has modified the job and the plan's results are\npotentially invalid.\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "job",
+        "plan",
+        "-json",
+        "/jobs/web-no-meta.json"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Annotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":1,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"CreatedEvals\":null,\"Diff\":{\"Fields\":[{\"Annotations\":null,\"Name\":\"Meta[v]\",\"New\":\"\",\"Old\":\"0\",\"Type\":\"Deleted\"}],\"ID\":\"web\",\"Objects\":null,\"TaskGroups\":[{\"Fields\":null,\"Name\":\"g\",\"Objects\":null,\"Tasks\":[{\"Annotations\":null,\"Fields\":null,\"Name\":\"t\",\"Objects\":null,\"Type\":\"None\"}],\"Type\":\"None\",\"Updates\":{\"create/destroy update\":1}}],\"Type\":\"Edited\"},\"FailedTGAllocs\":null,\"Index\":1,\"JobModifyIndex\":1,\"NextPeriodicLaunch\":null,\"Warnings\":\"\"}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "1"
+          },
+          "method": "PUT",
+          "path": "/v1/job/web/plan",
+          "query": "",
+          "request_body": "{\"Job\":{\"Region\":null,\"Namespace\":null,\"ID\":\"web\",\"Name\":\"web\",\"Type\":\"service\",\"Priority\":null,\"AllAtOnce\":null,\"Datacenters\":[\"*\"],\"NodePool\":null,\"Constraints\":null,\"Affinities\":null,\"TaskGroups\":[{\"Name\":\"g\",\"Count\":1,\"Constraints\":null,\"Affinities\":null,\"Tasks\":[{\"Name\":\"t\",\"Driver\":\"raw_exec\",\"User\":\"\",\"Lifecycle\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Affinities\":null,\"Env\":null,\"Services\":null,\"Resources\":{\"CPU\":50,\"Cores\":null,\"MemoryMB\":32,\"MemoryMaxMB\":null,\"DiskMB\":null,\"Networks\":null,\"Devices\":null,\"NUMA\":null,\"SecretsMB\":null,\"IOPS\":null},\"RestartPolicy\":null,\"Meta\":null,\"KillTimeout\":null,\"LogConfig\":null,\"Artifacts\":null,\"Vault\":null,\"Consul\":null,\"Templates\":null,\"DispatchPayload\":null,\"VolumeMounts\":null,\"Leader\":false,\"ShutdownDelay\":0,\"KillSignal\":\"\",\"Kind\":\"\",\"ScalingPolicies\":null,\"Secrets\":null,\"Identity\":null,\"Identities\":null,\"Actions\":null,\"Schedule\":null}],\"Spreads\":null,\"Volumes\":null,\"RestartPolicy\":null,\"Disconnect\":null,\"ReschedulePolicy\":null,\"EphemeralDisk\":null,\"Update\":null,\"Migrate\":null,\"Networks\":null,\"Meta\":null,\"Services\":null,\"ShutdownDelay\":null,\"MaxRunDuration\":null,\"StopAfterClientDisconnect\":null,\"MaxClientDisconnect\":null,\"Scaling\":null,\"Consul\":null,\"PreventRescheduleOnLost\":null}],\"Update\":{\"Stagger\":null,\"MaxParallel\":1,\"HealthCheck\":\"task_states\",\"MinHealthyTime\":1000000000,\"HealthyDeadline\":60000000000,\"ProgressDeadline\":120000000000,\"Canary\":null,\"AutoRevert\":null,\"AutoPromote\":null},\"Multiregion\":null,\"Spreads\":null,\"Periodic\":null,\"ParameterizedJob\":null,\"Reschedule\":null,\"Migrate\":null,\"Meta\":null,\"UI\":null,\"Stop\":null,\"ParentID\":null,\"Dispatched\":false,\"DispatchIdempotencyToken\":null,\"Payload\":null,\"ConsulNamespace\":null,\"VaultNamespace\":null,\"NomadTokenID\":null,\"Status\":null,\"StatusDescription\":null,\"Stable\":null,\"Version\":null,\"SubmitTime\":null,\"CreateIndex\":null,\"ModifyIndex\":null,\"JobModifyIndex\":null,\"VersionTag\":null},\"Diff\":true,\"PolicyOverride\":false,\"Region\":\"\",\"Namespace\":\"\",\"SecretID\":\"\"}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "plan-meta-removed",
+      "stderr": "",
+      "stdout": "+/- Job: \"web\"\n- Meta[v]: \"0\"\n  Task Group: \"g\" (1 create/destroy update)\n    Task: \"t\"\n\nScheduler dry-run:\n- All tasks successfully allocated.\n\nJob Modify Index: 1\nTo submit the job with version verification run:\n\nnomad job run -check-index 1 /jobs/web-no-meta.json\n\nWhen running the job with the check-index flag, the job will only be run if the\njob modify index given matches the server-side version. If the index has\nchanged, another user has modified the job and the plan's results are\npotentially invalid.\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "job",
+        "plan",
+        "-json",
+        "/jobs/web-cpu.json"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Annotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":1,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"CreatedEvals\":[{\"ClassEligibility\":\"<volatile>\",\"CreateTime\":1000000000000000000,\"FailedTGAllocs\":{\"g\":{\"AllocationTime\":0,\"ClassExhausted\":null,\"ClassFiltered\":null,\"CoalescedFailures\":0,\"ConstraintFiltered\":null,\"DimensionExhausted\":{\"cpu\":1},\"NodePool\":\"default\",\"NodesAvailable\":{\"dc1\":1},\"NodesEvaluated\":1,\"NodesExhausted\":1,\"NodesFiltered\":0,\"NodesInPool\":1,\"QuotaExhausted\":null,\"ResourcesExhausted\":{\"t\":{\"CPU\":1000000,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":0,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0}},\"ScoreMetaData\":null,\"Scores\":null}},\"ID\":\"<uuid:1>\",\"JobID\":\"web\",\"JobModifyIndex\":2,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PreviousEval\":\"<uuid:2>\",\"Priority\":50,\"Status\":\"blocked\",\"StatusDescription\":\"created to place remaining allocations\",\"TriggeredBy\":\"queued-allocs\",\"Type\":\"service\"}],\"Diff\":{\"Fields\":null,\"ID\":\"web\",\"Objects\":null,\"TaskGroups\":[{\"Fields\":null,\"Name\":\"g\",\"Objects\":null,\"Tasks\":[{\"Annotations\":[\"forces create/destroy update\"],\"Fields\":null,\"Name\":\"t\",\"Objects\":[{\"Fields\":[{\"Annotations\":null,\"Name\":\"CPU\",\"New\":\"1000000\",\"Old\":\"50\",\"Type\":\"Edited\"},{\"Annotations\":null,\"Name\":\"Cores\",\"New\":\"0\",\"Old\":\"0\",\"Type\":\"None\"},{\"Annotations\":null,\"Name\":\"DiskMB\",\"New\":\"0\",\"Old\":\"0\",\"Type\":\"None\"},{\"Annotations\":null,\"Name\":\"IOPS\",\"New\":\"0\",\"Old\":\"0\",\"Type\":\"None\"},{\"Annotations\":null,\"Name\":\"MemoryMB\",\"New\":\"32\",\"Old\":\"32\",\"Type\":\"None\"},{\"Annotations\":null,\"Name\":\"MemoryMaxMB\",\"New\":\"0\",\"Old\":\"0\",\"Type\":\"None\"},{\"Annotations\":null,\"Name\":\"SecretsMB\",\"New\":\"0\",\"Old\":\"0\",\"Type\":\"None\"}],\"Name\":\"Resources\",\"Objects\":null,\"Type\":\"Edited\"}],\"Type\":\"Edited\"}],\"Type\":\"Edited\",\"Updates\":{\"create/destroy update\":1}}],\"Type\":\"Edited\"},\"FailedTGAllocs\":{\"g\":{\"AllocationTime\":0,\"ClassExhausted\":null,\"ClassFiltered\":null,\"CoalescedFailures\":0,\"ConstraintFiltered\":null,\"DimensionExhausted\":{\"cpu\":1},\"NodePool\":\"default\",\"NodesAvailable\":{\"dc1\":1},\"NodesEvaluated\":1,\"NodesExhausted\":1,\"NodesFiltered\":0,\"NodesInPool\":1,\"QuotaExhausted\":null,\"ResourcesExhausted\":{\"t\":{\"CPU\":1000000,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":0,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0}},\"ScoreMetaData\":null,\"Scores\":null}},\"Index\":1,\"JobModifyIndex\":1,\"NextPeriodicLaunch\":null,\"Warnings\":\"\"}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "1"
+          },
+          "method": "PUT",
+          "path": "/v1/job/web/plan",
+          "query": "",
+          "request_body": "{\"Job\":{\"Region\":null,\"Namespace\":null,\"ID\":\"web\",\"Name\":\"web\",\"Type\":\"service\",\"Priority\":null,\"AllAtOnce\":null,\"Datacenters\":[\"*\"],\"NodePool\":null,\"Constraints\":null,\"Affinities\":null,\"TaskGroups\":[{\"Name\":\"g\",\"Count\":1,\"Constraints\":null,\"Affinities\":null,\"Tasks\":[{\"Name\":\"t\",\"Driver\":\"raw_exec\",\"User\":\"\",\"Lifecycle\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Affinities\":null,\"Env\":null,\"Services\":null,\"Resources\":{\"CPU\":1000000,\"Cores\":null,\"MemoryMB\":32,\"MemoryMaxMB\":null,\"DiskMB\":null,\"Networks\":null,\"Devices\":null,\"NUMA\":null,\"SecretsMB\":null,\"IOPS\":null},\"RestartPolicy\":null,\"Meta\":null,\"KillTimeout\":null,\"LogConfig\":null,\"Artifacts\":null,\"Vault\":null,\"Consul\":null,\"Templates\":null,\"DispatchPayload\":null,\"VolumeMounts\":null,\"Leader\":false,\"ShutdownDelay\":0,\"KillSignal\":\"\",\"Kind\":\"\",\"ScalingPolicies\":null,\"Secrets\":null,\"Identity\":null,\"Identities\":null,\"Actions\":null,\"Schedule\":null}],\"Spreads\":null,\"Volumes\":null,\"RestartPolicy\":null,\"Disconnect\":null,\"ReschedulePolicy\":null,\"EphemeralDisk\":null,\"Update\":null,\"Migrate\":null,\"Networks\":null,\"Meta\":null,\"Services\":null,\"ShutdownDelay\":null,\"MaxRunDuration\":null,\"StopAfterClientDisconnect\":null,\"MaxClientDisconnect\":null,\"Scaling\":null,\"Consul\":null,\"PreventRescheduleOnLost\":null}],\"Update\":{\"Stagger\":null,\"MaxParallel\":1,\"HealthCheck\":\"task_states\",\"MinHealthyTime\":1000000000,\"HealthyDeadline\":60000000000,\"ProgressDeadline\":120000000000,\"Canary\":null,\"AutoRevert\":null,\"AutoPromote\":null},\"Multiregion\":null,\"Spreads\":null,\"Periodic\":null,\"ParameterizedJob\":null,\"Reschedule\":null,\"Migrate\":null,\"Meta\":{\"v\":\"0\"},\"UI\":null,\"Stop\":null,\"ParentID\":null,\"Dispatched\":false,\"DispatchIdempotencyToken\":null,\"Payload\":null,\"ConsulNamespace\":null,\"VaultNamespace\":null,\"NomadTokenID\":null,\"Status\":null,\"StatusDescription\":null,\"Stable\":null,\"Version\":null,\"SubmitTime\":null,\"CreateIndex\":null,\"ModifyIndex\":null,\"JobModifyIndex\":null,\"VersionTag\":null},\"Diff\":true,\"PolicyOverride\":false,\"Region\":\"\",\"Namespace\":\"\",\"SecretID\":\"\"}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "plan-placement-failed",
+      "stderr": "",
+      "stdout": "+/- Job: \"web\"\n+/- Task Group: \"g\" (1 create/destroy update)\n  +/- Task: \"t\" (forces create/destroy update)\n    +/- Resources {\n      +/- CPU:         \"50\" => \"1000000\"\n          Cores:       \"0\"\n          DiskMB:      \"0\"\n          IOPS:        \"0\"\n          MemoryMB:    \"32\"\n          MemoryMaxMB: \"0\"\n          SecretsMB:   \"0\"\n        }\n\nScheduler dry-run:\n- WARNING: Failed to place all allocations.\n  Task Group \"g\" (failed to place 1 allocation):\n    * Resources exhausted on 1 nodes\n    * Dimension \"cpu\" exhausted on 1 nodes\n\nJob Modify Index: 1\nTo submit the job with version verification run:\n\nnomad job run -check-index 1 /jobs/web-cpu.json\n\nWhen running the job with the check-index flag, the job will only be run if the\njob modify index given matches the server-side version. If the index has\nchanged, another user has modified the job and the plan's results are\npotentially invalid.\n",
+      "usage": false
+    }
+  ]
+}

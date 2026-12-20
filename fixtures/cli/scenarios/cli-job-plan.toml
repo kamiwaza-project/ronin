@@ -1,0 +1,70 @@
+# The plan diff tree's formats beyond cli-job-writes (CLI core plan Q17, C3
+# Task 13 fix round 1): a task Config change (a nested object), a Meta key
+# added beside an edited one (aligned values), a Meta key removed, a
+# placement that fails (a CPU ask beyond the node) and -verbose. The job
+# `web` (fixtures/cli/jobs/web.json, version 0) is registered by the first
+# step's setup; every step only plans, so nothing changes between steps.
+# See docs/protocol/cli.md.
+name = "cli-job-plan"
+description = "job plan diff trees: nested object, added and removed fields, failed placement, -verbose"
+
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates", "Options", "Tags", "Meta", "Summary", "TaskGroups", "TaskStates", "Config", "Details", "Updates", "DimensionExhausted", "ClassExhausted", "ConstraintFiltered", "ClassFiltered", "QuotaExhausted", "ResourcesExhausted", "Scores", "NodesAvailable"]
+# The failed placement's scheduler time differs between runs.
+measured_keys = ["AllocationTime"]
+
+[normalize]
+# The node class hash of the blocked evaluation differs between agents.
+volatile_keys = ["stats", "ClassEligibility"]
+index_keys = ["Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex", "JobSpecModifyIndex", "EvalCreateIndex", "SnapshotIndex", "VolumeEvalIndex"]
+
+[[step]]
+name = "plan-config"
+args = ['job', 'plan', '-json', '/jobs/web-args.json']
+
+[[step.setup]]
+name = "register-web"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"], "Meta": {"v": "0"},
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "deployed-web"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "plan-config-verbose"
+args = ['job', 'plan', '-json', '-verbose', '/jobs/web-args.json']
+
+[[step]]
+name = "plan-meta-added"
+args = ['job', 'plan', '-json', '/jobs/web-meta-added.json']
+
+[[step]]
+name = "plan-meta-removed"
+args = ['job', 'plan', '-json', '/jobs/web-no-meta.json']
+
+[[step]]
+name = "plan-placement-failed"
+args = ['job', 'plan', '-json', '/jobs/web-cpu.json']

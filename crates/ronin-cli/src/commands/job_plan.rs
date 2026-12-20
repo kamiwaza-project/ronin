@@ -5,6 +5,7 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
+use super::eval_status::failed_group;
 use super::{Env, JobPlanArgs, cell, connect, jobspec};
 use crate::report;
 
@@ -16,10 +17,9 @@ pub const DRY_RUN: &str = "Scheduler dry-run:";
 pub const ALL_PLACED: &str = "- All tasks successfully allocated.";
 
 /// The dry-run line when the answer names failed placements
-/// (`FailedTGAllocs`).
-///
-/// Provisional (CLI core plan Q17): unrecorded.
-pub const NOT_ALL_PLACED: &str = "- Not every task group could be placed.";
+/// (`FailedTGAllocs`), before each group's `eval status` block indented by
+/// two spaces (`cli-job-plan/plan-placement-failed`).
+pub const FAILED_PLACEMENTS: &str = "- WARNING: Failed to place all allocations.";
 
 /// The paragraph after the `-check-index` advice, line breaks as recorded
 /// (`cli-job-writes/plan-new`).
@@ -28,11 +28,6 @@ pub const CHECK_INDEX_ADVICE: &str =
 job modify index given matches the server-side version. If the index has
 changed, another user has modified the job and the plan's results are
 potentially invalid.";
-
-/// The marker of a `Deleted` diff.
-///
-/// Provisional (Q17): no recorded plan deletes anything.
-pub const DELETED: &str = "-";
 
 /// The exit code of every `job plan` error ("Error determining plan
 /// results", public `job plan` command page,
@@ -50,8 +45,8 @@ pub const ERR_PLANNING: &str = "Error planning the job:";
 /// (`cli-job-writes/plan-new`, `plan-unchanged`, `plan-no-diff`), and
 /// [`EXIT_PLAN_ERROR`] after an error. No hint.
 ///
-/// `-verbose` prints the same, as recorded for a `Meta` change
-/// (`plan-meta-verbose`). Provisional (Q17): `-policy-override` sends
+/// `-verbose` prints the same, as recorded for a `Meta` and a `Config`
+/// change (`plan-meta-verbose`, `cli-job-plan/plan-config-verbose`). Provisional (Q17): `-policy-override` sends
 /// `"PolicyOverride": true`.
 pub fn job_plan(a: &JobPlanArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let answer = jobspec::read(a.json, &a.args).and_then(|(path, _, job)| {
@@ -84,15 +79,28 @@ pub fn job_plan(a: &JobPlanArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dy
     } else {
         format!("{}\n", tree(diff))
     };
-    let failed = answer
+    let _ = writeln!(text, "{DRY_RUN}");
+    match answer
         .get("FailedTGAllocs")
         .and_then(Value::as_object)
-        .is_some_and(|f| !f.is_empty());
+        .filter(|f| !f.is_empty())
+    {
+        None => {
+            let _ = writeln!(text, "{ALL_PLACED}");
+        }
+        Some(failed) => {
+            let _ = writeln!(text, "{FAILED_PLACEMENTS}");
+            for (group, m) in failed {
+                for line in failed_group(group, m).lines() {
+                    let _ = writeln!(text, "  {line}");
+                }
+            }
+        }
+    }
     let index = cell(&answer, "JobModifyIndex");
     let _ = write!(
         text,
-        "{DRY_RUN}\n{}\n\nJob Modify Index: {index}\nTo submit the job with version verification run:\n\nnomad job run -check-index {index} {path}\n\n{CHECK_INDEX_ADVICE}\n",
-        if failed { NOT_ALL_PLACED } else { ALL_PLACED }
+        "\nJob Modify Index: {index}\nTo submit the job with version verification run:\n\nnomad job run -check-index {index} {path}\n\n{CHECK_INDEX_ADVICE}\n"
     );
     match write!(out, "{text}") {
         Ok(()) => u8::from(!matches!(cell(diff, "Type").as_str(), "None" | "")),
@@ -103,32 +111,20 @@ pub fn job_plan(a: &JobPlanArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dy
     }
 }
 
-/// The diff tree: the job, its fields when edited, each task group with its
-/// update counts, its fields when edited, and its tasks (Q17). Each line is
-/// indented two spaces per level, then its marker padded to the widest
-/// marker of the tree and a space (no padding when no line has one).
-///
-/// Provisional (Q17): the diff's `Objects` are not printed (no recorded plan
-/// edits one); an added or deleted field prints like an edited one.
+/// A line of the diff tree: its depth, its marker and its text.
+type Line = (usize, &'static str, String);
+
+/// The diff tree (`cli-job-writes/plan-*`, `cli-job-plan/plan-*`, Q17): the
+/// job, each task group with its update counts, and its tasks; an edited
+/// node's fields and objects follow it one level deeper (the job's at its
+/// level). Each line is indented two spaces per level, then its marker padded
+/// to the widest marker below the job line and a space (no padding when none
+/// has one); the job line pads its own marker.
 fn tree(diff: &Value) -> String {
-    let mut lines: Vec<(usize, &str, String)> = Vec::new();
-    // A node's line; its changed fields follow at `fields`' depth.
-    let mut node =
-        |depth: usize, fields: usize, d: &Value, what: &str, key: &str, extra: String| {
-            lines.push((
-                depth,
-                marker(d),
-                format!("{what}: {:?}{extra}", cell(d, key)),
-            ));
-            if cell(d, "Type") == "Edited" {
-                for f in list(d, "Fields").filter(|f| cell(f, "Type") != "None") {
-                    let (old, new) = (cell(f, "Old"), cell(f, "New"));
-                    let text = format!("{}: {old:?} => {new:?}{}", cell(f, "Name"), notes(f));
-                    lines.push((fields, marker(f), text));
-                }
-            }
-        };
-    node(0, 0, diff, "Job", "ID", String::new());
+    let mut lines: Vec<Line> = Vec::new();
+    if cell(diff, "Type") == "Edited" {
+        details(&mut lines, 0, diff);
+    }
     for g in list(diff, "TaskGroups") {
         let counts: Vec<String> = g
             .get("Updates")
@@ -142,30 +138,81 @@ fn tree(diff: &Value) -> String {
         } else {
             format!(" ({})", counts.join(", "))
         };
-        node(0, 1, g, "Task Group", "Name", counts);
+        lines.push((
+            0,
+            marker(g),
+            format!("Task Group: {:?}{counts}", cell(g, "Name")),
+        ));
+        if cell(g, "Type") == "Edited" {
+            details(&mut lines, 1, g);
+        }
         for t in list(g, "Tasks") {
-            node(1, 2, t, "Task", "Name", notes(t));
+            lines.push((
+                1,
+                marker(t),
+                format!("Task: {:?}{}", cell(t, "Name"), notes(t)),
+            ));
+            if cell(t, "Type") == "Edited" {
+                details(&mut lines, 2, t);
+            }
         }
     }
-    let width = lines.iter().map(|l| l.1.len()).max().unwrap_or(0);
-    let mut text = String::new();
-    for (depth, mark, line) in lines {
-        let pad = if width == 0 {
+    let pad = |mark: &str, width: usize| {
+        if width == 0 {
             String::new()
         } else {
             format!("{mark:<width$} ")
-        };
-        let _ = writeln!(text, "{}{pad}{line}", "  ".repeat(depth));
+        }
+    };
+    let job = marker(diff);
+    let mut text = format!("{}Job: {:?}\n", pad(job, job.len()), cell(diff, "ID"));
+    let width = lines.iter().map(|l| l.1.len()).max().unwrap_or(0);
+    for (depth, mark, line) in lines {
+        let _ = writeln!(text, "{}{}{line}", "  ".repeat(depth), pad(mark, width));
     }
     text
 }
 
+/// The fields of a node at `depth`, names padded so their values line up,
+/// then each object as `Name {`, its own fields and objects one level
+/// deeper, and `}` (`cli-job-plan/plan-config`, `plan-meta-added`,
+/// `plan-placement-failed`). A field prints `"old" => "new"` when edited,
+/// its old value when deleted, its new value otherwise.
+///
+/// Provisional (Q17): only edited objects are recorded; an added or deleted
+/// one prints its fields the same way.
+fn details(lines: &mut Vec<Line>, depth: usize, node: &Value) {
+    let width = list(node, "Fields")
+        .map(|f| cell(f, "Name").len() + 1)
+        .max()
+        .unwrap_or(0);
+    for f in list(node, "Fields") {
+        let (old, new) = (cell(f, "Old"), cell(f, "New"));
+        let value = match cell(f, "Type").as_str() {
+            "Edited" => format!("{old:?} => {new:?}"),
+            "Deleted" => format!("{old:?}"),
+            _ => format!("{new:?}"),
+        };
+        let name = format!("{}:", cell(f, "Name"));
+        lines.push((
+            depth,
+            marker(f),
+            format!("{name:<width$} {value}{}", notes(f)),
+        ));
+    }
+    for o in list(node, "Objects") {
+        lines.push((depth, marker(o), format!("{} {{", cell(o, "Name"))));
+        details(lines, depth + 1, o);
+        lines.push((depth, "", "}".to_owned()));
+    }
+}
+
 /// A diff's marker by its `Type` (`cli-job-writes/plan-new`, `plan-meta`;
-/// [`DELETED`] provisional).
+/// `cli-job-plan/plan-meta-removed`).
 fn marker(d: &Value) -> &'static str {
     match cell(d, "Type").as_str() {
         "Added" => "+",
-        "Deleted" => DELETED,
+        "Deleted" => "-",
         "Edited" => "+/-",
         _ => "",
     }

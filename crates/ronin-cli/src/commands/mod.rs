@@ -41,8 +41,8 @@ pub use job_deployments::job_deployments;
 pub use job_history::job_history;
 pub use job_inspect::job_inspect;
 pub use job_plan::{
-    ALL_PLACED, CHECK_INDEX_ADVICE, DELETED, DRY_RUN, ERR_PLANNING, EXIT_PLAN_ERROR,
-    NOT_ALL_PLACED, job_plan,
+    ALL_PLACED, CHECK_INDEX_ADVICE, DRY_RUN, ERR_PLANNING, EXIT_PLAN_ERROR, FAILED_PLACEMENTS,
+    job_plan,
 };
 pub use job_run::{ERR_REGISTERING, EVAL_ID, HINT_RUN, JOB_NOT_UPDATED, REGISTERED, job_run};
 pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
@@ -1395,12 +1395,12 @@ pub(crate) mod tests {
     // placements; provisional, Q17)
     #[test]
     fn plan_tree_shapes() {
-        let answer = r#"{"JobModifyIndex":7,"FailedTGAllocs":{"g":{}},"Diff":{"Type":"Edited","ID":"web","Fields":[{"Type":"None","Name":"x"}],"TaskGroups":[{"Type":"Deleted","Name":"old"},{"Type":"Edited","Name":"g","Updates":{"destroy":1},"Tasks":[{"Type":"Edited","Name":"t","Annotations":["a","b"],"Fields":[{"Type":"Added","Name":"Env[x]","Old":"","New":"1"}]}]}]}}"#;
+        let answer = r#"{"JobModifyIndex":7,"FailedTGAllocs":{"g":{}},"Diff":{"Type":"Edited","ID":"web","Fields":[{"Type":"None","Name":"x"}],"TaskGroups":[{"Type":"Deleted","Name":"old"},{"Type":"Edited","Name":"g","Updates":{"destroy":1},"Tasks":[{"Type":"Edited","Name":"t","Annotations":["a","b"],"Fields":[{"Type":"Added","Name":"Env[x]","Old":"","New":"1"}],"Objects":[{"Type":"Added","Name":"Env","Fields":[{"Type":"Deleted","Name":"y","Old":"2"}],"Objects":[{"Type":"None","Name":"Inner"}]}]},{"Type":"None","Name":"u"}]}]}}"#;
         let web = job_file("web.json");
         let (code, out, err) = quiet_all(&["job", "plan", "-json", &web], vec![answer]);
         assert_eq!((code, err.as_str()), (Exit(1), ""));
         let want = format!(
-            "+/- Job: \"web\"\n-   Task Group: \"old\"\n+/- Task Group: \"g\" (1 destroy)\n  +/- Task: \"t\" (a, b)\n    +   Env[x]: \"\" => \"1\"\n\n{DRY_RUN}\n{NOT_ALL_PLACED}\n\nJob Modify Index: 7\n"
+            "+/- Job: \"web\"\n    x: \"\"\n-   Task Group: \"old\"\n+/- Task Group: \"g\" (1 destroy)\n  +/- Task: \"t\" (a, b)\n    +   Env[x]: \"1\"\n    +   Env {{\n      -   y: \"2\"\n          Inner {{\n          }}\n        }}\n      Task: \"u\"\n\n{DRY_RUN}\n{FAILED_PLACEMENTS}\n  Task Group \"g\" (failed to place 1 allocation):\n\nJob Modify Index: 7\n"
         );
         assert!(out.starts_with(&want), "{out}");
         assert!(out.ends_with(&format!("-check-index 7 {web}\n\n{CHECK_INDEX_ADVICE}\n")));

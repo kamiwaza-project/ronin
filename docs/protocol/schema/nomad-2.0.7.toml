@@ -57,11 +57,13 @@ TaskStates = { omitempty = true, evidence = "absent from 3 samples, e.g. Alloc.G
 AnnotatePlan = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 BlockedEval = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 ClassEligibility = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+CreateIndex = { omitempty = true, evidence = "absent (zero) from the blocked evaluation of a plan answer's CreatedEvals, cli-job-plan/plan-placement-failed" }
 DeploymentID = { omitempty = true, evidence = "absent from 1 samples, e.g. snapshot 3" }
 EscapedComputedClass = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 FailedTGAllocs = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 JobModifyIndex = { omitempty = true, evidence = "absent from 3 samples, e.g. snapshot 3" }
 LeaderACL = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
+ModifyIndex = { omitempty = true, evidence = "absent (zero) from the blocked evaluation of a plan answer's CreatedEvals, cli-job-plan/plan-placement-failed" }
 NextEval = { omitempty = true, evidence = "absent from 19 samples, e.g. snapshot 3" }
 NodeID = { omitempty = true, evidence = "absent from 17 samples, e.g. snapshot 3" }
 NodeModifyIndex = { omitempty = true, evidence = "absent from 17 samples, e.g. snapshot 3" }

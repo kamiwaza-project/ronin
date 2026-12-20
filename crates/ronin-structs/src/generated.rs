@@ -3109,7 +3109,7 @@ pub struct Evaluation {
     /// Wire key `ClassEligibility`, Go type `map[string]bool`; omitted when zero.
     #[serde(rename = "ClassEligibility")]
     pub class_eligibility: Option<IndexMap<String, bool>>,
-    /// Wire key `CreateIndex`, Go type `uint64`.
+    /// Wire key `CreateIndex`, Go type `uint64`; omitted when zero.
     #[serde(rename = "CreateIndex")]
     pub create_index: u64,
     /// Wire key `CreateTime`, Go type `int64`.
@@ -3136,7 +3136,7 @@ pub struct Evaluation {
     /// Wire key `LeaderACL`, Go type `string`; omitted when zero.
     #[serde(rename = "LeaderACL")]
     pub leader_acl: String,
-    /// Wire key `ModifyIndex`, Go type `uint64`.
+    /// Wire key `ModifyIndex`, Go type `uint64`; omitted when zero.
     #[serde(rename = "ModifyIndex")]
     pub modify_index: u64,
     /// Wire key `ModifyTime`, Go type `int64`.
@@ -3207,7 +3207,9 @@ impl Serialize for Evaluation {
         if !self.class_eligibility.is_go_zero() {
             st.serialize_field("ClassEligibility", &self.class_eligibility)?;
         }
-        st.serialize_field("CreateIndex", &self.create_index)?;
+        if !self.create_index.is_go_zero() {
+            st.serialize_field("CreateIndex", &self.create_index)?;
+        }
         st.serialize_field("CreateTime", &self.create_time)?;
         if !self.deployment_id.is_go_zero() {
             st.serialize_field("DeploymentID", &self.deployment_id)?;
@@ -3226,7 +3228,9 @@ impl Serialize for Evaluation {
         if !self.leader_acl.is_go_zero() {
             st.serialize_field("LeaderACL", &self.leader_acl)?;
         }
-        st.serialize_field("ModifyIndex", &self.modify_index)?;
+        if !self.modify_index.is_go_zero() {
+            st.serialize_field("ModifyIndex", &self.modify_index)?;
+        }
         st.serialize_field("ModifyTime", &self.modify_time)?;
         st.serialize_field("Namespace", &self.namespace)?;
         if !self.next_eval.is_go_zero() {
