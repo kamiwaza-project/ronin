@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.0"
 license = "Apache-2.0"
-repository = "https://github.com/kamiwaza-project/ronin"
+repository = "https://github.com/kiyome-project/ronin"
 publish = false
 
 # Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
@@ -89,4 +89,4 @@ codegen-units = 1
 # gotmpl fork with Go-parity fixes offered upstream (ADR-0012). Drop each fix
 # from the fork once upstream releases it; drop the patch when none remain.
 [patch.crates-io]
-gotmpl = { git = "https://github.com/kamiwaza-project/gotmpl-rs", rev = "587f5e6bb3117a989e49f2d1a5c555d00e93cfbe" }
+gotmpl = { git = "https://github.com/kiyome-project/gotmpl-rs", rev = "587f5e6bb3117a989e49f2d1a5c555d00e93cfbe" }

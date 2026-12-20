@@ -1029,7 +1029,7 @@ dependencies = [
 [[package]]
 name = "gotmpl"
 version = "0.6.1"
-source = "git+https://github.com/kamiwaza-project/gotmpl-rs?rev=587f5e6bb3117a989e49f2d1a5c555d00e93cfbe#587f5e6bb3117a989e49f2d1a5c555d00e93cfbe"
+source = "git+https://github.com/kiyome-project/gotmpl-rs?rev=587f5e6bb3117a989e49f2d1a5c555d00e93cfbe#587f5e6bb3117a989e49f2d1a5c555d00e93cfbe"
 dependencies = [
  "serde",
  "smol_str",

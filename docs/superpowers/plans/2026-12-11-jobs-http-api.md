@@ -4412,7 +4412,7 @@ Two more observations:
 - No validation rules beyond the ones the `validation` recording shows. H23 nests the checks ronin has and adds the two `ShutdownDelay` checks and the four other rules that recording needs (Q143).
 - These H19 items: `healthy_seen` lost for a non-running deployment, the leader takeover test, the pause→resume→deadline clock test, and a purged job's watcher evaluation losing `DeploymentID` (Tasks 92–93). They need a client, or a design of their own.
 - The omitempty zero-value question for filters (Q132), and Go's versus Rust's case folding (Q140). Both stay open.
-- The dev image re-pin. It waits for `dev-image.yml` to run in `kamiwaza-project/ronin`.
+- The dev image re-pin. It waits for `dev-image.yml` to run in `kiyome-project/ronin`.
 
 ### H23 Open Questions
 
