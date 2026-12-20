@@ -13,6 +13,26 @@ pub const DEFAULT_ADDRESS: &str = "http://127.0.0.1:4646";
 /// unreachable agent from hanging the CLI.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the agent holds a blocking read that names no `wait`: the
+/// public API docs' default of 5 minutes (spec 04, BQ-1). The CLI sends no
+/// `wait=` (`docs/protocol/cli.md`, "The monitor").
+pub const BLOCKING_WAIT: Duration = Duration::from_secs(300);
+
+/// Time a blocking read may take past the agent's longest hold, for the
+/// answer to arrive (Q16 of the CLI plan).
+///
+/// Provisional: no recording shows the reference's limit.
+pub const BLOCKING_MARGIN: Duration = Duration::from_secs(10);
+
+/// The timeout of a blocking read the agent holds for `wait`: `wait`, plus
+/// the agent's jitter of up to `wait / 16` (BQ-1), plus [`BLOCKING_MARGIN`].
+/// It replaces [`Config::timeout`] for that request, which would otherwise
+/// cut the read off (Q16 of the CLI plan).
+#[must_use]
+pub fn blocking_timeout(wait: Duration) -> Duration {
+    wait + wait / 16 + BLOCKING_MARGIN
+}
+
 /// The TLS options (`-ca-cert`, `-ca-path`, `-client-cert`, `-client-key`,
 /// `-tls-server-name`, `-tls-skip-verify`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

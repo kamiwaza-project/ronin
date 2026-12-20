@@ -17,17 +17,19 @@ use std::thread;
 use std::time::Duration;
 
 use ronin_api::{
-    ApiError, CERT_KEY_PAIR_TEXT, Client, Config, NO_CERTIFICATE_TEXT, REQUEST_TIMEOUT,
-    STATUS_TEXT, TIMEOUT_TEXT, TlsConfig,
+    ApiError, BLOCKING_MARGIN, BLOCKING_WAIT, CERT_KEY_PAIR_TEXT, Client, Config,
+    NO_CERTIFICATE_TEXT, REQUEST_TIMEOUT, STATUS_TEXT, TIMEOUT_TEXT, TlsConfig, blocking_timeout,
 };
+use serde_json::{Value, json};
 
 /// A request as the server saw it.
 struct Seen {
     request_line: String,
     headers: HashMap<String, String>,
+    body: Vec<u8>,
 }
 
-/// Reads one request head from `stream`.
+/// Reads one request (head and `Content-Length` body) from `stream`.
 fn read_head(stream: &mut TcpStream) -> Seen {
     let mut buf = Vec::new();
     let mut byte = [0_u8; 1];
@@ -46,10 +48,16 @@ fn read_head(stream: &mut TcpStream) -> Seen {
             let (k, v) = l.split_once(':').unwrap();
             (k.trim().to_ascii_lowercase(), v.trim().to_owned())
         })
-        .collect();
+        .collect::<HashMap<String, String>>();
+    let length = headers
+        .get("content-length")
+        .map_or(0, |l| l.parse().unwrap());
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
     Seen {
         request_line,
         headers,
+        body,
     }
 }
 
@@ -606,4 +614,161 @@ fn config_texts_come_from_their_constants() {
         })
         .starts_with(&format!("{missing}: ")),
     );
+}
+
+// req: CLI-002 (write bodies as recorded: JSON with Go's trailing newline
+// and no Content-Type header; cli-job-writes/eval-detach)
+#[tokio::test]
+async fn put_sends_recorded_body() {
+    let recorded = "{\"JobID\":\"web\",\"EvalOptions\":{\"ForceReschedule\":false},\"Region\":\"\",\"Namespace\":\"\",\"SecretID\":\"\"}\n";
+    let body: Value = serde_json::from_str(recorded).unwrap();
+    let (addr, rx) = serve_once(ok_response("X-Nomad-Index: 8\r\n", b"{}"));
+    let client = Client::new(config(&addr)).unwrap();
+    let resp = client
+        .put(
+            "/v1/job/web/evaluate",
+            &[("namespace", "default".to_owned())],
+            Some(&body),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.index, Some(8));
+    let seen = rx.recv().unwrap();
+    assert_eq!(
+        seen.request_line,
+        "PUT /v1/job/web/evaluate?namespace=default HTTP/1.1"
+    );
+    assert!(
+        !seen.headers.contains_key("content-type"),
+        "{:?}",
+        seen.headers
+    );
+    assert_eq!(seen.headers["accept-encoding"], "gzip");
+    let sent = String::from_utf8(seen.body).unwrap();
+    assert!(sent.ends_with("}\n"), "{sent:?}");
+    assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), body);
+}
+
+// req: CLI-002 (a write without a body sends none; cli-job-writes/periodic-force)
+#[tokio::test]
+async fn put_without_body_sends_none() {
+    let (addr, rx) = serve_once(ok_response("", b"{}"));
+    let client = Client::new(config(&addr)).unwrap();
+    client
+        .put("/v1/job/cron/periodic/force", &[], None)
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    assert_eq!(
+        seen.request_line,
+        "PUT /v1/job/cron/periodic/force HTTP/1.1"
+    );
+    assert_eq!(seen.body, b"");
+}
+
+// req: CLI-002 (POST like PUT; no recorded CLI request uses it)
+#[tokio::test]
+async fn post_sends_body() {
+    let (addr, rx) = serve_once(ok_response("", b"{}"));
+    let client = Client::new(config(&addr)).unwrap();
+    client
+        .post("/v1/x", &[], Some(&json!({"a": [1]})))
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    assert_eq!(seen.request_line, "POST /v1/x HTTP/1.1");
+    assert_eq!(seen.body, b"{\"a\":[1]}\n");
+}
+
+// req: CLI-002 (job stop's DELETE, query and escaped path as recorded,
+// cli-job-writes/stop-detach)
+#[tokio::test]
+async fn delete_query_as_recorded() {
+    let (addr, rx) = serve_once(ok_response("", b"{}"));
+    let client = Client::new(config(&addr)).unwrap();
+    client
+        .delete(
+            "/v1/job/a&b<c",
+            &[
+                ("purge", "false".to_owned()),
+                ("global", "false".to_owned()),
+                ("eval_priority", "0".to_owned()),
+                ("no_shutdown_delay", "false".to_owned()),
+                ("namespace", "default".to_owned()),
+            ],
+        )
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    assert_eq!(
+        seen.request_line,
+        "DELETE /v1/job/a&b%3Cc?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=false HTTP/1.1"
+    );
+    assert_eq!(seen.body, b"");
+}
+
+// req: CLI-002 (transport errors name the write's method in Go's case)
+#[tokio::test]
+async fn write_transport_errors_name_the_method() {
+    let client = Client::new(config("http://127.0.0.1:1")).unwrap();
+    let err = client.delete("/v1/job/web", &[]).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with(r#"Delete "http://127.0.0.1:1/v1/job/web": dial tcp"#),
+        "{err}"
+    );
+    let err = client.put("/v1/jobs", &[], None).await.unwrap_err();
+    assert!(err.to_string().starts_with(r#"Put ""#), "{err}");
+    let err = client.post("/v1/jobs", &[], None).await.unwrap_err();
+    assert!(err.to_string().starts_with(r#"Post ""#), "{err}");
+}
+
+// req: CLI-004 (the monitor's blocking read, `index=<n>&stale=` without
+// `wait=`, outlives the per-client timeout; Q16)
+#[tokio::test]
+async fn blocking_read_waits_past_client_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let seen = read_head(&mut stream);
+        thread::sleep(Duration::from_millis(600));
+        stream
+            .write_all(&ok_response("X-Nomad-Index: 6\r\n", b"{}"))
+            .unwrap();
+        tx.send(seen).unwrap();
+    });
+    let cfg = Config {
+        timeout: Duration::from_millis(200),
+        ..config(&addr)
+    };
+    let client = Client::new(cfg).unwrap();
+    let resp = client
+        .get_blocking(
+            "/v1/deployment/d",
+            &[("stale", String::new())],
+            3,
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.index, Some(6));
+    let seen = rx.recv().unwrap();
+    assert_eq!(
+        seen.request_line,
+        "GET /v1/deployment/d?index=3&stale= HTTP/1.1"
+    );
+}
+
+// req: CLI-004 (Q16: the server's wait, its jitter of wait/16, and a margin)
+#[test]
+fn blocking_timeout_covers_wait_and_jitter() {
+    assert_eq!(BLOCKING_WAIT, Duration::from_secs(300));
+    assert_eq!(BLOCKING_MARGIN, Duration::from_secs(10));
+    assert_eq!(
+        blocking_timeout(BLOCKING_WAIT),
+        Duration::from_millis(300_000 + 18_750 + 10_000)
+    );
+    assert_eq!(blocking_timeout(Duration::ZERO), BLOCKING_MARGIN);
 }

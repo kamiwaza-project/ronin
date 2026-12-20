@@ -13,5 +13,8 @@ pub use client::{
     CERT_KEY_PAIR_TEXT, CONNECTION_REFUSED_TEXT, Client, NO_CERTIFICATE_TEXT, Response,
     TIMEOUT_TEXT, UNSUPPORTED_SCHEME_TEXT,
 };
-pub use config::{Config, DEFAULT_ADDRESS, REQUEST_TIMEOUT, TlsConfig};
+pub use config::{
+    BLOCKING_MARGIN, BLOCKING_WAIT, Config, DEFAULT_ADDRESS, REQUEST_TIMEOUT, TlsConfig,
+    blocking_timeout,
+};
 pub use error::{ApiError, STATUS_TEXT};

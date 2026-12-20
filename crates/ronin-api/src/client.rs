@@ -6,9 +6,12 @@ use std::error::Error as _;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use reqwest::{Certificate, Identity, Url};
+use std::time::Duration;
 
-use crate::{ApiError, Config, TlsConfig};
+use reqwest::{Certificate, Identity, Method, Url};
+use serde_json::Value;
+
+use crate::{ApiError, Config, TlsConfig, blocking_timeout};
 
 /// Transport text for a request that ran past [`Config::timeout`].
 ///
@@ -34,8 +37,8 @@ pub const NO_CERTIFICATE_TEXT: &str = "no certificate found";
 /// Provisional: no recording uses TLS.
 pub const CERT_KEY_PAIR_TEXT: &str = "a client certificate and a client key must be given together";
 
-/// The User-Agent ronin sends. Not compared: a replay matches method, path
-/// and query only. Provisional: the recorded one is `Go-http-client/1.1`.
+/// The User-Agent ronin sends. Not compared: a replay matches method, path,
+/// query and body only. Provisional: the recorded one is `Go-http-client/1.1`.
 const USER_AGENT: &str = concat!("ronin/", env!("CARGO_PKG_VERSION"));
 
 /// An answer with a 2xx status.
@@ -95,9 +98,86 @@ impl Client {
     /// [`ApiError::Transport`] when no answer arrives, [`ApiError::Status`]
     /// for a status outside 2xx.
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Response, ApiError> {
+        self.send(Method::GET, path, query, None, None).await
+    }
+
+    /// A blocking read: [`Client::get`] with `index=<index>` added and no
+    /// `wait=`, as the monitor sends it (`docs/protocol/cli.md`, "The
+    /// monitor"). `wait` is how long the agent holds it ([`crate::BLOCKING_WAIT`]
+    /// without `wait=`); the request's timeout is
+    /// [`blocking_timeout`](crate::blocking_timeout)`(wait)` in place of the
+    /// client's (Q16).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::get`].
+    pub async fn get_blocking(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        index: u64,
+        wait: Duration,
+    ) -> Result<Response, ApiError> {
+        let mut query = query.to_vec();
+        query.push(("index", index.to_string()));
+        let timeout = blocking_timeout(wait);
+        self.send(Method::GET, path, &query, None, Some(timeout))
+            .await
+    }
+
+    /// Sends `PUT`, with `body` as JSON when given (see [`Client::send`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::get`].
+    pub async fn put(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Response, ApiError> {
+        self.send(Method::PUT, path, query, body, None).await
+    }
+
+    /// Sends `POST`, like [`Client::put`]. No recorded CLI request uses it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::get`].
+    pub async fn post(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Response, ApiError> {
+        self.send(Method::POST, path, query, body, None).await
+    }
+
+    /// Sends `DELETE` without a body.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::get`].
+    pub async fn delete(&self, path: &str, query: &[(&str, String)]) -> Result<Response, ApiError> {
+        self.send(Method::DELETE, path, query, None, None).await
+    }
+
+    /// Sends one request. A body is compact JSON with a trailing newline
+    /// and no `Content-Type` header, as the reference sends it
+    /// (`docs/protocol/cli.md`, "Job writes"); `timeout` replaces the
+    /// client's.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+    ) -> Result<Response, ApiError> {
         let raw = self.url(path, query);
+        let name = go_method(&method);
         let fail = |text: String| ApiError::Transport {
-            method: "GET",
+            method: name,
             url: raw.clone(),
             text,
         };
@@ -108,7 +188,15 @@ impl Client {
                 url.scheme()
             )));
         }
-        let mut req = self.http.get(url.clone());
+        let mut req = self.http.request(method, url.clone());
+        if let Some(body) = body {
+            let mut bytes = body.to_string().into_bytes();
+            bytes.push(b'\n');
+            req = req.body(bytes);
+        }
+        if let Some(timeout) = timeout {
+            req = req.timeout(timeout);
+        }
         if let Some(token) = &self.cfg.token {
             req = req.header("X-Nomad-Token", token);
         }
@@ -187,6 +275,17 @@ impl Client {
     }
 }
 
+/// The method as [`ApiError::Transport`] carries it; only the client's
+/// own methods reach here.
+fn go_method(method: &Method) -> &'static str {
+    match *method {
+        Method::PUT => "PUT",
+        Method::POST => "POST",
+        Method::DELETE => "DELETE",
+        _ => "GET",
+    }
+}
+
 /// Go's query escaping: letters, digits and `-_.~` stay, a space becomes
 /// `+`, every other byte `%XX` in upper case.
 fn query_escape(s: &str) -> String {
@@ -217,8 +316,12 @@ fn transport_text(err: &reqwest::Error, url: &Url) -> String {
     let mut source: Option<&(dyn std::error::Error + 'static)> = err.source();
     let mut innermost = None;
     while let Some(cause) = source {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>()
-            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        // One condition, not an `if let` chain: whether a test meets an
+        // `io::Error` of another kind depends on timing (coverage flapped).
+        if cause
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind)
+            == Some(std::io::ErrorKind::ConnectionRefused)
         {
             let host = url.host_str().unwrap_or_default();
             let port = url.port_or_known_default().unwrap_or_default();
