@@ -57,7 +57,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H19 | Scheduler parity | the dev agent's writes for a job it cannot place match the recorded 2.0.7 sequence (the blocked evaluation on its own, the plan carrying the evaluation, the completion), the deployment watcher's evaluations, job status while blocked and while stopping, the periodic and parameterized defaults and the answers' headers; `events` joins the compat-api defaults | — (placements on real nodes, the client and Raft; the job-status rule stays provisional until the probes in Q119 are recorded) |
 | H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7; `system` joins the compat-api defaults | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
 | H21 | Recording the backlog | the open recording questions of H6–H20 settled against 2.0.7: the recorder keeps repeated headers; single reads of deployments, summaries, allocations and nodes answer the object's own index; boolean query parameters parse as Go's `strconv.ParseBool`; a filter naming an unknown field is a 400; a job without `Name` takes its `ID`; dispatch payloads read decoded; a scale to the current count writes a version again; deleting an evaluation by ID refreshes a dispatched child's parent; variables answer both `Vary` values; `backlog` joins the compat-api defaults (done 2026-12-20, Task 107: 12 defaults; Q136 job IDs with `/`, Q137 the replay's findings) | — (the event buffer's start between frames, and replays that need a client) |
-| H22 | Search | `PUT`/`POST /v1/search` (prefix search over jobs, namespaces, node pools, variables, evaluations, deployments, allocations and nodes, 20 per context) and `/v1/search/fuzzy` (case-insensitive substring search with scopes, the derived job keys, the 20-object scan and its truncation), recorded against 2.0.7; `search` joins the compat-api defaults | — (plugins, volumes, scaling policies and host volumes, which ronin does not store; the `search` agent settings; ACL filtering) |
+| H22 | Search | `PUT`/`POST /v1/search` (prefix search over jobs, namespaces, node pools, variables, evaluations, deployments, allocations and nodes, 20 per context) and `/v1/search/fuzzy` (case-insensitive substring search with scopes, the derived job keys, the 20-object scan and its truncation), recorded against 2.0.7; `search` joins the compat-api defaults (done 2026-12-20, Task 111: 13 defaults; Q138–Q141 settled by the replay, Q142 the registration warning) | — (plugins, volumes, scaling policies and host volumes, which ronin does not store; the `search` agent settings; ACL filtering; classes in fuzzy job search) |
 
 ## Open Questions
 
@@ -4160,17 +4160,17 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - `plugins`, `volumes`, `scaling_policy` and `host_volumes`: ronin stores none of them, so they always answer as empty.
 - The `search` block settings: the dev agent uses the documented defaults.
 - ACL filtering of the matches.
-- Images and classes in fuzzy job search: the dev agent has no docker driver.
+- Classes in fuzzy job search (nothing observed shows them; Q140). Images are searched for docker tasks since Task 110.
 
 ### H22 Open Questions
 
-- **Q138 (routes and contexts, recorded):**
+- **Q138 (routes and contexts, recorded; settled 2026-12-20 by the replay, Task 111):**
   - The methods, the errors and the answer headers are as in Observed.
   - The context list and its 500 text are verbatim.
   - Errors carry no index headers, `Content-Type: text/plain; charset=utf-8` (recorded, Task 108).
   - The bodies' Go types and type errors (observed on the 2.0.7 reference, 2026-12-20, `docs/protocol/http-api.md` "Search", Bodies): `structs.SearchRequest`, `structs.FuzzySearchRequest`, `.Context` of type `structs.Context`, `.Prefix`/`.Text`/`.Namespace` of type `string`. The fuzzy body also decodes `Prefix`; the prefix body ignores `Text`. A `null` body is an empty request (prefix: the context 500 with `got ""`; fuzzy: `got 0`).
   - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest of the tables: the variables' right after the variable write (`prefix-g-all`), the evaluations' after the last evaluation, above the jobs' (`prefix-g-all-late`). In both cases that highest table index was also the latest index overall, so "the highest of the contexts' tables, rather than the latest index overall" is provisional. `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
-- **Q139 (prefix search):**
+- **Q139 (prefix search; settled 2026-12-20 by the replay, Task 111, for every recorded rule):**
   - Recorded:
     - IDs are sorted;
     - at most 20 per context, with `true` past that;
@@ -4187,14 +4187,14 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - an even-length one with a non-hex character drops the UUID contexts from both maps, beyond the recorded `zz`;
     - whether a hex prefix of odd length in a single UUID context is also limited to the first 20 objects (Observed had fewer than 20). ronin's choice (Task 109): it scans the first 20, as `g` does, and is truncated when the context holds more; pinned by `uuid_prefixes` (`abc0001` over 21 evaluations finds four, with `true`) so that it can be flipped deliberately;
     - under `all` with `?namespace=*`, whether the 20 objects span the namespaces.
-- **Q140 (fuzzy search, recorded where observed):**
+- **Q140 (fuzzy search, recorded where observed; settled 2026-12-20 by the replay, Task 111, for every recorded rule):**
   - The 2-character minimum and its text.
   - Case-insensitive substring matching.
   - The Scope per kind and the derived keys of the `jobs` context.
   - The order: exact first, then a match at the start before one further in (`xab` after `abxxx`: `fuzzy-ab`), then the shorter ID, then by ID. How matches at positions past the start rank among themselves is provisional.
   - The empty-key rules of `Matches`.
   - Matches across namespaces under `*` follow the same order (`fuzzy-alp-any`); equal IDs keep the jobs' order (`fuzzy-sleep`).
-  - `Truncations` of the `jobs` context always holds `jobs`. A derived key (`groups`, `tasks`, `services`, `commands`) appears only when it is truncated (`fuzzy-true`). An untruncated derived key is left out, even when it has matches: `{"jobs": false}` for `fuzzy-grp`.
+  - `Truncations` of the `jobs` context always holds `jobs`. A derived key (`groups`, `tasks`, `services`, `commands`, and `images`, observed on the 2.0.7 reference but not recorded) appears only when it is truncated (`fuzzy-true`). An untruncated derived key is left out, even when it has matches: `{"jobs": false}` for `fuzzy-grp`.
   - The scan limit: 20 jobs in ID order; a key's truncation is `true` when the 21st job would have matched under that key. With the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` before `t01`–`t25` (and `xab` after them), the scan ends at `t13`: `t1` gives `t10`–`t13` with `true` (`fuzzy-t1`), `t0` gives `t01`–`t09` with `false` (`fuzzy-t0`), `t2` nothing (`fuzzy-t2`). `true` gives the 17 `/bin/true` commands of the scanned jobs with `{"commands": true, "jobs": false}`, as `t14`'s command would have matched and its ID would not (`fuzzy-true`).
   - Literal matching: `.*` and `a[` match nothing, with no 500 (`fuzzy-dot-star`, `fuzzy-bracket-a`); `[` alone is the 2-character 500 (`fuzzy-bracket`).
   - Observed on the 2.0.7 reference, 2026-12-20 (`docs/protocol/http-api.md` "Search", not recorded):
@@ -4210,7 +4210,11 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - Case folding uses Rust's `to_lowercase`, which can differ from Go's for rare characters; positions and lengths count characters of the folded name.
     - The 21st-object truncation check is per job, not per derived item: the 21st job's names are all checked, and none of its matches is answered.
     - Node and allocation matches (the name; Scope `[node ID]` and `[namespace, allocation ID]`) follow the public search API docs; no recording shows them.
-- **Q141 (the empty contexts):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`). Provisional: `volumes`, `scaling_policy` and `host_volumes` searched alone in fuzzy search answer `{"<ctx>": []}`, as under `all` (only `plugins` alone is recorded, as `{}`).
+- **Q141 (the empty contexts; settled 2026-12-20 by the replay, Task 111, for the recorded rule):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`). Provisional: `volumes`, `scaling_policy` and `host_volumes` searched alone in fuzzy search answer `{"<ctx>": []}`, as under `all` (only `plugins` alone is recorded, as `{}`).
+- **Q142 (the registration warning, Task 111):** found by the replay of `search` (step `runner`, the only recorded registration of a job with services in any scenario).
+  - Recorded: a task with services and no `ShutdownDelay` registers with `Warnings` `1 warning:\n\n* task "t" in group "g" defines services, but has no shutdown_delay set`. ronin builds the item in `ronin_jobspec::validate::warnings`, one per such task in job order, and the frame in `ronin_http::writes::warnings_text`.
+  - Observed, not recorded (2026-12-20): a job with a task service and a group service answered `2 warnings:\n\n* task "tk" in group …`; the probe kept only the start, so the second warning's wording is unknown.
+  - Provisional (ronin's choices): group services do not warn, and a group's `ShutdownDelay` does not silence a task's warning; more than one warning is `N warnings:\n\n` followed by one `* <item>` per warning, joined by `\n`; the job's warnings come before the oversized-source warning (Q124), which joins the same list; only registration warns (`job plan` and `/v1/validate/job` answer `Warnings: ""`); the warning does not depend on the job type or the service provider.
 
 ### H22 Interfaces
 
@@ -4287,7 +4291,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - Modify `crates/ronin-http/src/lib.rs` (routes).
 - Create the test `crates/ronin-http/tests/search.rs`.
 
-- [ ] **Step 1: tests (RED):**
+- [x] **Step 1: tests (RED):**
   - `prefix_matches_as_recorded`: every 200 step on `/v1/search`, compared with the recording (`as_recorded` as in `eval_delete.rs`). These are the 24 steps named `prefix-*`: `prefix-g-all`, `prefix-zz-all` (section 1); `prefix-al`, `prefix-al-apps`, `prefix-al-any`, `prefix-al-nope`, `prefix-al-body-apps`, `prefix-ab`, `prefix-empty-namespaces`, `prefix-empty-node-pools`, `prefix-empty-vars`, `prefix-app-vars`, `prefix-zz-deployment`, `prefix-post`, `prefix-eval-id`, `prefix-deployment-id` (section 2); `prefix-dot-star`, `prefix-bracket` (section 3); `prefix-g-all-late`, `prefix-g-jobs-late`, `prefix-g-evals-late`, `prefix-x-all-late`, `prefix-t-all-late`, `prefix-t` (section 5).
   - `search_errors_as_recorded`: the six non-200 steps on `/v1/search`: `context-bogus`, `context-variables`, `context-missing`, `prefix-get`, `prefix-no-body`, `prefix-broken-body`.
   - `prefix_truncates_at_twenty`: 25 jobs, prefix `t`, giving `t01`–`t20` and `"jobs": true`.
@@ -4303,8 +4307,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - `special_characters_match_literally`: `.*`, `[` and `\` in a prefix match literally, with no 500.
   - In `prefix_truncates_at_twenty`, a second case with half the jobs in `apps` and `?namespace=*`: the limit applies to the whole answer.
   - In the vars cases, prefix `app/` matches `app/db`.
-- [ ] **Step 2: implement** per Q138, Q139 and Q141, and the Interfaces. Run → PASS.
-- [ ] **Step 3:** run the gates, coverage and mutants. **Commit** `feat: prefix search`.
+- [x] **Step 2: implement** per Q138, Q139 and Q141, and the Interfaces. Run → PASS.
+- [x] **Step 3:** run the gates, coverage and mutants. **Commit** `feat: prefix search`.
 
 ### Task 110: Fuzzy search
 
@@ -4312,7 +4316,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - `crates/ronin-http/src/search.rs`.
 - `crates/ronin-http/tests/search.rs`.
 
-- [ ] **Step 1: tests (RED):**
+- [x] **Step 1: tests (RED):**
   - `fuzzy_matches_as_recorded`: every step on `/v1/search/fuzzy`, compared with the recording. The 23 answers: `fuzzy-zzzz-all` (section 1); `fuzzy-alp`, `fuzzy-alp-any`, `fuzzy-ALP`, `fuzzy-lph`, `fuzzy-ab`, `fuzzy-grp`, `fuzzy-task`, `fuzzy-sleep`, `fuzzy-svc-run`, `fuzzy-emp-node-pools`, `fuzzy-app-vars`, `fuzzy-app-namespaces`, `fuzzy-alp-evals`, `fuzzy-alp-deployment`, `fuzzy-alp-plugins`, `fuzzy-post`, `fuzzy-dot-star`, `fuzzy-bracket-a` (section 4); `fuzzy-t1`, `fuzzy-t2`, `fuzzy-t0`, `fuzzy-true` (section 5). The six errors: `fuzzy-short`, `fuzzy-context-bogus`, `fuzzy-get`, `fuzzy-no-body`, `fuzzy-broken-body`, `fuzzy-bracket` (section 4).
   - `fuzzy_orders_exact_then_position_then_length_then_id`: `ab`, `abz`, `abxxx`, `xab`, plus two same-length IDs.
   - `fuzzy_scans_twenty_objects`: the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` (`alpha`, `alpine` and `runner` with `/bin/sleep`, `ab`, `abxxx`, `abz` and `beta` with `/bin/true`: `fuzzy-sleep`, `fuzzy-true`), then 25 jobs `t01`–`t25` (`/bin/true`), then `xab`.
@@ -4325,8 +4329,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - `fuzzy_counts_characters`: `Ä` and `ä` match each other, and a 2-character `ÄÖ` passes the minimum.
   - `special_characters_match_literally` for fuzzy: `.*` and `a[` in a text, with no 500 (`[` alone is the 2-character 500).
   - Fuzzy `db` over `vars` matches `app/db`.
-- [ ] **Step 2: implement** per Q140. Run → PASS.
-- [ ] **Step 3:** run the gates, coverage and mutants. **Commit** `feat: fuzzy search`.
+- [x] **Step 2: implement** per Q140. Run → PASS.
+- [x] **Step 3:** run the gates, coverage and mutants. **Commit** `feat: fuzzy search`.
 
 ### Task 111: Replay and close
 
@@ -4335,8 +4339,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - The plan's H22 row.
 - `docs/protocol/http-api.md`.
 
-- [ ] **Step 1:** run `./dev compat-api search`. Fix every violation in ronin, with a test for each. Add a deviation only for what ronin cannot do without a client. Then run all 13 defaults to 0 violations, `search` five times.
-- [ ] **Step 2:** settle Q138–Q141, so that every rule the recording shows loses "provisional". **Commit** `test: the search scenario replays against the dev agent`.
+- [x] **Step 1:** run `./dev compat-api search`. Fix every violation in ronin, with a test for each. Add a deviation only for what ronin cannot do without a client. Then run all 13 defaults to 0 violations, `search` five times. (One violation, the registration warning of `runner`: Q142; no deviation.)
+- [x] **Step 2:** settle Q138–Q141, so that every rule the recording shows loses "provisional". **Commit** `test: the search scenario replays against the dev agent`.
 
 ### H22 Review Focus
 

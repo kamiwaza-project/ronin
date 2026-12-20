@@ -10,7 +10,7 @@
 )] // test-only
 
 use ronin_jobspec::canonical::canonicalize;
-use ronin_jobspec::validate::{INVALID_TYPE, validate};
+use ronin_jobspec::validate::{INVALID_TYPE, validate, warnings};
 use serde_json::{Value, json};
 
 fn problems(raw: &Value) -> Vec<String> {
@@ -57,6 +57,56 @@ fn problems_are_listed_together() {
             "Missing job ID".to_string(),
             "Missing job task groups".to_string(),
             format!("{INVALID_TYPE}: cron"),
+        ]
+    );
+}
+
+fn warned(raw: &Value) -> Vec<String> {
+    warnings(&canonicalize(raw, "global").unwrap())
+}
+
+// req: JS-004 (a task with services and no shutdown_delay is warned about,
+// as recorded: `search` step `runner`)
+#[test]
+fn a_task_service_without_a_shutdown_delay_warns() {
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Tasks"][0]["Services"] = json!([{"Name": "svc", "Provider": "nomad"}]);
+    assert_eq!(
+        warned(&raw),
+        ["task \"t\" in group \"g\" defines services, but has no shutdown_delay set"]
+    );
+    // A shutdown delay silences it.
+    raw["TaskGroups"][0]["Tasks"][0]["ShutdownDelay"] = json!(5_000_000_000_i64);
+    assert!(warned(&raw).is_empty());
+}
+
+// req: JS-004 (no services, an empty list of them, or group services only:
+// no warning; the group case is provisional)
+#[test]
+fn other_jobs_get_no_warning() {
+    assert!(warned(&valid()).is_empty());
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Tasks"][0]["Services"] = json!([]);
+    assert!(warned(&raw).is_empty());
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Services"] = json!([{"Name": "svc", "Provider": "nomad"}]);
+    assert!(warned(&raw).is_empty());
+    assert!(warned(&json!({"ID": "x"})).is_empty());
+}
+
+// req: JS-004 (each task is warned about in job order)
+#[test]
+fn warnings_follow_the_tasks() {
+    let svc = json!([{"Name": "svc", "Provider": "nomad"}]);
+    let raw = json!({"ID": "v", "Type": "service", "TaskGroups": [
+        {"Name": "a", "Tasks": [{"Name": "x", "Services": svc}, {"Name": "y"}]},
+        {"Name": "b", "Tasks": [{"Name": "z", "Services": svc}]},
+    ]});
+    assert_eq!(
+        warned(&raw),
+        [
+            "task \"x\" in group \"a\" defines services, but has no shutdown_delay set",
+            "task \"z\" in group \"b\" defines services, but has no shutdown_delay set",
         ]
     );
 }

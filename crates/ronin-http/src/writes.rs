@@ -8,7 +8,7 @@
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use ronin_jobspec::validate::validate;
+use ronin_jobspec::validate::{validate, warnings as warnings_of};
 use ronin_server::commit::{CommitError, Submission, Write};
 use ronin_server::log::LogError;
 use ronin_structs::{
@@ -40,16 +40,28 @@ struct RegisterBody {
 /// Q124).
 pub const MAX_SOURCE_SIZE: usize = 1_000_000;
 
-/// The register answer's `Warnings` for a discarded source of `size`
-/// bytes (observed text; the sizes as megabytes with one decimal are
-/// provisional, plan Q124).
+/// The warning for a discarded source of `size` bytes (observed text; the
+/// sizes as megabytes with one decimal are provisional, plan Q124).
 #[must_use]
 pub fn source_warning(size: usize) -> String {
     format!(
-        "1 warning:\n\n* job source size of {} MB exceeds maximum of {} MB and will be discarded",
+        "job source size of {} MB exceeds maximum of {} MB and will be discarded",
         megabytes(size),
         megabytes(MAX_SOURCE_SIZE)
     )
+}
+
+/// The register answer's `Warnings`: empty without any, else
+/// `1 warning:\n\n* …` (recorded: `search` step `runner`; plan Q142).
+/// Provisional (plan Q142): `N warnings:` for more than one, one `* ` line
+/// each, joined by a newline.
+#[must_use]
+pub fn warnings_text(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => format!("1 warning:\n\n* {one}"),
+        many => format!("{} warnings:\n\n* {}", many.len(), many.join("\n* ")),
+    }
 }
 
 /// `bytes` as megabytes (10^6 bytes) with one decimal, rounded.
@@ -75,17 +87,21 @@ pub async fn register(
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest(ERR_BAD_BODY.to_owned()))?;
     let job = submitted_job(request.job, scope, &given, &api.region)?;
     // An oversized source is discarded, and the job registered without it.
-    let (submission, warnings) = match request.submission {
+    let (submission, discarded) = match request.submission {
         Some(s) if s.source.len() > MAX_SOURCE_SIZE => {
-            (Submission::Discarded, source_warning(s.source.len()))
+            (Submission::Discarded, Some(source_warning(s.source.len())))
         }
-        Some(s) => (Submission::Sent(Box::new(s)), String::new()),
-        None => (Submission::Carried, String::new()),
+        Some(s) => (Submission::Sent(Box::new(s)), None),
+        None => (Submission::Carried, None),
     };
     let problems = validate(&job);
     if !problems.is_empty() {
         return Err(ApiError::Invalid(problems));
     }
+    // The job's warnings first, the discarded source's last (plan Q142).
+    let mut items = warnings_of(&job);
+    items.extend(discarded);
+    let warnings = warnings_text(&items);
     let parent = job.periodic.is_some() || job.parameterized_job.is_some();
     let eval_id = (!parent).then(|| api.ids.generate().to_string());
     let key = (job.namespace.clone(), job.id.clone());

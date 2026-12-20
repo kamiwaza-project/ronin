@@ -196,6 +196,58 @@ async fn a_missing_name_takes_the_id() {
     assert_eq!(read["Name"], "noname");
 }
 
+/// The request body of the `search` scenario's step `step`, as recorded.
+fn search_request(step: &str) -> Value {
+    common::recording("search")["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == step)
+        .unwrap()["request"]["body"]
+        .clone()
+}
+
+// req: API-002 (a task with services and no shutdown_delay registers with
+// the recorded warning: `search` step `runner`)
+#[tokio::test]
+async fn a_task_service_without_a_shutdown_delay_warns() {
+    let (api, _log) = backlog_api().await;
+    let body = search_request("runner");
+    let got = register(&api, &body).await;
+    assert_eq!(
+        got["Warnings"],
+        recorded("search", "runner")["body"]["Warnings"]
+    );
+    assert_eq!(
+        got["Warnings"],
+        "1 warning:\n\n* task \"t\" in group \"g\" defines services, but has no shutdown_delay set"
+    );
+    // With a shutdown delay, no warning.
+    let mut body = body;
+    body["Job"]["TaskGroups"][0]["Tasks"][0]["ShutdownDelay"] = json!(1_000_000_000_i64);
+    assert_eq!(register(&api, &body).await["Warnings"], "");
+}
+
+// req: API-002 (two warnings, the oversized source's last: the plural, the
+// separator and the order are provisional, plan Q142)
+#[tokio::test]
+async fn warnings_are_listed_together() {
+    let (api, _log) = backlog_api().await;
+    let mut body = search_request("runner");
+    let task = body["Job"]["TaskGroups"][0]["Tasks"][0].clone();
+    let mut other = task.clone();
+    other["Name"] = json!("u");
+    body["Job"]["TaskGroups"][0]["Tasks"] = json!([task, other]);
+    body["Submission"] = json!({"Source": "a".repeat(1_000_001), "Format": "hcl2"});
+    assert_eq!(
+        register(&api, &body).await["Warnings"],
+        "3 warnings:\n\n\
+         * task \"t\" in group \"g\" defines services, but has no shutdown_delay set\n\
+         * task \"u\" in group \"g\" defines services, but has no shutdown_delay set\n\
+         * job source size of 1.0 MB exceeds maximum of 1.0 MB and will be discarded"
+    );
+}
+
 // req: API-002 (an unchanged registration answers the job's ModifyIndex,
 // moved by its status, not its JobModifyIndex; it rewrites neither the job
 // nor its version, and its evaluation names no JobModifyIndex: recorded
