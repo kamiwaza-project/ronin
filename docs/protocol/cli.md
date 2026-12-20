@@ -212,7 +212,7 @@ Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=
 C1 of the CLI core plan builds these, and every recorded step above replays clean against them (`compat-cli`):
 
 - `status` and `job status` without an ID: the job list, `No running jobs`, the `Namespace` column with `-namespace=*`, `Submit Date` in the time zone `TZ` names (empty or unknown: UTC; unset: the system's). `status -ui` is accepted and opens nothing.
-- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>` only; no match prints `No job(s) with prefix or ID "<id>" found`, exit 1 (unrecorded, provisional). The job view is C2.
+- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>` only, with the answers of "Prefixes (Q13)" for no match and several; the job view is C2 Task 8. C2 Task 7 builds the lookups of allocations and evaluations (`ronin_cli::lookup`) for Task 9; an exact ID wins among several matches for all three, and a non-2xx answer reads `Unexpected response code: <code> (<body>)` everywhere.
 - `eval list` with `-verbose`, `-json`, `-t`, `-per-page`, `-page-token`, `-filter`, `-job` and `-status`. `-page-token` and `-filter` go out as the `next_token` and `filter` query parameters of the public API docs (unrecorded).
 - `node status` without an ID, with `-verbose`, `-json` and `-t`.
 

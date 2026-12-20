@@ -21,9 +21,11 @@ use crate::global::Global;
 use crate::output::{self, Format};
 use crate::report;
 
+pub(crate) use eval_list::eval_table;
 pub use eval_list::{ERR_QUERYING_EVALS, HINT_EVALS, NO_EVALS, PAGINATED, eval_list};
-pub use job_status::{ERR_NO_JOB, job_status};
+pub use job_status::job_status;
 pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
+pub(crate) use status::job_table;
 pub use status::status;
 
 /// What a command that is not built yet answers (exit 1).
@@ -234,7 +236,7 @@ fn finish(
 
 /// A table cell: a string as it is, a missing value empty, any other value
 /// as its JSON text (`50`, `false`).
-fn cell(item: &Value, key: &str) -> String {
+pub(crate) fn cell(item: &Value, key: &str) -> String {
     match item.get(key) {
         Some(Value::String(s)) => s.clone(),
         None | Some(Value::Null) => String::new(),
@@ -243,14 +245,14 @@ fn cell(item: &Value, key: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     /// Answers one request per body with 200 and the body; returns the
-    /// address.
-    fn serve(bodies: Vec<&'static str>) -> String {
+    /// address. A body may start with a status line (`HTTP/1.1 500 x`).
+    pub(crate) fn serve(bodies: Vec<&'static str>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -262,12 +264,16 @@ mod tests {
                     line.clear();
                 }
                 let mut stream = stream;
+                let (status, body) = body
+                    .strip_prefix("HTTP/1.1 ")
+                    .and_then(|b| b.split_once("\r\n"))
+                    .unwrap_or(("200 OK", body));
                 // A body may start with header lines, ended by a blank line.
                 let (head, body) = body.split_at(body.find("\r\n\r\n").map_or(0, |i| i + 2));
                 let body = body.trim_start_matches("\r\n");
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();

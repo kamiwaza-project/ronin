@@ -17,11 +17,10 @@ pub enum ApiError {
         /// provisional (see [`crate::TIMEOUT_TEXT`]).
         text: String,
     },
-    /// The server answered with a status outside 2xx.
-    ///
-    /// The display text is provisional: no recording shows how the
-    /// reference words it.
-    #[error("{STATUS_TEXT} {code}: {body}")]
+    /// The server answered with a status outside 2xx. Prints
+    /// `Unexpected response code: <code> (<body>)`
+    /// (`cli-alloc-eval/alloc-status-missing`).
+    #[error("{STATUS_TEXT} {code} ({body})")]
     Status {
         /// The status code.
         code: u16,
@@ -34,10 +33,9 @@ pub enum ApiError {
     Config(String),
 }
 
-/// Text before `<code>: <body>` in an [`ApiError::Status`].
-///
-/// Provisional: no recording shows how the reference words a non-2xx answer.
-pub const STATUS_TEXT: &str = "server answered";
+/// Text before `<code> (<body>)` in an [`ApiError::Status`]
+/// (`cli-alloc-eval/alloc-status-missing`).
+pub const STATUS_TEXT: &str = "Unexpected response code:";
 
 /// Go spells the method in transport errors with only its first letter in
 /// upper case (`Get`), as recorded.

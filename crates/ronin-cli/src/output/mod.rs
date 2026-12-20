@@ -2,13 +2,17 @@
 //! "Hints"): tables, Go-style `-json`, `-t` templates, the format-flag check
 //! and the Web UI hint. No colour (CLI core plan Q7).
 
+mod ago;
 mod hint;
 mod json;
+mod kv;
 mod table;
 mod template;
 
+pub use ago::ago;
 pub use hint::{hint, hints_on, ui_base};
 pub use json::{fill, go_json};
+pub use kv::kv;
 pub use table::{NONE, columns, short_id};
 pub use template::{ERR_BOTH_FORMATS, ERR_FORMATTING, Format, format_flags, render_template};
 

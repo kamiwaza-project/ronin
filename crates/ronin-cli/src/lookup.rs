@@ -1,0 +1,355 @@
+//! Looking a job, allocation or evaluation up by ID prefix
+//! (`docs/protocol/cli.md`, "Prefixes (Q13)").
+//!
+//! An ID that equals the prefix wins over longer matches
+//! (`cli-job-reads/job-status`: `web` beside `web2`); otherwise one match is
+//! the ID, none is an error and several are listed.
+
+use std::io::Write;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use ronin_api::Client;
+use serde_json::Value;
+
+use crate::commands::{ERR_QUERYING_JOBS, cell, eval_table, job_table};
+use crate::output::{ago, columns, short_id};
+use crate::report;
+
+/// No job matches; followed by the quoted prefix and `found`
+/// (`cli-job-reads/job-status-missing`).
+pub const ERR_NO_JOB: &str = "No job(s) with prefix or ID";
+/// No allocation matches; followed by the quoted prefix and `found`
+/// (`cli-alloc-eval/alloc-status-no-match`; `id` in lower case).
+pub const ERR_NO_ALLOC: &str = "No allocation(s) with prefix or id";
+/// No evaluation matches; followed by the quoted prefix and `found`
+/// (`cli-alloc-eval/eval-status-no-match`).
+pub const ERR_NO_EVAL: &str = "No evaluation(s) with prefix or id";
+/// Before the allocation table of an ambiguous prefix
+/// (`cli-alloc-eval/alloc-status-ambiguous`).
+pub const MULTIPLE_ALLOCS: &str = "Prefix matched multiple allocations";
+/// Before the evaluation table of an ambiguous prefix
+/// (`cli-alloc-eval/eval-status-ambiguous`).
+pub const MULTIPLE_EVALS: &str = "Prefix matched multiple evaluations";
+/// Prefix of a failed allocation lookup, followed by the error
+/// (`cli-alloc-eval/alloc-status-missing`).
+pub const ERR_QUERYING_ALLOC: &str = "Error querying allocation:";
+/// Prefix of a failed evaluation lookup, followed by the error
+/// (`cli-alloc-eval/eval-status-missing`).
+pub const ERR_QUERYING_EVAL: &str = "Error querying evaluation:";
+/// A one-character allocation prefix, refused before any request
+/// (`cli-alloc-eval/alloc-status-one-char`).
+pub const ERR_SHORT_ID: &str = "Identifier must contain at least two characters.";
+
+/// Why a lookup gives no single ID: the text to print, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliError {
+    /// Printed on stderr; exit 1.
+    Failed(String),
+    /// Printed on stdout; exit 0. The reference answers an ambiguous
+    /// allocation prefix this way (`cli-alloc-eval/alloc-status-ambiguous`).
+    Listed(String),
+}
+
+impl CliError {
+    /// Prints the text where it belongs and returns the exit code.
+    pub fn print(&self, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+        match self {
+            Self::Failed(text) => report(err, text),
+            Self::Listed(text) => match write!(out, "{text}") {
+                Ok(()) => 0,
+                Err(e) => report(err, &e.to_string()),
+            },
+        }
+    }
+}
+
+/// The job whose ID starts with `prefix`: `GET /v1/jobs?per_page=20&prefix=`.
+/// Several matches list the job table of `status` on stderr, with its
+/// `Namespace` column when `ns` is `*` and Submit Dates in `tz`
+/// (`cli-job-reads/job-status-ambiguous`).
+///
+/// # Errors
+///
+/// No match, several, or a failed request: [`CliError::Failed`].
+pub async fn job_id(
+    client: &Client,
+    prefix: &str,
+    ns: Option<&str>,
+    tz: &TimeZone,
+) -> Result<String, CliError> {
+    let per_page = [("per_page", "20".to_owned())];
+    let jobs = list(client, "/v1/jobs", &per_page, prefix, ERR_QUERYING_JOBS).await?;
+    pick(&jobs, prefix, ERR_NO_JOB, |jobs| {
+        CliError::Failed(format!(
+            "Prefix {prefix:?} matched multiple jobs\n\n{}",
+            job_table(jobs, ns, tz)
+        ))
+    })
+}
+
+/// The allocation whose ID starts with `prefix`: `GET /v1/allocations`.
+///
+/// # Errors
+///
+/// Several matches: [`CliError::Listed`]; no match, a one-character
+/// prefix or a failed request: [`CliError::Failed`].
+pub async fn alloc_id(client: &Client, prefix: &str) -> Result<String, CliError> {
+    if prefix.chars().count() == 1 {
+        return Err(CliError::Failed(ERR_SHORT_ID.to_owned()));
+    }
+    let allocs = list(client, "/v1/allocations", &[], prefix, ERR_QUERYING_ALLOC).await?;
+    pick(&allocs, prefix, ERR_NO_ALLOC, |allocs| {
+        let table = alloc_table(&newest_first(allocs), Timestamp::now());
+        CliError::Listed(format!("{MULTIPLE_ALLOCS}\n\n{table}"))
+    })
+}
+
+/// The evaluation whose ID starts with `prefix`: `GET /v1/evaluations`.
+///
+/// # Errors
+///
+/// No match, several, or a failed request: [`CliError::Failed`].
+pub async fn eval_id(client: &Client, prefix: &str) -> Result<String, CliError> {
+    let evals = list(client, "/v1/evaluations", &[], prefix, ERR_QUERYING_EVAL).await?;
+    pick(&evals, prefix, ERR_NO_EVAL, |evals| {
+        let table = eval_table(&newest_first(evals), false);
+        CliError::Failed(format!("{MULTIPLE_EVALS}\n\n{table}"))
+    })
+}
+
+/// `GET <path>` with `query` and the prefix (none when empty, as
+/// `cli-alloc-eval/alloc-status-ambiguous` sends it): the items, or the
+/// error after `what`.
+async fn list(
+    client: &Client,
+    path: &str,
+    query: &[(&str, String)],
+    prefix: &str,
+    what: &str,
+) -> Result<Vec<Value>, CliError> {
+    let mut query = query.to_vec();
+    if !prefix.is_empty() {
+        query.push(("prefix", prefix.to_owned()));
+    }
+    let fail = |e: &dyn std::fmt::Display| CliError::Failed(format!("{what} {e}"));
+    let resp = client.get(path, &query).await.map_err(|e| fail(&e))?;
+    // The decode error's text is provisional, as for the lists.
+    serde_json::from_slice(&resp.body).map_err(|e| fail(&e))
+}
+
+/// The ID that equals `prefix`, else the only match; no match is
+/// `<none> "<prefix>" found`, several are `many`.
+fn pick(
+    items: &[Value],
+    prefix: &str,
+    none: &str,
+    many: impl FnOnce(&[Value]) -> CliError,
+) -> Result<String, CliError> {
+    if items.iter().any(|i| cell(i, "ID") == prefix) {
+        return Ok(prefix.to_owned());
+    }
+    match items {
+        // shortcut: Rust's {:?} quoting stands in for Go's %q; differs only for unusual characters, fix once recorded.
+        [] => Err(CliError::Failed(format!("{none} {prefix:?} found"))),
+        [one] => Ok(cell(one, "ID")),
+        _ => Err(many(items)),
+    }
+}
+
+/// Newest first, by `CreateIndex` (CLI core plan Q14; provisional key).
+fn newest_first(items: &[Value]) -> Vec<Value> {
+    let mut items = items.to_vec();
+    items.sort_by_key(|i| std::cmp::Reverse(i.get("CreateIndex").and_then(Value::as_u64)));
+    items
+}
+
+/// The allocation table: short IDs, `Created` and `Modified` as relative
+/// times (`cli-alloc-eval/alloc-status-ambiguous`).
+fn alloc_table(allocs: &[Value], now: Timestamp) -> String {
+    let when = |a: &Value, key| ago(a.get(key).and_then(Value::as_i64).unwrap_or(0), now);
+    let mut rows = vec![
+        [
+            "ID",
+            "Node ID",
+            "Task Group",
+            "Version",
+            "Desired",
+            "Status",
+            "Created",
+            "Modified",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    ];
+    rows.extend(allocs.iter().map(|a| {
+        vec![
+            short_id(&cell(a, "ID"), false).to_owned(),
+            short_id(&cell(a, "NodeID"), false).to_owned(),
+            cell(a, "TaskGroup"),
+            cell(a, "JobVersion"),
+            cell(a, "DesiredStatus"),
+            cell(a, "ClientStatus"),
+            when(a, "CreateTime"),
+            when(a, "ModifyTime"),
+        ]
+    }));
+    columns(&rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::tests::serve;
+    use crate::output::recorded;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Job,
+        Alloc,
+        Eval,
+    }
+
+    /// Looks `prefix` up against the agent at `addr`.
+    fn lookup(kind: Kind, addr: &str, prefix: &str) -> Result<String, CliError> {
+        let client = Client::new(ronin_api::Config {
+            address: addr.to_owned(),
+            ..ronin_api::Config::default()
+        })
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            match kind {
+                Kind::Job => job_id(&client, prefix, None, &TimeZone::UTC).await,
+                Kind::Alloc => alloc_id(&client, prefix).await,
+                Kind::Eval => eval_id(&client, prefix).await,
+            }
+        })
+    }
+
+    /// Runs the lookup of `scenario/step` against an agent answering its
+    /// recorded first exchange. Returns the result, with an error's text
+    /// masked as the recording masks it (`<id8:N>` for short IDs, `<ago>`,
+    /// runs of spaces collapsed in a table with `<ago>`; `fixtures/README.md`),
+    /// and the step.
+    fn recorded_lookup(
+        kind: Kind,
+        scenario: &str,
+        step: &str,
+    ) -> (Result<String, CliError>, Value) {
+        let step = recorded::step(scenario, step);
+        let ex = &step["exchanges"][0];
+        // Masked times (`fixtures/README.md`) print as 2000-01-01T00:00:00Z.
+        let mut body = ex["body"]
+            .as_str()
+            .unwrap()
+            .replace("1000000000000000000", "946684800000000000");
+        if ex["status"] != 200 {
+            body = format!("HTTP/1.1 {} Error\r\n{body}", ex["status"]);
+        }
+        let addr = serve(vec![Box::leak(body.into_boxed_str())]);
+        let args = step["args"].as_array().unwrap();
+        let prefix = args.last().unwrap().as_str().unwrap();
+        (lookup(kind, &addr, prefix).map_err(mask), step)
+    }
+
+    fn mask(e: CliError) -> CliError {
+        let ago = regex::Regex::new(r"\d+[dhms](\d+[hms])? ago").unwrap();
+        let spaces = regex::Regex::new(r"  +").unwrap();
+        let text = |t: String| {
+            let t = ago
+                .replace_all(&t.replace("<uuid:", "<id8:"), "<ago>")
+                .into_owned();
+            if t.contains("<ago>") {
+                spaces.replace_all(&t, "  ").into_owned()
+            } else {
+                t
+            }
+        };
+        match e {
+            CliError::Failed(t) => CliError::Failed(text(t)),
+            CliError::Listed(t) => CliError::Listed(text(t)),
+        }
+    }
+
+    // req: CLI-002 (an ambiguous prefix lists the matches and acts on none:
+    // jobs and evaluations on stderr, allocations on stdout with exit 0,
+    // newest first, cli-job-reads/job-status-ambiguous,
+    // cli-alloc-eval/alloc-status-ambiguous, eval-status-ambiguous)
+    #[test]
+    fn ambiguous_prefix_lists_matches() {
+        for (kind, scenario, step) in [
+            (Kind::Job, "cli-job-reads", "job-status-ambiguous"),
+            (Kind::Alloc, "cli-alloc-eval", "alloc-status-ambiguous"),
+            (Kind::Eval, "cli-alloc-eval", "eval-status-ambiguous"),
+        ] {
+            let (got, step) = recorded_lookup(kind, scenario, step);
+            let (out, err) = (
+                step["stdout"].as_str().unwrap(),
+                step["stderr"].as_str().unwrap(),
+            );
+            let want = if out.is_empty() {
+                CliError::Failed(err.to_owned())
+            } else {
+                CliError::Listed(out.to_owned())
+            };
+            assert_eq!(got, Err(want), "{kind:?}");
+        }
+        // A prefix that is an ID wins over longer matches (cli-job-reads/job-status).
+        let (got, _) = recorded_lookup(Kind::Job, "cli-job-reads", "job-status");
+        assert_eq!(got.unwrap(), "web");
+        // One match is the ID, whole (cli-alloc-eval/alloc-status, eval-status).
+        let (got, _) = recorded_lookup(Kind::Alloc, "cli-alloc-eval", "alloc-status");
+        assert_eq!(got.unwrap(), "<uuid:2>");
+        let (got, _) = recorded_lookup(Kind::Eval, "cli-alloc-eval", "eval-status");
+        assert_eq!(got.unwrap(), "<uuid:1>");
+    }
+
+    // req: CLI-002 (no match and a failed lookup print the recorded errors,
+    // cli-job-reads/job-status-missing, cli-alloc-eval/alloc-status-no-match,
+    // eval-status-no-match, alloc-status-missing, eval-status-missing,
+    // alloc-status-one-char)
+    #[test]
+    fn missing_prefix_errors() {
+        for (kind, scenario, step) in [
+            (Kind::Job, "cli-job-reads", "job-status-missing"),
+            (Kind::Alloc, "cli-alloc-eval", "alloc-status-no-match"),
+            (Kind::Eval, "cli-alloc-eval", "eval-status-no-match"),
+            (Kind::Alloc, "cli-alloc-eval", "alloc-status-missing"),
+            (Kind::Eval, "cli-alloc-eval", "eval-status-missing"),
+        ] {
+            let (got, step) = recorded_lookup(kind, scenario, step);
+            let want = step["stderr"].as_str().unwrap().trim_end().to_owned();
+            assert_eq!(got, Err(CliError::Failed(want)), "{kind:?}");
+        }
+        // One character is refused before any request: nothing listens here.
+        assert_eq!(
+            lookup(Kind::Alloc, "http://127.0.0.1:1", "e"),
+            Err(CliError::Failed(ERR_SHORT_ID.to_owned()))
+        );
+        // A body that is no list fails the lookup.
+        let got = format!("{:?}", lookup(Kind::Eval, &serve(vec!["{}"]), "ab"));
+        assert!(
+            got.starts_with("Err(Failed(\"Error querying evaluation: invalid type"),
+            "{got}"
+        );
+    }
+
+    // req: CLI-002 (lookup errors print where the reference prints them,
+    // with its exit code)
+    #[test]
+    fn errors_print_where_recorded() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(CliError::Failed("a\n".into()).print(&mut out, &mut err), 1);
+        assert_eq!(CliError::Listed("b\n".into()).print(&mut out, &mut err), 0);
+        assert_eq!((out, err), (b"b\n".to_vec(), b"a\n".to_vec()));
+        // stdout that takes nothing: the write error goes to stderr.
+        let mut err = Vec::new();
+        let mut full: &mut [u8] = &mut [];
+        assert_eq!(CliError::Listed("b".into()).print(&mut full, &mut err), 1);
+        assert_eq!(err, b"failed to write whole buffer\n");
+    }
+}

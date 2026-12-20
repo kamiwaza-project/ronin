@@ -3,6 +3,8 @@
 use std::fmt::Write as _;
 use std::io::Write;
 
+use serde_json::Value;
+
 use super::{Env, EvalListArgs, cell, connect, finish, formatted, get_list};
 use crate::output::{NONE, columns, format_flags, short_id};
 use crate::report;
@@ -67,7 +69,31 @@ pub fn eval_list(a: &EvalListArgs, env: Env<'_>, out: &mut dyn Write, err: &mut 
     if evals.is_empty() {
         return finish(&format!("{NO_EVALS}\n"), None, &conn, env, out, err);
     }
-    let verbose = a.verbose == Some(true);
+    let mut text = eval_table(&evals, a.verbose == Some(true));
+    if let Some(token) = next.filter(|t| !t.is_empty()) {
+        // shortcut: the command repeats -per-page only, as recorded; other flags are left out until a recording shows them.
+        let per_page = a
+            .per_page
+            .map(|n| format!(" -per-page {n}"))
+            .unwrap_or_default();
+        let _ = write!(
+            text,
+            "\n{PAGINATED}\n\nnomad eval list{per_page} -page-token {token}\n"
+        );
+    }
+    finish(
+        &text,
+        Some((HINT_EVALS, "evaluations")),
+        &conn,
+        env,
+        out,
+        err,
+    )
+}
+
+/// The evaluation table, full IDs with `verbose` (`cli-lists/eval-list`,
+/// `cli-alloc-eval/eval-status-ambiguous`).
+pub(crate) fn eval_table(evals: &[Value], verbose: bool) -> String {
     let mut rows = vec![
         [
             "ID",
@@ -104,24 +130,5 @@ pub fn eval_list(a: &EvalListArgs, env: Env<'_>, out: &mut dyn Write, err: &mut 
                 .to_string(),
         ]
     }));
-    let mut text = columns(&rows);
-    if let Some(token) = next.filter(|t| !t.is_empty()) {
-        // shortcut: the command repeats -per-page only, as recorded; other flags are left out until a recording shows them.
-        let per_page = a
-            .per_page
-            .map(|n| format!(" -per-page {n}"))
-            .unwrap_or_default();
-        let _ = write!(
-            text,
-            "\n{PAGINATED}\n\nnomad eval list{per_page} -page-token {token}\n"
-        );
-    }
-    finish(
-        &text,
-        Some((HINT_EVALS, "evaluations")),
-        &conn,
-        env,
-        out,
-        err,
-    )
+    columns(&rows)
 }

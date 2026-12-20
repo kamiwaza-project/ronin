@@ -44,36 +44,43 @@ pub(super) fn job_list(
     let text = if jobs.is_empty() {
         format!("{NO_RUNNING_JOBS}\n")
     } else {
-        let all = global.config(env).namespace.as_deref() == Some("*");
-        let tz = time_zone(env);
-        let mut header = vec!["ID", "Type", "Priority", "Status", "Submit Date"];
-        if all {
-            header.insert(1, "Namespace");
-        }
-        let mut rows = vec![header.into_iter().map(str::to_owned).collect()];
-        rows.extend(jobs.iter().map(|j| {
-            let mut row = vec![
-                cell(j, "ID"),
-                cell(j, "Type"),
-                cell(j, "Priority"),
-                cell(j, "Status"),
-                submit_date(j.get("SubmitTime").and_then(Value::as_i64), &tz),
-            ];
-            if all {
-                row.insert(1, cell(j, "Namespace"));
-            }
-            row
-        }));
-        columns(&rows)
+        let ns = global.config(env).namespace;
+        job_table(&jobs, ns.as_deref(), &time_zone(env))
     };
     // `job status` with hints on is unrecorded; it gets the hint `status`
     // gets, as `status` without an argument is `job status`.
     finish(&text, Some((HINT_JOBS, "jobs")), &conn, env, out, err)
 }
 
+/// The job table: a `Namespace` column when `ns` is `*`, Submit Dates in
+/// `tz` (`cli-lists/status`, `status-all-namespaces`,
+/// `cli-job-reads/job-status-ambiguous`).
+pub(crate) fn job_table(jobs: &[Value], ns: Option<&str>, tz: &TimeZone) -> String {
+    let all = ns == Some("*");
+    let mut header = vec!["ID", "Type", "Priority", "Status", "Submit Date"];
+    if all {
+        header.insert(1, "Namespace");
+    }
+    let mut rows = vec![header.into_iter().map(str::to_owned).collect()];
+    rows.extend(jobs.iter().map(|j| {
+        let mut row = vec![
+            cell(j, "ID"),
+            cell(j, "Type"),
+            cell(j, "Priority"),
+            cell(j, "Status"),
+            submit_date(j.get("SubmitTime").and_then(Value::as_i64), tz),
+        ];
+        if all {
+            row.insert(1, cell(j, "Namespace"));
+        }
+        row
+    }));
+    columns(&rows)
+}
+
 /// The CLI's local time zone, as Go picks it: `TZ` names it, an empty or
 /// unknown `TZ` is UTC, no `TZ` is the system's.
-fn time_zone(env: Env<'_>) -> TimeZone {
+pub(crate) fn time_zone(env: Env<'_>) -> TimeZone {
     match env("TZ") {
         Some(name) => TimeZone::get(&name).unwrap_or(TimeZone::UTC),
         None => TimeZone::system(),

@@ -239,7 +239,10 @@ async fn error_status_carries_code_and_body() {
             body: "job not found".to_owned()
         }
     );
-    assert_eq!(err.to_string(), format!("{STATUS_TEXT} 404: job not found"));
+    assert_eq!(
+        err.to_string(),
+        format!("{STATUS_TEXT} 404 (job not found)")
+    );
 }
 
 // req: CLI-002 (recorded `cli-basics/refused-address`)
