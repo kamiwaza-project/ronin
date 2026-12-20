@@ -18,8 +18,8 @@ static TYPES: LazyLock<toml::Table> = LazyLock::new(|| {
 });
 
 /// `value` (an object or an array of them) as the reference's Go type `ty`
-/// holds it: the type's `drop` keys removed and its missing `fill` keys
-/// added. A type `cli-json.toml` does not list keeps the value as it is.
+/// holds it: the type's `drop` keys removed, its missing `fill` keys added,
+/// and its `nested` lists and maps filled as their own type. A type `cli-json.toml` does not list keeps the value as it is.
 /// `-t` renders this value too (cli.md, "`-t`": the same data as `-json`).
 #[must_use]
 pub fn fill(value: &Value, ty: Option<&str>) -> Value {
@@ -40,6 +40,18 @@ pub fn fill(value: &Value, ty: Option<&str>) -> Value {
             // fill_values_are_json checks every zero value parses.
             let zero = zero.as_str().and_then(|z| serde_json::from_str(z).ok());
             obj.entry(key).or_insert(zero.unwrap_or(Value::Null));
+        }
+        for (key, child) in keys("nested").into_iter().flatten() {
+            let child = child.as_str();
+            match obj.get_mut(key) {
+                Some(Value::Object(items)) => {
+                    for item in items.values_mut() {
+                        *item = fill(item, child);
+                    }
+                }
+                Some(items @ Value::Array(_)) => *items = fill(items, child),
+                _ => {}
+            }
         }
         Value::Object(obj)
     };
@@ -112,6 +124,30 @@ mod tests {
             "n"
         );
         assert_eq!(fill(&json!(7), Some("Evaluation")), json!(7));
+    }
+
+    // req: CLI-003 (-json applies a nested type's rules inside lists and
+    // maps of it, cli-job-reads/job-allocs-json, job-deployments-json)
+    #[test]
+    fn nested_types_fill_and_drop() {
+        let stub = json!({
+            "DesiredTransition": {},
+            "TaskStates": {"t": {"Paused": false, "Events": [{"Type": "Started"}]}}
+        });
+        assert_eq!(
+            fill(&json!([stub]), Some("AllocListStub")),
+            json!([{"TaskStates": {"t": {"Events": [{"DiskSize": 0, "Type": "Started"}]}}}])
+        );
+        let dep = json!({"EvalPriority": 50, "TaskGroups": {"g": {"AutoPromote": false}}});
+        assert_eq!(
+            fill(&dep, Some("Deployment")),
+            json!({"TaskGroups": {"g": {}}})
+        );
+        // A nested key that is null or no collection stays as it is.
+        assert_eq!(
+            fill(&json!({"TaskStates": null}), Some("AllocListStub")),
+            json!({"TaskStates": null})
+        );
     }
 
     // req: CLI-003 (every zero value in cli-json.toml is JSON text)

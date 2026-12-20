@@ -4,13 +4,6 @@
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
 [cli-job-reads]
-job-status = "C2 Task 8"
-job-status-verbose = "C2 Task 8"
-job-status-json = "C2 Task 8"
-job-status-template = "C2 Task 8"
-job-status-template-range = "C2 Task 8"
-job-status-escaped = "C2 Task 8"
-job-status-batch = "C2 Task 8"
 job-inspect = "C2 Task 9"
 job-inspect-template = "C2 Task 9"
 job-inspect-template-id = "C2 Task 9"
@@ -19,13 +12,6 @@ job-history = "C2 Task 9"
 job-history-full = "C2 Task 9"
 job-history-p = "C2 Task 9"
 job-history-json = "C2 Task 9"
-job-allocs = "C2 Task 8"
-job-allocs-verbose = "C2 Task 8"
-job-allocs-all = "C2 Task 8"
-job-allocs-json = "C2 Task 8"
-job-deployments = "C2 Task 8"
-job-deployments-latest = "C2 Task 8"
-job-deployments-json = "C2 Task 8"
 
 [cli-alloc-eval]
 alloc-status = "C2 Task 9"

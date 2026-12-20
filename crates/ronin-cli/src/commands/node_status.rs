@@ -3,6 +3,8 @@
 
 use std::io::Write;
 
+use serde_json::Value;
+
 use super::{ERR_NOT_BUILT, Env, NodeStatusArgs, cell, connect, finish, formatted, get_list};
 use crate::output::{NONE, columns, format_flags, short_id};
 use crate::report;
@@ -39,7 +41,7 @@ pub fn node_status(
         Ok(f) => f,
         Err(e) => return report(err, e),
     };
-    if let Some(text) = formatted(&format, &nodes, "NodeListStub") {
+    if let Some(text) = formatted(&format, &Value::Array(nodes.clone()), "NodeListStub") {
         return match text {
             Ok(text) => finish(&text, None, &conn, env, out, err),
             Err(e) => report(err, &e),

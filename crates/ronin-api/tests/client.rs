@@ -137,6 +137,27 @@ async fn region_namespace_and_token_go_on_the_request() {
     assert_eq!(seen.headers["x-nomad-token"], "s3cret");
 }
 
+// req: CLI-002 (a read after a lookup sends the namespace the lookup
+// found, in place of the configured one; cli-job-reads/job-status)
+#[tokio::test]
+async fn a_namespace_in_the_query_wins() {
+    let (addr, rx) = serve_once(ok_response("", b"{}"));
+    let cfg = Config {
+        namespace: Some("*".to_owned()),
+        ..config(&addr)
+    };
+    let client = Client::new(cfg).unwrap();
+    client
+        .get("/v1/job/web", &[("namespace", "default".to_owned())])
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    assert_eq!(
+        seen.request_line,
+        "GET /v1/job/web?namespace=default HTTP/1.1"
+    );
+}
+
 // req: CLI-002 (a query of the caller's only, sorted by key)
 #[tokio::test]
 async fn query_is_sorted_and_go_escaped() {
@@ -159,7 +180,9 @@ async fn query_is_sorted_and_go_escaped() {
     );
 }
 
-// req: CLI-002 (IDs in paths are escaped per segment; provisional, CLI plan Q3)
+// req: CLI-002 (IDs in paths are escaped per segment: `&` kept and `<`
+// escaped as recorded, cli-job-reads/job-status-escaped; the rest
+// provisional, CLI plan Q3)
 #[tokio::test]
 async fn path_segments_are_escaped() {
     let (addr, rx) = serve_once(ok_response("", b"{}"));
@@ -172,7 +195,7 @@ async fn path_segments_are_escaped() {
     // `/` stays, as the recorded `pj/dispatch-…` requests send it.
     assert_eq!(
         seen.request_line,
-        "GET /v1/job/a%26b%3Cc%20d%3F%23%C3%A9%2B/x.y~_-?q=1 HTTP/1.1"
+        "GET /v1/job/a&b%3Cc%20d%3F%23%C3%A9%2B/x.y~_-?q=1 HTTP/1.1"
     );
 }
 

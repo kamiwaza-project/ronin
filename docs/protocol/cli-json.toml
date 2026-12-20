@@ -7,6 +7,9 @@
 #         no null, so each value is the zero value's JSON text.
 #   drop: keys of the API body the CLI does not print.
 #   evidence: the recording step, `<scenario>/<step>` in fixtures/cli/recorded.
+#   nested: keys holding a list or map of another listed type, whose rules
+#           apply to each item (the Go struct's field types, as the
+#           recorded key sets show them).
 #
 # A type not listed here prints its API body unchanged, keys sorted and
 # indented by four spaces.
@@ -46,6 +49,7 @@ drop = ["HostVolumes"]
 evidence = "cli-job-reads/job-allocs-json, job-status-json (two allocations)"
 fill = {}
 drop = ["DesiredTransition"]
+nested = { TaskStates = "TaskState" }
 
 [types.Allocation]
 evidence = "cli-alloc-eval/alloc-status-json (a running service allocation)"
@@ -76,6 +80,7 @@ drop = ["ReservedCores"]
 evidence = "cli-job-reads/job-allocs-json; cli-alloc-eval/alloc-status-json"
 fill = {}
 drop = ["Paused"]
+nested = { Events = "TaskEvent" }
 
 [types.TaskEvent]
 evidence = "cli-job-reads/job-allocs-json; cli-alloc-eval/alloc-status-json"
@@ -86,6 +91,7 @@ drop = []
 evidence = "cli-job-reads/job-deployments-json, job-status-json (LatestDeployment)"
 fill = {}
 drop = ["EvalPriority"]
+nested = { TaskGroups = "DeploymentState" }
 
 [types.DeploymentState]
 evidence = "cli-job-reads/job-deployments-json, job-status-json"

@@ -2,10 +2,12 @@
 //! (`docs/protocol/cli.md`; flag names from the public command docs).
 //!
 //! C1 builds the lists: `status` and `job status` without an ID, `eval
-//! list` and `node status` without an ID. What later milestones build
-//! answers [`ERR_NOT_BUILT`] until then.
+//! list` and `node status` without an ID. C2 builds the job reads. What
+//! later milestones build answers [`ERR_NOT_BUILT`] until then.
 
 mod eval_list;
+mod job_allocs;
+mod job_deployments;
 mod job_status;
 mod node_status;
 mod status;
@@ -18,21 +20,30 @@ use tokio::runtime::Runtime;
 
 use crate::flags::go_bool;
 use crate::global::Global;
+use crate::lookup::{self, CliError};
 use crate::output::{self, Format};
 use crate::report;
 
 pub(crate) use eval_list::eval_table;
 pub use eval_list::{ERR_QUERYING_EVALS, HINT_EVALS, NO_EVALS, PAGINATED, eval_list};
-pub use job_status::job_status;
+pub use job_allocs::job_allocs;
+pub use job_deployments::job_deployments;
+pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
 pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
-pub(crate) use status::job_table;
 pub use status::status;
+pub(crate) use status::{date, job_table};
 
 /// What a command that is not built yet answers (exit 1).
 ///
 /// Provisional: it disappears as the CLI core plan's milestones build the
 /// commands.
 pub const ERR_NOT_BUILT: &str = "Error: this command is not implemented yet";
+
+/// `job allocs` and `job deployments` without exactly one argument.
+///
+/// Provisional (CLI core plan Q14): unrecorded; it follows
+/// [`ERR_JOB_STATUS_ARGS`].
+pub const ERR_JOB_ARG: &str = "This command takes one argument: <job>";
 
 /// `job status` with more than one argument (`cli-basics/flag-after-positional`).
 pub const ERR_JOB_STATUS_ARGS: &str = "This command takes either no arguments or one: <job>";
@@ -93,6 +104,62 @@ pub struct JobStatusArgs {
           default_missing_value = "true", value_parser = go_bool)]
     pub json: Option<bool>,
     /// Print the job through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// The job, by ID or prefix.
+    #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job allocs [options] <job>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobAllocsArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print full IDs and more columns.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// Include allocations of earlier jobs with the same ID.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub all: Option<bool>,
+    /// Print the allocations as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the allocations through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// The job, by ID or prefix.
+    #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job deployments [options] <job>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobDeploymentsArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print full IDs.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// Include deployments of earlier jobs with the same ID.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub all: Option<bool>,
+    /// Show the latest deployment only.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub latest: Option<bool>,
+    /// Print the deployments as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the deployments through a Go template.
     #[arg(long = "t", value_name = "template")]
     pub template: Option<String>,
     /// The job, by ID or prefix.
@@ -201,15 +268,52 @@ fn get_list(
     Ok((items, resp.next_token))
 }
 
-/// What `-json` or `-t` print for `items` as the reference's Go type `ty`;
-/// `None` for a table.
-fn formatted(format: &Format, items: &[Value], ty: &str) -> Option<Result<String, String>> {
-    let items = Value::Array(items.to_vec());
+/// `GET <path>` with `query`: the body as JSON. The error is the line to
+/// print, `what` and the error.
+fn get_value(
+    rt: &Runtime,
+    client: &Client,
+    path: &str,
+    query: &[(&str, String)],
+    what: &str,
+) -> Result<Value, String> {
+    let resp = rt
+        .block_on(client.get(path, query))
+        .map_err(|e| format!("{what} {e}"))?;
+    // The decode error's text is provisional, as for the lists.
+    serde_json::from_slice(&resp.body).map_err(|e| format!("{what} {e}"))
+}
+
+/// The items of a list body, newest first (CLI core plan Q14); a body that
+/// is no list has none.
+fn newest(list: &Value) -> Vec<Value> {
+    crate::lookup::newest_first(list.as_array().map_or(&[], Vec::as_slice))
+}
+
+/// What `-json` or `-t` print for `value` (an item or a list of them) as
+/// the reference's Go type `ty`; `None` for a table.
+fn formatted(format: &Format, value: &Value, ty: &str) -> Option<Result<String, String>> {
     match format {
         Format::Table => None,
-        Format::Json => Some(Ok(output::go_json(&items, Some(ty)))),
-        Format::Template(t) => Some(output::render_template(t, &output::fill(&items, Some(ty)))),
+        Format::Json => Some(Ok(output::go_json(value, Some(ty)))),
+        Format::Template(t) => Some(output::render_template(t, &output::fill(value, Some(ty)))),
     }
+}
+
+/// Connects and looks the job `prefix` up ([`lookup::job_id`]): the
+/// connection, the job's ID and its namespace.
+fn job_lookup(
+    global: &Global,
+    prefix: &str,
+    env: Env<'_>,
+) -> Result<((Runtime, Client), String, String), CliError> {
+    let conn = connect(global, env).map_err(CliError::Failed)?;
+    let ns = global.config(env).namespace;
+    let tz = status::time_zone(env);
+    let (id, ns) = conn
+        .0
+        .block_on(lookup::job_id(&conn.1, prefix, ns.as_deref(), &tz))?;
+    Ok((conn, id, ns))
 }
 
 /// Prints `text` on stdout, then, with hints on, the hint `hint` names:
@@ -475,8 +579,32 @@ pub(crate) mod tests {
         let (code, out, err) = quiet(&["job", "status", "web"], "[]");
         assert_eq!((code, out.as_str()), (Exit(1), ""));
         assert_eq!(err, "No job(s) with prefix or ID \"web\" found\n");
-        let (code, _, err) = quiet(&["job", "status", "web"], r#"[{"ID":"web"}]"#);
-        assert_eq!((code, err), (Exit(1), format!("{ERR_NOT_BUILT}\n")));
+        // A failed read after the lookup names what failed.
+        for cmd in ["status", "allocs", "deployments"] {
+            let (code, _, err) = quiet(&["job", cmd, "web"], r#"[{"ID":"web"}]"#);
+            assert_eq!(code, Exit(1));
+            assert!(
+                err.starts_with("Error querying job: Get \""),
+                "{cmd}: {err}"
+            );
+            let (code, _, err) = quiet(&["job", cmd, "web"], "[]");
+            assert_eq!(
+                (code, err.as_str()),
+                (Exit(1), "No job(s) with prefix or ID \"web\" found\n")
+            );
+            // Both format flags fail before any request: nothing listens.
+            let (code, _, err) = ronin_env(&["job", cmd, "-json", "-t", "x", "web"], &|_| None);
+            assert_eq!(
+                (code, err),
+                (Exit(1), format!("{}\n", output::ERR_BOTH_FORMATS))
+            );
+        }
+        for cmd in ["allocs", "deployments"] {
+            for args in [&["job", cmd][..], &["job", cmd, "a", "b"]] {
+                let (code, _, err) = ronin_env(args, &|_| None);
+                assert_eq!((code, err), (Exit(1), format!("{ERR_JOB_ARG}\n")));
+            }
+        }
         // -ui is accepted and opens nothing.
         assert_eq!(quiet(&["status", "-ui"], "[]").0, Exit(0));
     }
@@ -609,6 +737,121 @@ pub(crate) mod tests {
             )),
             "{out}"
         );
+    }
+
+    /// `ronin <args>` against an agent answering `bodies`, hints off.
+    fn quiet_all(args: &[&str], bodies: Vec<&'static str>) -> (Outcome, String, String) {
+        let addr = serve(bodies);
+        ronin_env(args, &|k| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "NOMAD_CLI_SHOW_HINTS" => Some("0".into()),
+            _ => None,
+        })
+    }
+
+    /// The two-character IDs starting with `p` that begin a line of `out`,
+    /// in order.
+    fn ids(out: &str, p: char) -> String {
+        out.lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|w| w.len() == 2 && w.starts_with(p))
+            .collect()
+    }
+
+    const WEB: &str = r#"[{"ID":"web","Namespace":"default"}]"#;
+    const ALLOCS: &str =
+        r#"[{"ID":"a2","CreateIndex":2},{"ID":"a3","CreateIndex":3},{"ID":"a1","CreateIndex":1}]"#;
+    const EVALS: &str =
+        r#"[{"ID":"e2","CreateIndex":2},{"ID":"e1","CreateIndex":1},{"ID":"e3","CreateIndex":3}]"#;
+
+    // req: CLI-003 (lists print newest first by CreateIndex, whatever order
+    // the agent sends; CLI core plan Q14)
+    #[test]
+    fn lists_sort_newest_first() {
+        let (code, out, _) = quiet_all(&["job", "allocs", "web"], vec![WEB, "{}", ALLOCS]);
+        assert_eq!((code, ids(&out, 'a')), (Exit(0), "a3a2a1".into()), "{out}");
+        let deps = r#"[{"ID":"d1","CreateIndex":1},{"ID":"d3","CreateIndex":3},{"ID":"d2","CreateIndex":2}]"#;
+        let (code, out, _) = quiet_all(&["job", "deployments", "web"], vec![WEB, deps]);
+        assert_eq!((code, ids(&out, 'd')), (Exit(0), "d3d2d1".into()), "{out}");
+        let (code, out, _) = quiet_all(
+            &["job", "status", "-verbose", "web"],
+            vec![WEB, r#"{"ID":"web"}"#, ALLOCS, EVALS, "null", "{}"],
+        );
+        assert_eq!(code, Exit(0), "{out}");
+        assert_eq!(
+            (ids(&out, 'a'), ids(&out, 'e')),
+            ("a3a2a1".into(), "e3e2e1".into())
+        );
+        let (code, out, _) = quiet(&["eval", "list"], EVALS);
+        assert_eq!((code, ids(&out, 'e')), (Exit(0), "e3e2e1".into()), "{out}");
+    }
+
+    // req: CLI-003 (job deployments -latest, -json and -t; a job without a
+    // deployment; job allocs -t; job status -t names the aggregate's type,
+    // cli-job-reads/job-status-template)
+    #[test]
+    fn job_read_formats() {
+        let dep =
+            r#"{"ID":"0123456789","JobID":"web","TaskGroups":{"g":{"RequireProgressBy":"x"}}}"#;
+        let (code, out, _) = quiet_all(
+            &["job", "deployments", "-latest", "-verbose", "web"],
+            vec![WEB, dep],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.starts_with("ID          = 0123456789\nJob ID      = web\n"),
+            "{out}"
+        );
+        // A deadline that is no time prints empty.
+        assert_eq!(out.lines().last().unwrap().trim_end(), "g", "{out}");
+        let (code, out, _) =
+            quiet_all(&["job", "deployments", "-latest", "web"], vec![WEB, "null"]);
+        assert_eq!((code, out.as_str()), (Exit(0), ""));
+        let (code, out, _) = quiet_all(
+            &["job", "deployments", "-latest", "-json", "web"],
+            vec![WEB, "null"],
+        );
+        assert_eq!((code, out.as_str()), (Exit(0), "null\n"));
+        let (code, out, _) = quiet_all(
+            &[
+                "job",
+                "deployments",
+                "-t",
+                "{{range .}}{{.ID}}{{end}}",
+                "web",
+            ],
+            vec![WEB, r#"[{"ID":"d1"}]"#],
+        );
+        assert_eq!((code, out.as_str()), (Exit(0), "d1\n"));
+        let (code, _, err) = quiet_all(&["job", "deployments", "-t", "{{", "web"], vec![WEB, "[]"]);
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error formatting the data:"), "{err}");
+        let (code, out, _) = quiet_all(
+            &[
+                "job",
+                "allocs",
+                "-t",
+                "{{range .}}{{.ID}}{{end}}",
+                "-all",
+                "web",
+            ],
+            vec![WEB, "{}", ALLOCS],
+        );
+        assert_eq!((code, out.as_str()), (Exit(0), "a3a2a1\n"));
+        let (code, _, err) =
+            quiet_all(&["job", "allocs", "-t", "{{", "web"], vec![WEB, "{}", "[]"]);
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error formatting the data:"), "{err}");
+        let reads = vec![WEB, "{}", "{}", "[]", "null", "[]"];
+        let (code, _, err) = quiet_all(&["job", "status", "-t", "{{.ID}}", "web"], reads.clone());
+        assert_eq!(code, Exit(1));
+        assert!(
+            err.ends_with(&format!("in type {JOB_JSON_TYPE}\n")),
+            "{err}"
+        );
+        let (code, out, _) = quiet_all(&["job", "status", "-json", "web"], reads);
+        assert_eq!(code, Exit(0));
+        assert!(out.contains("\"LatestDeployment\": null,"), "{out}");
     }
 
     struct Broken;

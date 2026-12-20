@@ -41,7 +41,7 @@ pub fn eval_list(a: &EvalListArgs, env: Env<'_>, out: &mut dyn Write, err: &mut 
     .filter_map(|(k, v)| Some((k, v.clone()?)))
     .chain(a.per_page.map(|n| ("per_page", n.to_string())))
     .collect();
-    let (mut evals, next) = match get_list(
+    let (evals, next) = match get_list(
         &conn.0,
         &conn.1,
         "/v1/evaluations",
@@ -51,16 +51,15 @@ pub fn eval_list(a: &EvalListArgs, env: Env<'_>, out: &mut dyn Write, err: &mut 
         Ok(list) => list,
         Err(e) => return report(err, &e),
     };
-    // Newest first (cli.md, "Tables"). Provisional: two recorded evaluations
-    // cannot tell sorting by CreateIndex from reversing the API's order.
-    evals.reverse();
+    // Newest first by CreateIndex (CLI core plan Q14).
+    let evals = crate::lookup::newest_first(&evals);
     // The reference sends the request before it checks the format flags
     // (cli-lists/eval-list-json-and-template).
     let format = match format_flags(a.json == Some(true), a.template.clone()) {
         Ok(f) => f,
         Err(e) => return report(err, e),
     };
-    if let Some(text) = formatted(&format, &evals, "Evaluation") {
+    if let Some(text) = formatted(&format, &Value::Array(evals.clone()), "Evaluation") {
         return match text {
             Ok(text) => finish(&text, None, &conn, env, out, err),
             Err(e) => report(err, &e),
@@ -123,12 +122,17 @@ pub(crate) fn eval_table(evals: &[Value], verbose: bool) -> String {
             }
             .to_owned(),
             cell(e, "Status"),
-            // shortcut: true when FailedTGAllocs has entries, unrecorded; check once a recording has a failed placement.
-            e.get("FailedTGAllocs")
-                .and_then(|f| f.as_object())
-                .is_some_and(|f| !f.is_empty())
-                .to_string(),
+            placement_failures(e),
         ]
     }));
     columns(&rows)
+}
+
+/// The `Placement Failures` cell of an evaluation.
+pub(super) fn placement_failures(e: &Value) -> String {
+    // shortcut: true when FailedTGAllocs has entries, unrecorded; check once a recording has a failed placement.
+    e.get("FailedTGAllocs")
+        .and_then(|f| f.as_object())
+        .is_some_and(|f| !f.is_empty())
+        .to_string()
 }

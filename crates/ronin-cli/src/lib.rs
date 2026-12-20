@@ -80,6 +80,8 @@ enum Leaf {
     Agent,
     Status,
     JobStatus,
+    JobAllocs,
+    JobDeployments,
     EvalList,
     NodeStatus,
 }
@@ -110,7 +112,15 @@ const GROUPS: &[Group] = &[
     (
         "job",
         "Work with jobs",
-        &[("status", Leaf::JobStatus, "List the jobs or show one")],
+        &[
+            ("allocs", Leaf::JobAllocs, "List a job's allocations"),
+            (
+                "deployments",
+                Leaf::JobDeployments,
+                "List a job's deployments",
+            ),
+            ("status", Leaf::JobStatus, "List the jobs or show one"),
+        ],
     ),
     (
         "node",
@@ -205,6 +215,14 @@ fn dispatch(
         Leaf::JobStatus => exit(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::job_status(&a, env, out, err)),
+        ),
+        Leaf::JobAllocs => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_allocs(&a, env, out, err)),
+        ),
+        Leaf::JobDeployments => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_deployments(&a, env, out, err)),
         ),
         Leaf::EvalList => exit(
             parse(name, about, args, out, err)

@@ -68,7 +68,7 @@ pub(crate) fn job_table(jobs: &[Value], ns: Option<&str>, tz: &TimeZone) -> Stri
             cell(j, "Type"),
             cell(j, "Priority"),
             cell(j, "Status"),
-            submit_date(j.get("SubmitTime").and_then(Value::as_i64), tz),
+            date(nanos(j, "SubmitTime"), tz),
         ];
         if all {
             row.insert(1, cell(j, "Namespace"));
@@ -87,11 +87,16 @@ pub(crate) fn time_zone(env: Env<'_>) -> TimeZone {
     }
 }
 
-/// A `SubmitTime` (Unix nanoseconds) to the second, RFC 3339, in `tz`:
-/// `Z` for a zero offset (`cli-lists/status`, `status-time-zone`). Empty
-/// without one.
-fn submit_date(nanos: Option<i64>, tz: &TimeZone) -> String {
-    let Some(ts) = nanos.and_then(|n| Timestamp::from_nanosecond(i128::from(n)).ok()) else {
+/// The Unix-nanosecond time at `key` of `item` (`SubmitTime`).
+pub(crate) fn nanos(item: &Value, key: &str) -> Option<Timestamp> {
+    let n = item.get(key).and_then(Value::as_i64)?;
+    Timestamp::from_nanosecond(i128::from(n)).ok()
+}
+
+/// A time to the second, RFC 3339, in `tz`: `Z` for a zero offset
+/// (`cli-lists/status`, `status-time-zone`). Empty without one.
+pub(crate) fn date(ts: Option<Timestamp>, tz: &TimeZone) -> String {
+    let Some(ts) = ts else {
         return String::new();
     };
     let time = ts.to_zoned(tz.clone());
@@ -113,15 +118,16 @@ mod tests {
     #[test]
     fn submit_dates_follow_the_time_zone() {
         let kolkata = time_zone(&|k| (k == "TZ").then(|| "Asia/Kolkata".to_owned()));
+        let y2k = serde_json::json!({"SubmitTime": 946_684_800_000_000_000_i64});
         assert_eq!(
-            submit_date(Some(946_684_800_000_000_000), &kolkata),
+            date(nanos(&y2k, "SubmitTime"), &kolkata),
             "2000-01-01T05:30:00+05:30"
         );
         let utc = time_zone(&|k| (k == "TZ").then(String::new));
         assert_eq!(
-            submit_date(Some(946_684_800_000_000_000), &utc),
+            date(nanos(&y2k, "SubmitTime"), &utc),
             "2000-01-01T00:00:00Z"
         );
-        assert_eq!(submit_date(None, &utc), "");
+        assert_eq!(date(nanos(&y2k, "Nope"), &utc), "");
     }
 }

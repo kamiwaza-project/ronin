@@ -3,7 +3,9 @@
 //!
 //! An ID that equals the prefix wins over longer matches
 //! (`cli-job-reads/job-status`: `web` beside `web2`); otherwise one match is
-//! the ID, none is an error and several are listed.
+//! the ID, none is an error and several are listed. A match gives the stub's
+//! ID and namespace: the reads after it send `namespace=<ns>`
+//! (`cli-job-reads/job-status`).
 
 use std::io::Write;
 
@@ -12,7 +14,7 @@ use jiff::tz::TimeZone;
 use ronin_api::Client;
 use serde_json::Value;
 
-use crate::commands::{ERR_QUERYING_JOBS, cell, eval_table, job_table};
+use crate::commands::{ERR_QUERYING_JOBS, cell, date, eval_table, job_table};
 use crate::output::{ago, columns, short_id};
 use crate::report;
 
@@ -77,7 +79,7 @@ pub async fn job_id(
     prefix: &str,
     ns: Option<&str>,
     tz: &TimeZone,
-) -> Result<String, CliError> {
+) -> Result<(String, String), CliError> {
     let per_page = [("per_page", "20".to_owned())];
     let jobs = list(client, "/v1/jobs", &per_page, prefix, ERR_QUERYING_JOBS).await?;
     pick(&jobs, prefix, ERR_NO_JOB, |jobs| {
@@ -94,13 +96,18 @@ pub async fn job_id(
 ///
 /// Several matches: [`CliError::Listed`]; no match, a one-character
 /// prefix or a failed request: [`CliError::Failed`].
-pub async fn alloc_id(client: &Client, prefix: &str) -> Result<String, CliError> {
+pub async fn alloc_id(client: &Client, prefix: &str) -> Result<(String, String), CliError> {
     if prefix.chars().count() == 1 {
         return Err(CliError::Failed(ERR_SHORT_ID.to_owned()));
     }
     let allocs = list(client, "/v1/allocations", &[], prefix, ERR_QUERYING_ALLOC).await?;
     pick(&allocs, prefix, ERR_NO_ALLOC, |allocs| {
-        let table = alloc_table(&newest_first(allocs), Timestamp::now());
+        let table = alloc_table(
+            &newest_first(allocs),
+            false,
+            Timestamp::now(),
+            &TimeZone::UTC,
+        );
         CliError::Listed(format!("{MULTIPLE_ALLOCS}\n\n{table}"))
     })
 }
@@ -110,7 +117,7 @@ pub async fn alloc_id(client: &Client, prefix: &str) -> Result<String, CliError>
 /// # Errors
 ///
 /// No match, several, or a failed request: [`CliError::Failed`].
-pub async fn eval_id(client: &Client, prefix: &str) -> Result<String, CliError> {
+pub async fn eval_id(client: &Client, prefix: &str) -> Result<(String, String), CliError> {
     let evals = list(client, "/v1/evaluations", &[], prefix, ERR_QUERYING_EVAL).await?;
     pick(&evals, prefix, ERR_NO_EVAL, |evals| {
         let table = eval_table(&newest_first(evals), false);
@@ -138,61 +145,83 @@ async fn list(
     serde_json::from_slice(&resp.body).map_err(|e| fail(&e))
 }
 
-/// The ID that equals `prefix`, else the only match; no match is
-/// `<none> "<prefix>" found`, several are `many`.
+/// The ID and namespace of the item whose ID equals `prefix`, else of the
+/// only match; no match is `<none> "<prefix>" found`, several are `many`.
 fn pick(
     items: &[Value],
     prefix: &str,
     none: &str,
     many: impl FnOnce(&[Value]) -> CliError,
-) -> Result<String, CliError> {
-    if items.iter().any(|i| cell(i, "ID") == prefix) {
-        return Ok(prefix.to_owned());
+) -> Result<(String, String), CliError> {
+    let found = |i: &Value| (cell(i, "ID"), cell(i, "Namespace"));
+    if let Some(exact) = items.iter().find(|i| cell(i, "ID") == prefix) {
+        return Ok(found(exact));
     }
     match items {
         // shortcut: Rust's {:?} quoting stands in for Go's %q; differs only for unusual characters, fix once recorded.
         [] => Err(CliError::Failed(format!("{none} {prefix:?} found"))),
-        [one] => Ok(cell(one, "ID")),
+        [one] => Ok(found(one)),
         _ => Err(many(items)),
     }
 }
 
 /// Newest first, by `CreateIndex` (CLI core plan Q14; provisional key).
-fn newest_first(items: &[Value]) -> Vec<Value> {
+pub(crate) fn newest_first(items: &[Value]) -> Vec<Value> {
     let mut items = items.to_vec();
     items.sort_by_key(|i| std::cmp::Reverse(i.get("CreateIndex").and_then(Value::as_u64)));
     items
 }
 
 /// The allocation table: short IDs, `Created` and `Modified` as relative
-/// times (`cli-alloc-eval/alloc-status-ambiguous`).
-fn alloc_table(allocs: &[Value], now: Timestamp) -> String {
-    let when = |a: &Value, key| ago(a.get(key).and_then(Value::as_i64).unwrap_or(0), now);
-    let mut rows = vec![
-        [
-            "ID",
-            "Node ID",
-            "Task Group",
-            "Version",
-            "Desired",
-            "Status",
-            "Created",
-            "Modified",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
+/// times (`cli-alloc-eval/alloc-status-ambiguous`, `cli-job-reads/job-allocs`);
+/// with `verbose`, full IDs, `Eval ID` and `Node Name` columns, and times
+/// to the second in `tz` (`cli-job-reads/job-allocs-verbose`).
+pub(crate) fn alloc_table(
+    allocs: &[Value],
+    verbose: bool,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> String {
+    let when = |a: &Value, key| {
+        let nanos = a.get(key).and_then(Value::as_i64).unwrap_or(0);
+        if verbose {
+            date(Timestamp::from_nanosecond(i128::from(nanos)).ok(), tz)
+        } else {
+            ago(nanos, now)
+        }
+    };
+    let id = |a: &Value, key| short_id(&cell(a, key), verbose).to_owned();
+    let mut header = vec![
+        "ID",
+        "Node ID",
+        "Task Group",
+        "Version",
+        "Desired",
+        "Status",
+        "Created",
+        "Modified",
     ];
+    if verbose {
+        header.insert(1, "Eval ID");
+        header.insert(3, "Node Name");
+    }
+    let mut rows = vec![header.into_iter().map(str::to_owned).collect()];
     rows.extend(allocs.iter().map(|a| {
-        vec![
-            short_id(&cell(a, "ID"), false).to_owned(),
-            short_id(&cell(a, "NodeID"), false).to_owned(),
+        let mut row = vec![
+            id(a, "ID"),
+            id(a, "NodeID"),
             cell(a, "TaskGroup"),
             cell(a, "JobVersion"),
             cell(a, "DesiredStatus"),
             cell(a, "ClientStatus"),
             when(a, "CreateTime"),
             when(a, "ModifyTime"),
-        ]
+        ];
+        if verbose {
+            row.insert(1, id(a, "EvalID"));
+            row.insert(3, cell(a, "NodeName"));
+        }
+        row
     }));
     columns(&rows)
 }
@@ -211,7 +240,7 @@ mod tests {
     }
 
     /// Looks `prefix` up against the agent at `addr`.
-    fn lookup(kind: Kind, addr: &str, prefix: &str) -> Result<String, CliError> {
+    fn lookup(kind: Kind, addr: &str, prefix: &str) -> Result<(String, String), CliError> {
         let client = Client::new(ronin_api::Config {
             address: addr.to_owned(),
             ..ronin_api::Config::default()
@@ -239,7 +268,7 @@ mod tests {
         kind: Kind,
         scenario: &str,
         step: &str,
-    ) -> (Result<String, CliError>, Value) {
+    ) -> (Result<(String, String), CliError>, Value) {
         let step = recorded::step(scenario, step);
         let ex = &step["exchanges"][0];
         // Masked times (`fixtures/README.md`) print as 2000-01-01T00:00:00Z.
@@ -300,12 +329,12 @@ mod tests {
         }
         // A prefix that is an ID wins over longer matches (cli-job-reads/job-status).
         let (got, _) = recorded_lookup(Kind::Job, "cli-job-reads", "job-status");
-        assert_eq!(got.unwrap(), "web");
+        assert_eq!(got.unwrap(), ("web".into(), "default".into()));
         // One match is the ID, whole (cli-alloc-eval/alloc-status, eval-status).
         let (got, _) = recorded_lookup(Kind::Alloc, "cli-alloc-eval", "alloc-status");
-        assert_eq!(got.unwrap(), "<uuid:2>");
+        assert_eq!(got.unwrap(), ("<uuid:2>".into(), "default".into()));
         let (got, _) = recorded_lookup(Kind::Eval, "cli-alloc-eval", "eval-status");
-        assert_eq!(got.unwrap(), "<uuid:1>");
+        assert_eq!(got.unwrap(), ("<uuid:1>".into(), "default".into()));
     }
 
     // req: CLI-002 (no match and a failed lookup print the recorded errors,

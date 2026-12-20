@@ -88,7 +88,7 @@ impl Client {
     }
 
     /// Sends `GET <address><path>?<query>`. The configured region and
-    /// namespace join the query; the token goes in `X-Nomad-Token`.
+    /// namespace join the query (a `namespace` in `query` wins); the token goes in `X-Nomad-Token`.
     ///
     /// # Errors
     ///
@@ -146,15 +146,20 @@ impl Client {
 
     /// The request URL: the address without a trailing `/` (provisional: no
     /// recording uses such an address), the path with each `/`-separated
-    /// segment escaped like a query value but a space as `%20` (provisional:
-    /// no CLI recording has an ID in a path; `/` stays, as the recorded
-    /// `pj/dispatch-…` requests send it), and
+    /// segment escaped like a query value but `&` kept and a space as `%20`
+    /// (`&` kept and `<` escaped as recorded, `cli-job-reads/job-status-escaped`;
+    /// the rest provisional; `/` stays, as the recorded `pj/dispatch-…`
+    /// requests send it), and
     /// the query with the region and namespace added, sorted by key and
     /// escaped as Go does (the recordings show `per_page=20&prefix=web` and
     /// `namespace=%2A`).
     fn url(&self, path: &str, query: &[(&str, String)]) -> String {
         let mut pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        if let Some(ns) = &self.cfg.namespace {
+        // A namespace in the query wins: reads after a lookup send the
+        // namespace it found (`cli-job-reads/job-status`).
+        if let Some(ns) = &self.cfg.namespace
+            && !pairs.iter().any(|&(k, _)| k == "namespace")
+        {
             pairs.push(("namespace", ns));
         }
         if let Some(region) = &self.cfg.region {
@@ -164,7 +169,7 @@ impl Client {
         // `+` only comes from a space: a literal `+` is `%2B` already.
         let path: Vec<String> = path
             .split('/')
-            .map(|seg| query_escape(seg).replace('+', "%20"))
+            .map(|seg| query_escape(seg).replace('+', "%20").replace("%26", "&"))
             .collect();
         // shortcut: an ID of `.` or `..` is resolved away by the URL parser; escape dots if such IDs turn up.
         let mut url = format!(

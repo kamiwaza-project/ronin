@@ -104,7 +104,7 @@ Known gap (ronin, C1): `-tls-server-name` / `NOMAD_TLS_SERVER_NAME` is read but 
   - `node status`: `ID  Node Pool  DC  Name  Class  Drain  Eligibility  Status`; `-verbose` adds `Address` and `Version` after `Class` (`cli-lists/node-status`, `node-status-verbose`).
 - IDs are shortened to their first 8 characters; `-verbose` prints them whole (`cli-lists/eval-list-verbose`, `node-status-verbose`).
 - `<none>` stands for an empty Node ID (`eval list`) or node Class (`node status`).
-- **`eval list` prints evaluations newest first**, the reverse of the API body, which lists them by ascending index: the table, `-json` and `-t` all show the later job's evaluation first (`cli-lists/eval-list`, `eval-list-json`, `eval-list-template`). Whether the CLI sorts by `CreateIndex` or reverses the list cannot be told from two evaluations.
+- **`eval list` prints evaluations newest first**, the reverse of the API body, which lists them by ascending index: the table, `-json` and `-t` all show the later job's evaluation first (`cli-lists/eval-list`, `eval-list-json`, `eval-list-template`). Whether the CLI sorts by `CreateIndex` or reverses the list cannot be told from two evaluations; the job reads show sorting (see "Order and `-json`").
 
 ### `-json`
 
@@ -212,15 +212,17 @@ Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=
 C1 of the CLI core plan builds these, and every recorded step above replays clean against them (`compat-cli`):
 
 - `status` and `job status` without an ID: the job list, `No running jobs`, the `Namespace` column with `-namespace=*`, `Submit Date` in the time zone `TZ` names (empty or unknown: UTC; unset: the system's). `status -ui` is accepted and opens nothing.
-- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>` only, with the answers of "Prefixes (Q13)" for no match and several; the job view is C2 Task 8. C2 Task 7 builds the lookups of allocations and evaluations (`ronin_cli::lookup`) for Task 9; an exact ID wins among several matches for all three, and a non-2xx answer reads `Unexpected response code: <code> (<body>)` everywhere.
+- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>`, with the answers of "Prefixes (Q13)" for no match and several, then the job view, its `-verbose` form and the `-json`/`-t` aggregate (C2 Task 8). C2 Task 7 builds the lookups of allocations and evaluations (`ronin_cli::lookup`) for Task 9. An exact ID wins among several matches for all three; that is recorded for jobs only (`cli-job-reads/job-status`) and unrecorded for allocations and evaluations. A non-2xx answer reads `Unexpected response code: <code> (<body>)` everywhere.
+- `job allocs` with `-verbose`, `-all`, `-json` and `-t`; `job deployments` with `-latest`, `-verbose`, `-all`, `-json` and `-t` (C2 Task 8). The reads after a lookup send the namespace of the stub it found.
+- Path segments keep `&` and escape `<`, as recorded (`cli-job-reads/job-status-escaped`).
 - `eval list` with `-verbose`, `-json`, `-t`, `-per-page`, `-page-token`, `-filter`, `-job` and `-status`. `-page-token` and `-filter` go out as the `next_token` and `filter` query parameters of the public API docs (unrecorded).
 - `node status` without an ID, with `-verbose`, `-json` and `-t`.
 
-**`eval list` order (provisional):** ronin reverses the API body. That matches every recording; sorting by `CreateIndex` would too, see Open.
+**List order (provisional key):** ronin sorts allocations, evaluations and deployments newest first by `CreateIndex`, `eval list` included (C2 Task 8; see "Order and `-json`").
 
 ## Open
 
-- How `eval list` orders evaluations beyond two (sort by `CreateIndex` or reversal); ronin reverses until a recording tells.
+- Which key the CLI sorts lists by: `CreateIndex`, `ModifyIndex` and `CreateTime` rise together in every recording; ronin uses `CreateIndex`.
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded).
 - Colour and terminal width: no recorded step prints them.
