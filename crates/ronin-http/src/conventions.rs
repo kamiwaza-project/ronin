@@ -390,7 +390,9 @@ pub fn protocol_value(version: Version) -> HeaderValue {
 /// `HEAD` (which axum would answer from `GET`) and every method the path
 /// does not take with [`invalid_method`] (Q53, Q54; recorded steps
 /// `head-*`, `options-jobs`, `method-refused*`). hyper drops a HEAD
-/// answer's body and keeps its length.
+/// answer's body and keeps its length. A refused method keeps the `Vary`
+/// lines the path's own layers set (the variables routes' `Origin`,
+/// recorded `list-delete`).
 pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
     let protocol = protocol_value(request.version());
     let mut response = if request.method() == Method::HEAD {
@@ -400,7 +402,11 @@ pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
         if response.status() == StatusCode::METHOD_NOT_ALLOWED
             && response.extensions().get::<Deliberate>().is_none()
         {
-            invalid_method()
+            let mut refused = invalid_method();
+            for vary in response.headers().get_all(VARY) {
+                refused.headers_mut().append(VARY, vary.clone());
+            }
+            refused
         } else {
             response
         }

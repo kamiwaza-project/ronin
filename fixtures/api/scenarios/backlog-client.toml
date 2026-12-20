@@ -5,12 +5,16 @@
 # https://developer.hashicorp.com/nomad/api-docs/nodes and
 # https://developer.hashicorp.com/nomad/api-docs/jobs.
 # Recorded only, not replayed against ronin's dev agent: it has no client.
-# The dev reference's client registers its node twice: `ready` at index 9,
-# then again at 10 about a second later, often after the recorder has
-# started. The first step waits for the second registration, so that the
-# node's index does not move during the recording. Each placement waits
-# until its deployment is `successful` (healthy after `MinHealthyTime`), so
-# that no read races an allocation's health update.
+# The dev reference's client writes its node three times: created, then
+# `ready` one write later, then registered again about a second after that
+# (only `ModifyIndex` and `StatusUpdatedAt` change), often after the
+# recorder has started. The first step waits until the node's
+# `ModifyIndex` is two writes past its `CreateIndex`, the second
+# registration, so that the node's index does not move during the
+# recording (H23 Task 114: neither the list's index nor a `ModifyIndex`
+# that differs from `CreateIndex` tells the two `ready` states apart).
+# Each placement waits until its deployment is `successful` (healthy after
+# `MinHealthyTime`), so that no read races an allocation's health update.
 name = "backlog-client"
 description = "allocation and node single reads against their tables, and `all` on a job's allocations"
 
@@ -36,7 +40,7 @@ name = "node-registered"
 path = "/v1/nodes"
 expect_status = 200
 capture = { node = "/0/ID" }
-wait = { pointer = "/0/ModifyIndex", equals = 10, attempts = 60, interval_ms = 250 }
+wait = { pointer = "/0/Status", equals = "ready", attempts = 60, interval_ms = 250, gap = { pointer = "/0/ModifyIndex", from = "/0/CreateIndex", at_least = 2 } }
 
 
 # --- two placements ---
@@ -161,6 +165,7 @@ expect_status = 200
 [[step]]
 name = "pa-all-x"
 path = "/v1/job/pa/allocations?all=x"
+expect_status = 200
 
 [[step]]
 name = "pa-all-0"

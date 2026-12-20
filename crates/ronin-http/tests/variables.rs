@@ -785,14 +785,33 @@ async fn a_blocking_read_waits_for_its_own_variable() {
 }
 
 // req: VAR-001 (a body far over the 64 KiB limit is refused before it is
-// buffered whole; final review of H14)
+// buffered whole, with the item size refusal the reference answers: no
+// 413, recorded `variables` `over-one-mib`, a body of 1 MiB + 1 byte; H23
+// Task 114)
 #[tokio::test]
-async fn an_oversized_body_is_refused() {
+async fn an_oversized_body_is_refused_as_too_big() {
     let (api, _log) = common::writable_api_with_pools();
-    let body = vec![b' '; ronin_http::variables::MAX_BODY + 1];
+    let item = "a".repeat(ronin_http::variables::MAX_BODY);
+    let body = format!(r#"{{"Items":{{"x":"{item}"}}}}"#);
+    let r = common::send_raw(api.clone(), "PUT", "/v1/var/x", body.as_bytes()).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.headers()["x-nomad-index"], "0");
+    assert_eq!(r.headers()["content-type"], "text/plain; charset=utf-8");
+    let vary: Vec<_> = r.headers().get_all("vary").iter().collect();
+    assert_eq!(vary, ["Accept-Encoding", "Origin"]);
+    assert_eq!(
+        text(r).await,
+        "RPC Error:: 400,variables are limited to 64KiB in total size"
+    );
+    // At the limit the body is read and parsed: spaces alone are no item
+    // size refusal.
+    let body = vec![b' '; ronin_http::variables::MAX_BODY];
     let r = common::send_raw(api, "PUT", "/v1/var/x", &body).await;
-    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(text(r).await, ronin_http::variables::ERR_BODY_TOO_LARGE);
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_ne!(
+        text(r).await,
+        "RPC Error:: 400,variables are limited to 64KiB in total size"
+    );
 }
 
 // req: VAR-001 (a numeric TTL beyond u64 nanoseconds is out of range,
@@ -882,7 +901,8 @@ fn vary_lines(r: &Response) -> Vec<&str> {
 // req: API-004 (every variables answer, success or error, carries `Vary:
 // Accept-Encoding` and then `Vary: Origin`, compressed as any other; the
 // `//` redirect only `Vary: Accept-Encoding`; recorded `variables.json`,
-// `events.json`; plan Q135)
+// `events.json`; plan Q135; the 405s, recorded `list-delete`, H23 Task
+// 114)
 #[tokio::test]
 async fn variables_answer_both_vary_values() {
     let (api, _log) = common::writable_api_with_pools();
@@ -895,6 +915,8 @@ async fn variables_answer_both_vary_values() {
         ("PUT", "/v1/var/y", "{", 400),
         ("PUT", "/v1/var/x?cas=1", r#"{"Items": {"a": "c"}}"#, 409),
         ("DELETE", "/v1/var/x", "", 204),
+        ("DELETE", "/v1/vars", "", 405),
+        ("POST", "/v1/var/x", "", 405),
     ] {
         let r = gzipped(&api, method, uri, body).await;
         assert_eq!(r.status().as_u16(), status, "{method} {uri}");

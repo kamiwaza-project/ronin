@@ -87,6 +87,17 @@ body = 'nope'
 expect_status = 400
 raw = true
 
+# A body of 1 MiB + 1 byte (`fixtures/api/files/make.sh`): the reference
+# reads it whole and refuses the item size (no 413; bodies up to 256 MiB
+# were answered alike by `curl`, H23 Task 114).
+[[step]]
+name = "over-one-mib"
+method = "PUT"
+path = "/v1/var/x"
+body_file = "fixtures/api/files/var-over-1mib.json"
+expect_status = 400
+raw = true
+
 # --- paths ---
 [[step]]
 name = "path-dot"
@@ -218,6 +229,13 @@ raw = true
 name = "list-filter-empty-page"
 path = '/v1/vars?prefix=none&filter=Path%20%3D%3D%20%22k%22'
 expect_status = 200
+
+[[step]]
+name = "list-delete"
+method = "DELETE"
+path = "/v1/vars"
+expect_status = 405
+raw = true
 
 # --- check-and-set ---
 [[step]]

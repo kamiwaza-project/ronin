@@ -111,12 +111,24 @@ async fn call(api: &Api, method: &str, uri: &str, body: &str) -> Response {
     send_raw(api.clone(), method, uri, body.as_bytes()).await
 }
 
-/// The recorded body of `step`, its `<uuid:N>` placeholders concrete and
-/// its `<time>` placeholders [`STARTED`].
+/// The `server_id` the reference answered on its host `nomad-reference`
+/// in the region `global` (`system.json` as recorded before H23 Task 114;
+/// the scenario now records the key as `<volatile>`, as it names the host).
+const SERVER_ID: &str = "nomad-reference.global";
+
+/// The recorded body of `step`, its `<uuid:N>` placeholders concrete, its
+/// `<time>` placeholders [`STARTED`] and its volatile `server_id`
+/// [`SERVER_ID`].
 fn recorded_body(step: &str) -> Value {
     fn walk(v: &mut Value) {
         match v {
-            Value::Object(m) => m.values_mut().for_each(walk),
+            Value::Object(m) => {
+                if let Some(id) = m.get_mut("server_id") {
+                    assert_eq!(id, "<volatile>", "server_id is volatile");
+                    *id = Value::from(SERVER_ID);
+                }
+                m.values_mut().for_each(walk);
+            }
             Value::Array(a) => a.iter_mut().for_each(walk),
             Value::String(s) if s == "<time>" => STARTED.clone_into(s),
             _ => {}

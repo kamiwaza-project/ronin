@@ -252,6 +252,27 @@
       }
     },
     {
+      "name": "over-one-mib",
+      "request": {
+        "body": {
+          "file": "fixtures/api/files/var-over-1mib.json"
+        },
+        "method": "PUT",
+        "path": "/v1/var/x"
+      },
+      "response": {
+        "body": {
+          "raw": "RPC Error:: 400,variables are limited to 64KiB in total size"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin",
+          "x-nomad-index": "0"
+        },
+        "status": 400
+      }
+    },
+    {
       "name": "path-dot",
       "request": {
         "body": {
@@ -830,6 +851,24 @@
           "x-nomad-knownleader": "true"
         },
         "status": 200
+      }
+    },
+    {
+      "name": "list-delete",
+      "request": {
+        "body": null,
+        "method": "DELETE",
+        "path": "/v1/vars"
+      },
+      "response": {
+        "body": {
+          "raw": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding, Origin"
+        },
+        "status": 405
       }
     },
     {

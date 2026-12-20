@@ -27,7 +27,7 @@
             "_core"
           ],
           "num_schedulers": 2,
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -52,7 +52,7 @@
             "_core"
           ],
           "num_schedulers": 2,
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -97,7 +97,7 @@
               "workload_status": "WaitingToDequeue"
             }
           ],
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -142,7 +142,7 @@
               "workload_status": "WaitingToDequeue"
             }
           ],
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -176,7 +176,7 @@
             "_core"
           ],
           "num_schedulers": 2,
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -221,7 +221,7 @@
               "workload_status": "WaitingToDequeue"
             }
           ],
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -249,7 +249,7 @@
             "_core"
           ],
           "num_schedulers": 2,
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -288,7 +288,7 @@
               "workload_status": "WaitingToDequeue"
             }
           ],
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -606,7 +606,7 @@
             "_core"
           ],
           "num_schedulers": 2,
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -651,7 +651,7 @@
               "workload_status": "WaitingToDequeue"
             }
           ],
-          "server_id": "nomad-reference.global"
+          "server_id": "<volatile>"
         },
         "headers": {
           "content-type": "application/json"
@@ -7185,7 +7185,7 @@
         "body": {
           "PauseEvalBroker": false,
           "PreemptionConfig": {
-            "SystemSchedulerEnabled": false
+            "SystemSchedulerEnabled": true
           },
           "SchedulerAlgorithm": "binpack"
         },
@@ -7227,7 +7227,7 @@
               "BatchSchedulerEnabled": false,
               "ServiceSchedulerEnabled": false,
               "SysBatchSchedulerEnabled": false,
-              "SystemSchedulerEnabled": false
+              "SystemSchedulerEnabled": true
             },
             "RejectJobRegistration": false,
             "SchedulerAlgorithm": "binpack"

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the broken snapshot archives snapshot.toml restores (jobs HTTP API
-# plan H16, Task 75) from the 2.0.7 capture snapshot. The output is
+# plan H16, Task 75) from the 2.0.7 capture snapshot, and the variable body
+# over 1 MiB that variables.toml writes (H23, Task 114). The output is
 # reproducible: gzip without a name or time, tar entries as the capture's.
 #   fixtures/api/files/make.sh
 set -eu
@@ -37,4 +38,7 @@ write("not-tar.gz", gz(b"hello\n"))
 write("bad-sum.snap", archive([(m, d + b"x\n" if m.name == "state.bin" else d) for m, d in members]))
 # No SHA256SUMS.
 write("no-sums.snap", archive([(m, d) for m, d in members if m.name != "SHA256SUMS"]))
+# A variable body of 1 MiB + 1 byte, one item filling it.
+head, tail = b'{"Items":{"x":"', b'"}}'
+write("var-over-1mib.json", head + b"a" * (1024 * 1024 + 1 - len(head) - len(tail)) + tail)
 PY

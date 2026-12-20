@@ -26,7 +26,7 @@ use ronin_server::commit::{CommitError, VarConflict, VarOp, Write};
 use ronin_server::log::LogError;
 use ronin_server::variables::{
     ERR_LOCK_DEFINITION, ERR_LOCK_TTL, ERR_LOCKED, ERR_NO_LOCK, ERR_NO_VARIABLE, ERR_RELEASE_ITEMS,
-    MAX_LOCK_TTL, MIN_LOCK_TTL, check_path, check_size, new_lock,
+    ERR_TOO_BIG, MAX_LOCK_TTL, MIN_LOCK_TTL, check_path, check_size, new_lock,
 };
 use ronin_state::Table;
 use ronin_structs::duration::parse_go;
@@ -182,11 +182,11 @@ pub async fn no_path() -> Result<Response, ApiError> {
 }
 
 /// The largest variable write body read: well above the 64 KiB of items
-/// (ronin's own limit; final review of H14).
+/// (ronin's own limit; final review of H14). A larger body is refused as
+/// the item size check refuses (`ERR_TOO_BIG`): the reference reads any
+/// body and answers that (recorded `over-one-mib`, 1 MiB + 1 byte; bodies
+/// up to 256 MiB answered alike by `curl`, H23 Task 114).
 pub const MAX_BODY: usize = 1024 * 1024;
-
-/// 413: a body over [`MAX_BODY`] (provisional text).
-pub const ERR_BODY_TOO_LARGE: &str = "request body too large";
 
 /// 400: a set without items (recorded `no-items`, `empty-items`).
 pub const ERR_NO_ITEMS: &str = "variable missing required Items object";
@@ -439,11 +439,7 @@ pub async fn put(
     }
     // Only a body over the limit fails to read here.
     let Ok(raw) = to_bytes(request.into_body(), MAX_BODY).await else {
-        return Ok(text(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            ERR_BODY_TOO_LARGE.to_owned(),
-            None,
-        ));
+        return Ok(*rpc_refused(ERR_TOO_BIG).0);
     };
     Ok(set(&api, path, q, &raw).await.unwrap_or_else(|r| *r.0))
 }

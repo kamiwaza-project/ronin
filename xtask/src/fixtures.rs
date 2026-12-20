@@ -34,7 +34,13 @@
 //!
 //! With `index_above`, a JSON pointer into the body, the answer's
 //! `X-Nomad-Index` must also be above the index found there: the read saw a
-//! later write than that object's.
+//! later write than that object's. With `gap`, two numbers in the body
+//! must lie at least `at_least` apart, so that a wait can count an
+//! object's writes from its creation:
+//!
+//! ```toml
+//! wait = { pointer = "/0/Status", equals = "ready", gap = { pointer = "/0/ModifyIndex", from = "/0/CreateIndex", at_least = 2 } }
+//! ```
 //!
 //! A step can read a stream of newline-delimited JSON (`/v1/event/stream`):
 //! it reads until `frames` lines other than the `{}` heartbeat have come or
@@ -196,6 +202,32 @@ pub struct Wait {
     /// must also be above the index there, so that the read saw a write
     /// after that object's (a blocked evaluation's completion).
     pub index_above: Option<String>,
+    /// Two numbers in the body that must also lie at least `at_least`
+    /// apart: writes counted from an object's creation, whatever its
+    /// absolute index (a node's re-registration).
+    pub gap: Option<Gap>,
+}
+
+/// A [`Wait`]'s distance between two numbers of the body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gap {
+    /// JSON pointer to the larger number (`/0/ModifyIndex`).
+    pub pointer: String,
+    /// JSON pointer to the number it is counted from (`/0/CreateIndex`).
+    pub from: String,
+    /// The least difference.
+    pub at_least: u64,
+}
+
+impl Gap {
+    /// Whether `body` has both numbers, at least `at_least` apart.
+    fn holds(&self, body: &Value) -> bool {
+        let number = |p: &str| body.pointer(p).and_then(index_value);
+        number(&self.pointer)
+            .zip(number(&self.from))
+            .is_some_and(|(to, from)| to.checked_sub(from).is_some_and(|d| d >= self.at_least))
+    }
 }
 
 fn default_method() -> String {
@@ -861,7 +893,8 @@ fn send_until(
             let above = parsed.pointer(pointer).and_then(index_value);
             index.zip(above).is_some_and(|(index, above)| index > above)
         });
-        if found.as_ref() == Some(&wait.equals) && later {
+        let apart = wait.gap.as_ref().is_none_or(|gap| gap.holds(&parsed));
+        if found.as_ref() == Some(&wait.equals) && later && apart {
             return Ok(exchange);
         }
         if attempt >= wait.attempts {
@@ -875,8 +908,14 @@ fn send_until(
                     )
                 },
             );
+            let gap = wait.gap.as_ref().map_or_else(String::new, |g| {
+                format!(
+                    " with {} at least {} above {}",
+                    g.pointer, g.at_least, g.from
+                )
+            });
             bail!(
-                "step {:?}: {} did not become {}{above} after {attempt} attempts (last: {}{last_index})",
+                "step {:?}: {} did not become {}{above}{gap} after {attempt} attempts (last: {}{last_index})",
                 step.name,
                 wait.pointer,
                 wait.equals,
@@ -1657,6 +1696,73 @@ wait = { pointer = "/0/Status", equals = "blocked", index_above = "/0/ModifyInde
         assert_eq!(
             record(&s, "http://x", &fake).unwrap_err().to_string(),
             r#"step "blocked": /0/Status did not become "blocked" with an index above /0/ModifyIndex after 1 attempts (last: "blocked", index 18)"#
+        );
+    }
+
+    // req: CR-2 (a wait can count an object's writes from its creation,
+    // whatever its absolute index: the dev reference's node is `ready` one
+    // write after its creation and re-registered one write later)
+    #[test]
+    fn waiting_steps_can_wait_for_a_gap() {
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "node"
+path = "/v1/nodes"
+wait = { pointer = "/0/Status", equals = "ready", interval_ms = 5, gap = { pointer = "/0/ModifyIndex", from = "/0/CreateIndex", at_least = 2 } }
+"#,
+        );
+        let fake = Fake::new(vec![
+            (
+                200,
+                &[],
+                r#"[{"Status":"initializing","CreateIndex":8,"ModifyIndex":10}]"#,
+            ),
+            (
+                200,
+                &[],
+                r#"[{"Status":"ready","CreateIndex":8,"ModifyIndex":9}]"#,
+            ),
+            (
+                200,
+                &[],
+                r#"[{"Status":"ready","CreateIndex":8,"ModifyIndex":"x"}]"#,
+            ),
+            (200, &[], r#"[{"Status":"ready","ModifyIndex":10}]"#),
+            (
+                200,
+                &[],
+                r#"[{"Status":"ready","CreateIndex":11,"ModifyIndex":10}]"#,
+            ),
+            (
+                200,
+                &[],
+                r#"[{"Status":"ready","CreateIndex":8,"ModifyIndex":10}]"#,
+            ),
+        ]);
+        let rec = record(&s, "http://x", &fake).unwrap();
+        assert_eq!(rec["steps"][0]["response"]["body"][0]["ModifyIndex"], 10);
+        let gets = fake.seen.borrow().iter().filter(|r| r.0 == "GET").count();
+        assert_eq!(gets, 6);
+
+        let s = scenario(
+            r#"
+name = "w"
+[[step]]
+name = "node"
+path = "/v1/nodes"
+wait = { pointer = "/0/Status", equals = "ready", attempts = 1, gap = { pointer = "/0/ModifyIndex", from = "/0/CreateIndex", at_least = 2 } }
+"#,
+        );
+        let fake = Fake::new(vec![(
+            200,
+            &[],
+            r#"[{"Status":"ready","CreateIndex":8,"ModifyIndex":9}]"#,
+        )]);
+        assert_eq!(
+            record(&s, "http://x", &fake).unwrap_err().to_string(),
+            r#"step "node": /0/Status did not become "ready" with /0/ModifyIndex at least 2 above /0/CreateIndex after 1 attempts (last: "ready")"#
         );
     }
 
