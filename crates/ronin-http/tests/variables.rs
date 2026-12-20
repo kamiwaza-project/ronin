@@ -806,8 +806,9 @@ async fn an_oversized_body_is_refused_as_too_big() {
     );
     // Any body over the limit, before the handler's other checks:
     // malformed, `namespace=*`, a `cas` that is no number (provisional,
-    // plan Q135). Only a query that does not deserialize and the `//`
-    // redirect come before it.
+    // plan Q135). Only the `Path` rejection, the `Query` rejection and the
+    // `//` redirect come before it; the extractor rejections win over the
+    // redirect.
     let over = vec![b'{'; ronin_http::variables::MAX_BODY + 1];
     for uri in ["/v1/var/x", "/v1/var/x?namespace=*", "/v1/var/x?cas=nope"] {
         let r = common::send_raw(api.clone(), "PUT", uri, &over).await;

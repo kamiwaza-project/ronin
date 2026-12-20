@@ -184,10 +184,12 @@ pub async fn no_path() -> Result<Response, ApiError> {
 /// (ronin's own limit; final review of H14). Any body over it is refused
 /// as the item size check refuses (`ERR_TOO_BIG`), before the handler's
 /// other checks: a malformed body, `namespace=*`, a `cas` that is no
-/// number and the rest (provisional, plan Q135). Two answers come before
-/// it: a query string that does not deserialize into [`VarWriteQuery`]
-/// (the `Query` extractor runs first and answers axum's query rejection,
-/// for example `?cas=1&cas=2`), and the `//` redirect. The reference
+/// number and the rest (provisional, plan Q135). Three answers come before
+/// it, in this order: the `Path` extractor's rejection (a path that does not
+/// percent-decode), the `Query` extractor's rejection (a query string that
+/// does not deserialize into [`VarWriteQuery`], for example
+/// `?cas=1&cas=2`), and the `//` redirect. The extractors run before the
+/// handler body, so the query rejection wins over the redirect. The reference
 /// reads any body and answers that for oversized items (recorded
 /// `over-one-mib`, 1 MiB + 1 byte; bodies up to 256 MiB answered alike by
 /// `curl`, H23 Task 114); that it would read a larger body whose items are

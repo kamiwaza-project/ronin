@@ -112,8 +112,10 @@ async fn call(api: &Api, method: &str, uri: &str, body: &str) -> Response {
 }
 
 /// The `server_id` the reference answered on its host `nomad-reference`
-/// in the region `global` (`system.json` as recorded before H23 Task 114;
-/// the scenario now records the key as `<volatile>`, as it names the host).
+/// in the region `global`. The value follows the shape
+/// `"<node name>.<region>"` in `docs/protocol/http-api.md` (the
+/// `GET /v1/agent/schedulers` entry); `fixtures/api/scenarios/system.toml`
+/// notes the host `nomad-reference` and records the key as `<volatile>`.
 const SERVER_ID: &str = "nomad-reference.global";
 
 /// The recorded body of `step`, its `<uuid:N>` placeholders concrete, its
