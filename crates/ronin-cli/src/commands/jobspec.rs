@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::ERR_ONE_ARG;
 use crate::ERR_HCL;
@@ -28,7 +28,8 @@ pub const UNEXPECTED_EOF: &str = "unexpected EOF";
 ///
 /// Provisional (Q17, "Job files"): a field the recordings only show set
 /// sends `null` when left out; the types not listed here (and those not
-/// named in [`NESTED`]) go out as the file has them.
+/// named in [`NESTED`]) go out as the file has them, and so do keys outside
+/// a listed type's fields.
 static GO_TYPES: LazyLock<Value> = LazyLock::new(|| {
     json!({
         "Job": {
@@ -122,26 +123,33 @@ pub(super) fn read(json: Option<bool>, args: &[String]) -> Result<(String, Strin
     Ok((path.clone(), text, shape(job, "Job")))
 }
 
-/// `value` as the Go type `ty`: its fields in full, nested types too.
-// shortcut: keys match exactly and values keep their JSON type; Go's
-// decoder matches keys case-insensitively and refuses wrong types. Upgrade
-// once a recording shows either.
+/// `value` as the Go type `ty`: its listed fields in full, nested types
+/// too. A key folds onto the listed field it names whatever its case, as Go
+/// decodes it, and an exact key wins over a folded one; a key outside the
+/// listed fields is sent as written.
+// shortcut: ASCII case folding only, and values keep their JSON type (Go
+// folds Unicode and refuses wrong types); upgrade once a recording shows either.
 fn shape(value: &Value, ty: &str) -> Value {
     match (value, GO_TYPES.get(ty)) {
         (Value::Array(items), _) => items.iter().map(|i| shape(i, ty)).collect(),
         (Value::Object(given), Some(Value::Object(fields))) => {
-            let fields: Map<String, Value> = fields
-                .iter()
-                .map(|(k, zero)| {
-                    let v = match (given.get(k), NESTED.iter().find(|n| n.0 == ty && n.1 == k)) {
-                        (None, _) => zero.clone(),
-                        (Some(v), None) => v.clone(),
-                        (Some(v), Some(n)) => shape(v, n.2),
-                    };
-                    (k.clone(), v)
-                })
-                .collect();
-            Value::Object(fields)
+            let mut out = fields.clone();
+            for (k, v) in given {
+                match fields.keys().find(|f| f.eq_ignore_ascii_case(k)) {
+                    Some(f) if f != k && given.contains_key(f) => {}
+                    Some(f) => {
+                        let v = match NESTED.iter().find(|n| n.0 == ty && n.1 == f) {
+                            Some(n) => shape(v, n.2),
+                            None => v.clone(),
+                        };
+                        out.insert(f.clone(), v);
+                    }
+                    None => {
+                        out.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            Value::Object(out)
         }
         _ => value.clone(),
     }
@@ -178,13 +186,76 @@ mod tests {
     fn other_values_pass_as_given() {
         assert_eq!(shape(&json!([1, "x"]), "Job"), json!([1, "x"]));
         assert_eq!(shape(&json!({"a": 1}), "Nope"), json!({"a": 1}));
+        let job = shape(&json!({"Constraints": [{"LTarget": "x"}]}), "Job");
+        assert_eq!(job["Constraints"], json!([{"LTarget": "x"}]));
+        assert_eq!(job["Dispatched"], json!(false));
+    }
+
+    // req: JS-003 (keys fold onto the listed fields whatever their case, as
+    // Go decodes them; an exact key wins over a folded one)
+    #[test]
+    fn lower_case_keys_fold() {
+        let g = shape(
+            &json!({"count": 3, "name": "g", "tasks": [{"driver": "x", "resources": {"memorymb": 256}}],
+                    "services": [{"name": "s"}]}),
+            "TaskGroup",
+        );
+        assert_eq!((&g["Count"], &g["Name"]), (&json!(3), &json!("g")));
+        assert_eq!(g["Tasks"][0]["Driver"], json!("x"));
+        assert_eq!(g["Tasks"][0]["Resources"]["MemoryMB"], json!(256));
+        assert_eq!(g["Services"], json!([{"name": "s"}]));
+        for k in ["count", "name", "tasks", "services"] {
+            assert_eq!(g.get(k), None, "{k}");
+        }
+        let g = shape(&json!({"Count": 1, "count": 3}), "TaskGroup");
+        assert_eq!((&g["Count"], g.get("count")), (&json!(1), None));
+    }
+
+    // req: JS-003 (a key outside the listed fields is sent as written, never
+    // dropped)
+    #[test]
+    fn unknown_keys_pass_through() {
         let job = shape(
-            &json!({"Constraints": [{"LTarget": "x"}], "Nope": 1}),
+            &json!({"ConsulToken": "t", "Nope": 1, "TaskGroups": [{"Tasks": [{"CSIPluginConfig": {"ID": "p"}}]}]}),
             "Job",
         );
-        assert_eq!(job["Constraints"], json!([{"LTarget": "x"}]));
-        assert_eq!(job.get("Nope"), None);
-        assert_eq!(job["Dispatched"], json!(false));
+        assert_eq!(
+            (&job["ConsulToken"], &job["Nope"]),
+            (&json!("t"), &json!(1))
+        );
+        assert_eq!(
+            job["TaskGroups"][0]["Tasks"][0]["CSIPluginConfig"],
+            json!({"ID": "p"})
+        );
+    }
+
+    // req: JS-003 (`job inspect` output read back as a job file keeps every
+    // key, and an unlisted field (a CSI plugin's config) with its value,
+    // cli-job-reads/job-inspect)
+    #[test]
+    fn inspected_job_round_trips() {
+        let inspected = recorded::step("cli-job-reads", "job-inspect");
+        let mut given: Value = serde_json::from_str(inspected["stdout"].as_str().unwrap()).unwrap();
+        let csi = json!({"ID": "p", "Type": "node", "MountDir": "/csi"});
+        given["Job"]["TaskGroups"][0]["Tasks"][0]["CSIPluginConfig"] = csi.clone();
+        let dir = std::env::temp_dir().join(format!("ronin-cli-inspect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("job.json");
+        std::fs::write(&file, given.to_string()).unwrap();
+        let (_, _, job) = read(Some(true), &[file.to_str().unwrap().to_owned()]).unwrap();
+        let task = |j: &Value| j["TaskGroups"][0]["Tasks"][0].clone();
+        for (given, sent) in [
+            (given["Job"].clone(), job.clone()),
+            (task(&given["Job"]), task(&job)),
+        ] {
+            for (k, v) in given.as_object().unwrap() {
+                assert!(sent.get(k).is_some(), "{k} dropped");
+                if !v.is_object() && !v.is_array() {
+                    assert_eq!(&sent[k], v, "{k}");
+                }
+            }
+        }
+        assert_eq!(task(&job)["CSIPluginConfig"], csi);
     }
 
     // req: JS-003 (no -json, a cut-off file and a syntax error, before any

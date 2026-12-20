@@ -41,7 +41,8 @@ pub use job_deployments::job_deployments;
 pub use job_history::job_history;
 pub use job_inspect::job_inspect;
 pub use job_plan::{
-    ALL_PLACED, CHECK_INDEX_ADVICE, DELETED, DRY_RUN, ERR_PLANNING, NOT_ALL_PLACED, job_plan,
+    ALL_PLACED, CHECK_INDEX_ADVICE, DELETED, DRY_RUN, ERR_PLANNING, EXIT_PLAN_ERROR,
+    NOT_ALL_PLACED, job_plan,
 };
 pub use job_run::{ERR_REGISTERING, EVAL_ID, HINT_RUN, JOB_NOT_UPDATED, REGISTERED, job_run};
 pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
@@ -1423,9 +1424,11 @@ pub(crate) mod tests {
             ("run", ERR_REGISTERING),
         ] {
             let args = ["job", cmd, "-json", &web];
+            // job plan errors exit 255 (public `job plan` command page).
+            let fail = if cmd == "plan" { 255 } else { 1 };
             let (code, _, err) =
                 ronin_env(&args, &|k| (k == "NOMAD_ADDR").then(|| "nope://x".into()));
-            assert_eq!(code, Exit(1));
+            assert_eq!(code, Exit(fail));
             assert!(
                 err.starts_with(&format!("{want} Put \"nope://x/v1/")),
                 "{err}"
@@ -1438,7 +1441,7 @@ pub(crate) mod tests {
             assert_eq!(
                 (code, err),
                 (
-                    Exit(1),
+                    Exit(fail),
                     format!("{want} expected value at line 1 column 1\n")
                 )
             );
@@ -1446,7 +1449,7 @@ pub(crate) mod tests {
                 &["job", cmd, "-json", "-ca-cert=/nonexistent", &web],
                 &|_| None,
             );
-            assert_eq!(code, Exit(1));
+            assert_eq!(code, Exit(fail));
             assert!(err.starts_with(ERR_CLIENT), "{err}");
         }
     }
@@ -1557,7 +1560,7 @@ pub(crate) mod tests {
             args: vec![web.clone()],
             ..Default::default()
         };
-        assert_eq!(job_plan(&a, &env, &mut Broken, &mut err), 1);
+        assert_eq!(job_plan(&a, &env, &mut Broken, &mut err), 255);
         let env = env_for(serve(vec!["{}"]));
         let a = JobRunArgs {
             json,

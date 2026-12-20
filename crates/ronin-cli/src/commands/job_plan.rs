@@ -34,6 +34,11 @@ potentially invalid.";
 /// Provisional (Q17): no recorded plan deletes anything.
 pub const DELETED: &str = "-";
 
+/// The exit code of every `job plan` error ("Error determining plan
+/// results", public `job plan` command page,
+/// developer.hashicorp.com/nomad/commands/job/plan; unrecorded).
+pub const EXIT_PLAN_ERROR: u8 = 255;
+
 /// Prefix of a failed plan request, followed by the error.
 ///
 /// Provisional (Q17): unrecorded.
@@ -42,7 +47,8 @@ pub const ERR_PLANNING: &str = "Error planning the job:";
 /// `job plan -json <file>`: `PUT /v1/job/<id>/plan` with the job, then the
 /// diff tree (not with `-diff=false`), the dry run and the `-check-index`
 /// advice. Exit 1 when the diff has changes, 0 when it has none
-/// (`cli-job-writes/plan-new`, `plan-unchanged`, `plan-no-diff`). No hint.
+/// (`cli-job-writes/plan-new`, `plan-unchanged`, `plan-no-diff`), and
+/// [`EXIT_PLAN_ERROR`] after an error. No hint.
 ///
 /// `-verbose` prints the same, as recorded for a `Meta` change
 /// (`plan-meta-verbose`). Provisional (Q17): `-policy-override` sends
@@ -67,7 +73,10 @@ pub fn job_plan(a: &JobPlanArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dy
     });
     let (path, answer) = match answer {
         Ok(found) => found,
-        Err(e) => return report(err, &e),
+        Err(e) => {
+            report(err, &e);
+            return EXIT_PLAN_ERROR;
+        }
     };
     let diff = answer.get("Diff").unwrap_or(&Value::Null);
     let mut text = if a.diff == Some(false) {
@@ -87,7 +96,10 @@ pub fn job_plan(a: &JobPlanArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dy
     );
     match write!(out, "{text}") {
         Ok(()) => u8::from(!matches!(cell(diff, "Type").as_str(), "None" | "")),
-        Err(e) => report(err, &e.to_string()),
+        Err(e) => {
+            report(err, &e.to_string());
+            EXIT_PLAN_ERROR
+        }
     }
 }
 

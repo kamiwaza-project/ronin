@@ -274,6 +274,7 @@ Lookups as in "Job reads": `GET /v1/jobs?per_page=20&prefix=<id>`; the reads and
 
 - The diff tree, then a blank line, `Scheduler dry-run:`, `- All tasks successfully allocated.`, a blank line, `Job Modify Index: <n>`, `To submit the job with version verification run:`, a blank line, `nomad job run -check-index <n> <file>` (the file as given), a blank line and a four-line paragraph (`When running the job with the check-index flag, …`). `<n>` is the answer's `JobModifyIndex`, `0` for a new job (`cli-job-writes/plan-new`).
 - **Exit 1 when the plan has changes, 0 when it has none** (`plan-unchanged`).
+- Exit 255 on an error ("Error determining plan results"): public-doc sourced, from the `job plan` command page (developer.hashicorp.com/nomad/commands/job/plan), not recorded.
 - Diff trees (Q17):
   - a new job: `+ Job: "web"`, `+ Task Group: "g" (1 create)`, `  + Task: "t" (forces create)` (`plan-new`);
   - an unchanged job: `Job: "web"`, `Task Group: "g" (1 ignore)`, `  Task: "t"` (`plan-unchanged`);

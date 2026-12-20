@@ -721,8 +721,14 @@ fn without_agent(args: &[&str]) -> (ronin_cli::Outcome, String, String, usize) {
     )
 }
 
+/// The exit code of a refused job file: 255 for `job plan` ("Error
+/// determining plan results", public `job plan` command page), else 1.
+fn exit_for(args: &[&str]) -> u8 {
+    if args.get(1) == Some(&"plan") { 255 } else { 1 }
+}
+
 // req: JS-003 (a jobspec without -json, HCL or not, is refused with ERR_HCL
-// and exit 1 before any request; CLI core plan Q9)
+// and exit 1 (job plan: 255) before any request; CLI core plan Q9)
 #[test]
 fn hcl_file_refused_without_request() {
     for args in [
@@ -735,7 +741,12 @@ fn hcl_file_refused_without_request() {
         let want = format!("{}\n", ronin_cli::ERR_HCL);
         assert_eq!(
             without_agent(args),
-            (ronin_cli::Outcome::Exit(1), String::new(), want, 0),
+            (
+                ronin_cli::Outcome::Exit(exit_for(args)),
+                String::new(),
+                want,
+                0
+            ),
             "{args:?}"
         );
     }
@@ -760,7 +771,7 @@ fn invalid_json_refused_without_request() {
         assert_eq!(
             without_agent(&args),
             (
-                ronin_cli::Outcome::Exit(1),
+                ronin_cli::Outcome::Exit(exit_for(&args)),
                 String::new(),
                 text(&step, "stderr").to_owned(),
                 0
