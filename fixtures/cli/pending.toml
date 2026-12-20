@@ -4,22 +4,8 @@
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
 [cli-job-writes]
-# Every monitor step needs its command: `job run` (Task 13) or the others
-# (Task 14). Until then compat_cli.rs runs the monitor alone on their
-# exchanges (monitor_replays_recorded_steps, monitor_stops_on_failed_deployment).
-run-failing = "C3 Task 13"
-validate = "C3 Task 13"
-validate-invalid = "C3 Task 13"
-plan-new = "C3 Task 13"
-run-check-index = "C3 Task 13"
-run-invalid-json = "C3 Task 13"
-run-detach = "C3 Task 13"
-plan-unchanged = "C3 Task 13"
-plan-meta = "C3 Task 13"
-plan-meta-verbose = "C3 Task 13"
-plan-count = "C3 Task 13"
-plan-no-diff = "C3 Task 13"
-run-monitor = "C3 Task 13"
+# Every monitor step needs its command (Task 14). Until then compat_cli.rs
+# runs the monitor alone on their exchanges (monitor_replays_recorded_steps).
 eval-detach = "C3 Task 14"
 eval-monitor = "C3 Task 14"
 scale = "C3 Task 14"

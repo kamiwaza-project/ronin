@@ -20,6 +20,14 @@ use crate::report;
 /// Provisional (CLI core plan Q19): no recording has one.
 pub const ERR_QUERYING_DEPLOYMENT: &str = "Error querying deployment:";
 
+/// An answer the monitor would block on carries no `X-Nomad-Index` (or 0),
+/// after [`ERR_QUERYING_EVAL`] or [`ERR_QUERYING_DEPLOYMENT`]: a blocking
+/// read at index 0 returns at once, so following it would spin.
+///
+/// Provisional (CLI core plan Q19): a compatible agent always sends the
+/// header (spec 04, BQ-1); no recording lacks it.
+pub const ERR_NO_INDEX: &str = "the answer carries no X-Nomad-Index to wait on";
+
 /// Follows the evaluation `eval_id`, then the deployment it names, and
 /// returns the exit code: 1 for a failed deployment
 /// (`cli-job-writes/run-failing`), 0 otherwise. Times are the local clock
@@ -28,7 +36,8 @@ pub const ERR_QUERYING_DEPLOYMENT: &str = "Error querying deployment:";
 /// Provisional (Q19), unrecorded: an evaluation still `pending` is read
 /// again with blocking reads; one that ends other than `complete` stops the
 /// monitor with exit 1; a failed read prints [`ERR_QUERYING_EVAL`] or
-/// [`ERR_QUERYING_DEPLOYMENT`] and the error, with exit 1.
+/// [`ERR_QUERYING_DEPLOYMENT`] and the error, with exit 1, and so does an
+/// answer to block on without an index ([`ERR_NO_INDEX`]).
 pub async fn monitor(
     client: &Client,
     eval_id: &str,
@@ -65,7 +74,9 @@ async fn follow(
     let (mut eval, mut index) = read(client.get(&path, &related).await, ERR_QUERYING_EVAL)?;
     while cell(&eval, "Status") == "pending" {
         (eval, index) = read(
-            client.get_blocking(&path, &related, index).await,
+            client
+                .get_blocking(&path, &related, wait_on(index, ERR_QUERYING_EVAL)?)
+                .await,
             ERR_QUERYING_EVAL,
         )?;
     }
@@ -137,13 +148,25 @@ async fn follow(
             return Ok(u8::from(cell(&d, "Status") == "failed"));
         }
         (d, index) = read(
-            client.get_blocking(&path, &stale, index).await,
+            client
+                .get_blocking(&path, &stale, wait_on(index, ERR_QUERYING_DEPLOYMENT)?)
+                .await,
             ERR_QUERYING_DEPLOYMENT,
         )?;
     }
 }
 
-/// A read's body as JSON and its index; the error is `what` and the error.
+/// The index to block on: an answer without one (0) is an error,
+/// [`ERR_NO_INDEX`] after `what`.
+fn wait_on(index: u64, what: &str) -> Result<u64, String> {
+    if index == 0 {
+        return Err(format!("{what} {ERR_NO_INDEX}"));
+    }
+    Ok(index)
+}
+
+/// A read's body as JSON and its index (0 without one); the error is
+/// `what` and the error.
 fn read(resp: Result<Response, ApiError>, what: &str) -> Result<(Value, u64), String> {
     let resp = resp.map_err(|e| format!("{what} {e}"))?;
     let body = serde_json::from_slice(&resp.body).map_err(|e| format!("{what} {e}"))?;

@@ -116,6 +116,19 @@ fn sent_body(text: &str, volatile: &[String], map: &mut IdMap) -> Value {
     body(&normalize_cli(&text, map))
 }
 
+/// Where the recorded steps name their job files (`docs/protocol/cli.md`,
+/// "Recording procedure").
+const JOBS: &str = "/jobs/";
+
+/// An argument naming a recorded job file, pointed at its copy in
+/// `fixtures/cli/jobs/`; any other argument as it is.
+fn job_file(arg: &str) -> String {
+    match arg.strip_prefix(JOBS) {
+        Some(name) => format!("{}/{name}", fixtures().join("jobs").display()),
+        None => arg.to_owned(),
+    }
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
@@ -163,7 +176,7 @@ fn replay(step: &Value, own_address: bool, uuids: usize, volatile: &[String]) ->
             .as_array()
             .unwrap()
             .iter()
-            .map(|a| restore(a.as_str().unwrap())),
+            .map(|a| job_file(&restore(a.as_str().unwrap()))),
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let outcome = ronin_cli::run(args, &|k| env.get(k).cloned(), &mut out, &mut err);
@@ -176,6 +189,7 @@ fn replay(step: &Value, own_address: bool, uuids: usize, volatile: &[String]) ->
         } else {
             text.replace(&server.url(), CLI_ADDR)
         };
+        let text = text.replace(&job_file(JOBS), JOBS);
         normalize_cli(&text, &mut map)
     };
     let (stdout, stderr) = (norm(out), norm(err));
@@ -628,6 +642,10 @@ fn monitor_read_errors() {
             format!("Error querying deployment: {missing}"),
         ),
         (
+            with_eval(&step, |b| b["Status"] = "pending".into()),
+            format!("Error querying evaluation: {missing}"),
+        ),
+        (
             garbled(&step),
             "Error querying evaluation: EOF while parsing an object at line 1 column 1\n"
                 .to_owned(),
@@ -685,4 +703,190 @@ fn monitor_dropped_midway() {
         "==> 2000-01-01T00:00:00Z: Monitoring evaluation \"<id8:1>\"\n"
     );
     assert_eq!(String::from_utf8(err).unwrap(), "");
+}
+
+/// `ronin <args>` against a fake agent without exchanges: exit, stdout,
+/// stderr and the requests it got.
+fn without_agent(args: &[&str]) -> (ronin_cli::Outcome, String, String, usize) {
+    let server = FakeServer::start(vec![]);
+    let env = |k: &str| (k == "NOMAD_ADDR").then(|| server.url());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let words = std::iter::once("ronin".to_owned()).chain(args.iter().map(|a| job_file(a)));
+    let outcome = ronin_cli::run(words, &env, &mut out, &mut err);
+    (
+        outcome,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+        server.seen().len(),
+    )
+}
+
+// req: JS-003 (a jobspec without -json, HCL or not, is refused with ERR_HCL
+// and exit 1 before any request; CLI core plan Q9)
+#[test]
+fn hcl_file_refused_without_request() {
+    for args in [
+        &["job", "run", "/jobs/web.json"][..],
+        &["job", "run", "-detach", "web.nomad.hcl"],
+        &["job", "plan", "/jobs/web.json"],
+        &["job", "validate", "/jobs/web.json"],
+        &["run", "/jobs/web.json"],
+    ] {
+        let want = format!("{}\n", ronin_cli::ERR_HCL);
+        assert_eq!(
+            without_agent(args),
+            (ronin_cli::Outcome::Exit(1), String::new(), want, 0),
+            "{args:?}"
+        );
+    }
+}
+
+// req: JS-003 (a job file that is no valid JSON prints the recorded parse
+// error with exit 1 and sends nothing, cli-job-writes/run-invalid-json)
+#[test]
+fn invalid_json_refused_without_request() {
+    let (step, _) = job_writes_step("run-invalid-json");
+    for cmd in [
+        &["job", "run"][..],
+        &["job", "plan"],
+        &["job", "validate"],
+        &["run"],
+    ] {
+        let args: Vec<&str> = cmd
+            .iter()
+            .copied()
+            .chain(["-json", "/jobs/broken.json"])
+            .collect();
+        assert_eq!(
+            without_agent(&args),
+            (
+                ronin_cli::Outcome::Exit(1),
+                String::new(),
+                text(&step, "stderr").to_owned(),
+                0
+            ),
+            "{args:?}"
+        );
+    }
+    // A syntax error other than a cut-off file keeps the recorded prefix.
+    let dir = std::env::temp_dir().join(format!("ronin-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("syntax.json");
+    std::fs::write(&file, "{x}").unwrap();
+    let (outcome, _, err, seen) = without_agent(&["job", "run", "-json", file.to_str().unwrap()]);
+    assert_eq!((outcome, seen), (ronin_cli::Outcome::Exit(1), 0));
+    assert!(
+        err.starts_with("Error getting job struct: Failed to parse JSON job: key must be a string"),
+        "{err}"
+    );
+    // A file that cannot be read keeps the first part.
+    let (outcome, _, err, seen) = without_agent(&["job", "run", "-json", "/nonexistent.json"]);
+    assert_eq!((outcome, seen), (ronin_cli::Outcome::Exit(1), 0));
+    assert!(err.starts_with("Error getting job struct: "), "{err}");
+}
+
+// req: CLI-002 (a -check-index mismatch prints the agent's refusal and `Job
+// not updated` with exit 1, after the one enforced write and nothing else,
+// cli-job-writes/run-check-index)
+#[test]
+fn check_index_mismatch_is_refused() {
+    let (step, uuids) = job_writes_step("run-check-index");
+    assert_eq!(step["exchanges"].as_array().unwrap().len(), 1);
+    let sent: Value = serde_json::from_str(text(&step["exchanges"][0], "request_body")).unwrap();
+    assert_eq!(
+        (&sent["EnforceIndex"], &sent["JobModifyIndex"]),
+        (&true.into(), &5.into())
+    );
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+}
+
+/// `step` with the `x-nomad-index` header dropped from the exchanges `pick`
+/// chooses.
+fn no_index(step: &Value, pick: impl Fn(&Value) -> bool) -> Value {
+    let mut step = step.clone();
+    for e in step["exchanges"].as_array_mut().unwrap() {
+        if pick(e) {
+            e["headers"]
+                .as_object_mut()
+                .unwrap()
+                .remove("x-nomad-index");
+        }
+    }
+    step
+}
+
+// req: CLI-004 (an answer without X-Nomad-Index ends the monitor with an
+// error rather than a blocking read at index 0, which would spin; Q19)
+#[test]
+fn monitor_refuses_to_block_without_an_index() {
+    let (step, uuids) = job_writes_step("run-monitor");
+    let pending = no_index(&with_eval(&step, |b| b["Status"] = "pending".into()), |e| {
+        e["query"] == "related=true"
+    });
+    let deployment = no_index(&step, |e| e["query"] == "stale=");
+    for (broken, what) in [
+        (pending, "Error querying evaluation:"),
+        (deployment, "Error querying deployment:"),
+    ] {
+        let got = monitor_step(&broken, uuids, false);
+        assert_eq!(
+            (got.exit, got.stderr),
+            (1, format!("{what} {}\n", ronin_cli::monitor::ERR_NO_INDEX))
+        );
+        assert!(
+            got.requests.iter().all(|r| !r.contains("index=")),
+            "{:?}",
+            got.requests
+        );
+    }
+}
+
+/// `step` run with `args` in place of its own, and its first request body
+/// changed by `f`.
+fn rerun(step: &Value, args: &[&str], f: impl Fn(&mut Value)) -> Value {
+    let mut step = step.clone();
+    step["args"] = args.iter().copied().collect();
+    let e = &mut step["exchanges"][0];
+    let mut body: Value = serde_json::from_str(text(e, "request_body")).unwrap();
+    f(&mut body);
+    e["request_body"] = body.to_string().into();
+    step
+}
+
+// req: CLI-001 (job run's and job plan's flags join the request body, and
+// -verbose gives the monitor full IDs; provisional, Q17 and Q19)
+#[test]
+fn write_flags_join_the_request() {
+    let (step, uuids) = job_writes_step("run-detach");
+    let flags = [
+        "job",
+        "run",
+        "-json",
+        "-detach",
+        "-policy-override",
+        "-preserve-counts",
+        "-eval-priority",
+        "70",
+        "/jobs/web.json",
+    ];
+    let step = rerun(&step, &flags, |b| {
+        b["PolicyOverride"] = true.into();
+        b["PreserveCounts"] = true.into();
+        b["EvalPriority"] = 70.into();
+    });
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+
+    let (step, uuids) = job_writes_step("plan-new");
+    let flags = ["job", "plan", "-json", "-policy-override", "/jobs/web.json"];
+    let step = rerun(&step, &flags, |b| b["PolicyOverride"] = true.into());
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+
+    let (step, uuids) = job_writes_step("run-monitor");
+    let mut step = rerun(
+        &step,
+        &["run", "-json", "-verbose", "/jobs/web-meta.json"],
+        |_| {},
+    );
+    step["stdout"] = text(&step, "stdout").replace("<id8:", "<uuid:").into();
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
 }

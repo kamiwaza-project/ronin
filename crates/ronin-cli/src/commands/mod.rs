@@ -12,7 +12,11 @@ mod job_allocs;
 pub(crate) mod job_deployments;
 mod job_history;
 mod job_inspect;
+mod job_plan;
+mod job_run;
 mod job_status;
+mod job_validate;
+mod jobspec;
 mod node_status;
 pub(crate) mod status;
 
@@ -36,7 +40,13 @@ pub use job_allocs::job_allocs;
 pub use job_deployments::job_deployments;
 pub use job_history::job_history;
 pub use job_inspect::job_inspect;
+pub use job_plan::{
+    ALL_PLACED, CHECK_INDEX_ADVICE, DELETED, DRY_RUN, ERR_PLANNING, NOT_ALL_PLACED, job_plan,
+};
+pub use job_run::{ERR_REGISTERING, EVAL_ID, HINT_RUN, JOB_NOT_UPDATED, REGISTERED, job_run};
 pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
+pub use job_validate::{ERR_VALIDATING, VALIDATION_ERRORS, VALIDATION_OK, job_validate};
+pub use jobspec::{ERR_JOB_STRUCT, ERR_PARSE_JSON, UNEXPECTED_EOF};
 pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
 pub use status::status;
 pub(crate) use status::{date, job_table};
@@ -219,6 +229,86 @@ pub struct JobHistoryArgs {
     pub json: Option<bool>,
     /// The job, by ID or prefix.
     #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job validate [options] <path>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobValidateArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Read the file as a JSON job (required: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// The job file.
+    #[arg(value_name = "path")]
+    pub args: Vec<String>,
+}
+
+/// `job plan [options] <path>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobPlanArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Read the file as a JSON job (required: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print what would change (default true).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub diff: Option<bool>,
+    /// Print more detail (the same so far).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// Override soft-mandatory policies.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub policy_override: Option<bool>,
+    /// The job file.
+    #[arg(value_name = "path")]
+    pub args: Vec<String>,
+}
+
+/// `job run [options] <path>` and `run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobRunArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Read the file as a JSON job (required: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the evaluation ID and return instead of following it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub detach: Option<bool>,
+    /// Register only if the job's modify index is this one (0: only a new
+    /// job).
+    #[arg(long, value_name = "index")]
+    pub check_index: Option<u64>,
+    /// Print full IDs while following the evaluation.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// The priority of the evaluation the registration creates.
+    #[arg(long, value_name = "priority")]
+    pub eval_priority: Option<i64>,
+    /// Keep the running groups' counts.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub preserve_counts: Option<bool>,
+    /// Override soft-mandatory policies.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub policy_override: Option<bool>,
+    /// The job file.
+    #[arg(value_name = "path")]
     pub args: Vec<String>,
 }
 
@@ -1289,6 +1379,200 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// A recorded job file's path.
+    fn job_file(name: &str) -> String {
+        format!(
+            "{}/../../fixtures/cli/jobs/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    // req: CLI-003 (the plan's diff tree beyond the recorded kinds: a deleted
+    // group, an edited task with its fields, several annotations, failed
+    // placements; provisional, Q17)
+    #[test]
+    fn plan_tree_shapes() {
+        let answer = r#"{"JobModifyIndex":7,"FailedTGAllocs":{"g":{}},"Diff":{"Type":"Edited","ID":"web","Fields":[{"Type":"None","Name":"x"}],"TaskGroups":[{"Type":"Deleted","Name":"old"},{"Type":"Edited","Name":"g","Updates":{"destroy":1},"Tasks":[{"Type":"Edited","Name":"t","Annotations":["a","b"],"Fields":[{"Type":"Added","Name":"Env[x]","Old":"","New":"1"}]}]}]}}"#;
+        let web = job_file("web.json");
+        let (code, out, err) = quiet_all(&["job", "plan", "-json", &web], vec![answer]);
+        assert_eq!((code, err.as_str()), (Exit(1), ""));
+        let want = format!(
+            "+/- Job: \"web\"\n-   Task Group: \"old\"\n+/- Task Group: \"g\" (1 destroy)\n  +/- Task: \"t\" (a, b)\n    +   Env[x]: \"\" => \"1\"\n\n{DRY_RUN}\n{NOT_ALL_PLACED}\n\nJob Modify Index: 7\n"
+        );
+        assert!(out.starts_with(&want), "{out}");
+        assert!(out.ends_with(&format!("-check-index 7 {web}\n\n{CHECK_INDEX_ADVICE}\n")));
+        // No diff in the answer: no changes.
+        let (code, out, _) = quiet_all(&["job", "plan", "-json", "-diff=false", &web], vec!["{}"]);
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.starts_with(&format!("{DRY_RUN}\n{ALL_PLACED}\n")),
+            "{out}"
+        );
+    }
+
+    // req: CLI-002 (failed writes and answers that are no JSON name the
+    // command; unusable TLS files fail before a request; provisional, Q17)
+    #[test]
+    fn job_write_errors() {
+        let web = job_file("web.json");
+        for (cmd, want) in [
+            ("plan", ERR_PLANNING),
+            ("validate", ERR_VALIDATING),
+            ("run", ERR_REGISTERING),
+        ] {
+            let args = ["job", cmd, "-json", &web];
+            let (code, _, err) =
+                ronin_env(&args, &|k| (k == "NOMAD_ADDR").then(|| "nope://x".into()));
+            assert_eq!(code, Exit(1));
+            assert!(
+                err.starts_with(&format!("{want} Put \"nope://x/v1/")),
+                "{err}"
+            );
+            assert!(
+                err.ends_with("unsupported protocol scheme \"nope\"\n"),
+                "{err}"
+            );
+            let (code, _, err) = quiet_all(&args, vec!["x"]);
+            assert_eq!(
+                (code, err),
+                (
+                    Exit(1),
+                    format!("{want} expected value at line 1 column 1\n")
+                )
+            );
+            let (code, _, err) = ronin_env(
+                &["job", cmd, "-json", "-ca-cert=/nonexistent", &web],
+                &|_| None,
+            );
+            assert_eq!(code, Exit(1));
+            assert!(err.starts_with(ERR_CLIENT), "{err}");
+        }
+    }
+
+    // req: CLI-004 (job run: an answer without an evaluation, the hint's
+    // namespace from the file or -namespace, no hint when hints are off;
+    // provisional, Q17)
+    #[test]
+    fn job_run_answers_and_hints() {
+        let web = job_file("web.json");
+        let (code, out, err) = quiet_all(&["job", "run", "-json", &web], vec!["{}"]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Exit(0), "Job registration successful\n", "")
+        );
+        let (code, out, err) = ronin(
+            &["job", "run", "-json", "-detach", "-namespace=ops", &web],
+            vec![r#"{"EvalID":"e1"}"#, "{}"],
+        );
+        assert_eq!(
+            (code, out.as_str()),
+            (Exit(0), "Job registration successful\nEvaluation ID: e1\n")
+        );
+        assert!(err.ends_with("/ui/jobs/web@ops\n"), "{err}");
+        let dir = std::env::temp_dir().join(format!("ronin-cli-ns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ns.json");
+        std::fs::write(&file, r#"{"ID":"x","Namespace":"ns1"}"#).unwrap();
+        let (_, _, err) = ronin(
+            &[
+                "run",
+                "-json",
+                "-detach",
+                "-namespace=ops",
+                file.to_str().unwrap(),
+            ],
+            vec![r#"{"EvalID":"e1"}"#, "{}"],
+        );
+        assert!(err.ends_with("/ui/jobs/x@ns1\n"), "{err}");
+        // With hints on, the hint after the monitor ends with a blank line.
+        let eval = r#"{"ID":"e1","Status":"complete","JobID":"web"}"#;
+        let (code, out, err) = ronin(
+            &["job", "run", "-json", &web],
+            vec![r#"{"EvalID":"e1"}"#, "{}", eval, "[]"],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.ends_with("finished with status \"complete\"\n"),
+            "{out}"
+        );
+        assert!(err.ends_with("/ui/jobs/web@default\n\n"), "{err}");
+        // -check-index: the refusal's text and Job not updated.
+        let (code, _, err) = quiet_all(
+            &["job", "run", "-json", "-check-index=5", &web],
+            vec!["HTTP/1.1 500 x\r\nindex differs\n"],
+        );
+        assert_eq!(
+            (code, err.as_str()),
+            (Exit(1), "index differs\nJob not updated\n")
+        );
+        // A refused write without -check-index is a plain error.
+        let (code, _, err) = quiet_all(
+            &["job", "run", "-json", &web],
+            vec!["HTTP/1.1 500 x\r\nnope"],
+        );
+        assert_eq!(
+            (code, err),
+            (
+                Exit(1),
+                format!("{ERR_REGISTERING} Unexpected response code: 500 (nope)\n")
+            )
+        );
+    }
+
+    // req: CLI-002 (an invalid job prints the agent's Error text with its
+    // newlines, exit 1, cli-job-writes/validate-invalid)
+    #[test]
+    fn validate_prints_the_agent_error() {
+        let web = job_file("web.json");
+        let (code, out, err) = quiet_all(
+            &["job", "validate", "-json", &web],
+            vec![r#"{"Error":"bad\n"}"#],
+        );
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Exit(1), "", "Job validation errors:\nbad\n\n")
+        );
+    }
+
+    // req: CLI-002 (stdout that cannot be written ends the write commands
+    // with exit 1)
+    #[test]
+    fn job_write_output_errors() {
+        let web = job_file("web.json");
+        let env_for = |addr: String| move |k: &str| (k == "NOMAD_ADDR").then(|| addr.clone());
+        let json = Some(true);
+        let mut err = Vec::new();
+        let env = env_for(serve(vec![r#"{"Error":""}"#]));
+        let a = JobValidateArgs {
+            json,
+            args: vec![web.clone()],
+            ..Default::default()
+        };
+        assert_eq!(job_validate(&a, &env, &mut Broken, &mut err), 1);
+        let env = env_for(serve(vec!["{}"]));
+        let a = JobPlanArgs {
+            json,
+            args: vec![web.clone()],
+            ..Default::default()
+        };
+        assert_eq!(job_plan(&a, &env, &mut Broken, &mut err), 1);
+        let env = env_for(serve(vec!["{}"]));
+        let a = JobRunArgs {
+            json,
+            args: vec![web],
+            ..Default::default()
+        };
+        let env = move |k: &str| {
+            if k == "NOMAD_CLI_SHOW_HINTS" {
+                Some("0".into())
+            } else {
+                env(k)
+            }
+        };
+        assert_eq!(job_run(&a, &env, &mut Broken, &mut err), 1);
+        assert_eq!(String::from_utf8(err).unwrap(), "closed\nclosed\nclosed\n");
     }
 
     struct Broken;

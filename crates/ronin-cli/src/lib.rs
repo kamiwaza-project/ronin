@@ -85,6 +85,9 @@ enum Leaf {
     JobDeployments,
     JobInspect,
     JobHistory,
+    JobPlan,
+    JobRun,
+    JobValidate,
     AllocStatus,
     EvalList,
     EvalStatus,
@@ -94,6 +97,11 @@ enum Leaf {
 /// The commands without a group: name, command, summary (ronin's words).
 const TOP: &[(&str, Leaf, &str)] = &[
     ("agent", Leaf::Agent, "Run an agent (only -dev so far)"),
+    (
+        "run",
+        Leaf::JobRun,
+        "Register a job and follow it (job run)",
+    ),
     ("status", Leaf::Status, "List the jobs"),
     (
         "version",
@@ -134,7 +142,14 @@ const GROUPS: &[Group] = &[
             ),
             ("history", Leaf::JobHistory, "List a job's versions"),
             ("inspect", Leaf::JobInspect, "Print a job as JSON"),
+            (
+                "plan",
+                Leaf::JobPlan,
+                "Show what registering a job would do",
+            ),
+            ("run", Leaf::JobRun, "Register a job and follow it"),
             ("status", Leaf::JobStatus, "List the jobs or show one"),
+            ("validate", Leaf::JobValidate, "Check a job file"),
         ],
     ),
     (
@@ -246,6 +261,18 @@ fn dispatch(
         Leaf::JobHistory => exit(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::job_history(&a, env, out, err)),
+        ),
+        Leaf::JobPlan => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_plan(&a, env, out, err)),
+        ),
+        Leaf::JobRun => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_run(&a, env, out, err)),
+        ),
+        Leaf::JobValidate => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_validate(&a, env, out, err)),
         ),
         Leaf::AllocStatus => exit(
             parse(name, about, args, out, err)
