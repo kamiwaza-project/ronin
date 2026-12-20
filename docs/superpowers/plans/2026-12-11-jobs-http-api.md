@@ -3043,7 +3043,7 @@ Not in H18:
   - Each object appears at most once per frame, with its last value in the transaction.
 - **Q113 (which writes emit which events; recorded where the table says so, provisional otherwise):**
   - The table above, with the job/evaluation split for the writes it names.
-  - ronin's scale is one write. It emits `JobRegistered` with the split, and no scaling event. Revised by H21 Task 106 (Q134): a scale is three writes, the job (`JobRegistered`), its evaluation (`EvaluationUpdated`, provisional: no recording streams a scale) and the scaling event, which stores nothing and emits nothing.
+  - A scale is three writes (H21 Task 106, Q134): the job, which emits `JobRegistered` with the split; its evaluation, which emits `EvaluationUpdated` (provisional: no recording streams a scale); then the scaling event, an index-only write that stores nothing and emits no event.
   - Provisional:
     - expired evaluations written as failed are `EvaluationUpdated`;
     - a node purge is `NodeDeregistration` (from the docs' type list);
@@ -3897,6 +3897,8 @@ Probed 2026-12-19 against `hashicorp/nomad:2.0.7` (`-dev`), unplaceable jobs in 
   - A dispatch with `Payload` `""` or `null` is a dispatch without one.
 - **Q134 (writes, recorded):**
   - An unchanged registration answers `JobModifyIndex` with the stored job's `ModifyIndex`, and rewrites neither the job nor its version. This revises Q124's provisional half, and corrects Task 102's "the stored `JobModifyIndex`".
+    - Provisional (Task 106): when the registration's own write moves the job's status (a `dead` job's new evaluation makes it `pending`), the answer names that write's index, the job's `ModifyIndex` after it. The recordings cannot tell before from after.
+    - The scale answer carries `KnownLeader: true`, unlike register's `false` (`scale-same`, `scale-two`).
   - A scale writes a new version even when the count is unchanged, revising Task 102.
     - The answer has three ranks: `JobModifyIndex` (the job), `EvalCreateIndex` (its evaluation), and `Index` after both.
     - ronin may take the last index with a write of its own: scaling events are still not stored (Q42).

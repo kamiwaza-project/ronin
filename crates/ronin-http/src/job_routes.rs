@@ -317,9 +317,11 @@ pub async fn scale(
         if !job.task_groups.iter().flatten().any(|g| g.name == *group) {
             return bad(ERR_SCALE_NO_SUCH_GROUP);
         }
+        // KnownLeader as a scale with a count answers it (provisional).
         let body = JobRegisterResponse {
             index: state.index(),
             job_modify_index: job.job_modify_index,
+            known_leader: api.known_leader(),
             ..JobRegisterResponse::default()
         };
         return Ok(json_write(state.index(), &body));
@@ -336,8 +338,11 @@ pub async fn scale(
         enforce_index: request.enforce_index.then_some(request.job_modify_index),
     })
     .await?;
+    // Unlike register's, the answer knows the leader (recorded
+    // `scale-same`, `scale-two`).
     let mut answer = JobRegisterResponse {
         job_modify_index: job_index,
+        known_leader: api.known_leader(),
         ..JobRegisterResponse::default()
     };
     // A periodic or parameterized parent gets no evaluation: its write

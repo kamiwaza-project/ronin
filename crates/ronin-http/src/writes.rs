@@ -101,6 +101,9 @@ pub async fn register(
     // The job's ModifyIndex: a written job's is the write's index, an
     // unchanged one's its last change, its status's included (recorded
     // `system.json` `sj-unchanged`; `backlog` `ur-again`; plan Q134).
+    // Provisional: an unchanged job whose status this write moves answers
+    // this write's own index; the recordings cannot tell the status
+    // before from after.
     let job_modify_index = applied
         .jobs
         .iter()

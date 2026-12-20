@@ -471,7 +471,7 @@ mod scale {
     }
 
     // req: API-002 (a scale to the current count writes the job as a new
-    // version; the answer ranks the job's write, then its evaluation's,
+    // version; the answer has the recorded keys and KnownLeader, and ranks the job's write, then its evaluation's,
     // then its own index, one apart with nothing else writing; a second
     // same-count scale enforcing the first answer's JobModifyIndex is
     // accepted: recorded `backlog` `scale-same`, `scale-same-done`,
@@ -482,6 +482,10 @@ mod scale {
         ok(&api, "PUT", "/v1/jobs", &web(1)).await;
         let got = ok(&api, "POST", "/v1/job/web/scale", &request(1)).await;
         let want = common::recorded("backlog", "scale-same")["body"].clone();
+        assert_eq!(keys(&got), keys(&want));
+        for key in ["KnownLeader", "LastContact", "NextToken", "Warnings"] {
+            assert_eq!(got[key], want[key], "{key}");
+        }
         let rank = |v: &Value, key: &str| common::index_of(v[key].as_str().unwrap());
         let job_index = got["JobModifyIndex"].as_u64().unwrap();
         for (key, step) in [("EvalCreateIndex", 1), ("Index", 2)] {
@@ -561,6 +565,7 @@ mod scale {
             ),
             (&json!(""), &json!(0), &json!(before), &json!(1))
         );
+        assert_eq!(got["KnownLeader"], true, "as a scale with a count");
         let (status, body) = status_and_text(
             &api,
             "POST",

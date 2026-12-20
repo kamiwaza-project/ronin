@@ -660,6 +660,9 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
             job_id,
             eval_id,
         } => {
+            // A separate log write: a registration since the scale makes
+            // it name the newer job's JobModifyIndex, as separate Raft
+            // entries would.
             let job = txn.state().job(&namespace, &job_id).cloned();
             if let Some(job) = job.filter(|j| !is_parent(j)) {
                 let e = job_eval(eval_id, &job, TRIGGER_JOB_SCALING, now);
@@ -1201,6 +1204,8 @@ fn register(txn: &mut Txn<'_>, r: Registration, now: i64, applied: &mut Applied)
     if let Some(id) = r.eval_id {
         let mut e = job_eval(id, &job, r.trigger, now);
         if unchanged {
+            // Its blocked follow-ups inherit the 0 (`eval_writes::child`;
+            // unrecorded, provisional).
             e.job_modify_index = 0;
         }
         applied.evals.push(eval(txn, e));
