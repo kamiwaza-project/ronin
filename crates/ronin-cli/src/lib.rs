@@ -268,9 +268,8 @@ fn top_usage() -> String {
 
 /// A group's usage (ronin's own text, CR-6).
 fn group_usage(group: &str, summary: &str, subs: &[(&str, Leaf, &str)]) -> String {
-    let mut text = format!(
-        "Usage: ronin {group} <subcommand> [options] [args]\n\n{summary}.\n\nSubcommands:\n"
-    );
+    let mut text =
+        format!("ronin {group}: {summary}.\n\nRun one of these, then its flags and arguments:\n");
     for (name, _, about) in subs {
         let _ = writeln!(text, "    {name:<10} {about}");
     }
@@ -343,7 +342,7 @@ mod tests {
             let (code, out, err) = run_args(args);
             assert_eq!(code, Outcome::Exit(1));
             assert!(
-                out.starts_with(&format!("Usage: ronin {} <subcommand>", args[1])),
+                out.starts_with(&format!("ronin {}: Work with ", args[1])),
                 "{out}"
             );
             assert_eq!(err, "");
