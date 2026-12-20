@@ -1,7 +1,7 @@
-//! Search, `PUT|POST /v1/search` (public search API docs
-//! <https://developer.hashicorp.com/nomad/api-docs/search>; recorded
+//! Search, `PUT|POST /v1/search` and `/v1/search/fuzzy` (public search API
+//! docs <https://developer.hashicorp.com/nomad/api-docs/search>; recorded
 //! `search.toml`, `docs/protocol/http-api.md` "Search"; jobs HTTP API plan
-//! Q138, Q139, Q141).
+//! Q138–Q141).
 //!
 //! A request names a [`Context`], or `all` for every one. Its body is read
 //! as Go's decoder reads it ([`crate::gojson`]): an empty body is 400
@@ -37,6 +37,27 @@
 //!   `prefix-zz-deployment`, `prefix-zz-all`). An odd number scans as
 //!   under `all`, also in a single context (`g`: `prefix-g-evals-late`;
 //!   for a prefix of hex digits this is provisional).
+//!
+//! Fuzzy search ([`fuzzy`], Q140) needs a `Text` of at least [`MIN_TERM`]
+//! characters, checked before the context: a shorter one, a `null` body's
+//! included, is the 500 of [`too_short`] (`fuzzy-short`, `fuzzy-bracket`).
+//! It finds the text anywhere in a name, without case and never as a
+//! pattern (`fuzzy-ALP`, `fuzzy-lph`, `fuzzy-dot-star`):
+//!
+//! - Each context scans its first [`LIMIT`] objects in ID order, as prefix
+//!   search under `all` does; the jobs context also answers the keys
+//!   `groups`, `tasks`, `services` and `commands`. A key is truncated when
+//!   the next object would have matched under it (`fuzzy-t1`, `fuzzy-t0`,
+//!   `fuzzy-true`). `Truncations` holds every searched context, and a
+//!   derived key only when it is `true` (`fuzzy-grp`).
+//! - A key's matches come by position, then length, both in characters,
+//!   then by ID; equal ranks keep the scan's order (`fuzzy-ab`,
+//!   `fuzzy-sleep`). How positions past the start rank is provisional.
+//! - `Matches` holds the keys with matches, and as `[]` the contexts fuzzy
+//!   search never matches: evaluations, deployments, volumes, scaling
+//!   policies and host volumes (`fuzzy-zzzz-all`, `fuzzy-alp-evals`;
+//!   the last three alone are provisional). `plugins` is never there
+//!   (`fuzzy-alp-plugins`).
 
 use std::collections::BTreeMap;
 
@@ -45,11 +66,13 @@ use axum::extract::State;
 use axum::http::HeaderValue;
 use axum::response::Response;
 use ronin_state::Table;
+use ronin_structs::variable::Variable;
+use ronin_structs::{Allocation, Deployment, Evaluation, Job, Namespace, Node, NodePool};
 use serde::Serialize;
 
 use crate::Api;
 use crate::blocking::HEADER_LAST_CONTACT;
-use crate::gojson::{self, Node, fold_eq, unmarshal, value_unmarshal};
+use crate::gojson::{self, fold_eq, unmarshal, value_unmarshal};
 use crate::jobs::{GivenNamespace, NAMESPACE_ANY};
 use crate::query::Query;
 use crate::response::{ApiError, DEFAULT_NAMESPACE, json_read};
@@ -300,8 +323,8 @@ pub struct Request {
 /// Go's text for a body it cannot decode, or a field of the wrong type.
 pub fn request(raw: &[u8], kind: Kind) -> Result<Request, String> {
     let members = match gojson::decode(raw)? {
-        Node::Null => return Ok(Request::default()),
-        Node::Object(members) => members,
+        gojson::Node::Null => return Ok(Request::default()),
+        gojson::Node::Object(members) => members,
         other => return Err(value_unmarshal(other.kind(), kind.go_type())),
     };
     let mut request = Request::default();
@@ -318,8 +341,8 @@ pub fn request(raw: &[u8], kind: Kind) -> Result<Request, String> {
             continue;
         };
         match node {
-            Node::String(s) => *slot = s,
-            Node::Null => slot.clear(),
+            gojson::Node::String(s) => *slot = s,
+            gojson::Node::Null => slot.clear(),
             other => return Err(unmarshal(other.kind(), field, go_type)),
         }
     }
@@ -337,10 +360,108 @@ pub struct SearchAnswer {
     pub truncations: BTreeMap<&'static str, bool>,
 }
 
-/// The first `bound` IDs of `context` in `scope` that start with
+/// An object a search looks at.
+#[derive(Debug, Clone, Copy)]
+enum Object<'s> {
+    Job(&'s Job),
+    Variable(&'s Variable),
+    Alloc(&'s Allocation),
+    Eval(&'s Evaluation),
+    Deployment(&'s Deployment),
+    Node(&'s Node),
+    NodePool(&'s NodePool),
+    Namespace(&'s Namespace),
+}
+
+impl<'s> Object<'s> {
+    /// The ID prefix search answers and objects are ordered by.
+    fn id(self) -> &'s str {
+        match self {
+            Object::Job(j) => &j.id,
+            Object::Variable(v) => &v.path,
+            Object::Alloc(a) => &a.id,
+            Object::Eval(e) => &e.id,
+            Object::Deployment(d) => &d.id,
+            Object::Node(n) => &n.id,
+            Object::NodePool(p) => &p.name,
+            Object::Namespace(n) => &n.name,
+        }
+    }
+}
+
+/// The first `bound` objects of `context` in `scope` whose ID starts with
 /// `prefix`, in ID order. Each table is read in its own order; only the
-/// IDs of several namespaces are merged and sorted (by ID, a duplicate in
-/// namespace order).
+/// objects of several namespaces are merged and sorted (by ID, a duplicate
+/// in namespace order).
+fn objects<'s>(
+    state: &'s ronin_state::State,
+    scope: &'s Scope,
+    context: Context,
+    prefix: &'s str,
+    bound: usize,
+) -> Vec<Object<'s>> {
+    let first = |objects: &mut dyn Iterator<Item = Object<'s>>| objects.take(bound).collect();
+    let merged = |objects: &mut dyn Iterator<Item = Object<'s>>| {
+        let mut objects: Vec<Object<'s>> = objects.collect();
+        objects.sort_by(|a, b| a.id().cmp(b.id()));
+        objects.truncate(bound);
+        objects
+    };
+    let named = |object: &Object<'_>| object.id().starts_with(prefix);
+    match (context, scope) {
+        (Context::Jobs, Scope::Namespace(ns)) => {
+            first(&mut state.jobs_by_prefix(ns, prefix).map(|j| Object::Job(j)))
+        }
+        (Context::Jobs, Scope::Any) => {
+            merged(&mut state.jobs().map(|j| Object::Job(j)).filter(named))
+        }
+        (Context::Vars, Scope::Namespace(ns)) => first(
+            &mut state
+                .variables(Some(ns), prefix)
+                .map(|v| Object::Variable(v)),
+        ),
+        (Context::Vars, Scope::Any) => {
+            merged(&mut state.variables(None, prefix).map(|v| Object::Variable(v)))
+        }
+        (Context::Allocs, _) => first(
+            &mut state
+                .allocs_by_prefix(prefix)
+                .filter(|a| scope.covers(&a.namespace))
+                .map(|a| Object::Alloc(a)),
+        ),
+        (Context::Evals, _) => first(
+            &mut state
+                .evals_by_prefix(prefix)
+                .filter(|e| scope.covers(&e.namespace))
+                .map(|e| Object::Eval(e)),
+        ),
+        (Context::Deployment, _) => first(
+            &mut state
+                .deployments_by_prefix(prefix)
+                .filter(|d| scope.covers(&d.namespace))
+                .map(|d| Object::Deployment(d)),
+        ),
+        (Context::Nodes, _) => first(&mut state.nodes_by_prefix(prefix).map(|n| Object::Node(n))),
+        (Context::NodePools, _) => first(
+            &mut state
+                .node_pools()
+                .map(|p| Object::NodePool(p))
+                .filter(named),
+        ),
+        (Context::Namespaces, _) => first(
+            &mut state
+                .namespaces()
+                .map(|n| Object::Namespace(n))
+                .filter(named),
+        ),
+        (
+            Context::Plugins | Context::Volumes | Context::ScalingPolicy | Context::HostVolumes,
+            _,
+        ) => Vec::new(),
+    }
+}
+
+/// The IDs of [`objects`].
 fn ordered(
     state: &ronin_state::State,
     scope: &Scope,
@@ -348,60 +469,10 @@ fn ordered(
     prefix: &str,
     bound: usize,
 ) -> Vec<String> {
-    let first = |ids: &mut dyn Iterator<Item = String>| ids.take(bound).collect();
-    let merged = |ids: &mut dyn Iterator<Item = String>| {
-        let mut ids: Vec<String> = ids.collect();
-        ids.sort();
-        ids.truncate(bound);
-        ids
-    };
-    let named = |name: &String| name.starts_with(prefix);
-    match (context, scope) {
-        (Context::Jobs, Scope::Namespace(ns)) => {
-            first(&mut state.jobs_by_prefix(ns, prefix).map(|j| j.id.clone()))
-        }
-        (Context::Jobs, Scope::Any) => merged(
-            &mut state
-                .jobs()
-                .filter(|j| j.id.starts_with(prefix))
-                .map(|j| j.id.clone()),
-        ),
-        (Context::Vars, Scope::Namespace(ns)) => {
-            first(&mut state.variables(Some(ns), prefix).map(|v| v.path.clone()))
-        }
-        (Context::Vars, Scope::Any) => {
-            merged(&mut state.variables(None, prefix).map(|v| v.path.clone()))
-        }
-        (Context::Allocs, _) => first(
-            &mut state
-                .allocs_by_prefix(prefix)
-                .filter(|a| scope.covers(&a.namespace))
-                .map(|a| a.id.clone()),
-        ),
-        (Context::Evals, _) => first(
-            &mut state
-                .evals_by_prefix(prefix)
-                .filter(|e| scope.covers(&e.namespace))
-                .map(|e| e.id.clone()),
-        ),
-        (Context::Deployment, _) => first(
-            &mut state
-                .deployments_by_prefix(prefix)
-                .filter(|d| scope.covers(&d.namespace))
-                .map(|d| d.id.clone()),
-        ),
-        (Context::Nodes, _) => first(&mut state.nodes_by_prefix(prefix).map(|n| n.id.clone())),
-        (Context::NodePools, _) => {
-            first(&mut state.node_pools().map(|p| p.name.clone()).filter(named))
-        }
-        (Context::Namespaces, _) => {
-            first(&mut state.namespaces().map(|n| n.name.clone()).filter(named))
-        }
-        (
-            Context::Plugins | Context::Volumes | Context::ScalingPolicy | Context::HostVolumes,
-            _,
-        ) => Vec::new(),
-    }
+    objects(state, scope, context, prefix, bound)
+        .into_iter()
+        .map(|o| o.id().to_owned())
+        .collect()
 }
 
 /// How a context searches a prefix (module docs).
@@ -471,6 +542,164 @@ pub fn prefix(
     answer
 }
 
+/// The most matches a fuzzy search key answers (the `search` block's
+/// documented `limit_results`; provisional: never reached first in the
+/// recording, Q140).
+pub const LIMIT_RESULTS: usize = 100;
+
+/// The 500 text for a fuzzy search text of `got` characters (recorded
+/// `fuzzy-short`).
+#[must_use]
+pub fn too_short(got: usize) -> String {
+    format!("fuzzy search query must be at least {MIN_TERM} characters, got {got}")
+}
+
+/// One fuzzy search match: an `ID` and, except for namespaces, the
+/// `Scope` that places it (recorded, Q140).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FuzzyMatch {
+    /// The matched name.
+    #[serde(rename = "ID")]
+    pub id: String,
+    /// Where it is: the namespace, the job, the group, the task, as the
+    /// kind of match has them.
+    #[serde(rename = "Scope", skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<String>>,
+}
+
+/// A fuzzy search's result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FuzzySearchAnswer {
+    /// The answer's index (Q138).
+    pub index: u64,
+    /// The matches by key: a context, or one of the keys the jobs context
+    /// derives (`groups`, `tasks`, `services`, `commands`).
+    pub matches: BTreeMap<&'static str, Vec<FuzzyMatch>>,
+    /// Whether a key's matches were cut short: every searched context, and
+    /// a derived key when it is `true`.
+    pub truncations: BTreeMap<&'static str, bool>,
+}
+
+/// A name an object offers to fuzzy search: its key, the name, and the
+/// match's `Scope`.
+type Name = (&'static str, String, Option<Vec<String>>);
+
+/// The names of `object` that fuzzy search matches (recorded, Q140): a
+/// job's ID, its groups, tasks, task services and task commands
+/// (`Config.command`); a node's and an allocation's name; a node pool's
+/// and a namespace's name; a variable's path. Evaluations and deployments
+/// offer none.
+fn names(object: Object<'_>) -> Vec<Name> {
+    let owned = |parts: &[&str]| Some(parts.iter().map(|&p| p.to_owned()).collect());
+    match object {
+        Object::Job(job) => {
+            let ns = job.namespace.as_str();
+            let id = job.id.as_str();
+            let mut names = vec![("jobs", job.id.clone(), owned(&[ns, id]))];
+            for group in job.task_groups.iter().flatten() {
+                let g = group.name.as_str();
+                names.push(("groups", group.name.clone(), owned(&[ns, id])));
+                for task in group.tasks.iter().flatten() {
+                    let t = task.name.as_str();
+                    names.push(("tasks", task.name.clone(), owned(&[ns, id, g])));
+                    for service in task.services.iter().flatten() {
+                        names.push(("services", service.name.clone(), owned(&[ns, id, g, t])));
+                    }
+                    let command = task
+                        .config
+                        .as_ref()
+                        .and_then(|c| c.get("command"))
+                        .and_then(ronin_structs::go::Opaque::as_str);
+                    if let Some(command) = command {
+                        names.push(("commands", command.to_owned(), owned(&[ns, id, g, t])));
+                    }
+                }
+            }
+            names
+        }
+        Object::Variable(v) => vec![("vars", v.path.clone(), owned(&[&v.namespace, &v.path]))],
+        Object::Alloc(a) => vec![("allocs", a.name.clone(), owned(&[&a.namespace, &a.id]))],
+        Object::Node(n) => vec![("nodes", n.name.clone(), owned(&[&n.id]))],
+        Object::NodePool(p) => vec![("node_pools", p.name.clone(), owned(&[&p.name]))],
+        Object::Namespace(n) => vec![("namespaces", n.name.clone(), None)],
+        Object::Eval(_) | Object::Deployment(_) => Vec::new(),
+    }
+}
+
+/// Where the case-folded `text` occurs in `name`, in characters, if it
+/// does: matched literally, never as a pattern (Q140).
+fn position(name: &str, text: &str) -> Option<usize> {
+    let folded = name.to_lowercase();
+    folded
+        .char_indices()
+        .position(|(i, _)| folded.get(i..).is_some_and(|rest| rest.starts_with(text)))
+}
+
+/// The contexts fuzzy search answers `[]` for, matched or not (recorded
+/// `fuzzy-zzzz-all`, `fuzzy-alp-evals`, `fuzzy-alp-deployment`; for
+/// volumes, scaling policies and host volumes alone provisional, Q141).
+const ALWAYS_EMPTY: [Context; 5] = [
+    Context::Evals,
+    Context::Deployment,
+    Context::Volumes,
+    Context::ScalingPolicy,
+    Context::HostVolumes,
+];
+
+/// Fuzzy search: the names of `contexts` in `scope` that contain `text`,
+/// without case (module docs).
+#[must_use]
+pub fn fuzzy(
+    state: &ronin_state::State,
+    scope: &Scope,
+    text: &str,
+    contexts: Contexts,
+) -> FuzzySearchAnswer {
+    let text = text.to_lowercase();
+    let mut answer = FuzzySearchAnswer {
+        index: contexts.index(state),
+        ..FuzzySearchAnswer::default()
+    };
+    // Each key's matches with their rank: the position, then the length.
+    let mut found: BTreeMap<&'static str, Vec<(usize, usize, FuzzyMatch)>> = BTreeMap::new();
+    for context in contexts.list() {
+        answer.truncations.insert(context.key(), false);
+        if ALWAYS_EMPTY.contains(&context) {
+            found.entry(context.key()).or_default();
+        }
+        // One more than the scan tells which keys it cut short.
+        let scanned = objects(state, scope, context, "", LIMIT + 1);
+        for (n, object) in scanned.into_iter().enumerate() {
+            for (key, id, place) in names(object) {
+                let Some(at) = position(&id, &text) else {
+                    continue;
+                };
+                if n == LIMIT {
+                    answer.truncations.insert(key, true);
+                } else {
+                    let length = id.chars().count();
+                    let m = FuzzyMatch { id, scope: place };
+                    found.entry(key).or_default().push((at, length, m));
+                }
+            }
+        }
+    }
+    for (key, mut ranked) in found {
+        // Stable: equal IDs keep the scan's order (`fuzzy-sleep`). An
+        // exact match is the one at 0 with the text's length, so it
+        // comes first.
+        ranked.sort_by(|a, b| (a.0, a.1, &a.2.id).cmp(&(b.0, b.1, &b.2.id)));
+        if ranked.len() > LIMIT_RESULTS {
+            ranked.truncate(LIMIT_RESULTS);
+            answer.truncations.insert(key, true);
+        }
+        answer
+            .matches
+            .insert(key, ranked.into_iter().map(|(_, _, m)| m).collect());
+    }
+    answer
+}
+
 /// A search's answer body (recorded shape).
 #[derive(Debug, Serialize)]
 struct Body<'a, M: Serialize> {
@@ -525,6 +754,34 @@ pub async fn prefix_search(
     let scope = Scope::of(given.namespace.as_deref(), &request.namespace);
     let state = api.reader().snapshot();
     let answer = prefix(&state, &scope, &request.prefix, contexts);
+    Ok(reply(
+        &api,
+        answer.index,
+        &answer.matches,
+        &answer.truncations,
+    ))
+}
+
+/// `PUT|POST /v1/search/fuzzy`: fuzzy search (module docs).
+///
+/// # Errors
+/// [`ApiError::BadRequest`] for a body Go cannot decode;
+/// [`ApiError::Refused`] for a text shorter than [`MIN_TERM`] characters,
+/// then for an unknown context.
+pub async fn fuzzy_search(
+    State(api): State<Api>,
+    Query(given): Query<GivenNamespace>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request = request(&body, Kind::Fuzzy).map_err(ApiError::BadRequest)?;
+    let length = request.text.chars().count();
+    if length < MIN_TERM {
+        return Err(ApiError::Refused(too_short(length)));
+    }
+    let contexts = Contexts::parse(&request.context)?;
+    let scope = Scope::of(given.namespace.as_deref(), &request.namespace);
+    let state = api.reader().snapshot();
+    let answer = fuzzy(&state, &scope, &request.text, contexts);
     Ok(reply(
         &api,
         answer.index,

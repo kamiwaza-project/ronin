@@ -341,6 +341,10 @@ fn operator_and_agent_routes() -> Router<Api> {
             "/v1/search",
             put(search::prefix_search).post(search::prefix_search),
         )
+        .route(
+            "/v1/search/fuzzy",
+            put(search::fuzzy_search).post(search::fuzzy_search),
+        )
         .route("/v1/system/gc", put(system::gc))
         .route(
             "/v1/system/reconcile/summaries",

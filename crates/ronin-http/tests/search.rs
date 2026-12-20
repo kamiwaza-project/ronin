@@ -1,6 +1,7 @@
-//! Prefix search, `PUT|POST /v1/search` (API-001…004; public search API
-//! docs <https://developer.hashicorp.com/nomad/api-docs/search>; recorded
-//! `search.toml`; jobs HTTP API plan Q138, Q139, Q141).
+//! Prefix and fuzzy search, `PUT|POST /v1/search` and `/v1/search/fuzzy`
+//! (API-001…004; public search API docs
+//! <https://developer.hashicorp.com/nomad/api-docs/search>; recorded
+//! `search.toml`; jobs HTTP API plan Q138–Q141).
 
 #![allow(
     clippy::unwrap_used,
@@ -22,8 +23,9 @@ use axum::response::Response;
 use common::{api, concrete, index_of, json_of, recording, send_raw, text};
 use ronin_http::{Api, router};
 use ronin_state::{StateReader, StateStore, Txn};
+use ronin_structs::go::Opaque;
 use ronin_structs::variable::Variable;
-use ronin_structs::{Deployment, Evaluation, Job, Namespace, NodePool};
+use ronin_structs::{Deployment, Evaluation, Job, Namespace, NodePool, Service, Task, TaskGroup};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -38,6 +40,55 @@ fn job(namespace: &str, id: &str) -> Job {
         name: id.into(),
         namespace: namespace.into(),
         ..Default::default()
+    }
+}
+
+/// A job of the recorded shape: one group with one task that runs
+/// `command`, the task's services named `services`.
+fn task_job(
+    namespace: &str,
+    id: &str,
+    group: &str,
+    task: &str,
+    command: &str,
+    services: &[&str],
+) -> Job {
+    Job {
+        task_groups: Some(vec![TaskGroup {
+            name: group.into(),
+            tasks: Some(vec![Task {
+                name: task.into(),
+                config: Some(
+                    [("command".to_owned(), Opaque::str(command))]
+                        .into_iter()
+                        .collect(),
+                ),
+                services: Some(
+                    services
+                        .iter()
+                        .map(|s| Service {
+                            name: (*s).into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }]),
+        ..job(namespace, id)
+    }
+}
+
+/// A recorded job as `search.toml` writes it: `alpha` and `alpine` run
+/// `/bin/sleep` in `web-grp`/`server-task`, `runner` runs `/bin/sleep` in
+/// `g`/`t` with the service `svc-runner`, every other job `/bin/true` in
+/// `g`/`t`.
+fn recorded_job(namespace: &str, id: &str) -> Job {
+    match id {
+        "alpha" | "alpine" => task_job(namespace, id, "web-grp", "server-task", "/bin/sleep", &[]),
+        "runner" => task_job(namespace, id, "g", "t", "/bin/sleep", &["svc-runner"]),
+        _ => task_job(namespace, id, "g", "t", "/bin/true", &[]),
     }
 }
 
@@ -111,9 +162,9 @@ fn early_store() -> StateStore {
     });
     at(&mut store, 20, |t| {
         for id in EARLY_JOBS {
-            t.upsert_job(job("default", id));
+            t.upsert_job(recorded_job("default", id));
         }
-        t.upsert_job(job("apps", "alpaca"));
+        t.upsert_job(recorded_job("apps", "alpaca"));
     });
     at(&mut store, 21, |t| {
         for (n, id) in (100..).zip(EARLY_JOBS) {
@@ -134,7 +185,7 @@ fn late_store() -> StateStore {
     let mut store = early_store();
     at(&mut store, 71, |t| {
         for id in t_jobs() {
-            t.upsert_job(job("default", &id));
+            t.upsert_job(recorded_job("default", &id));
         }
     });
     at(&mut store, 72, |t| {
@@ -194,9 +245,10 @@ async fn as_recorded(r: Response, name: &str) {
     );
     assert_eq!(
         header(&r, "x-nomad-index"),
+        // A literal 0 is no placeholder (`fuzzy-alp-plugins`).
         headers["x-nomad-index"]
             .as_str()
-            .map(|i| index_of(i).to_string()),
+            .map(|i| i.parse().unwrap_or_else(|_| index_of(i)).to_string()),
         "{name}: index"
     );
     for h in [
@@ -761,13 +813,22 @@ async fn search_reads_one_snapshot() {
         }),
         ..api_of(&StateStore::new())
     };
+    // At least 300 searches, and on until two different states were seen,
+    // so that the check does not depend on how often the writer gets to
+    // run; the cap only turns a stuck writer into a failure.
     let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..300 {
+    let mut searches = 0_u32;
+    while searches < 300 || seen.len() < 2 {
+        assert!(searches < 1_000_000, "the writer made no progress");
+        searches += 1;
         let (_, body) = search(&api, "", &json!({"Prefix": "j", "Context": "jobs"})).await;
         let index = body["Index"].as_u64().unwrap();
         if index > 0 {
             assert_eq!(body["Matches"]["jobs"], json!([format!("j{index:06}")]));
             seen.insert(index);
+        }
+        if seen.len() < 2 {
+            std::thread::yield_now();
         }
     }
     done.store(true, Ordering::SeqCst);
@@ -808,6 +869,50 @@ async fn special_characters_match_literally() {
     assert_eq!(matches, json!({"vars": ["app/db", "app/x/y"]}));
     let (matches, _) = found(&api, "", "app", "vars").await;
     assert_eq!(matches, json!({"vars": ["app/db", "app/x/y", "apple"]}));
+
+    // Fuzzy search matches them literally too (`fuzzy-dot-star`,
+    // `fuzzy-bracket-a`); `[` alone is the 2-character 500
+    // (`fuzzy-bracket`).
+    for (text, want) in [
+        (".*", json!([".*x"])),
+        ("[a", json!(["[a"])),
+        ("\\b", json!(["\\b"])),
+        ("a.", json!(["a.c"])),
+        ("x*", json!(["x*"])),
+        ("a[", Value::Null),
+        (".c", json!(["a.c"])),
+    ] {
+        let (matches, _) = fuzzy_found(&api, "", text, "jobs").await;
+        let ids: Vec<&Value> = matches["jobs"]
+            .as_array()
+            .map(|m| m.iter().map(|m| &m["ID"]).collect())
+            .unwrap_or_default();
+        let want: Vec<&Value> = want
+            .as_array()
+            .map(|w| w.iter().collect())
+            .unwrap_or_default();
+        assert_eq!(ids, want, "fuzzy {text}");
+    }
+    let r = fuzzy_send(&api, "", &json!({"Text": "[", "Context": "jobs"})).await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        text(r).await,
+        "fuzzy search query must be at least 2 characters, got 1"
+    );
+    // A variable path with `/`: fuzzy `db` finds `app/db`.
+    let (matches, _) = fuzzy_found(&api, "", "db", "vars").await;
+    assert_eq!(
+        matches,
+        json!({"vars": [{"ID": "app/db", "Scope": ["default", "app/db"]}]})
+    );
+    let (matches, _) = fuzzy_found(&api, "", "p/", "vars").await;
+    assert_eq!(
+        matches,
+        json!({"vars": [
+            {"ID": "app/db", "Scope": ["default", "app/db"]},
+            {"ID": "app/x/y", "Scope": ["default", "app/x/y"]}
+        ]})
+    );
 }
 
 // req: API-003 (both search bodies decode as Go decodes them: the fuzzy
@@ -910,4 +1015,452 @@ async fn namespaces_of_the_query_and_the_body() {
     assert_eq!(matches["evals"], json!([uuid(1), uuid(2)]));
     let (matches, _) = found(&api, "?namespace=apps", "000", "evals").await;
     assert_eq!(matches["evals"], json!([uuid(2)]));
+
+    // Fuzzy search follows the same rules (observed on the 2.0.7
+    // reference, 2026-12-20): under `*`, `alpaca` twice, `apps` first.
+    for (query, namespace, text, want) in [
+        ("?namespace=default", "apps", "bon", json!({})),
+        (
+            "?namespace=apps",
+            "default",
+            "bon",
+            json!({"jobs": [{"ID": "bonly", "Scope": ["apps", "bonly"]}]}),
+        ),
+        (
+            "",
+            "apps",
+            "bon",
+            json!({"jobs": [{"ID": "bonly", "Scope": ["apps", "bonly"]}]}),
+        ),
+        (
+            "?namespace=*",
+            "",
+            "alp",
+            json!({"jobs": [
+                {"ID": "alpaca", "Scope": ["apps", "alpaca"]},
+                {"ID": "alpaca", "Scope": ["default", "alpaca"]}
+            ]}),
+        ),
+    ] {
+        let r = fuzzy_send(
+            &api,
+            query,
+            &json!({"Text": text, "Context": "jobs", "Namespace": namespace}),
+        )
+        .await;
+        assert_eq!(json_of(r).await["Matches"], want, "{query} {namespace}");
+    }
+}
+
+/// `PUT /v1/search/fuzzy{query}` with the JSON `body`.
+async fn fuzzy_send(api: &Api, query: &str, body: &Value) -> Response {
+    send_raw(
+        api.clone(),
+        "PUT",
+        &format!("/v1/search/fuzzy{query}"),
+        body.to_string().as_bytes(),
+    )
+    .await
+}
+
+/// The `Matches` and `Truncations` of fuzzy `text` over `context`; the
+/// index header is the body's.
+async fn fuzzy_found(api: &Api, query: &str, text: &str, context: &str) -> (Value, Value) {
+    let r = fuzzy_send(api, query, &json!({"Text": text, "Context": context})).await;
+    assert_eq!(r.status(), StatusCode::OK, "{text} over {context}");
+    let index = r.headers().get("x-nomad-index").cloned().unwrap();
+    let body = json_of(r).await;
+    assert_eq!(index.to_str().unwrap(), body["Index"].to_string());
+    (body["Matches"].clone(), body["Truncations"].clone())
+}
+
+/// The IDs of `matches[key]`, in order.
+fn ids_of(matches: &Value, key: &str) -> Vec<String> {
+    matches[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("no {key} in {matches}"))
+        .iter()
+        .map(|m| m["ID"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// req: API-001 (PUT and POST /v1/search/fuzzy), API-002 (the answers'
+// shape), API-003 (its errors), API-004 (the headers): every step on
+// /v1/search/fuzzy as recorded (Q138, Q140, Q141)
+#[tokio::test]
+async fn fuzzy_matches_as_recorded() {
+    let early = early_store();
+    let api_early = api(&early);
+    for name in [
+        "fuzzy-zzzz-all",
+        "fuzzy-alp",
+        "fuzzy-alp-any",
+        "fuzzy-ALP",
+        "fuzzy-lph",
+        "fuzzy-ab",
+        "fuzzy-grp",
+        "fuzzy-task",
+        "fuzzy-sleep",
+        "fuzzy-svc-run",
+        "fuzzy-emp-node-pools",
+        "fuzzy-app-vars",
+        "fuzzy-app-namespaces",
+        "fuzzy-alp-evals",
+        "fuzzy-alp-deployment",
+        "fuzzy-alp-plugins",
+        "fuzzy-post",
+        "fuzzy-dot-star",
+        "fuzzy-bracket-a",
+        "fuzzy-short",
+        "fuzzy-context-bogus",
+        "fuzzy-get",
+        "fuzzy-no-body",
+        "fuzzy-broken-body",
+        "fuzzy-bracket",
+    ] {
+        as_recorded(replay(&api_early, name).await, name).await;
+    }
+    let late = late_store();
+    let api_late = api(&late);
+    for name in ["fuzzy-t1", "fuzzy-t2", "fuzzy-t0", "fuzzy-true"] {
+        as_recorded(replay(&api_late, name).await, name).await;
+    }
+    // A `null` body is an empty request: the text's 500 with `got 0`, not
+    // the context's (observed on the 2.0.7 reference, 2026-12-20,
+    // `docs/protocol/http-api.md` "Search"), so the text is checked first.
+    for body in ["null", r#"{"Text":null,"Context":"bogus"}"#] {
+        let r = send_raw(
+            api_early.clone(),
+            "PUT",
+            "/v1/search/fuzzy",
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(
+            text(r).await,
+            "fuzzy search query must be at least 2 characters, got 0",
+            "{body}"
+        );
+    }
+    // The fuzzy body's `Prefix` is decoded and then not searched.
+    let r = fuzzy_send(
+        &api_early,
+        "",
+        &json!({"Text": "lph", "Prefix": "zz", "Context": "jobs"}),
+    )
+    .await;
+    assert_eq!(ids_of(&json_of(r).await["Matches"], "jobs"), ["alpha"]);
+}
+
+// req: API-002 (fuzzy matches are ordered: an exact match, then the match's
+// position, then the length, then the ID; Q140, recorded `fuzzy-ab`)
+#[tokio::test]
+async fn fuzzy_orders_exact_then_position_then_length_then_id() {
+    let ids: Vec<String> = [
+        "xxab", "zab", "abxxx", "xab", "yab", "abz", "xabxxxxx", "ab", "AB", "nothing",
+    ]
+    .map(String::from)
+    .to_vec();
+    let store = jobs_store(&ids);
+    let api = api(&store);
+    let (matches, truncations) = fuzzy_found(&api, "", "ab", "jobs").await;
+    assert_eq!(
+        ids_of(&matches, "jobs"),
+        [
+            "AB", "ab", "abz", "abxxx", "xab", "yab", "zab", "xabxxxxx", "xxab"
+        ]
+    );
+    assert_eq!(truncations, json!({"jobs": false}));
+    // The same with the text in capitals.
+    let (upper, _) = fuzzy_found(&api, "", "AB", "jobs").await;
+    assert_eq!(upper, matches);
+    // An exact match comes first, whatever its ID's order.
+    let store = jobs_store(&["xab".into(), "zxab".into(), "xabz".into()]);
+    let (matches, _) = fuzzy_found(&api_of(&store), "", "xab", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs"), ["xab", "xabz", "zxab"]);
+}
+
+/// The jobs of the scan: `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`,
+/// `runner`, `t01`–`t25`, `xab`, of the recorded shapes.
+fn scan_store() -> StateStore {
+    let mut ids: Vec<String> = ["ab", "abxxx", "abz", "alpha", "alpine", "beta", "runner"]
+        .map(String::from)
+        .to_vec();
+    ids.extend(t_jobs());
+    ids.push("xab".into());
+    let mut store = StateStore::new();
+    at(&mut store, 5, |t| {
+        for id in &ids {
+            t.upsert_job(recorded_job("default", id));
+        }
+    });
+    store
+}
+
+// req: API-002 (fuzzy search scans the first 20 objects of a context in ID
+// order; a key is truncated when the 21st would have matched under it;
+// Q140, recorded `fuzzy-t1`, `fuzzy-t2`, `fuzzy-t0`, `fuzzy-true`)
+#[tokio::test]
+async fn fuzzy_scans_twenty_objects() {
+    let store = scan_store();
+    let api = api(&store);
+    let (matches, truncations) = fuzzy_found(&api, "", "t2", "jobs").await;
+    assert_eq!(matches, json!({}));
+    assert_eq!(truncations, json!({"jobs": false}));
+    let (matches, truncations) = fuzzy_found(&api, "", "t1", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs"), ["t10", "t11", "t12", "t13"]);
+    assert_eq!(truncations, json!({"jobs": true}));
+    let (matches, truncations) = fuzzy_found(&api, "", "t0", "jobs").await;
+    let nine: Vec<String> = t_jobs().into_iter().take(9).collect();
+    assert_eq!(ids_of(&matches, "jobs"), nine);
+    assert_eq!(truncations, json!({"jobs": false}));
+    let (matches, truncations) = fuzzy_found(&api, "", "true", "jobs").await;
+    assert_eq!(matches.as_object().unwrap().len(), 1);
+    let scopes: Vec<String> = matches["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            assert_eq!(m["ID"], "/bin/true");
+            m["Scope"][1].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let mut want: Vec<String> = ["ab", "abxxx", "abz", "beta"].map(String::from).to_vec();
+    want.extend(t_jobs().into_iter().take(13));
+    assert_eq!(scopes, want);
+    assert_eq!(truncations, json!({"commands": true, "jobs": false}));
+    // `xab` lies past the scan; `sleep` does not reach the 21st job.
+    let (matches, _) = fuzzy_found(&api, "", "xa", "jobs").await;
+    assert_eq!(matches, json!({}));
+    let (_, truncations) = fuzzy_found(&api, "", "sleep", "jobs").await;
+    assert_eq!(truncations, json!({"jobs": false}));
+
+    // Exactly 20 jobs are not truncated, even when all match.
+    let twenty: Vec<String> = t_jobs().into_iter().take(20).collect();
+    let store = jobs_store(&twenty);
+    let (matches, truncations) = fuzzy_found(&api_of(&store), "", "t0", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs").len(), 9);
+    assert_eq!(truncations, json!({"jobs": false}));
+    let store = jobs_store(&t_jobs());
+    let (_, truncations) = fuzzy_found(&api_of(&store), "", "t2", "jobs").await;
+    assert_eq!(truncations, json!({"jobs": true}));
+
+    // A key answers at most 100 matches, truncated past that (the
+    // documented `limit_results`; provisional, Q140): one job with 101
+    // groups.
+    let mut store = StateStore::new();
+    at(&mut store, 5, |t| {
+        t.upsert_job(Job {
+            task_groups: Some(
+                (0..101)
+                    .map(|i| TaskGroup {
+                        name: format!("grp{i:03}"),
+                        // A task without a command offers only its name.
+                        tasks: Some(vec![Task {
+                            name: format!("nocmd{i:03}"),
+                            ..Default::default()
+                        }]),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
+            ..job("default", "many")
+        });
+    });
+    let (matches, truncations) = fuzzy_found(&api_of(&store), "", "grp", "jobs").await;
+    let hundred: Vec<String> = (0..100).map(|i| format!("grp{i:03}")).collect();
+    assert_eq!(ids_of(&matches, "groups"), hundred);
+    assert_eq!(truncations, json!({"groups": true, "jobs": false}));
+    // Exactly 100 are not truncated: `grp0` matches `grp000`–`grp099`.
+    let (matches, truncations) = fuzzy_found(&api_of(&store), "", "grp0", "jobs").await;
+    assert_eq!(ids_of(&matches, "groups").len(), 100);
+    assert_eq!(truncations, json!({"jobs": false}));
+    let (matches, truncations) = fuzzy_found(&api_of(&store), "", "grp09", "jobs").await;
+    assert_eq!(ids_of(&matches, "groups").len(), 10);
+    assert_eq!(truncations, json!({"jobs": false}));
+    let (matches, _) = fuzzy_found(&api_of(&store), "", "nocmd000", "jobs").await;
+    assert_eq!(
+        matches,
+        json!({"tasks": [{"ID": "nocmd000", "Scope": ["default", "many", "grp000"]}]})
+    );
+}
+
+// req: API-002 (the Scope of every kind of fuzzy match; Q140, recorded
+// `fuzzy-alp`, `fuzzy-grp`, `fuzzy-task`, `fuzzy-svc-run`, `fuzzy-sleep`,
+// `fuzzy-emp-node-pools`, `fuzzy-app-vars`, `fuzzy-app-namespaces`)
+#[tokio::test]
+async fn fuzzy_scopes() {
+    let mut store = StateStore::new();
+    at(&mut store, 5, |t| {
+        t.upsert_namespace(Namespace {
+            name: "kitns".into(),
+            ..Default::default()
+        });
+        t.upsert_node_pool(NodePool {
+            name: "kitpool".into(),
+            ..Default::default()
+        });
+        t.upsert_job(task_job(
+            "kitns",
+            "kitjob",
+            "kitgrp",
+            "kittask",
+            "/bin/kitcmd",
+            &["kitsvc"],
+        ));
+        t.upsert_variable(variable("kitns", "kit/var"));
+        t.upsert_node(ronin_structs::Node {
+            id: uuid(7),
+            name: "kitnode".into(),
+            ..Default::default()
+        });
+        t.upsert_alloc(ronin_structs::Allocation {
+            id: uuid(8),
+            name: "kitjob.kitgrp[0]".into(),
+            namespace: "kitns".into(),
+            ..Default::default()
+        });
+    });
+    let api = api(&store);
+    let job = ["kitns", "kitjob"];
+    let task = ["kitns", "kitjob", "kitgrp", "kittask"];
+    let want = json!({
+        "allocs": [{"ID": "kitjob.kitgrp[0]", "Scope": ["kitns", uuid(8)]}],
+        "commands": [{"ID": "/bin/kitcmd", "Scope": task}],
+        "deployment": [],
+        "evals": [],
+        "groups": [{"ID": "kitgrp", "Scope": job}],
+        "host_volumes": [],
+        "jobs": [{"ID": "kitjob", "Scope": job}],
+        "namespaces": [{"ID": "kitns"}],
+        "node_pools": [{"ID": "kitpool", "Scope": ["kitpool"]}],
+        "nodes": [{"ID": "kitnode", "Scope": [uuid(7)]}],
+        "scaling_policy": [],
+        "services": [{"ID": "kitsvc", "Scope": task}],
+        "tasks": [{"ID": "kittask", "Scope": ["kitns", "kitjob", "kitgrp"]}],
+        "vars": [{"ID": "kit/var", "Scope": ["kitns", "kit/var"]}],
+        "volumes": [],
+    });
+    let (matches, _) = fuzzy_found(&api, "?namespace=kitns", "kit", "all").await;
+    assert_eq!(matches, want);
+    // Each context alone answers its own keys.
+    for (context, keys) in [
+        ("allocs", &["allocs"][..]),
+        (
+            "jobs",
+            &["commands", "groups", "jobs", "services", "tasks"][..],
+        ),
+        ("namespaces", &["namespaces"][..]),
+        ("node_pools", &["node_pools"][..]),
+        ("nodes", &["nodes"][..]),
+        ("vars", &["vars"][..]),
+        ("evals", &["evals"][..]),
+        ("deployment", &["deployment"][..]),
+        ("volumes", &["volumes"][..]),
+        ("scaling_policy", &["scaling_policy"][..]),
+        ("host_volumes", &["host_volumes"][..]),
+        ("plugins", &[][..]),
+    ] {
+        let (matches, truncations) = fuzzy_found(&api, "?namespace=kitns", "kit", context).await;
+        let got: Vec<&String> = matches.as_object().unwrap().keys().collect();
+        assert_eq!(got, keys, "{context}");
+        for key in keys {
+            assert_eq!(matches[key], want[key], "{context}");
+        }
+        assert_eq!(truncations, json!({context: false}), "{context}");
+    }
+    // Nodes, node pools and namespaces belong to no namespace; the others
+    // stay in theirs.
+    let (matches, _) = fuzzy_found(&api, "", "kit", "all").await;
+    let got: Vec<&String> = matches.as_object().unwrap().keys().collect();
+    assert_eq!(
+        got,
+        [
+            "deployment",
+            "evals",
+            "host_volumes",
+            "namespaces",
+            "node_pools",
+            "nodes",
+            "scaling_policy",
+            "volumes"
+        ]
+    );
+    // Nodes match on their name, allocations on theirs, never on the ID.
+    let (matches, _) = fuzzy_found(&api, "?namespace=kitns", "0000", "all").await;
+    assert_eq!(matches["nodes"], Value::Null);
+    assert_eq!(matches["allocs"], Value::Null);
+}
+
+// req: API-002 (under `all`, the contexts fuzzy search does not match are
+// `[]`, and the truncations hold all twelve; Q140, Q141, recorded
+// `fuzzy-zzzz-all`)
+#[tokio::test]
+async fn fuzzy_under_all_keeps_the_prefix_only_keys() {
+    let store = early_store();
+    let (matches, truncations) = fuzzy_found(&api(&store), "", "zzzz", "all").await;
+    assert_eq!(
+        matches,
+        json!({
+            "deployment": [],
+            "evals": [],
+            "host_volumes": [],
+            "scaling_policy": [],
+            "volumes": []
+        })
+    );
+    let keys: Vec<&String> = truncations.as_object().unwrap().keys().collect();
+    let mut all = CONTEXTS.to_vec();
+    all.sort_unstable();
+    assert_eq!(keys, all);
+    assert!(
+        truncations
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|t| t == false)
+    );
+    // A truncated derived key joins the twelve; a truncated context is
+    // `true` under `all` too.
+    let store = scan_store();
+    let (_, truncations) = fuzzy_found(&api(&store), "", "true", "all").await;
+    assert_eq!(truncations.as_object().unwrap().len(), 13);
+    assert_eq!(truncations["commands"], json!(true));
+    assert_eq!(truncations["jobs"], json!(false));
+    let (_, truncations) = fuzzy_found(&api(&store), "", "t1", "all").await;
+    assert_eq!(truncations["jobs"], json!(true));
+}
+
+// req: API-003 (the minimum counts characters, not bytes), API-002 (case
+// folding of non-ASCII text; Review Focus)
+#[tokio::test]
+async fn fuzzy_counts_characters() {
+    let ids: Vec<String> = ["Äpfel", "äpfel", "xäöy", "apfel"]
+        .map(String::from)
+        .to_vec();
+    let store = jobs_store(&ids);
+    let api = api(&store);
+    let (matches, _) = fuzzy_found(&api, "", "äp", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs"), ["Äpfel", "äpfel"]);
+    let (matches, _) = fuzzy_found(&api, "", "ÄP", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs"), ["Äpfel", "äpfel"]);
+    let (matches, _) = fuzzy_found(&api, "", "ÄÖ", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs"), ["xäöy"]);
+    // One character of two bytes is still too short.
+    let r = fuzzy_send(&api, "", &json!({"Text": "ä", "Context": "jobs"})).await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        text(r).await,
+        "fuzzy search query must be at least 2 characters, got 1"
+    );
+    // The position and the length count characters too: in bytes `äpf`
+    // (position 2, length 4) would follow `xpfy` (1, 4), and `ääpf` (4, 6)
+    // would follow `xypfzzz` (2, 7).
+    let ids: Vec<String> = ["xypfzzz", "ääpf", "xpfy", "äpf"]
+        .map(String::from)
+        .to_vec();
+    let store = jobs_store(&ids);
+    let (matches, _) = fuzzy_found(&api_of(&store), "", "pf", "jobs").await;
+    assert_eq!(ids_of(&matches, "jobs"), ["äpf", "xpfy", "ääpf", "xypfzzz"]);
 }
