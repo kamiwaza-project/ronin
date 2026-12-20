@@ -12,6 +12,7 @@ use super::{
     job_lookup, newest,
     status::{date, time_zone},
 };
+use crate::lookup::ns_query;
 use crate::output::{columns, format_flags, kv, short_id};
 use crate::report;
 
@@ -39,7 +40,7 @@ pub fn job_deployments(
     let (rt, client) = &conn;
     let verbose = a.verbose == Some(true);
     let latest = a.latest == Some(true);
-    let mut query = vec![("namespace", ns)];
+    let mut query = ns_query(&ns);
     let path = if latest {
         format!("/v1/job/{id}/deployment")
     } else {

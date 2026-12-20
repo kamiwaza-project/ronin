@@ -228,3 +228,13 @@ args = ['job', 'deployments', '-latest', 'web']
 [[step]]
 name = "job-deployments-json"
 args = ['job', 'deployments', '-json', 'web']
+
+# job status without an ID, with -json and -t: an aggregate per job
+# (CLI core plan C2 Task 9).
+[[step]]
+name = "job-status-all-json"
+args = ['job', 'status', '-json']
+
+[[step]]
+name = "job-status-all-template"
+args = ['job', 'status', '-t', '{{range .}}{{.ID}}{{end}}']

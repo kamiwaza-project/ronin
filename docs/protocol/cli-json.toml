@@ -10,6 +10,8 @@
 #   nested: keys holding a list or map of another listed type, whose rules
 #           apply to each item (the Go struct's field types, as the
 #           recorded key sets show them).
+#   fields: keys holding one struct of another listed type, whose rules
+#           apply to it.
 #
 # A type not listed here prints its API body unchanged, keys sorted and
 # indented by four spaces.
@@ -54,6 +56,8 @@ nested = { TaskStates = "TaskState" }
 [types.Allocation]
 evidence = "cli-alloc-eval/alloc-status-json (a running service allocation)"
 drop = ["SharedResources", "SigningKeyID"]
+nested = { TaskStates = "TaskState" }
+fields = { Job = "Job", AllocatedResources = "AllocatedResources" }
 
 [types.Allocation.fill]
 DesiredDescription = '""'
@@ -70,6 +74,13 @@ Services = "null"
 evidence = "cli-alloc-eval/alloc-status-json"
 fill = {}
 drop = ["TaskLifecycles"]
+nested = { Tasks = "AllocatedTaskResources" }
+
+[types.AllocatedTaskResources]
+evidence = "cli-alloc-eval/alloc-status-json (no key of its own changes)"
+fill = {}
+drop = []
+fields = { Cpu = "AllocatedCpuResources" }
 
 [types.AllocatedCpuResources]
 evidence = "cli-alloc-eval/alloc-status-json (ReservedCores was null)"
@@ -102,16 +113,19 @@ drop = ["AutoPromote"]
 evidence = "cli-job-reads/job-inspect, job-inspect-version, job-history-json; cli-alloc-eval/alloc-status-json (Job)"
 fill = { Migrate = "null", Reschedule = "null" }
 drop = []
+nested = { TaskGroups = "TaskGroup" }
 
 [types.TaskGroup]
 evidence = "cli-job-reads/job-inspect, job-history-json"
 fill = {}
 drop = ["HasPerAllocVolumes"]
+nested = { Tasks = "Task" }
 
 [types.Task]
 evidence = "cli-job-reads/job-inspect, job-history-json (CSIPluginConfig was null)"
 fill = {}
 drop = ["CSIPluginConfig"]
+fields = { LogConfig = "LogConfig" }
 
 [types.LogConfig]
 evidence = "cli-job-reads/job-inspect, job-history-json"

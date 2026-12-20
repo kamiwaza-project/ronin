@@ -10,14 +10,14 @@
     },
     "ronin-api": {
       "line": 97.27,
-      "branch": 97.22
+      "branch": 100.0
     },
     "ronin-artifact": {
       "line": null,
       "branch": null
     },
     "ronin-cli": {
-      "line": 99.86,
+      "line": 99.81,
       "branch": 100.0
     },
     "ronin-client": {

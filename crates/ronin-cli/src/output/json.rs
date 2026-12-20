@@ -19,7 +19,8 @@ static TYPES: LazyLock<toml::Table> = LazyLock::new(|| {
 
 /// `value` (an object or an array of them) as the reference's Go type `ty`
 /// holds it: the type's `drop` keys removed, its missing `fill` keys added,
-/// and its `nested` lists and maps filled as their own type. A type `cli-json.toml` does not list keeps the value as it is.
+/// its `fields` (one struct) and its `nested` lists and maps filled as their
+/// own type. A type `cli-json.toml` does not list keeps the value as it is.
 /// `-t` renders this value too (cli.md, "`-t`": the same data as `-json`).
 #[must_use]
 pub fn fill(value: &Value, ty: Option<&str>) -> Value {
@@ -40,6 +41,11 @@ pub fn fill(value: &Value, ty: Option<&str>) -> Value {
             // fill_values_are_json checks every zero value parses.
             let zero = zero.as_str().and_then(|z| serde_json::from_str(z).ok());
             obj.entry(key).or_insert(zero.unwrap_or(Value::Null));
+        }
+        for (key, child) in keys("fields").into_iter().flatten() {
+            if let Some(field) = obj.get_mut(key) {
+                *field = fill(field, child.as_str());
+            }
         }
         for (key, child) in keys("nested").into_iter().flatten() {
             let child = child.as_str();
@@ -127,7 +133,8 @@ mod tests {
     }
 
     // req: CLI-003 (-json applies a nested type's rules inside lists and
-    // maps of it, cli-job-reads/job-allocs-json, job-deployments-json)
+    // maps of it and to one struct of it, cli-job-reads/job-allocs-json,
+    // job-deployments-json, job-inspect)
     #[test]
     fn nested_types_fill_and_drop() {
         let stub = json!({
@@ -142,6 +149,18 @@ mod tests {
         assert_eq!(
             fill(&dep, Some("Deployment")),
             json!({"TaskGroups": {"g": {}}})
+        );
+        // One struct of a listed type (`fields`), cli-job-reads/job-inspect.
+        assert_eq!(
+            fill(
+                &json!({"LogConfig": {"MaxFiles": 1}, "CSIPluginConfig": null}),
+                Some("Task")
+            ),
+            json!({"LogConfig": {"Enabled": null, "MaxFiles": 1}})
+        );
+        assert_eq!(
+            fill(&json!({"LogConfig": null}), Some("Task")),
+            json!({"LogConfig": null})
         );
         // A nested key that is null or no collection stays as it is.
         assert_eq!(

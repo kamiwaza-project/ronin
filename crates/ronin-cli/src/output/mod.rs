@@ -14,7 +14,9 @@ pub use hint::{hint, hints_on, ui_base};
 pub use json::{fill, go_json};
 pub use kv::kv;
 pub use table::{NONE, columns, short_id};
-pub use template::{ERR_BOTH_FORMATS, ERR_FORMATTING, Format, format_flags, render_template};
+pub use template::{
+    ERR_BOTH_FORMATS, ERR_FORMATTING, Format, format_flags, render_template, render_typed,
+};
 
 #[cfg(test)]
 pub(crate) mod recorded {

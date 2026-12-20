@@ -9,7 +9,7 @@ use super::{
     ERR_JOB_ARG, ERR_QUERYING_JOB, Env, JobAllocsArgs, finish, formatted, get_value, job_lookup,
     newest, status::time_zone,
 };
-use crate::lookup::alloc_table;
+use crate::lookup::{alloc_table, ns_query};
 use crate::output::format_flags;
 use crate::report;
 
@@ -32,7 +32,7 @@ pub fn job_allocs(a: &JobAllocsArgs, env: Env<'_>, out: &mut dyn Write, err: &mu
     let (rt, client) = &conn;
     let path = format!("/v1/job/{id}");
     let all = a.all == Some(true);
-    let mut query = vec![("namespace", ns)];
+    let mut query = ns_query(&ns);
     let allocs = get_value(rt, client, &path, &query, ERR_QUERYING_JOB).and_then(|_| {
         query.push(("all", all.to_string()));
         get_value(
@@ -53,6 +53,7 @@ pub fn job_allocs(a: &JobAllocsArgs, env: Env<'_>, out: &mut dyn Write, err: &mu
             let verbose = a.verbose == Some(true);
             Ok(alloc_table(
                 &allocs,
+                verbose,
                 verbose,
                 Timestamp::now(),
                 &time_zone(env),

@@ -1,6 +1,6 @@
 # CLI
 
-Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, not built yet). Later commands follow in the same form: scenario, recording, then this document.
+Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). Later commands follow in the same form: scenario, recording, then this document.
 
 ## Sources (CR-1, CR-2)
 
@@ -31,7 +31,7 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
   - Measured values: numbers under a scenario's `measured_keys` (`AllocationTime`, `RSS`) become `0` in bodies and in `-json` stdout; the text derived from them becomes `<measured>`: the value of an `Allocation Time` line and a memory amount before `/` (`1.4 MiB/32 MiB` → `<measured>/32 MiB`).
   - Relative times and measured values change width, and with them the padding of their table or key block: in a block (lines between blank lines) with an `<ago>` or a `<measured>`, every run of two or more spaces becomes two (the `Task Resources` header is padded for the real memory cell, which ronin never sees). Such blocks keep their column order and texts, not their alignment; the alignment is checked in the `-verbose` steps, which print absolute times.
   - Go maps inside text output (the job JSON of `job history -full`, from a line `{` to the next line `}`) are sorted like `-json` output.
-- Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before.
+- Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before. `cli-job-reads` was recorded again twice with the steps `job-status-all-json` and `job-status-all-template` added at its end; both runs compared equal, and every earlier step stayed byte for byte as before (2026-12-20).
 
 ## Observed (nomad 2.0.7)
 
@@ -135,6 +135,7 @@ Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=
 | Command | Requests after the lookup | Step |
 |---|---|---|
 | `job status <id>` | `GET /v1/job/<id>`, `/v1/job/<id>/allocations?all=false`, `/evaluations`, `/deployment`, `/summary`, then `GET /v1/agent/self` for the hint | `cli-job-reads/job-status` |
+| `job status -json`, `-t` (no ID) | `GET /v1/jobs`, then per job in the list's order, in the stub's namespace: `GET /v1/job/<id>/summary`, `/allocations?all=false`, `/deployment`, `/evaluations`; no job read, no hint | `cli-job-reads/job-status-all-json`, `job-status-all-template` |
 | `job status -json <id>`, `-t` | `GET /v1/job/<id>`, `/summary`, `/allocations?all=false`, `/deployment`, `/evaluations`; no hint | `cli-job-reads/job-status-json`, `job-status-template` |
 | `job inspect <id>` | `GET /v1/job/<id>` | `cli-job-reads/job-inspect` |
 | `job inspect -version 0 <id>` | `GET /v1/job/<id>/versions?diffs=false` | `cli-job-reads/job-inspect-version` |
@@ -172,6 +173,7 @@ Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=
 - `-verbose`: full IDs; an `Evaluations` section after `Summary` (`ID  Priority  Triggered By  Status  Placement Failures`, newest first); `Allocations` gains `Eval ID` and `Node Name` and prints `Created`/`Modified` as RFC 3339 times (`cli-job-reads/job-status-verbose`).
 - The hint: `View job details and metrics in the Web UI: <cli-addr>/ui/jobs/web@default` (`cli-job-reads/job-status`).
 - `-json`: an array of one object with the keys `Allocations` (newest first), `Evaluations` (newest first), `LatestDeployment` and `Summary`; no `Job` (`cli-job-reads/job-status-json`). `-t` runs over that array: `{{.ID}}` fails with `Error formatting the data: template: :1:2: executing "" at <.ID>: can't evaluate field ID in type []command.JobJson`, exit 1 (`job-status-template`); `{{range .}}{{.Summary.JobID}}{{end}}` prints `web` (`job-status-template-range`).
+- `job status -json` without an ID: the same aggregate, one object per job of the list, in its order (`cli-job-reads/job-status-all-json`). `-t '{{range .}}{{.ID}}{{end}}'` fails on the first item: `Error formatting the data: template: :1:13: executing "" at <.ID>: can't evaluate field ID in type command.JobJson`, exit 1 (`job-status-all-template`).
 
 #### `job inspect`, `job history`
 
@@ -209,11 +211,12 @@ Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=
 
 ## Built in ronin
 
-C1 of the CLI core plan builds these, and every recorded step above replays clean against them (`compat-cli`):
+C1 and C2 of the CLI core plan build these, and every recorded step above replays clean against them (`compat-cli`):
 
-- `status` and `job status` without an ID: the job list, `No running jobs`, the `Namespace` column with `-namespace=*`, `Submit Date` in the time zone `TZ` names (empty or unknown: UTC; unset: the system's). `status -ui` is accepted and opens nothing.
-- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>`, with the answers of "Prefixes (Q13)" for no match and several, then the job view, its `-verbose` form and the `-json`/`-t` aggregate (C2 Task 8). C2 Task 7 builds the lookups of allocations and evaluations (`ronin_cli::lookup`) for Task 9. An exact ID wins among several matches for all three; that is recorded for jobs only (`cli-job-reads/job-status`) and unrecorded for allocations and evaluations. A non-2xx answer reads `Unexpected response code: <code> (<body>)` everywhere.
-- `job allocs` with `-verbose`, `-all`, `-json` and `-t`; `job deployments` with `-latest`, `-verbose`, `-all`, `-json` and `-t` (C2 Task 8). The reads after a lookup send the namespace of the stub it found.
+- `status` and `job status` without an ID: the job list, `No running jobs`, the `Namespace` column with `-namespace=*`, `Submit Date` in the time zone `TZ` names (empty or unknown: UTC; unset: the system's). `status -ui` is accepted and opens nothing. `job status -json`/`-t` without an ID print the per-job aggregate (C2 Task 9).
+- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>`, with the answers of "Prefixes (Q13)" for no match and several, then the job view, its `-verbose` form and the `-json`/`-t` aggregate (C2 Task 8). The lookups of allocations and evaluations are `ronin_cli::lookup` (C2 Task 7). An exact ID wins among several matches for all three; that is recorded for jobs only (`cli-job-reads/job-status`) and unrecorded for allocations and evaluations. A non-2xx answer reads `Unexpected response code: <code> (<body>)` everywhere.
+- `job allocs` with `-verbose`, `-all`, `-json` and `-t`; `job deployments` with `-latest`, `-verbose`, `-all`, `-json` and `-t` (C2 Task 8). The reads after a lookup send the namespace of the stub it found; a stub without one sends none, so `-namespace` applies (unrecorded).
+- `job inspect` with `-version` and `-t`; `job history` with `-full`, `-p` and `-json`; `alloc status` with `-short`, `-verbose`, `-json` and `-t`; `eval status` with `-verbose`, `-json` and `-t` (C2 Task 9). When a client route of `alloc status` fails, the server-side sections still print and each task's `Task Resources` is left out (unrecorded; Open below).
 - Path segments keep `&` and escape `<`, as recorded (`cli-job-reads/job-status-escaped`).
 - `eval list` with `-verbose`, `-json`, `-t`, `-per-page`, `-page-token`, `-filter`, `-job` and `-status`. `-page-token` and `-filter` go out as the `next_token` and `filter` query parameters of the public API docs (unrecorded).
 - `node status` without an ID, with `-verbose`, `-json` and `-t`.
@@ -226,5 +229,5 @@ C1 of the CLI core plan builds these, and every recorded step above replays clea
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded).
 - Colour and terminal width: no recorded step prints them.
-- What `alloc status` prints when `/v1/client/allocation/<id>/checks` or `/stats` fails (Q12): the reference agent answered both even for a stopped allocation, after a client GC; not provoked.
+- What `alloc status` prints when `/v1/client/allocation/<id>/checks` or `/stats` fails (Q12): the reference agent answered both even for a stopped allocation, after a client GC; not provoked. ronin prints the server-side sections and leaves out `Task Resources` without `/stats` (provisional).
 - The CPU used in `Task Resources` was `0` in every recording; it is not normalised.

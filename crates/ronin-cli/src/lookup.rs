@@ -105,6 +105,7 @@ pub async fn alloc_id(client: &Client, prefix: &str) -> Result<(String, String),
         let table = alloc_table(
             &newest_first(allocs),
             false,
+            false,
             Timestamp::now(),
             &TimeZone::UTC,
         );
@@ -165,6 +166,17 @@ fn pick(
     }
 }
 
+/// The query of a read after a lookup: `namespace=<ns>` of the stub found
+/// (`cli-job-reads/job-status`), or nothing for a stub without one, so
+/// that the configured `-namespace` applies.
+pub(crate) fn ns_query(ns: &str) -> Vec<(&'static str, String)> {
+    if ns.is_empty() {
+        Vec::new()
+    } else {
+        vec![("namespace", ns.to_owned())]
+    }
+}
+
 /// Newest first, by `CreateIndex` (CLI core plan Q14; provisional key).
 pub(crate) fn newest_first(items: &[Value]) -> Vec<Value> {
     let mut items = items.to_vec();
@@ -175,9 +187,11 @@ pub(crate) fn newest_first(items: &[Value]) -> Vec<Value> {
 /// The allocation table: short IDs, `Created` and `Modified` as relative
 /// times (`cli-alloc-eval/alloc-status-ambiguous`, `cli-job-reads/job-allocs`);
 /// with `verbose`, full IDs, `Eval ID` and `Node Name` columns, and times
-/// to the second in `tz` (`cli-job-reads/job-allocs-verbose`).
+/// to the second in `tz` (`cli-job-reads/job-allocs-verbose`); with
+/// `full_ids` alone, full IDs (`cli-alloc-eval/eval-status-verbose`).
 pub(crate) fn alloc_table(
     allocs: &[Value],
+    full_ids: bool,
     verbose: bool,
     now: Timestamp,
     tz: &TimeZone,
@@ -190,7 +204,7 @@ pub(crate) fn alloc_table(
             ago(nanos, now)
         }
     };
-    let id = |a: &Value, key| short_id(&cell(a, key), verbose).to_owned();
+    let id = |a: &Value, key| short_id(&cell(a, key), full_ids || verbose).to_owned();
     let mut header = vec![
         "ID",
         "Node ID",

@@ -2,34 +2,3 @@
 # skips until the named milestone of the CLI core plan builds what they need.
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
-
-[cli-job-reads]
-job-inspect = "C2 Task 9"
-job-inspect-template = "C2 Task 9"
-job-inspect-template-id = "C2 Task 9"
-job-inspect-version = "C2 Task 9"
-job-history = "C2 Task 9"
-job-history-full = "C2 Task 9"
-job-history-p = "C2 Task 9"
-job-history-json = "C2 Task 9"
-
-[cli-alloc-eval]
-alloc-status = "C2 Task 9"
-alloc-status-full-id = "C2 Task 9"
-alloc-status-verbose = "C2 Task 9"
-alloc-status-short = "C2 Task 9"
-alloc-status-json = "C2 Task 9"
-alloc-status-template = "C2 Task 9"
-alloc-status-missing = "C2 Task 9"
-alloc-status-no-match = "C2 Task 9"
-alloc-status-one-char = "C2 Task 9"
-alloc-status-ambiguous = "C2 Task 9"
-eval-status = "C2 Task 9"
-eval-status-verbose = "C2 Task 9"
-eval-status-json = "C2 Task 9"
-eval-status-template = "C2 Task 9"
-eval-status-missing = "C2 Task 9"
-eval-status-no-match = "C2 Task 9"
-eval-status-ambiguous = "C2 Task 9"
-eval-status-blocked = "C2 Task 9"
-alloc-status-stopped = "C2 Task 9"

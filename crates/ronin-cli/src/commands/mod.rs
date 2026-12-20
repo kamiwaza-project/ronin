@@ -5,9 +5,13 @@
 //! list` and `node status` without an ID. C2 builds the job reads. What
 //! later milestones build answers [`ERR_NOT_BUILT`] until then.
 
+mod alloc_status;
 mod eval_list;
+mod eval_status;
 mod job_allocs;
 mod job_deployments;
+mod job_history;
+mod job_inspect;
 mod job_status;
 mod node_status;
 mod status;
@@ -24,10 +28,14 @@ use crate::lookup::{self, CliError};
 use crate::output::{self, Format};
 use crate::report;
 
+pub use alloc_status::{HINT_ALLOC, alloc_status};
 pub(crate) use eval_list::eval_table;
 pub use eval_list::{ERR_QUERYING_EVALS, HINT_EVALS, NO_EVALS, PAGINATED, eval_list};
+pub use eval_status::{HINT_EVAL, eval_status};
 pub use job_allocs::job_allocs;
 pub use job_deployments::job_deployments;
+pub use job_history::job_history;
+pub use job_inspect::job_inspect;
 pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
 pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
 pub use status::status;
@@ -39,11 +47,18 @@ pub(crate) use status::{date, job_table};
 /// commands.
 pub const ERR_NOT_BUILT: &str = "Error: this command is not implemented yet";
 
-/// `job allocs` and `job deployments` without exactly one argument.
+/// `job allocs`, `job deployments`, `job inspect` and `job history`
+/// without exactly one argument.
 ///
 /// Provisional (CLI core plan Q14): unrecorded; it follows
 /// [`ERR_JOB_STATUS_ARGS`].
 pub const ERR_JOB_ARG: &str = "This command takes one argument: <job>";
+
+/// `alloc status` and `eval status` without exactly one argument: the
+/// text after `This command takes one argument: `.
+///
+/// Provisional (CLI core plan Q12): unrecorded; it follows [`ERR_JOB_ARG`].
+pub const ERR_ONE_ARG: &str = "This command takes one argument:";
 
 /// `job status` with more than one argument (`cli-basics/flag-after-positional`).
 pub const ERR_JOB_STATUS_ARGS: &str = "This command takes either no arguments or one: <job>";
@@ -164,6 +179,94 @@ pub struct JobDeploymentsArgs {
     pub template: Option<String>,
     /// The job, by ID or prefix.
     #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job inspect [options] <job>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobInspectArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print this version of the job.
+    #[arg(long, value_name = "version")]
+    pub version: Option<u64>,
+    /// Print the job through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// The job, by ID or prefix.
+    #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job history [options] <job>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobHistoryArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print each version's job as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub full: Option<bool>,
+    /// Print what changed from one version to the next.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub p: Option<bool>,
+    /// Print the versions as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// The job, by ID or prefix.
+    #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `alloc status [options] <alloc>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct AllocStatusArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print the short form: no resources, events or metrics.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub short: Option<bool>,
+    /// Print full IDs, absolute times and the placement metrics.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// Print the allocation as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the allocation through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// The allocation, by ID or prefix.
+    #[arg(value_name = "alloc")]
+    pub args: Vec<String>,
+}
+
+/// `eval status [options] <eval>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct EvalStatusArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print full IDs, absolute times and every plan column.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// Print the evaluation as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the evaluation through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// The evaluation, by ID or prefix.
+    #[arg(value_name = "eval")]
     pub args: Vec<String>,
 }
 
@@ -852,6 +955,340 @@ pub(crate) mod tests {
         let (code, out, _) = quiet_all(&["job", "status", "-json", "web"], reads);
         assert_eq!(code, Exit(0));
         assert!(out.contains("\"LatestDeployment\": null,"), "{out}");
+    }
+
+    const ALLOC: &str = r#"{"ID":"0123456789abcdef","EvalID":"fedcba9876543210","Name":"web.g[0]","Job":{"Version":3},"DeploymentID":"d0123456789","DeploymentStatus":{"Healthy":false},"TaskStates":{"t":{"State":"running","StartedAt":"x","Events":[{"Type":"Started","Time":0,"DisplayMessage":"Task started by client"}]}}}"#;
+    const ALLOC_STUB: &str = r#"[{"ID":"0123456789abcdef","Namespace":"default"}]"#;
+
+    // req: CLI-002 (alloc status prints the server-side sections when its
+    // client routes fail, and leaves out what needs them; CLI core plan Q12)
+    #[test]
+    fn client_routes_failing() {
+        let fail = "HTTP/1.1 500 x\r\nno client";
+        for (checks, stats) in [(fail, fail), ("null", fail)] {
+            let (code, out, err) = ronin(
+                &["alloc", "status", "0123"],
+                vec![ALLOC_STUB, ALLOC, checks, stats, "{}"],
+            );
+            assert_eq!(code, Exit(0), "{err}");
+            assert!(out.contains("Job Version         = 3\n"), "{out}");
+            assert!(out.contains("Deployment Health   = unhealthy\n"), "{out}");
+            assert!(
+                out.contains("\nTask \"t\" is \"running\"\n\nTask Events:\nStarted At     = N/A\n"),
+                "{out}"
+            );
+            assert!(out.contains("Recent Events:\nTime"), "{out}");
+            assert!(!out.contains("Task Resources"), "{out}");
+            assert!(err.contains(HINT_ALLOC), "{err}");
+            assert!(err.ends_with("/ui/allocations/0123456789abcdef\n"), "{err}");
+        }
+        // Nothing answers the client routes, nor the hint's read: no hint.
+        let (code, out, err) = ronin(&["alloc", "status", "0123"], vec![ALLOC_STUB, ALLOC]);
+        assert_eq!((code, err.as_str()), (Exit(0), ""));
+        assert!(out.contains("Recent Events:"), "{out}");
+    }
+
+    // req: CLI-001 (a stub without a Namespace sends no empty namespace=;
+    // the configured -namespace applies to the reads after the lookup)
+    #[test]
+    fn stub_without_namespace_keeps_the_flag() {
+        for (flags, want) in [
+            (&[][..], "/v1/job/web\": "),
+            (&["-namespace=ops"], "/v1/job/web?namespace=ops\": "),
+        ] {
+            let args: Vec<&str> = ["job", "allocs"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .chain(["web"])
+                .collect();
+            let (code, _, err) = quiet(&args, r#"[{"ID":"web"}]"#);
+            assert_eq!(code, Exit(1));
+            assert!(err.contains(want), "{err}");
+        }
+    }
+
+    // req: CLI-002 (the job, allocation and evaluation reads: argument
+    // counts, both format flags, failed reads and missing versions)
+    #[test]
+    fn read_command_errors() {
+        for (args, want) in [
+            (&["job", "inspect"][..], ERR_JOB_ARG.to_owned()),
+            (&["job", "history", "a", "b"], ERR_JOB_ARG.to_owned()),
+            (&["alloc", "status"], format!("{ERR_ONE_ARG} <alloc>")),
+            (
+                &["eval", "status", "a", "b"],
+                format!("{ERR_ONE_ARG} <eval>"),
+            ),
+            (
+                &["alloc", "status", "-json", "-t", "x", "ab"],
+                output::ERR_BOTH_FORMATS.to_owned(),
+            ),
+            (
+                &["eval", "status", "-json", "-t", "x", "ab"],
+                output::ERR_BOTH_FORMATS.to_owned(),
+            ),
+            (
+                &["job", "status", "-json", "-t", "x"],
+                output::ERR_BOTH_FORMATS.to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                ronin_env(args, &|_| None),
+                (Exit(1), String::new(), format!("{want}\n"))
+            );
+        }
+        let ca = "-ca-cert=/nonexistent";
+        for args in [
+            &["alloc", "status", ca, "ab"][..],
+            &["eval", "status", ca, "ab"],
+            &["job", "status", ca, "-json"],
+        ] {
+            let (code, _, err) = ronin_env(args, &|_| None);
+            assert_eq!(code, Exit(1));
+            assert!(err.starts_with("Error initializing client:"), "{err}");
+        }
+    }
+
+    // req: CLI-002 (a failed read after the lookup names what it read; no
+    // match; a missing version; template errors)
+    #[test]
+    fn read_failures() {
+        for (args, bodies, want) in [
+            (
+                &["job", "inspect", "web"][..],
+                vec![WEB],
+                "Error querying job: Get \"",
+            ),
+            (
+                &["job", "history", "web"],
+                vec![WEB],
+                "Error querying job: Get \"",
+            ),
+            (
+                &["alloc", "status", "0123"],
+                vec![ALLOC_STUB],
+                "Error querying allocation: Get \"",
+            ),
+            (
+                &["eval", "status", "e1"],
+                vec![r#"[{"ID":"e1"}]"#],
+                "Error querying evaluation: Get \"",
+            ),
+            (
+                &["eval", "status", "e1"],
+                vec![r#"[{"ID":"e1"}]"#, "{}"],
+                "Error querying evaluation: Get \"",
+            ),
+            (
+                &["job", "status", "-json"],
+                vec![WEB],
+                "Error querying job: Get \"",
+            ),
+            (
+                &["job", "status", "-json"],
+                vec![],
+                "Error querying jobs: Get \"",
+            ),
+            (
+                &["alloc", "status", "0123"],
+                vec!["[]"],
+                "No allocation(s) with prefix or id \"0123\" found",
+            ),
+            (
+                &["eval", "status", "0123"],
+                vec!["[]"],
+                "No evaluation(s) with prefix or id \"0123\" found",
+            ),
+            (
+                &["job", "inspect", "web"],
+                vec!["[]"],
+                "No job(s) with prefix or ID \"web\" found",
+            ),
+            (
+                &["job", "history", "web"],
+                vec!["[]"],
+                "No job(s) with prefix or ID \"web\" found",
+            ),
+            (
+                &["job", "inspect", "-version", "5", "web"],
+                vec![WEB, r#"{"Versions":[{"Version":0}]}"#],
+                "Error: no version of the job is numbered 5",
+            ),
+            (
+                &["alloc", "status", "-t", "{{", "0123"],
+                vec![ALLOC_STUB, ALLOC],
+                "Error formatting the data:",
+            ),
+            (
+                &["eval", "status", "-t", "{{", "e1"],
+                vec![r#"[{"ID":"e1"}]"#, "{}"],
+                "Error formatting the data:",
+            ),
+            (
+                &["job", "inspect", "-t", "{{.Nope}}", "web"],
+                vec![WEB, "{}"],
+                "Error formatting the data: template: :1:2: executing \"\" at <.Nope>: can't evaluate field Nope in type *api.Job",
+            ),
+        ] {
+            let (code, out, err) = quiet_all(args, bodies);
+            assert_eq!((code, out.as_str()), (Exit(1), ""), "{args:?}: {err}");
+            assert!(err.starts_with(want), "{args:?}: {err}");
+        }
+    }
+
+    // req: CLI-003 (job history -p with -full; the diff markers; a job
+    // without versions; job status -json over every job)
+    #[test]
+    fn history_and_aggregate_shapes() {
+        let versions = r#"{"Versions":[{"Version":1,"Stable":false,"SubmitTime":0,"ID":"web"},{"Version":0}],"Diffs":[{"Type":"Edited","ID":"web","Fields":[{"Type":"Added","Name":"a","Old":"","New":"1"}],"TaskGroups":[{"Type":"Deleted","Name":"g","Fields":[{"Type":"Deleted","Name":"b","Old":"2","New":""}],"Tasks":[{"Type":"Edited","Name":"t","Fields":[{"Type":"None","Name":"c","Old":"3","New":"3"}]}]}]}]}"#;
+        let (code, out, _) = quiet_all(
+            &["job", "history", "-p", "-full", "web"],
+            vec![WEB, versions],
+        );
+        assert_eq!(code, Exit(0));
+        let want = "Version     = 1\nStable      = false\nSubmit Date = 1970-01-01T00:00:00Z\nDiff        = \nFull        = JSON Job:\n+/- Job: \"web\"\n+   a: \"\" => \"1\"\n-   Task Group: \"g\"\n  -   b: \"2\" => \"\"\n  +/- Task: \"t\"\n        c: \"3\" => \"3\"\n{\n";
+        assert!(out.starts_with(want), "{out}");
+        assert!(out.ends_with("}\n\nVersion     = 0\nStable      = \nSubmit Date = \nFull        = JSON Job:\n{\n    \"Migrate\": null,\n    \"Reschedule\": null,\n    \"Version\": 0\n}\n"), "{out}");
+        assert_eq!(
+            quiet_all(&["job", "history", "web"], vec![WEB, "{}"]),
+            (Exit(0), String::new(), String::new())
+        );
+        assert_eq!(
+            quiet_all(&["job", "history", "-json", "web"], vec![WEB, "{}"]),
+            (Exit(0), "null\n".to_owned(), String::new())
+        );
+        // Every job of the list, in its order, each read in its namespace.
+        let jobs = r#"[{"ID":"y","Namespace":"ns"},{"ID":"x"}]"#;
+        let reads = vec![
+            jobs,
+            r#"{"JobID":"y"}"#,
+            "[]",
+            "null",
+            "[]",
+            r#"{"JobID":"x"}"#,
+            "[]",
+            "null",
+            "[]",
+        ];
+        let (code, out, _) = quiet_all(
+            &[
+                "job",
+                "status",
+                "-t",
+                "{{range .}}{{.Summary.JobID}}{{end}}",
+            ],
+            reads,
+        );
+        assert_eq!((code, out.as_str()), (Exit(0), "yx\n"));
+    }
+
+    // req: CLI-003 (alloc status -short, -verbose and the deployment health;
+    // eval status with failures and no blocked evaluation)
+    #[test]
+    fn alloc_and_eval_shapes() {
+        let alloc = r#"{"ID":"0123456789abcdef","Name":"n","CreateTime":0,"ModifyTime":0,"DeploymentID":"d","DeploymentStatus":{"Healthy":true},"AllocatedResources":{"TaskLifecycles":{"s":{"Hook":"prestart"},"t":null}},"TaskStates":{"s":{"State":"dead","Events":[]},"t":{"State":"running","Events":[{"Type":"Started","Time":0}]}}}"#;
+        let addr = serve(vec![ALLOC_STUB, alloc]);
+        let env = |k: &str| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "TZ" => Some(String::new()),
+            _ => None,
+        };
+        let (code, out, _) = ronin_env(&["alloc", "status", "-short", "-verbose", "0123"], &env);
+        assert_eq!(code, Exit(0));
+        assert_eq!(
+            out,
+            "ID       = 0123456789abcdef\nName     = n\nCreated  = 1970-01-01T00:00:00Z\nModified = 1970-01-01T00:00:00Z\n\nTasks\nName  State    Last Event  Time                  Lifecycle\ns     dead                                       prestart\nt     running  Started     1970-01-01T00:00:00Z  main\n"
+        );
+        let stats = r#"{"Tasks":{"t":{"ResourceUsage":{"CpuStats":{"TotalTicks":12.6},"MemoryStats":{"RSS":1468006}}}}}"#;
+        let (code, out, _) = quiet_all(
+            &["alloc", "status", "-verbose", "0123"],
+            vec![ALLOC_STUB, alloc, "null", stats],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.contains("Deployment Health   = healthy\nEvaluated Nodes     = \n"),
+            "{out}"
+        );
+        assert!(out.contains("Allocation Time     = 0s\n"), "{out}");
+        assert!(out.contains("13/0 MHz  1.4 MiB/0 B  0 B   \n"), "{out}");
+        assert!(!out.contains("Placement Metrics"), "{out}");
+        let alloc = r#"{"ID":"0123456789abcdef","DeploymentID":"d"}"#;
+        let (_, out, _) = quiet_all(
+            &["alloc", "status", "0123"],
+            vec![ALLOC_STUB, alloc, "null", "{}"],
+        );
+        assert!(out.contains("Deployment Health   = unset\n"), "{out}");
+
+        let eval = r#"{"ID":"e1","Status":"complete","StatusDescription":"done","FailedTGAllocs":{"g":{"CoalescedFailures":1,"NodesExhausted":0}}}"#;
+        let (code, out, _) = quiet_all(
+            &["eval", "status", "e1"],
+            vec![r#"[{"ID":"e1"}]"#, eval, "[]"],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(out.contains("Status Description = done\n"), "{out}");
+        assert!(
+            out.ends_with(
+                "\nFailed Placements\nTask Group \"g\" (failed to place 2 allocations):\n"
+            ),
+            "{out}"
+        );
+    }
+
+    // req: CLI-003 (the recorded alloc, eval and job reads print their
+    // recorded sections; the full replay with normalisation is compat-cli)
+    #[test]
+    fn recorded_reads_print_their_sections() {
+        for (scenario, step) in [
+            ("cli-alloc-eval", "alloc-status"),
+            ("cli-alloc-eval", "alloc-status-verbose"),
+            ("cli-alloc-eval", "alloc-status-short"),
+            ("cli-alloc-eval", "alloc-status-stopped"),
+            ("cli-alloc-eval", "eval-status"),
+            ("cli-alloc-eval", "eval-status-verbose"),
+            ("cli-alloc-eval", "eval-status-blocked"),
+            ("cli-job-reads", "job-history-p"),
+            ("cli-job-reads", "job-inspect-version"),
+            ("cli-job-reads", "job-status-all-json"),
+        ] {
+            let step = output::recorded::step(scenario, step);
+            let bodies = step["exchanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    // Masked times (`fixtures/README.md`) print as 2000-01-01T00:00:00Z.
+                    let body = e["body"]
+                        .as_str()
+                        .unwrap()
+                        .replace("1000000000000000000", "946684800000000000");
+                    &*Box::leak(format!("HTTP/1.1 {} x\r\n{body}", e["status"]).into_boxed_str())
+                })
+                .collect();
+            let args: Vec<&str> = step["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            let addr = serve(bodies);
+            let env = |k: &str| match k {
+                "NOMAD_ADDR" => Some(addr.clone()),
+                "TZ" => Some(String::new()),
+                _ => None,
+            };
+            let (code, out, _) = ronin_env(&args, &env);
+            assert_eq!(
+                code,
+                Exit(u8::try_from(step["exit"].as_u64().unwrap()).unwrap()),
+                "{args:?}"
+            );
+            // Lines the recording's normalisation leaves alone.
+            for line in step["stdout"].as_str().unwrap().lines() {
+                if !line.contains('<') && !line.contains("  ") {
+                    assert!(out.contains(line), "{args:?}: {line:?} in\n{out}");
+                }
+            }
+        }
     }
 
     struct Broken;

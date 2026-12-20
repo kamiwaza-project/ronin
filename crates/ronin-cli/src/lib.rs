@@ -82,7 +82,11 @@ enum Leaf {
     JobStatus,
     JobAllocs,
     JobDeployments,
+    JobInspect,
+    JobHistory,
+    AllocStatus,
     EvalList,
+    EvalStatus,
     NodeStatus,
 }
 
@@ -105,9 +109,17 @@ type Group = (
 );
 const GROUPS: &[Group] = &[
     (
+        "alloc",
+        "Work with allocations",
+        &[("status", Leaf::AllocStatus, "Show an allocation")],
+    ),
+    (
         "eval",
         "Work with evaluations",
-        &[("list", Leaf::EvalList, "List evaluations")],
+        &[
+            ("list", Leaf::EvalList, "List evaluations"),
+            ("status", Leaf::EvalStatus, "Show an evaluation"),
+        ],
     ),
     (
         "job",
@@ -119,6 +131,8 @@ const GROUPS: &[Group] = &[
                 Leaf::JobDeployments,
                 "List a job's deployments",
             ),
+            ("history", Leaf::JobHistory, "List a job's versions"),
+            ("inspect", Leaf::JobInspect, "Print a job as JSON"),
             ("status", Leaf::JobStatus, "List the jobs or show one"),
         ],
     ),
@@ -223,6 +237,22 @@ fn dispatch(
         Leaf::JobDeployments => exit(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::job_deployments(&a, env, out, err)),
+        ),
+        Leaf::JobInspect => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_inspect(&a, env, out, err)),
+        ),
+        Leaf::JobHistory => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_history(&a, env, out, err)),
+        ),
+        Leaf::AllocStatus => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::alloc_status(&a, env, out, err)),
+        ),
+        Leaf::EvalStatus => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::eval_status(&a, env, out, err)),
         ),
         Leaf::EvalList => exit(
             parse(name, about, args, out, err)
@@ -413,8 +443,6 @@ mod tests {
     fn unbuilt_commands_say_so() {
         for args in [
             &["ronin", "status", "web"][..],
-            &["ronin", "job", "status", "-json"],
-            &["ronin", "job", "status", "-t", "x"],
             &["ronin", "node", "status", "web"],
         ] {
             let (code, out, err) = run_args(args);
