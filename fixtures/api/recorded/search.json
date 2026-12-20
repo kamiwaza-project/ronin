@@ -16,7 +16,8 @@
         },
         "headers": {
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:1>"
+          "x-nomad-index": "<index:1>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -36,7 +37,8 @@
         },
         "headers": {
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:2>"
+          "x-nomad-index": "<index:2>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -94,7 +96,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:3>"
+          "x-nomad-index": "<index:3>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -170,7 +173,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:4>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -228,7 +232,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:5>"
+          "x-nomad-index": "<index:5>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -304,7 +309,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:6>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -359,7 +365,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:7>"
+          "x-nomad-index": "<index:7>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -435,7 +442,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:8>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -491,7 +499,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:9>"
+          "x-nomad-index": "<index:9>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -567,7 +576,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:10>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -631,7 +641,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:11>"
+          "x-nomad-index": "<index:11>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -708,7 +719,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:13>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -758,7 +770,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:12>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -813,7 +826,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:14>"
+          "x-nomad-index": "<index:14>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -889,7 +903,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:15>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -944,7 +959,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:16>"
+          "x-nomad-index": "<index:16>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1020,7 +1036,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:17>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1075,7 +1092,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>"
+          "x-nomad-index": "<index:18>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1151,7 +1169,141 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:19>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "xab",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "xab",
+            "Name": "xab",
+            "NodePool": "empty",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "g",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "command": "/bin/true"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "batch"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "EvalCreateIndex": "<index:20>",
+          "EvalID": "<uuid:18>",
+          "Index": "<index:20>",
+          "JobModifyIndex": "<index:20>",
+          "KnownLeader": false,
+          "LastContact": 0,
+          "NextToken": "",
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "xab-done",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluation/<uuid:18>"
+      },
+      "response": {
+        "body": {
+          "BlockedEval": "<uuid:19>",
+          "CreateIndex": "<index:20>",
+          "CreateTime": "<time>",
+          "FailedTGAllocs": {
+            "g": {
+              "AllocationTime": "<volatile>",
+              "ClassExhausted": null,
+              "ClassFiltered": null,
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": null,
+              "DimensionExhausted": null,
+              "NodePool": "empty",
+              "NodesAvailable": {},
+              "NodesEvaluated": 0,
+              "NodesExhausted": 0,
+              "NodesFiltered": 0,
+              "NodesInPool": 0,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": null,
+              "Scores": null
+            }
+          },
+          "ID": "<uuid:18>",
+          "JobID": "xab",
+          "JobModifyIndex": "<index:20>",
+          "ModifyIndex": "<index:21>",
+          "ModifyTime": "<time>",
+          "Namespace": "default",
+          "PlanAnnotations": {
+            "DesiredTGUpdates": {
+              "g": {
+                "Canary": 0,
+                "DestructiveUpdate": 0,
+                "Disconnect": 0,
+                "Ignore": 0,
+                "InPlaceUpdate": 0,
+                "Migrate": 0,
+                "Place": 1,
+                "Preemptions": 0,
+                "Reconnect": 0,
+                "RescheduleLater": 0,
+                "RescheduleNow": 0,
+                "Stop": 0
+              }
+            },
+            "PreemptedAllocs": null
+          },
+          "Priority": 50,
+          "QueuedAllocations": {
+            "g": 1
+          },
+          "SnapshotIndex": "<volatile>",
+          "Status": "complete",
+          "TriggeredBy": "job-register",
+          "Type": "batch"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:21>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1169,12 +1321,12 @@
       },
       "response": {
         "body": {
-          "CreateIndex": "<index:20>",
+          "CreateIndex": "<index:22>",
           "CreateTime": "<time>",
           "Items": {
             "k": "v"
           },
-          "ModifyIndex": "<index:20>",
+          "ModifyIndex": "<index:22>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "Path": "app/db"
@@ -1182,7 +1334,161 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding, Origin",
-          "x-nomad-index": "<index:20>"
+          "x-nomad-index": "<index:22>",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-g-all",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Prefix": "g"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:22>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "allocs": null,
+            "deployment": null,
+            "evals": null,
+            "host_volumes": null,
+            "jobs": null,
+            "namespaces": null,
+            "node_pools": null,
+            "nodes": null,
+            "plugins": null,
+            "scaling_policy": null,
+            "vars": null,
+            "volumes": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": false,
+            "host_volumes": false,
+            "jobs": false,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:22>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-zz-all",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Prefix": "zz"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:22>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "host_volumes": null,
+            "jobs": null,
+            "namespaces": null,
+            "node_pools": null,
+            "plugins": null,
+            "scaling_policy": null,
+            "vars": null,
+            "volumes": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "host_volumes": false,
+            "jobs": false,
+            "namespaces": false,
+            "node_pools": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:22>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-zzzz-all",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Text": "zzzz"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:22>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "deployment": [],
+            "evals": [],
+            "host_volumes": [],
+            "scaling_policy": [],
+            "volumes": []
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": false,
+            "host_volumes": false,
+            "jobs": false,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:22>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1199,7 +1505,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1216,9 +1522,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1235,7 +1542,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1251,9 +1558,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1270,7 +1578,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1288,9 +1596,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1307,7 +1616,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1321,9 +1630,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1341,7 +1651,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1357,9 +1667,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1376,7 +1687,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1394,9 +1705,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1432,7 +1744,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:2>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1469,7 +1782,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:1>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1486,7 +1800,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:20>",
+          "Index": "<index:22>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1502,9 +1816,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:20>",
+          "x-nomad-index": "<index:22>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1521,7 +1836,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:20>",
+          "Index": "<index:22>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1537,9 +1852,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:20>",
+          "x-nomad-index": "<index:22>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1568,62 +1884,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:12>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
-        },
-        "status": 200
-      }
-    },
-    {
-      "name": "prefix-g-all",
-      "request": {
-        "body": {
-          "Context": "all",
-          "Prefix": "g"
-        },
-        "method": "PUT",
-        "path": "/v1/search"
-      },
-      "response": {
-        "body": {
-          "Index": "<index:20>",
-          "KnownLeader": true,
-          "LastContact": 0,
-          "Matches": {
-            "allocs": null,
-            "deployment": null,
-            "evals": null,
-            "host_volumes": null,
-            "jobs": null,
-            "namespaces": null,
-            "node_pools": null,
-            "nodes": null,
-            "plugins": null,
-            "scaling_policy": null,
-            "vars": null,
-            "volumes": null
-          },
-          "NextToken": "",
-          "Truncations": {
-            "allocs": false,
-            "deployment": false,
-            "evals": false,
-            "host_volumes": false,
-            "jobs": false,
-            "namespaces": false,
-            "node_pools": false,
-            "nodes": false,
-            "plugins": false,
-            "scaling_policy": false,
-            "vars": false,
-            "volumes": false
-          }
-        },
-        "headers": {
-          "content-type": "application/json",
-          "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:20>",
-          "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1640,7 +1902,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1657,9 +1919,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1676,7 +1939,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:19>",
+          "Index": "<index:21>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1692,9 +1955,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:19>",
+          "x-nomad-index": "<index:21>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1729,7 +1993,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:12>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1750,7 +2015,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 500
       }
@@ -1771,7 +2037,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 500
       }
@@ -1791,7 +2058,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 500
       }
@@ -1809,7 +2077,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 405
       }
@@ -1827,7 +2096,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 400
       }
@@ -1847,9 +2117,78 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 400
+      }
+    },
+    {
+      "name": "prefix-dot-star",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": ".*"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-bracket",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "["
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
       }
     },
     {
@@ -1864,7 +2203,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1893,9 +2232,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1912,7 +2252,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1948,9 +2288,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -1967,7 +2308,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -1996,9 +2337,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2015,7 +2357,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2037,9 +2379,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2056,7 +2399,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2081,6 +2424,13 @@
                   "default",
                   "abxxx"
                 ]
+              },
+              {
+                "ID": "xab",
+                "Scope": [
+                  "default",
+                  "xab"
+                ]
               }
             ]
           },
@@ -2092,9 +2442,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2111,7 +2462,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2140,9 +2491,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2159,7 +2511,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2190,9 +2542,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2209,7 +2562,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2251,9 +2604,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2270,7 +2624,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:18>",
+          "Index": "<index:20>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2294,9 +2648,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:18>",
+          "x-nomad-index": "<index:20>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2336,7 +2691,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:1>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2353,7 +2709,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:20>",
+          "Index": "<index:22>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2375,9 +2731,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:20>",
+          "x-nomad-index": "<index:22>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2414,7 +2771,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:2>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2431,7 +2789,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:19>",
+          "Index": "<index:21>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -2445,9 +2803,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:19>",
+          "x-nomad-index": "<index:21>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2480,7 +2839,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:12>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2511,55 +2871,8 @@
           "vary": "Accept-Encoding",
           "x-nomad-index": "0",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
-        },
-        "status": 200
-      }
-    },
-    {
-      "name": "fuzzy-zzzz-all",
-      "request": {
-        "body": {
-          "Context": "all",
-          "Text": "zzzz"
-        },
-        "method": "PUT",
-        "path": "/v1/search/fuzzy"
-      },
-      "response": {
-        "body": {
-          "Index": "<index:20>",
-          "KnownLeader": true,
-          "LastContact": 0,
-          "Matches": {
-            "deployment": [],
-            "evals": [],
-            "host_volumes": [],
-            "scaling_policy": [],
-            "volumes": []
-          },
-          "NextToken": "",
-          "Truncations": {
-            "allocs": false,
-            "deployment": false,
-            "evals": false,
-            "host_volumes": false,
-            "jobs": false,
-            "namespaces": false,
-            "node_pools": false,
-            "nodes": false,
-            "plugins": false,
-            "scaling_policy": false,
-            "vars": false,
-            "volumes": false
-          }
-        },
-        "headers": {
-          "content-type": "application/json",
-          "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:20>",
-          "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2580,7 +2893,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 500
       }
@@ -2601,7 +2915,8 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 500
       }
@@ -2619,9 +2934,185 @@
         },
         "headers": {
           "content-type": "text/plain; charset=utf-8",
-          "vary": "Accept-Encoding"
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 405
+      }
+    },
+    {
+      "name": "fuzzy-post",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "alp"
+        },
+        "method": "POST",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": [
+              {
+                "ID": "alpha",
+                "Scope": [
+                  "default",
+                  "alpha"
+                ]
+              },
+              {
+                "ID": "alpine",
+                "Scope": [
+                  "default",
+                  "alpine"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-no-body",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "raw": "Request body is empty"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "fuzzy-broken-body",
+      "request": {
+        "body": {
+          "text": "{"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "raw": "unexpected EOF"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "fuzzy-dot-star",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": ".*"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {},
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-bracket",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "["
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "raw": "fuzzy search query must be at least 2 characters, got 1"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Accept-Encoding",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "fuzzy-bracket-a",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "a["
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:20>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {},
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:20>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
       }
     },
     {
@@ -2662,10 +3153,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:21>",
-          "EvalID": "<uuid:18>",
-          "Index": "<index:21>",
-          "JobModifyIndex": "<index:21>",
+          "EvalCreateIndex": "<index:23>",
+          "EvalID": "<uuid:20>",
+          "Index": "<index:23>",
+          "JobModifyIndex": "<index:23>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -2674,7 +3165,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:21>"
+          "x-nomad-index": "<index:23>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2684,12 +3176,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:18>"
+        "path": "/v1/evaluation/<uuid:20>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:19>",
-          "CreateIndex": "<index:21>",
+          "BlockedEval": "<uuid:21>",
+          "CreateIndex": "<index:23>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -2711,10 +3203,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:18>",
+          "ID": "<uuid:20>",
           "JobID": "t01",
-          "JobModifyIndex": "<index:21>",
-          "ModifyIndex": "<index:22>",
+          "JobModifyIndex": "<index:23>",
+          "ModifyIndex": "<index:24>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -2748,9 +3240,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:22>",
+          "x-nomad-index": "<index:24>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2793,10 +3286,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:23>",
-          "EvalID": "<uuid:20>",
-          "Index": "<index:23>",
-          "JobModifyIndex": "<index:23>",
+          "EvalCreateIndex": "<index:25>",
+          "EvalID": "<uuid:22>",
+          "Index": "<index:25>",
+          "JobModifyIndex": "<index:25>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -2805,7 +3298,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:23>"
+          "x-nomad-index": "<index:25>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2815,12 +3309,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:20>"
+        "path": "/v1/evaluation/<uuid:22>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:21>",
-          "CreateIndex": "<index:23>",
+          "BlockedEval": "<uuid:23>",
+          "CreateIndex": "<index:25>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -2842,10 +3336,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:20>",
+          "ID": "<uuid:22>",
           "JobID": "t02",
-          "JobModifyIndex": "<index:23>",
-          "ModifyIndex": "<index:24>",
+          "JobModifyIndex": "<index:25>",
+          "ModifyIndex": "<index:26>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -2879,9 +3373,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:24>",
+          "x-nomad-index": "<index:26>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2924,10 +3419,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:25>",
-          "EvalID": "<uuid:22>",
-          "Index": "<index:25>",
-          "JobModifyIndex": "<index:25>",
+          "EvalCreateIndex": "<index:27>",
+          "EvalID": "<uuid:24>",
+          "Index": "<index:27>",
+          "JobModifyIndex": "<index:27>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -2936,7 +3431,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:25>"
+          "x-nomad-index": "<index:27>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -2946,12 +3442,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:22>"
+        "path": "/v1/evaluation/<uuid:24>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:23>",
-          "CreateIndex": "<index:25>",
+          "BlockedEval": "<uuid:25>",
+          "CreateIndex": "<index:27>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -2973,10 +3469,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:22>",
+          "ID": "<uuid:24>",
           "JobID": "t03",
-          "JobModifyIndex": "<index:25>",
-          "ModifyIndex": "<index:26>",
+          "JobModifyIndex": "<index:27>",
+          "ModifyIndex": "<index:28>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3010,9 +3506,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:26>",
+          "x-nomad-index": "<index:28>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3055,10 +3552,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:27>",
-          "EvalID": "<uuid:24>",
-          "Index": "<index:27>",
-          "JobModifyIndex": "<index:27>",
+          "EvalCreateIndex": "<index:29>",
+          "EvalID": "<uuid:26>",
+          "Index": "<index:29>",
+          "JobModifyIndex": "<index:29>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3067,7 +3564,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:27>"
+          "x-nomad-index": "<index:29>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3077,12 +3575,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:24>"
+        "path": "/v1/evaluation/<uuid:26>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:25>",
-          "CreateIndex": "<index:27>",
+          "BlockedEval": "<uuid:27>",
+          "CreateIndex": "<index:29>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3104,10 +3602,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:24>",
+          "ID": "<uuid:26>",
           "JobID": "t04",
-          "JobModifyIndex": "<index:27>",
-          "ModifyIndex": "<index:28>",
+          "JobModifyIndex": "<index:29>",
+          "ModifyIndex": "<index:30>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3141,9 +3639,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:28>",
+          "x-nomad-index": "<index:30>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3186,10 +3685,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:29>",
-          "EvalID": "<uuid:26>",
-          "Index": "<index:29>",
-          "JobModifyIndex": "<index:29>",
+          "EvalCreateIndex": "<index:31>",
+          "EvalID": "<uuid:28>",
+          "Index": "<index:31>",
+          "JobModifyIndex": "<index:31>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3198,7 +3697,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:29>"
+          "x-nomad-index": "<index:31>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3208,12 +3708,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:26>"
+        "path": "/v1/evaluation/<uuid:28>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:27>",
-          "CreateIndex": "<index:29>",
+          "BlockedEval": "<uuid:29>",
+          "CreateIndex": "<index:31>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3235,10 +3735,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:26>",
+          "ID": "<uuid:28>",
           "JobID": "t05",
-          "JobModifyIndex": "<index:29>",
-          "ModifyIndex": "<index:30>",
+          "JobModifyIndex": "<index:31>",
+          "ModifyIndex": "<index:32>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3272,9 +3772,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:30>",
+          "x-nomad-index": "<index:32>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3317,10 +3818,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:31>",
-          "EvalID": "<uuid:28>",
-          "Index": "<index:31>",
-          "JobModifyIndex": "<index:31>",
+          "EvalCreateIndex": "<index:33>",
+          "EvalID": "<uuid:30>",
+          "Index": "<index:33>",
+          "JobModifyIndex": "<index:33>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3329,7 +3830,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:31>"
+          "x-nomad-index": "<index:33>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3339,12 +3841,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:28>"
+        "path": "/v1/evaluation/<uuid:30>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:29>",
-          "CreateIndex": "<index:31>",
+          "BlockedEval": "<uuid:31>",
+          "CreateIndex": "<index:33>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3366,10 +3868,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:28>",
+          "ID": "<uuid:30>",
           "JobID": "t06",
-          "JobModifyIndex": "<index:31>",
-          "ModifyIndex": "<index:32>",
+          "JobModifyIndex": "<index:33>",
+          "ModifyIndex": "<index:34>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3403,9 +3905,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:32>",
+          "x-nomad-index": "<index:34>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3448,10 +3951,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:33>",
-          "EvalID": "<uuid:30>",
-          "Index": "<index:33>",
-          "JobModifyIndex": "<index:33>",
+          "EvalCreateIndex": "<index:35>",
+          "EvalID": "<uuid:32>",
+          "Index": "<index:35>",
+          "JobModifyIndex": "<index:35>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3460,7 +3963,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:33>"
+          "x-nomad-index": "<index:35>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3470,12 +3974,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:30>"
+        "path": "/v1/evaluation/<uuid:32>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:31>",
-          "CreateIndex": "<index:33>",
+          "BlockedEval": "<uuid:33>",
+          "CreateIndex": "<index:35>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3497,10 +4001,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:30>",
+          "ID": "<uuid:32>",
           "JobID": "t07",
-          "JobModifyIndex": "<index:33>",
-          "ModifyIndex": "<index:34>",
+          "JobModifyIndex": "<index:35>",
+          "ModifyIndex": "<index:36>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3534,9 +4038,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:34>",
+          "x-nomad-index": "<index:36>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3579,10 +4084,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:35>",
-          "EvalID": "<uuid:32>",
-          "Index": "<index:35>",
-          "JobModifyIndex": "<index:35>",
+          "EvalCreateIndex": "<index:37>",
+          "EvalID": "<uuid:34>",
+          "Index": "<index:37>",
+          "JobModifyIndex": "<index:37>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3591,7 +4096,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:35>"
+          "x-nomad-index": "<index:37>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3601,12 +4107,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:32>"
+        "path": "/v1/evaluation/<uuid:34>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:33>",
-          "CreateIndex": "<index:35>",
+          "BlockedEval": "<uuid:35>",
+          "CreateIndex": "<index:37>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3628,10 +4134,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:32>",
+          "ID": "<uuid:34>",
           "JobID": "t08",
-          "JobModifyIndex": "<index:35>",
-          "ModifyIndex": "<index:36>",
+          "JobModifyIndex": "<index:37>",
+          "ModifyIndex": "<index:38>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3665,9 +4171,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:36>",
+          "x-nomad-index": "<index:38>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3710,10 +4217,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:37>",
-          "EvalID": "<uuid:34>",
-          "Index": "<index:37>",
-          "JobModifyIndex": "<index:37>",
+          "EvalCreateIndex": "<index:39>",
+          "EvalID": "<uuid:36>",
+          "Index": "<index:39>",
+          "JobModifyIndex": "<index:39>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3722,7 +4229,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:37>"
+          "x-nomad-index": "<index:39>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3732,12 +4240,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:34>"
+        "path": "/v1/evaluation/<uuid:36>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:35>",
-          "CreateIndex": "<index:37>",
+          "BlockedEval": "<uuid:37>",
+          "CreateIndex": "<index:39>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3759,10 +4267,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:34>",
+          "ID": "<uuid:36>",
           "JobID": "t09",
-          "JobModifyIndex": "<index:37>",
-          "ModifyIndex": "<index:38>",
+          "JobModifyIndex": "<index:39>",
+          "ModifyIndex": "<index:40>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3796,9 +4304,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:38>",
+          "x-nomad-index": "<index:40>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3841,10 +4350,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:39>",
-          "EvalID": "<uuid:36>",
-          "Index": "<index:39>",
-          "JobModifyIndex": "<index:39>",
+          "EvalCreateIndex": "<index:41>",
+          "EvalID": "<uuid:38>",
+          "Index": "<index:41>",
+          "JobModifyIndex": "<index:41>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3853,7 +4362,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:39>"
+          "x-nomad-index": "<index:41>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3863,12 +4373,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:36>"
+        "path": "/v1/evaluation/<uuid:38>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:37>",
-          "CreateIndex": "<index:39>",
+          "BlockedEval": "<uuid:39>",
+          "CreateIndex": "<index:41>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -3890,10 +4400,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:36>",
+          "ID": "<uuid:38>",
           "JobID": "t10",
-          "JobModifyIndex": "<index:39>",
-          "ModifyIndex": "<index:40>",
+          "JobModifyIndex": "<index:41>",
+          "ModifyIndex": "<index:42>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -3927,9 +4437,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:40>",
+          "x-nomad-index": "<index:42>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3972,10 +4483,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:41>",
-          "EvalID": "<uuid:38>",
-          "Index": "<index:41>",
-          "JobModifyIndex": "<index:41>",
+          "EvalCreateIndex": "<index:43>",
+          "EvalID": "<uuid:40>",
+          "Index": "<index:43>",
+          "JobModifyIndex": "<index:43>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -3984,7 +4495,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:41>"
+          "x-nomad-index": "<index:43>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -3994,12 +4506,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:38>"
+        "path": "/v1/evaluation/<uuid:40>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:39>",
-          "CreateIndex": "<index:41>",
+          "BlockedEval": "<uuid:41>",
+          "CreateIndex": "<index:43>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4021,10 +4533,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:38>",
+          "ID": "<uuid:40>",
           "JobID": "t11",
-          "JobModifyIndex": "<index:41>",
-          "ModifyIndex": "<index:42>",
+          "JobModifyIndex": "<index:43>",
+          "ModifyIndex": "<index:44>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4058,9 +4570,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:42>",
+          "x-nomad-index": "<index:44>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4103,10 +4616,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:43>",
-          "EvalID": "<uuid:40>",
-          "Index": "<index:43>",
-          "JobModifyIndex": "<index:43>",
+          "EvalCreateIndex": "<index:45>",
+          "EvalID": "<uuid:42>",
+          "Index": "<index:45>",
+          "JobModifyIndex": "<index:45>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4115,7 +4628,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:43>"
+          "x-nomad-index": "<index:45>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4125,12 +4639,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:40>"
+        "path": "/v1/evaluation/<uuid:42>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:41>",
-          "CreateIndex": "<index:43>",
+          "BlockedEval": "<uuid:43>",
+          "CreateIndex": "<index:45>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4152,10 +4666,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:40>",
+          "ID": "<uuid:42>",
           "JobID": "t12",
-          "JobModifyIndex": "<index:43>",
-          "ModifyIndex": "<index:44>",
+          "JobModifyIndex": "<index:45>",
+          "ModifyIndex": "<index:46>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4189,9 +4703,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:44>",
+          "x-nomad-index": "<index:46>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4234,10 +4749,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:45>",
-          "EvalID": "<uuid:42>",
-          "Index": "<index:45>",
-          "JobModifyIndex": "<index:45>",
+          "EvalCreateIndex": "<index:47>",
+          "EvalID": "<uuid:44>",
+          "Index": "<index:47>",
+          "JobModifyIndex": "<index:47>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4246,7 +4761,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:45>"
+          "x-nomad-index": "<index:47>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4256,12 +4772,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:42>"
+        "path": "/v1/evaluation/<uuid:44>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:43>",
-          "CreateIndex": "<index:45>",
+          "BlockedEval": "<uuid:45>",
+          "CreateIndex": "<index:47>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4283,10 +4799,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:42>",
+          "ID": "<uuid:44>",
           "JobID": "t13",
-          "JobModifyIndex": "<index:45>",
-          "ModifyIndex": "<index:46>",
+          "JobModifyIndex": "<index:47>",
+          "ModifyIndex": "<index:48>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4320,9 +4836,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:46>",
+          "x-nomad-index": "<index:48>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4365,10 +4882,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:47>",
-          "EvalID": "<uuid:44>",
-          "Index": "<index:47>",
-          "JobModifyIndex": "<index:47>",
+          "EvalCreateIndex": "<index:49>",
+          "EvalID": "<uuid:46>",
+          "Index": "<index:49>",
+          "JobModifyIndex": "<index:49>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4377,7 +4894,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:47>"
+          "x-nomad-index": "<index:49>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4387,12 +4905,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:44>"
+        "path": "/v1/evaluation/<uuid:46>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:45>",
-          "CreateIndex": "<index:47>",
+          "BlockedEval": "<uuid:47>",
+          "CreateIndex": "<index:49>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4414,10 +4932,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:44>",
+          "ID": "<uuid:46>",
           "JobID": "t14",
-          "JobModifyIndex": "<index:47>",
-          "ModifyIndex": "<index:48>",
+          "JobModifyIndex": "<index:49>",
+          "ModifyIndex": "<index:50>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4451,9 +4969,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:48>",
+          "x-nomad-index": "<index:50>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4496,10 +5015,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:49>",
-          "EvalID": "<uuid:46>",
-          "Index": "<index:49>",
-          "JobModifyIndex": "<index:49>",
+          "EvalCreateIndex": "<index:51>",
+          "EvalID": "<uuid:48>",
+          "Index": "<index:51>",
+          "JobModifyIndex": "<index:51>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4508,7 +5027,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:49>"
+          "x-nomad-index": "<index:51>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4518,12 +5038,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:46>"
+        "path": "/v1/evaluation/<uuid:48>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:47>",
-          "CreateIndex": "<index:49>",
+          "BlockedEval": "<uuid:49>",
+          "CreateIndex": "<index:51>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4545,10 +5065,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:46>",
+          "ID": "<uuid:48>",
           "JobID": "t15",
-          "JobModifyIndex": "<index:49>",
-          "ModifyIndex": "<index:50>",
+          "JobModifyIndex": "<index:51>",
+          "ModifyIndex": "<index:52>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4582,9 +5102,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:50>",
+          "x-nomad-index": "<index:52>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4627,10 +5148,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:51>",
-          "EvalID": "<uuid:48>",
-          "Index": "<index:51>",
-          "JobModifyIndex": "<index:51>",
+          "EvalCreateIndex": "<index:53>",
+          "EvalID": "<uuid:50>",
+          "Index": "<index:53>",
+          "JobModifyIndex": "<index:53>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4639,7 +5160,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:51>"
+          "x-nomad-index": "<index:53>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4649,12 +5171,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:48>"
+        "path": "/v1/evaluation/<uuid:50>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:49>",
-          "CreateIndex": "<index:51>",
+          "BlockedEval": "<uuid:51>",
+          "CreateIndex": "<index:53>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4676,10 +5198,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:48>",
+          "ID": "<uuid:50>",
           "JobID": "t16",
-          "JobModifyIndex": "<index:51>",
-          "ModifyIndex": "<index:52>",
+          "JobModifyIndex": "<index:53>",
+          "ModifyIndex": "<index:54>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4713,9 +5235,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:52>",
+          "x-nomad-index": "<index:54>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4758,10 +5281,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:53>",
-          "EvalID": "<uuid:50>",
-          "Index": "<index:53>",
-          "JobModifyIndex": "<index:53>",
+          "EvalCreateIndex": "<index:55>",
+          "EvalID": "<uuid:52>",
+          "Index": "<index:55>",
+          "JobModifyIndex": "<index:55>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4770,7 +5293,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:53>"
+          "x-nomad-index": "<index:55>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4780,12 +5304,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:50>"
+        "path": "/v1/evaluation/<uuid:52>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:51>",
-          "CreateIndex": "<index:53>",
+          "BlockedEval": "<uuid:53>",
+          "CreateIndex": "<index:55>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4807,10 +5331,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:50>",
+          "ID": "<uuid:52>",
           "JobID": "t17",
-          "JobModifyIndex": "<index:53>",
-          "ModifyIndex": "<index:54>",
+          "JobModifyIndex": "<index:55>",
+          "ModifyIndex": "<index:56>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4844,9 +5368,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:54>",
+          "x-nomad-index": "<index:56>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4889,10 +5414,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:55>",
-          "EvalID": "<uuid:52>",
-          "Index": "<index:55>",
-          "JobModifyIndex": "<index:55>",
+          "EvalCreateIndex": "<index:57>",
+          "EvalID": "<uuid:54>",
+          "Index": "<index:57>",
+          "JobModifyIndex": "<index:57>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -4901,7 +5426,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:55>"
+          "x-nomad-index": "<index:57>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -4911,12 +5437,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:52>"
+        "path": "/v1/evaluation/<uuid:54>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:53>",
-          "CreateIndex": "<index:55>",
+          "BlockedEval": "<uuid:55>",
+          "CreateIndex": "<index:57>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -4938,10 +5464,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:52>",
+          "ID": "<uuid:54>",
           "JobID": "t18",
-          "JobModifyIndex": "<index:55>",
-          "ModifyIndex": "<index:56>",
+          "JobModifyIndex": "<index:57>",
+          "ModifyIndex": "<index:58>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -4975,9 +5501,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:56>",
+          "x-nomad-index": "<index:58>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5020,10 +5547,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:57>",
-          "EvalID": "<uuid:54>",
-          "Index": "<index:57>",
-          "JobModifyIndex": "<index:57>",
+          "EvalCreateIndex": "<index:59>",
+          "EvalID": "<uuid:56>",
+          "Index": "<index:59>",
+          "JobModifyIndex": "<index:59>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5032,7 +5559,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:57>"
+          "x-nomad-index": "<index:59>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5042,12 +5570,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:54>"
+        "path": "/v1/evaluation/<uuid:56>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:55>",
-          "CreateIndex": "<index:57>",
+          "BlockedEval": "<uuid:57>",
+          "CreateIndex": "<index:59>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5069,10 +5597,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:54>",
+          "ID": "<uuid:56>",
           "JobID": "t19",
-          "JobModifyIndex": "<index:57>",
-          "ModifyIndex": "<index:58>",
+          "JobModifyIndex": "<index:59>",
+          "ModifyIndex": "<index:60>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5106,9 +5634,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:58>",
+          "x-nomad-index": "<index:60>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5151,10 +5680,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:59>",
-          "EvalID": "<uuid:56>",
-          "Index": "<index:59>",
-          "JobModifyIndex": "<index:59>",
+          "EvalCreateIndex": "<index:61>",
+          "EvalID": "<uuid:58>",
+          "Index": "<index:61>",
+          "JobModifyIndex": "<index:61>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5163,7 +5692,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:59>"
+          "x-nomad-index": "<index:61>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5173,12 +5703,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:56>"
+        "path": "/v1/evaluation/<uuid:58>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:57>",
-          "CreateIndex": "<index:59>",
+          "BlockedEval": "<uuid:59>",
+          "CreateIndex": "<index:61>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5200,10 +5730,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:56>",
+          "ID": "<uuid:58>",
           "JobID": "t20",
-          "JobModifyIndex": "<index:59>",
-          "ModifyIndex": "<index:60>",
+          "JobModifyIndex": "<index:61>",
+          "ModifyIndex": "<index:62>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5237,9 +5767,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:60>",
+          "x-nomad-index": "<index:62>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5282,10 +5813,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:61>",
-          "EvalID": "<uuid:58>",
-          "Index": "<index:61>",
-          "JobModifyIndex": "<index:61>",
+          "EvalCreateIndex": "<index:63>",
+          "EvalID": "<uuid:60>",
+          "Index": "<index:63>",
+          "JobModifyIndex": "<index:63>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5294,7 +5825,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:61>"
+          "x-nomad-index": "<index:63>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5304,12 +5836,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:58>"
+        "path": "/v1/evaluation/<uuid:60>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:59>",
-          "CreateIndex": "<index:61>",
+          "BlockedEval": "<uuid:61>",
+          "CreateIndex": "<index:63>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5331,10 +5863,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:58>",
+          "ID": "<uuid:60>",
           "JobID": "t21",
-          "JobModifyIndex": "<index:61>",
-          "ModifyIndex": "<index:62>",
+          "JobModifyIndex": "<index:63>",
+          "ModifyIndex": "<index:64>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5368,9 +5900,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:62>",
+          "x-nomad-index": "<index:64>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5413,10 +5946,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:63>",
-          "EvalID": "<uuid:60>",
-          "Index": "<index:63>",
-          "JobModifyIndex": "<index:63>",
+          "EvalCreateIndex": "<index:65>",
+          "EvalID": "<uuid:62>",
+          "Index": "<index:65>",
+          "JobModifyIndex": "<index:65>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5425,7 +5958,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:63>"
+          "x-nomad-index": "<index:65>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5435,12 +5969,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:60>"
+        "path": "/v1/evaluation/<uuid:62>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:61>",
-          "CreateIndex": "<index:63>",
+          "BlockedEval": "<uuid:63>",
+          "CreateIndex": "<index:65>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5462,10 +5996,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:60>",
+          "ID": "<uuid:62>",
           "JobID": "t22",
-          "JobModifyIndex": "<index:63>",
-          "ModifyIndex": "<index:64>",
+          "JobModifyIndex": "<index:65>",
+          "ModifyIndex": "<index:66>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5499,9 +6033,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:64>",
+          "x-nomad-index": "<index:66>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5544,10 +6079,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:65>",
-          "EvalID": "<uuid:62>",
-          "Index": "<index:65>",
-          "JobModifyIndex": "<index:65>",
+          "EvalCreateIndex": "<index:67>",
+          "EvalID": "<uuid:64>",
+          "Index": "<index:67>",
+          "JobModifyIndex": "<index:67>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5556,7 +6091,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:65>"
+          "x-nomad-index": "<index:67>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5566,12 +6102,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:62>"
+        "path": "/v1/evaluation/<uuid:64>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:63>",
-          "CreateIndex": "<index:65>",
+          "BlockedEval": "<uuid:65>",
+          "CreateIndex": "<index:67>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5593,10 +6129,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:62>",
+          "ID": "<uuid:64>",
           "JobID": "t23",
-          "JobModifyIndex": "<index:65>",
-          "ModifyIndex": "<index:66>",
+          "JobModifyIndex": "<index:67>",
+          "ModifyIndex": "<index:68>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5630,9 +6166,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:66>",
+          "x-nomad-index": "<index:68>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5675,10 +6212,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:67>",
-          "EvalID": "<uuid:64>",
-          "Index": "<index:67>",
-          "JobModifyIndex": "<index:67>",
+          "EvalCreateIndex": "<index:69>",
+          "EvalID": "<uuid:66>",
+          "Index": "<index:69>",
+          "JobModifyIndex": "<index:69>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5687,7 +6224,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:67>"
+          "x-nomad-index": "<index:69>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5697,12 +6235,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:64>"
+        "path": "/v1/evaluation/<uuid:66>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:65>",
-          "CreateIndex": "<index:67>",
+          "BlockedEval": "<uuid:67>",
+          "CreateIndex": "<index:69>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5724,10 +6262,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:64>",
+          "ID": "<uuid:66>",
           "JobID": "t24",
-          "JobModifyIndex": "<index:67>",
-          "ModifyIndex": "<index:68>",
+          "JobModifyIndex": "<index:69>",
+          "ModifyIndex": "<index:70>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5761,9 +6299,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:68>",
+          "x-nomad-index": "<index:70>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5806,10 +6345,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:69>",
-          "EvalID": "<uuid:66>",
-          "Index": "<index:69>",
-          "JobModifyIndex": "<index:69>",
+          "EvalCreateIndex": "<index:71>",
+          "EvalID": "<uuid:68>",
+          "Index": "<index:71>",
+          "JobModifyIndex": "<index:71>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5818,7 +6357,8 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:69>"
+          "x-nomad-index": "<index:71>",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5828,12 +6368,12 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluation/<uuid:66>"
+        "path": "/v1/evaluation/<uuid:68>"
       },
       "response": {
         "body": {
-          "BlockedEval": "<uuid:67>",
-          "CreateIndex": "<index:69>",
+          "BlockedEval": "<uuid:69>",
+          "CreateIndex": "<index:71>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -5855,10 +6395,10 @@
               "Scores": null
             }
           },
-          "ID": "<uuid:66>",
+          "ID": "<uuid:68>",
           "JobID": "t25",
-          "JobModifyIndex": "<index:69>",
-          "ModifyIndex": "<index:70>",
+          "JobModifyIndex": "<index:71>",
+          "ModifyIndex": "<index:72>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -5892,9 +6432,260 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:70>",
+          "x-nomad-index": "<index:72>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-g-all-late",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Prefix": "g"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:72>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "allocs": null,
+            "deployment": null,
+            "evals": null,
+            "host_volumes": null,
+            "jobs": null,
+            "namespaces": null,
+            "node_pools": null,
+            "nodes": null,
+            "plugins": null,
+            "scaling_policy": null,
+            "vars": null,
+            "volumes": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": true,
+            "host_volumes": false,
+            "jobs": true,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:72>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-g-jobs-late",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Prefix": "g"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:71>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "jobs": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:71>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-g-evals-late",
+      "request": {
+        "body": {
+          "Context": "evals",
+          "Prefix": "g"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:72>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "evals": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "evals": true
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:72>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-x-all-late",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Prefix": "x"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:72>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "allocs": null,
+            "deployment": null,
+            "evals": null,
+            "host_volumes": null,
+            "jobs": null,
+            "namespaces": null,
+            "node_pools": null,
+            "nodes": null,
+            "plugins": null,
+            "scaling_policy": null,
+            "vars": null,
+            "volumes": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": true,
+            "host_volumes": false,
+            "jobs": true,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:72>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "prefix-t-all-late",
+      "request": {
+        "body": {
+          "Context": "all",
+          "Prefix": "t"
+        },
+        "method": "PUT",
+        "path": "/v1/search"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:72>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "allocs": null,
+            "deployment": null,
+            "evals": null,
+            "host_volumes": null,
+            "jobs": [
+              "t01",
+              "t02",
+              "t03",
+              "t04",
+              "t05",
+              "t06",
+              "t07",
+              "t08",
+              "t09",
+              "t10",
+              "t11",
+              "t12",
+              "t13"
+            ],
+            "namespaces": null,
+            "node_pools": null,
+            "nodes": null,
+            "plugins": null,
+            "scaling_policy": null,
+            "vars": null,
+            "volumes": null
+          },
+          "NextToken": "",
+          "Truncations": {
+            "allocs": false,
+            "deployment": false,
+            "evals": true,
+            "host_volumes": false,
+            "jobs": true,
+            "namespaces": false,
+            "node_pools": false,
+            "nodes": false,
+            "plugins": false,
+            "scaling_policy": false,
+            "vars": false,
+            "volumes": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:72>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5911,7 +6702,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:69>",
+          "Index": "<index:71>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -5946,9 +6737,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:69>",
+          "x-nomad-index": "<index:71>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -5965,7 +6757,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:69>",
+          "Index": "<index:71>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -6008,9 +6800,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:69>",
+          "x-nomad-index": "<index:71>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -6027,7 +6820,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:69>",
+          "Index": "<index:71>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {},
@@ -6039,9 +6832,10 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:69>",
+          "x-nomad-index": "<index:71>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }
@@ -6058,7 +6852,7 @@
       },
       "response": {
         "body": {
-          "Index": "<index:69>",
+          "Index": "<index:71>",
           "KnownLeader": true,
           "LastContact": 0,
           "Matches": {
@@ -6136,9 +6930,199 @@
         "headers": {
           "content-type": "application/json",
           "vary": "Accept-Encoding",
-          "x-nomad-index": "<index:69>",
+          "x-nomad-index": "<index:71>",
           "x-nomad-knownleader": "true",
-          "x-nomad-lastcontact": "0"
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "fuzzy-true",
+      "request": {
+        "body": {
+          "Context": "jobs",
+          "Text": "true"
+        },
+        "method": "PUT",
+        "path": "/v1/search/fuzzy"
+      },
+      "response": {
+        "body": {
+          "Index": "<index:71>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "Matches": {
+            "commands": [
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "ab",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "abxxx",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "abz",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "beta",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t01",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t02",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t03",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t04",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t05",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t06",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t07",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t08",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t09",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t10",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t11",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t12",
+                  "g",
+                  "t"
+                ]
+              },
+              {
+                "ID": "/bin/true",
+                "Scope": [
+                  "default",
+                  "t13",
+                  "g",
+                  "t"
+                ]
+              }
+            ]
+          },
+          "NextToken": "",
+          "Truncations": {
+            "commands": true,
+            "jobs": false
+          }
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:71>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0",
+          "x-nomad-protocol": "HTTP/1.1"
         },
         "status": 200
       }

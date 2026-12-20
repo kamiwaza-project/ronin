@@ -4083,7 +4083,7 @@ The user chose H22 on 2026-12-20.
 
 ### H22 Observed
 
-Task 108 recorded `fixtures/api/scenarios/search.toml` on 2026-12-20. The recording contradicts nothing below; it refines Q138–Q141, and `docs/protocol/http-api.md` ("Search") cites its steps.
+Task 108 recorded `fixtures/api/scenarios/search.toml` on 2026-12-20, and `docs/protocol/http-api.md` ("Search") cites its steps. The recording corrects two items below: the fuzzy order (a match at the start comes before a shorter ID: `fuzzy-ab`), and the "unexplained" answers under `all`, which a 20-object scan explains (`prefix-x-all-late`, `prefix-t-all-late`). Q138–Q141 follow the recording.
 
 Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `empty` unless a placement was needed.
 
@@ -4118,7 +4118,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - A prefix that is a run of hex digits and dashes matches by string prefix, whatever its length: `1`, `105`, `10518e84-`, `10518e84-c3` and `dd00` all matched.
   - A prefix with a non-hex character gives `null` (`z`, `1051G`).
   - The two-character non-hex prefix `zz` dropped the UUID contexts from both maps altogether. Under `all`, `zz` left only the eight non-UUID contexts.
-- Two unexplained answers are not to be recorded or modelled: prefix `1` under `all` answered `"jobs": null` with `"jobs": true`, and two evals with `"evals": true`.
+- Two answers looked unexplained: prefix `1` under `all` answered `"jobs": null` with `"jobs": true`, and two evals with `"evals": true`. **Corrected by the recording:** under `all`, a context looks at its first 20 objects only and is truncated when it holds more (Q139).
 
 **Fuzzy search (`{"Text", "Context"}`):**
 - `Text` shorter than 2 characters is 500 `fuzzy search query must be at least 2 characters, got 1`.
@@ -4139,7 +4139,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - The `jobs` context also yields `groups`, `tasks`, `services` and `commands` keys in `Matches`. `redis` as a raw_exec `Config.image` matched nothing: images are not searched for that driver.
 - Order within a key:
   - an exact match first;
-  - then the shorter ID (`ab`, `abz`, `abxxx`);
+  - then the shorter ID (`ab`, `abz`, `abxxx`). **Corrected by the recording:** a match at the start comes before a shorter one further in (`ab`, `abz`, `abxxx`, `xab`: `fuzzy-ab`);
   - then by ID (`alpaca` before `alpine` at the same length);
   - across namespaces, `alpha`, `alpaca`, `alpine`.
 - `Matches` holds only the keys with matches (`{}` when none), with one exception: under `all`, `evals`, `deployment`, `volumes`, `scaling_policy` and `host_volumes`, which fuzzy search does not match, are present as `[]`.
@@ -4152,7 +4152,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - The scan limit:
   - Each context scans at most 20 objects, in ID order, before matching (`limit_query`).
   - Jobs beyond the 20th were never found: `t2` and `xab` matched nothing while `t20`–`t25` and `xab` existed.
-  - A key's truncation is `true` when the scan stopped at 20 and the next object would have matched. `t1` stopped at `t13` with `t14` next, giving `true`. `t0` stopped at `t16` with `t17` next, giving `false`.
+  - A key's truncation is `true` when the scan stopped at 20 and the next object would have matched. `t1` stopped at `t13` with `t14` next, giving `true`. `t0` stopped at `t16` with `t17` next, giving `false`. (The probe's state: only `alpha`, `alpine`, `beta` and `runner` sorted before `t01`. In the recording seven jobs do, `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner`, and the scan ends at `t13`.)
 - `?namespace=*` searches every namespace, as in prefix search.
 
 ### Not in H22
@@ -4168,7 +4168,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - The methods, the errors and the answer headers are as in Observed.
   - The context list and its 500 text are verbatim.
   - Errors carry no index headers, `Content-Type: text/plain; charset=utf-8` (recorded, Task 108).
-  - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest: recorded only where the variables' write was also the latest (`prefix-g-all`, `fuzzy-zzzz-all`), so "highest" rather than another table's is provisional. `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
+  - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest of the tables: the variables' right after the variable write (`prefix-g-all`), the evaluations' after the last evaluation, above the jobs' (`prefix-g-all-late`). `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
 - **Q139 (prefix search):**
   - Recorded:
     - IDs are sorted;
@@ -4177,20 +4177,25 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - single-context maps hold one context, `all` maps hold twelve;
     - the namespace rules;
     - UUID contexts match by string prefix: recorded for whole captured IDs only (`prefix-eval-id`, `prefix-deployment-id`); the scenario format cannot cut a shorter prefix from a capture, so shorter hex prefixes rest on Observed.
-    - the one-character non-hex prefix `g` is `null` in every UUID context (`prefix-g-all`); the two-character `zz` drops `deployment` from both maps, answering `{}` and `{}` (`prefix-zz-deployment`).
+    - the one-character non-hex prefix `g` is `null` in every UUID context (`prefix-g-all`); the two-character `zz` drops `deployment` from both maps, answering `{}` and `{}` (`prefix-zz-deployment`), and under `all` leaves the eight non-UUID contexts (`prefix-zz-all`).
+    - `.*` and `[` match literally: `null`, no 500 (`prefix-dot-star`, `prefix-bracket`).
+    - **The scan under `all`:** each context looks at its first 20 objects in ID order and keeps those with the prefix; its truncation is `true` when it holds more than 20, whether or not anything matched. With 33 jobs in `default` (`ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner`, `t01`–`t25`, `xab`): `t` gives `t01`–`t13` with `true` (`prefix-t-all-late`), where `jobs` alone gives `t01`–`t20` (`prefix-t`); `x` misses `xab` (`null`, `true`: `prefix-x-all-late`); `g` gives `null` with `"jobs": true` and `"evals": true` (`prefix-g-all-late`), and `false` everywhere while each table held 20 or fewer (`prefix-g-all`). This explains Observed's `1` under `all`.
+    - A non-hex prefix in a single UUID context answers the same way: `g` over `evals` is `null` with `true` once there are more than 20 evaluations (`prefix-g-evals-late`), while `g` over `jobs` is `null` with `false` (`prefix-g-jobs-late`).
   - Provisional:
-    - a UUID-context prefix with a non-hex character other than the recorded `g` is `null`;
-    - an even-length one with a non-hex character drops the UUID contexts from both maps, beyond the recorded `zz` over `deployment` (under `all` it rests on Observed).
-  - The unexplained `1`-under-`all` truncations are not modelled.
+    - a UUID-context prefix with a non-hex character other than the recorded `g` is `null`, truncated as above;
+    - an even-length one with a non-hex character drops the UUID contexts from both maps, beyond the recorded `zz`;
+    - whether a hex prefix of odd length in a single UUID context is also limited to the first 20 objects (Observed had fewer than 20);
+    - under `all` with `?namespace=*`, whether the 20 objects span the namespaces.
 - **Q140 (fuzzy search, recorded where observed):**
   - The 2-character minimum and its text.
   - Case-insensitive substring matching.
   - The Scope per kind and the derived keys of the `jobs` context.
-  - The order: exact, then length, then ID.
+  - The order: exact first, then a match at the start before one further in (`xab` after `abxxx`: `fuzzy-ab`), then the shorter ID, then by ID. How matches at positions past the start rank among themselves is provisional.
   - The empty-key rules of `Matches`.
   - Matches across namespaces under `*` follow the same order (`fuzzy-alp-any`); equal IDs keep the jobs' order (`fuzzy-sleep`).
-  - `Truncations` of the `jobs` context is `{"jobs": false}` when only derived keys matched (`fuzzy-grp`); a truncated derived key (`"commands": true`) rests on Observed (provisional).
-  - The scan limit of 20 objects in ID order, with truncation `true` when the 21st object would have matched. Provisional where only the recorded steps show it.
+  - `Truncations` of the `jobs` context is `{"jobs": false}` when only derived keys matched (`fuzzy-grp`).
+  - The scan limit: 20 jobs in ID order; a key's truncation is `true` when the 21st job would have matched under that key. With the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` before `t01`–`t25` (and `xab` after them), the scan ends at `t13`: `t1` gives `t10`–`t13` with `true` (`fuzzy-t1`), `t0` gives `t01`–`t09` with `false` (`fuzzy-t0`), `t2` nothing (`fuzzy-t2`). `true` gives the 17 `/bin/true` commands of the scanned jobs with `{"commands": true, "jobs": false}`, as `t14`'s command would have matched and its ID would not (`fuzzy-true`).
+  - Literal matching: `.*` and `a[` match nothing, with no 500 (`fuzzy-dot-star`, `fuzzy-bracket-a`); `[` alone is the 2-character 500 (`fuzzy-bracket`).
   - Provisional:
     - `limit_results` (100) is never reached first in the dev agent.
 - **Q141 (the empty contexts):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`).
@@ -4276,7 +4281,9 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - a hex prefix of odd length matches;
     - `z` is `null`;
     - `zz` drops the context from both maps;
-    - under `all`, `zz` leaves the eight non-UUID contexts.
+    - under `all`, `zz` leaves the eight non-UUID contexts;
+    - `g` over evals with more than 20 evaluations is `null` with `true` (`prefix-g-evals-late`).
+  - `prefix_under_all_scans_twenty`: the seven-job preamble of Q139 plus `t01`–`t25` and `xab`; under `all`, `t` gives `t01`–`t13` with `true`, `x` gives `null` with `true`, `g` gives `null` with `"jobs": true`.
   - `the_index_is_the_contexts_table`: one context answers its table's index, and `all` answers the highest.
   - `search_reads_one_snapshot`: the route reads one `State` for the whole answer (Review Focus).
   - `special_characters_match_literally`: `.*`, `[` and `\` in a prefix match literally, with no 500.
@@ -4293,15 +4300,16 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 
 - [ ] **Step 1: tests (RED):**
   - `fuzzy_matches_as_recorded`: steps 4 and 5, compared with the recording.
-  - `fuzzy_orders_exact_then_length_then_id`: `ab`, `abz`, `abxxx`, plus two same-length IDs.
-  - `fuzzy_scans_twenty_objects`: 25 jobs `t01`–`t25`.
+  - `fuzzy_orders_exact_then_position_then_length_then_id`: `ab`, `abz`, `abxxx`, `xab`, plus two same-length IDs.
+  - `fuzzy_scans_twenty_objects`: the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` (the last three with `/bin/sleep`, the others `/bin/true`), then 25 jobs `t01`–`t25` (`/bin/true`), then `xab`.
     - `t2` matches nothing.
     - `t1` matches `t10`–`t13` with `true`.
     - `t0` matches `t01`–`t09` with `false`.
+    - `true` matches 17 commands with `{"commands": true, "jobs": false}`.
   - `fuzzy_scopes`: the Scope of every kind in Q140.
   - `fuzzy_under_all_keeps_the_prefix_only_keys`: `zzzz` over `all` gives `evals`, `deployment`, `volumes`, `scaling_policy` and `host_volumes` as `[]`, plus twelve truncations.
   - `fuzzy_counts_characters`: `Ä` and `ä` match each other, and a 2-character `ÄÖ` passes the minimum.
-  - `special_characters_match_literally` for fuzzy: `.*` and `[` in a text, with no 500.
+  - `special_characters_match_literally` for fuzzy: `.*` and `a[` in a text, with no 500 (`[` alone is the 2-character 500).
   - Fuzzy `db` over `vars` matches `app/db`.
 - [ ] **Step 2: implement** per Q140. Run → PASS.
 - [ ] **Step 3:** run the gates, coverage and mutants. **Commit** `feat: fuzzy search`.

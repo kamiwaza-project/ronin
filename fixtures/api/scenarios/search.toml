@@ -4,16 +4,20 @@
 # https://developer.hashicorp.com/nomad/api-docs/search; the server's
 # `search` defaults: https://developer.hashicorp.com/nomad/docs/configuration/search.
 # Client-free: every job targets the pool `empty`, which has no nodes, and
-# no step waits on anything only a client writes. No prefix can match the
-# dev reference's node ID (no prefix is a run of hex digits, except the
-# whole IDs captured from this run), and no fuzzy text matches its name.
+# no step waits on anything only a client writes. Prefixes that are runs of
+# hex digits (`ab`, the empty one, whole IDs captured in this run) are safe
+# only because they never search `nodes` or `all`; the `all` searches use the
+# non-hex `g`, `zz`, `x` and `t`. No fuzzy text matches the node's name.
 # Each write waits until its evaluation is `complete`, read by ID, so that
 # no search races the scheduler.
 name = "search"
 description = "prefix and fuzzy search: contexts, namespaces, errors, scopes, order, limits"
 
 [normalize]
-headers = ["content-type", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact"]
+headers = [
+  "content-type", "vary", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact",
+  "x-nomad-protocol",
+]
 index_keys = [
   "x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex",
   "EvalCreateIndex", "JobSpecModifyIndex", "PreviousEvalIndex", "LastContactIndex",
@@ -162,10 +166,47 @@ expect_status = 200
 wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
 
 [[step]]
+name = "xab"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"xab","Name":"xab","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/true"},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+capture = { e = "/EvalID" }
+
+[[step]]
+name = "xab-done"
+path = "/v1/evaluation/${e}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
+
+[[step]]
 name = "var"
 method = "PUT"
 path = "/v1/var/app/db"
 body = '{"Items":{"k":"v"}}'
+expect_status = 200
+
+# The `all` searches come right after the last write, so that no later
+# write (such as the dev client's node registration) can be the highest index.
+[[step]]
+name = "prefix-g-all"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"g","Context":"all"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-zz-all"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"zz","Context":"all"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-zzzz-all"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"zzzz","Context":"all"}'
 expect_status = 200
 
 
@@ -249,13 +290,6 @@ body = '{"Prefix":"zz","Context":"deployment"}'
 expect_status = 200
 
 [[step]]
-name = "prefix-g-all"
-method = "PUT"
-path = "/v1/search"
-body = '{"Prefix":"g","Context":"all"}'
-expect_status = 200
-
-[[step]]
 name = "prefix-post"
 method = "POST"
 path = "/v1/search"
@@ -325,6 +359,20 @@ path = "/v1/search"
 body = '{'
 expect_status = 400
 raw = true
+
+[[step]]
+name = "prefix-dot-star"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":".*","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-bracket"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"[","Context":"jobs"}'
+expect_status = 200
 
 
 # --- 4. fuzzy search ---
@@ -435,13 +483,6 @@ body = '{"Text":"alp","Context":"plugins"}'
 expect_status = 200
 
 [[step]]
-name = "fuzzy-zzzz-all"
-method = "PUT"
-path = "/v1/search/fuzzy"
-body = '{"Text":"zzzz","Context":"all"}'
-expect_status = 200
-
-[[step]]
 name = "fuzzy-short"
 method = "PUT"
 path = "/v1/search/fuzzy"
@@ -462,6 +503,50 @@ name = "fuzzy-get"
 path = "/v1/search/fuzzy"
 expect_status = 405
 raw = true
+
+[[step]]
+name = "fuzzy-post"
+method = "POST"
+path = "/v1/search/fuzzy"
+body = '{"Text":"alp","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-no-body"
+method = "PUT"
+path = "/v1/search/fuzzy"
+expect_status = 400
+raw = true
+
+[[step]]
+name = "fuzzy-broken-body"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{'
+expect_status = 400
+raw = true
+
+[[step]]
+name = "fuzzy-dot-star"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":".*","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "fuzzy-bracket"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"[","Context":"jobs"}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "fuzzy-bracket-a"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"a[","Context":"jobs"}'
+expect_status = 200
 
 
 # --- 5. limits ---
@@ -816,6 +901,43 @@ path = "/v1/evaluation/${e}"
 expect_status = 200
 wait = { pointer = "/Status", equals = "complete", attempts = 60, interval_ms = 250 }
 
+# Right after the last write, an evaluation's: `all` against the variables' index.
+[[step]]
+name = "prefix-g-all-late"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"g","Context":"all"}'
+expect_status = 200
+
+# More than 20 jobs and evaluations, and a prefix that matches none of them.
+[[step]]
+name = "prefix-g-jobs-late"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"g","Context":"jobs"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-g-evals-late"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"g","Context":"evals"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-x-all-late"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"x","Context":"all"}'
+expect_status = 200
+
+[[step]]
+name = "prefix-t-all-late"
+method = "PUT"
+path = "/v1/search"
+body = '{"Prefix":"t","Context":"all"}'
+expect_status = 200
+
 [[step]]
 name = "prefix-t"
 method = "PUT"
@@ -842,4 +964,12 @@ name = "fuzzy-t0"
 method = "PUT"
 path = "/v1/search/fuzzy"
 body = '{"Text":"t0","Context":"jobs"}'
+expect_status = 200
+
+# The scan's 21st job, t14, runs /bin/true too: a derived key's truncation.
+[[step]]
+name = "fuzzy-true"
+method = "PUT"
+path = "/v1/search/fuzzy"
+body = '{"Text":"true","Context":"jobs"}'
 expect_status = 200
