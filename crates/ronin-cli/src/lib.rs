@@ -17,6 +17,7 @@ use clap::{ArgMatches, Args, Command, FromArgMatches};
 pub mod commands;
 pub mod flags;
 pub mod global;
+pub mod output;
 
 /// ronin version, from the package manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

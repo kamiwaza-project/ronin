@@ -1,0 +1,112 @@
+//! `-t` output and the check of the format flags (`docs/protocol/cli.md`,
+//! "`-t`").
+
+use ronin_gotemplate::{Template, TemplateError, to_value};
+use serde_json::Value;
+
+/// `-json` together with `-t` (`cli-lists/eval-list-json-and-template`).
+pub const ERR_BOTH_FORMATS: &str = "Both json and template formatting are not allowed";
+
+/// Prefix of a template that does not parse or run, followed by the
+/// template error (`cli-lists/eval-list-bad-template`).
+pub const ERR_FORMATTING: &str = "Error formatting the data:";
+
+/// How a list command prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Format {
+    /// A table (no `-json`, no `-t`).
+    Table,
+    /// `-json`.
+    Json,
+    /// `-t <template>`.
+    Template(String),
+}
+
+/// The format `-json` and `-t` ask for.
+///
+/// # Errors
+///
+/// [`ERR_BOTH_FORMATS`] when both are given.
+pub fn format_flags(json: bool, t: Option<String>) -> Result<Format, &'static str> {
+    match (json, t) {
+        (true, Some(_)) => Err(ERR_BOTH_FORMATS),
+        (true, None) => Ok(Format::Json),
+        (false, Some(t)) => Ok(Format::Template(t)),
+        (false, None) => Ok(Format::Table),
+    }
+}
+
+/// `data` through the Go template `src`, with the newline the reference
+/// prints after it (`cli-lists/eval-list-template`).
+///
+/// # Errors
+///
+/// `Error formatting the data: <template error>`.
+pub fn render_template(src: &str, data: &Value) -> Result<String, String> {
+    let fail = |e: TemplateError| {
+        let text = e.to_string();
+        // gotmpl leaves out the empty template name that Go prints
+        // (`template: :1: unclosed action`, cli-lists/eval-list-bad-template).
+        let text = if matches!(e, TemplateError::Parse { .. } | TemplateError::Lex { .. }) {
+            text.replacen("template: ", "template: :", 1)
+        } else {
+            // shortcut: execution errors keep gotmpl's text, which differs from Go's; fix once a recording has one.
+            text
+        };
+        format!("{ERR_FORMATTING} {text}")
+    };
+    let mut out = String::new();
+    Template::new("")
+        .parse(src)
+        .map_err(fail)?
+        .execute_fmt(&mut out, &to_value(data).map_err(fail)?)
+        .map_err(fail)?;
+    out.push('\n');
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::recorded;
+    use serde_json::json;
+
+    // req: CLI-003 (-json with -t is refused,
+    // cli-lists/eval-list-json-and-template)
+    #[test]
+    fn both_formats_refused() {
+        let step = recorded::step("cli-lists", "eval-list-json-and-template");
+        assert_eq!(
+            format!("{}\n", format_flags(true, Some("x".into())).unwrap_err()),
+            step["stderr"]
+        );
+        assert_eq!(format_flags(true, None), Ok(Format::Json));
+        assert_eq!(
+            format_flags(false, Some("x".into())),
+            Ok(Format::Template("x".into()))
+        );
+        assert_eq!(format_flags(false, None), Ok(Format::Table));
+    }
+
+    // req: CLI-003 (-t output and its error text,
+    // cli-lists/eval-list-template-job-ids, eval-list-bad-template)
+    #[test]
+    fn template_error_text() {
+        let step = recorded::step("cli-lists", "eval-list-bad-template");
+        assert_eq!(
+            format!("{}\n", render_template("{{.Nope", &json!([])).unwrap_err()),
+            step["stderr"]
+        );
+        let data = json!([{"JobID": "a&b<c"}, {"JobID": "web"}]);
+        let step = recorded::step("cli-lists", "eval-list-template-job-ids");
+        assert_eq!(
+            render_template("{{range .}}{{.JobID}} {{end}}", &data).unwrap(),
+            step["stdout"]
+        );
+        let err = render_template("{{index . 5}}", &data).unwrap_err();
+        assert!(
+            err.starts_with("Error formatting the data: template: :1:"),
+            "{err}"
+        );
+    }
+}

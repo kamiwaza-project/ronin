@@ -81,6 +81,12 @@ impl Client {
         Ok(Client { http, cfg })
     }
 
+    /// The configured address, as given.
+    #[must_use]
+    pub fn address(&self) -> &str {
+        &self.cfg.address
+    }
+
     /// Sends `GET <address><path>?<query>`. The configured region and
     /// namespace join the query; the token goes in `X-Nomad-Token`.
     ///

@@ -291,6 +291,10 @@ fn env_defaults_and_overrides() {
     assert_eq!(d.tls, TlsConfig::default());
     assert_eq!(d.timeout, REQUEST_TIMEOUT);
     assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(
+        Client::new(d.clone()).unwrap().address(),
+        "http://127.0.0.1:4646"
+    );
 
     let vars: HashMap<&str, &str> = [
         ("NOMAD_ADDR", "https://nomad.example:4646"),

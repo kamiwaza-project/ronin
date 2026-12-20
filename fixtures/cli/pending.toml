@@ -3,11 +3,7 @@
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
-[cli-basics]
-hints-on = "C1 Task 4"
-
 [cli-lists]
-empty-status = "C1 Task 5"
 empty-eval-list = "C1 Task 5"
 empty-eval-list-json = "C1 Task 5"
 empty-node-status = "C1 Task 5"

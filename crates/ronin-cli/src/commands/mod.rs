@@ -4,8 +4,7 @@
 //! C1 Task 3 builds the frame: flags, the global options, the argument
 //! checks and the requests' error texts. `status` and `job status` answer
 //! an empty job list; every other output comes with the output kit and the
-//! list commands (C1 Tasks 4 and 5) and answers [`ERR_NOT_BUILT`] until
-//! then.
+//! list commands (C1 Task 5) and answers [`ERR_NOT_BUILT`] until then.
 
 use std::io::Write;
 
@@ -13,6 +12,7 @@ use ronin_api::Client;
 
 use crate::flags::go_bool;
 use crate::global::Global;
+use crate::output;
 use crate::report;
 
 /// What a command that is not built yet answers (exit 1).
@@ -42,6 +42,9 @@ pub const ERR_QUERYING_JOBS: &str = "Error querying jobs:";
 /// What `status` and `job status` print for an empty job list
 /// (`cli-basics/hints-off`).
 pub const NO_RUNNING_JOBS: &str = "No running jobs";
+
+/// The hint after the job list (`cli-lists/status`, `empty-status`).
+pub const HINT_JOBS: &str = "View and manage Nomad jobs in the Web UI";
 
 /// `status [options] [<identifier>]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
@@ -164,7 +167,18 @@ fn jobs(
 ) -> u8 {
     match args.len() {
         0 => match connect(global, env) {
-            Ok((rt, client)) => list_jobs(&rt.block_on(client.get("/v1/jobs", &[])), out, err),
+            Ok((rt, client)) => {
+                let code = list_jobs(&rt.block_on(client.get("/v1/jobs", &[])), out, err);
+                // `job status` with hints on is unrecorded; it gets the hint
+                // `status` gets, as `status` without an argument is `job status`.
+                if code == 0
+                    && output::hints_on(env)
+                    && let Some(base) = rt.block_on(output::ui_base(&client))
+                {
+                    output::hint(err, HINT_JOBS, &format!("{base}/ui/jobs"));
+                }
+                code
+            }
             Err(e) => report(err, &format!("{ERR_CLIENT} {e}")),
         },
         1 => report(err, ERR_NOT_BUILT),
@@ -223,30 +237,33 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
-    /// Answers one request with 200 and `body`; returns the address.
-    fn serve(body: &'static str) -> String {
+    /// Answers one request per body with 200 and the body; returns the
+    /// address.
+    fn serve(bodies: Vec<&'static str>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap() > 2 {
-                line.clear();
+            for body in bodies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
             }
-            let mut stream = stream;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
         });
         addr
     }
 
     fn job_list(body: &'static str, out: &mut dyn Write) -> (u8, String) {
-        let addr = serve(body);
+        let addr = serve(vec![body]);
         let mut err = Vec::new();
         let args = JobStatusArgs::default();
         let code = job_status(
@@ -296,6 +313,36 @@ mod tests {
         let (code, err) = job_list("[]", &mut Broken);
         assert_eq!((code, err.as_str()), (1, "closed\n"));
         Broken.flush().unwrap();
+    }
+
+    // req: CLI-003 (the hint after the job list names the CLI's address;
+    // none with hints off, cli-basics/hints-on, hints-off)
+    #[test]
+    fn job_list_hint_names_the_address() {
+        let addr = serve(vec!["[]", "{}"]);
+        let env = |k: &str| (k == "NOMAD_ADDR").then(|| format!("{addr}/"));
+        let mut err = Vec::new();
+        assert_eq!(
+            status(&StatusArgs::default(), &env, &mut Vec::new(), &mut err),
+            0
+        );
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!("\n\n==> {HINT_JOBS}: {addr}/ui/jobs\n")
+        );
+
+        let addr = serve(vec!["[]"]);
+        let env = |k: &str| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "NOMAD_CLI_SHOW_HINTS" => Some("0".into()),
+            _ => None,
+        };
+        let mut err = Vec::new();
+        assert_eq!(
+            status(&StatusArgs::default(), &env, &mut Vec::new(), &mut err),
+            0
+        );
+        assert_eq!(err, b"");
     }
 
     #[test]
