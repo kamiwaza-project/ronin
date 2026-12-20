@@ -635,3 +635,48 @@ mod known_fields {
         );
     }
 }
+
+mod filter_types {
+    use ronin_structs::filter::fields_of;
+    use ronin_structs::{Allocation, Deployment, Evaluation, Job, Namespace, Node, NodePool};
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    /// Every top-level wire key of `value` is a known field of `T`.
+    fn assert_known<T: Serialize + DeserializeOwned>(value: &T) {
+        let known = fields_of::<T>();
+        let json = serde_json::to_value(value).unwrap();
+        for key in json.as_object().unwrap().keys() {
+            assert!(
+                known.contains(&key.as_str()),
+                "{}: {key} is on the wire but not in fields_of",
+                std::any::type_name::<T>()
+            );
+        }
+    }
+
+    // req: API-003 (a filter's known fields cover every key a list route's
+    // item serializes, for the seven types list_stubs and list_page filter;
+    // plan Q132). The values set the omitempty keys a default leaves out.
+    #[test]
+    fn every_serialized_key_of_a_filtered_type_is_known() {
+        assert_known(&Job::default());
+        assert_known(&Job {
+            parent_id: "p".to_owned(),
+            consul_token: "t".to_owned(),
+            ..Job::default()
+        });
+        assert_known(&Evaluation::default());
+        assert_known(&Evaluation {
+            deployment_id: "d".to_owned(),
+            blocked_eval: "b".to_owned(),
+            job_modify_index: 3,
+            ..Evaluation::default()
+        });
+        assert_known(&Allocation::default());
+        assert_known(&Deployment::default());
+        assert_known(&Namespace::default());
+        assert_known(&Node::default());
+        assert_known(&NodePool::default());
+    }
+}
