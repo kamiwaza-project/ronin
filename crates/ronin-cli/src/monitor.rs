@@ -2,12 +2,14 @@
 //! scale`, `job revert`, `job stop`, `job dispatch` and `job periodic force`
 //! (`docs/protocol/cli.md`, "The monitor").
 
+use std::fmt::Write as _;
 use std::io::Write;
 
 use jiff::Timestamp;
 use ronin_api::{ApiError, Client, Response};
 use serde_json::Value;
 
+use crate::commands::eval_status::failed_group;
 use crate::commands::job_deployments::latest_block;
 use crate::commands::status::{date, time_zone};
 use crate::commands::{Env, cell};
@@ -30,8 +32,16 @@ pub const ERR_NO_INDEX: &str = "the answer carries no X-Nomad-Index to wait on";
 
 /// Follows the evaluation `eval_id`, then the deployment it names, and
 /// returns the exit code: 1 for a failed deployment
-/// (`cli-job-writes/run-failing`), 0 otherwise. Times are the local clock
-/// in the `TZ` of `env`; `verbose` prints full IDs.
+/// (`cli-job-writes/run-failing`, `cli-job-plan/run-placement-partial`), 2
+/// for failed placements without one (`cli-job-plan/run-placement-failed`,
+/// `eval-placement-failed`), 0 otherwise. Failed placements print each
+/// group's block and the blocked evaluation before the deployment is
+/// followed (`cli-job-plan`). Times are the local clock in the `TZ` of
+/// `env`; `verbose` prints full IDs.
+///
+/// Provisional (Q19), unrecorded: a deployment that does not fail after
+/// failed placements ends with 2, as the public `job run` page gives for
+/// placement problems.
 ///
 /// Provisional (Q19), unrecorded: an evaluation still `pending` is read
 /// again with blocking reads; one that ends other than `complete` stops the
@@ -117,16 +127,24 @@ async fn follow(
     for line in lines {
         emit(format!("    {}: {line}\n", now()))?;
     }
+    let failed = eval
+        .get("FailedTGAllocs")
+        .and_then(Value::as_object)
+        .is_some_and(|f| !f.is_empty());
+    let but = failed.then_some(" but failed to place all allocations:");
     emit(format!(
-        "==> {}: Evaluation \"{}\" finished with status \"{status}\"\n",
+        "==> {}: Evaluation \"{}\" finished with status \"{status}\"{}\n",
         now(),
-        id(eval_id)
+        id(eval_id),
+        but.unwrap_or_default()
     ))?;
     if status != "complete" {
         return Ok(1);
     }
+    emit(placements(&eval, &now(), verbose))?;
+    let placed = u8::from(failed) * 2;
     if deployment.is_empty() {
-        return Ok(0);
+        return Ok(placed);
     }
 
     emit(format!(
@@ -144,8 +162,10 @@ async fn follow(
             now(),
             latest_block(&d, verbose, &tz)
         ))?;
-        if cell(&d, "Status") != "running" {
-            return Ok(u8::from(cell(&d, "Status") == "failed"));
+        match cell(&d, "Status").as_str() {
+            "running" => {}
+            "failed" => return Ok(1),
+            _ => return Ok(placed),
         }
         (d, index) = read(
             client
@@ -154,6 +174,33 @@ async fn follow(
             ERR_QUERYING_DEPLOYMENT,
         )?;
     }
+}
+
+/// The failed placements of `eval`, each line indented by four spaces, a
+/// group's first line and the blocked evaluation's after `now`
+/// (`cli-job-plan/run-placement-failed`).
+fn placements(eval: &Value, now: &str, verbose: bool) -> String {
+    let mut text = String::new();
+    let failed = eval.get("FailedTGAllocs").and_then(Value::as_object);
+    for (group, m) in failed.into_iter().flatten() {
+        for (i, line) in failed_group(group, m).lines().enumerate() {
+            let at = if i == 0 {
+                format!("{now}: ")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(text, "    {at}{line}");
+        }
+    }
+    let blocked = cell(eval, "BlockedEval");
+    if !blocked.is_empty() {
+        let _ = writeln!(
+            text,
+            "    {now}: Evaluation \"{}\" waiting for additional capacity to place remainder",
+            short_id(&blocked, verbose)
+        );
+    }
+    text
 }
 
 /// The index to block on: an answer without one (0) is an error,

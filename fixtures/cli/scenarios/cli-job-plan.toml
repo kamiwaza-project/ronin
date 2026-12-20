@@ -3,10 +3,11 @@
 # added beside an edited one (aligned values), a Meta key removed, a
 # placement that fails (a CPU ask beyond the node) and -verbose. The job
 # `web` (fixtures/cli/jobs/web.json, version 0) is registered by the first
-# step's setup; every step only plans, so nothing changes between steps.
+# step's setup; the plan steps change nothing. The last three steps record
+# the monitor after a placement that fails.
 # See docs/protocol/cli.md.
 name = "cli-job-plan"
-description = "job plan diff trees: nested object, added and removed fields, failed placement, -verbose"
+description = "job plan diff trees: nested object, added and removed fields, failed placement, -verbose; the monitor after a failed placement"
 
 # Go maps: their keys come in random order, so the recording sorts them.
 map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates", "Options", "Tags", "Meta", "Summary", "TaskGroups", "TaskStates", "Config", "Details", "Updates", "DimensionExhausted", "ClassExhausted", "ConstraintFiltered", "ClassFiltered", "QuotaExhausted", "ResourcesExhausted", "Scores", "NodesAvailable"]
@@ -68,3 +69,20 @@ args = ['job', 'plan', '-json', '/jobs/web-no-meta.json']
 [[step]]
 name = "plan-placement-failed"
 args = ['job', 'plan', '-json', '/jobs/web-cpu.json']
+
+# The steps that write come last. `web-cpu.json` is not run: its
+# deployment places nothing, so the reference monitor waits on it until
+# interrupted. `big` (a batch job) has no deployment; `part` places one of
+# its two allocations, and its deployment fails at its 10 s progress
+# deadline.
+[[step]]
+name = "run-placement-failed"
+args = ['job', 'run', '-json', '/jobs/big.json']
+
+[[step]]
+name = "eval-placement-failed"
+args = ['job', 'eval', 'big']
+
+[[step]]
+name = "run-placement-partial"
+args = ['job', 'run', '-json', '/jobs/part.json']

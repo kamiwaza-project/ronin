@@ -8,7 +8,7 @@
 
 mod alloc_status;
 mod eval_list;
-mod eval_status;
+pub(crate) mod eval_status;
 mod job_allocs;
 pub(crate) mod job_deployments;
 mod job_dispatch;

@@ -1,0 +1,5 @@
+{"ID": "part", "Name": "part", "Type": "service", "Datacenters": ["*"],
+  "Update": {"MaxParallel": 2, "MinHealthyTime": 1000000000, "HealthyDeadline": 5000000000,
+    "ProgressDeadline": 10000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 2, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 3000, "MemoryMB": 32}}]}]}

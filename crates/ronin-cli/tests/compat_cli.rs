@@ -350,7 +350,13 @@ fn request_bodies_compare_as_normalised_json() {
 
 /// A step of `cli-job-writes`, and the recording's UUID count.
 fn job_writes_step(name: &str) -> (Value, usize) {
-    let file = fixtures().join("recorded/cli-job-writes.json");
+    recorded_step("cli-job-writes", name)
+}
+
+/// The step `name` of the recording `scenario`, and the number of UUIDs in
+/// the recording.
+fn recorded_step(scenario: &str, name: &str) -> (Value, usize) {
+    let file = fixtures().join(format!("recorded/{scenario}.json"));
     let recording: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let step = recording["steps"]
         .as_array()
@@ -487,6 +493,29 @@ fn monitor_replays_recorded_steps() {
             step["exit"].as_i64().unwrap(),
             "{name}"
         );
+    }
+}
+
+// req: CLI-004 (failed placements: the recorded block, then exit 2 without
+// a deployment, or the deployment followed to its end; cli-job-plan)
+#[test]
+fn monitor_reports_failed_placements() {
+    for (name, exit) in [
+        ("run-placement-failed", 2),
+        ("eval-placement-failed", 2),
+        ("run-placement-partial", 1),
+    ] {
+        let (step, uuids) = recorded_step("cli-job-plan", name);
+        let got = monitor_step(&step, uuids, false);
+        assert_eq!(got.stdout, recorded_monitor(&step), "{name}");
+        assert_eq!(got.stderr, "", "{name}");
+        assert_eq!(got.requests, recorded_requests(&step), "{name}");
+        assert_eq!(
+            i64::from(got.exit),
+            step["exit"].as_i64().unwrap(),
+            "{name}"
+        );
+        assert_eq!(got.exit, exit, "{name}");
     }
 }
 

@@ -216,7 +216,7 @@ fn plan_table(groups: &serde_json::Map<String, Value>, verbose: bool) -> String 
 /// exhausted nodes and for each exhausted dimension
 /// (`cli-alloc-eval/eval-status-blocked`).
 // shortcut: filtered nodes, classes and quotas are left out, and the count is CoalescedFailures + 1 with "allocation" for one; check once recorded.
-pub(super) fn failed_group(group: &str, m: &Value) -> String {
+pub(crate) fn failed_group(group: &str, m: &Value) -> String {
     let count = m
         .get("CoalescedFailures")
         .and_then(Value::as_u64)
