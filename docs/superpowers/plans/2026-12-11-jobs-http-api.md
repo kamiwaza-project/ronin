@@ -58,6 +58,7 @@ Each milestone ends in working, tested code. H1–H3 are detailed below; H4–H6
 | H20 | System and housekeeping routes | `PUT /v1/system/gc` (the leader's forced collection, written in the recorded order with `JobBatchDeregistered` events), `PUT /v1/system/reconcile/summaries`, `DELETE /v1/evaluations` (by ID or filter, with the broker paused), `GET /v1/job/:id/submission` with stored job sources (kept for the newest six versions, as job versions now are, and in snapshots as record 29), `/v1/agent/schedulers` and `/v1/agent/schedulers/config` (the worker pool's state and its runtime configuration, the leader pausing three quarters of its workers), recorded against 2.0.7; `system` joins the compat-api defaults | — (ACL checks; the `job_tracked_versions`, `job_max_source_size`, `num_schedulers` and `enabled_schedulers` agent settings wait for the agent configuration doc) |
 | H21 | Recording the backlog | the open recording questions of H6–H20 settled against 2.0.7: the recorder keeps repeated headers; single reads of deployments, summaries, allocations and nodes answer the object's own index; boolean query parameters parse as Go's `strconv.ParseBool`; a filter naming an unknown field is a 400; a job without `Name` takes its `ID`; dispatch payloads read decoded; a scale to the current count writes a version again; deleting an evaluation by ID refreshes a dispatched child's parent; variables answer both `Vary` values; `backlog` joins the compat-api defaults (done 2026-12-20, Task 107: 12 defaults; Q136 job IDs with `/`, Q137 the replay's findings) | — (the event buffer's start between frames, and replays that need a client) |
 | H22 | Search | `PUT`/`POST /v1/search` (prefix search over jobs, namespaces, node pools, variables, evaluations, deployments, allocations and nodes, 20 per context) and `/v1/search/fuzzy` (case-insensitive substring search with scopes, the derived job keys, the 20-object scan and its truncation), recorded against 2.0.7; `search` joins the compat-api defaults (done 2026-12-20, Task 111: 13 defaults; Q138–Q141 settled by the replay, Q142 the registration warning) | — (plugins, volumes, scaling policies and host volumes, which ronin does not store; the `search` agent settings; ACL filtering; classes in fuzzy job search) |
+| H23 | Clean-up pass | nested job validation errors in Go's multierror frame (job → groups → tasks) for register, `job plan` and `/v1/validate/job`, and the `ShutdownDelay` checks, recorded against 2.0.7; `conventions`, `variables`, `system` and `backlog-client` re-recorded under the repeated-header recorder; the deferred items left from H19–H22; `validation` joins the compat-api defaults | — (new validation rules; H19's client-bound watcher items; the dev image re-pin) |
 
 ## Open Questions
 
@@ -4360,3 +4361,167 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - **Non-ASCII text:** case folding and length count characters, not bytes. `Ä` and `ä` match. A 2-character `ÄÖ` passes the minimum. (Task 110, `fuzzy_counts_characters`.)
 - **A variable path with `/`:** prefix `app/` matches `app/db`, and fuzzy `db` matches it (Task 109/110, in the vars cases).
 - **Many matches across namespaces under `*`:** the 20-per-context limit applies to the whole answer, not to each namespace (Task 109, `prefix_truncates_at_twenty` with half the jobs in `apps` and `?namespace=*`).
+
+## H23: Clean-up pass
+
+H23 adds no routes. It does three things:
+- builds the nested validation errors that a negative `ShutdownDelay` needs (the gap named in Q142), and gives every job validation error its real shape;
+- re-records the scenarios that H21's repeated-header recorder left behind;
+- clears the deferred items from H19–H22 that are still open.
+
+Job validation was observed black-box (CR-2) with `curl` on 2026-12-20, against the `nomad-reference-server` compose service (2.0.7). Task 112 turns those observations into a recording, and where the two differ the recording wins.
+
+The user chose H23 on 2026-12-20.
+
+**What ronin has today:**
+- **Validation:** `ronin_jobspec::validate::validate(job) -> Vec<String>` returns a flat list of texts. `response.rs` prints a list in Go's multierror form (`N error(s) occurred:\n\t* …\n\n`). Nothing nests: a group's or a task's errors are not wrapped in `Task group <g> validation failed: …`.
+- **Negative delays:** a negative `ShutdownDelay` is accepted (Q142, known gap).
+- **`/v1/validate/job`:** answers `DriverConfigValidated: false` (Q43).
+- **Recordings:**
+  - `conventions.json` was recorded before H21. Its `vary` values are "the last line wins".
+  - `variables.toml` records no 405 or 413.
+  - `system.toml` resumes the broker with `SystemSchedulerEnabled: false`, so the scenario ends with the configuration changed.
+  - `backlog-client.toml` waits for the node's `ModifyIndex` to equal a hard-coded 10, and its step `pa-all-x` has no `expect_status`.
+
+### H23 Observed
+
+Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (server, no `-dev`). Each job is a service job with group `grp` and task `tk`, registered with `PUT /v1/jobs`. Every refusal below is a 500 with this body:
+
+| Job | Answer |
+|---|---|
+| a task without `Driver` | `1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\n` |
+| group `Count: -1` | `1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task group count can't be negative\n\n\n\n` |
+| a task without `Driver` and with `ShutdownDelay: -1` | `1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 2 errors occurred:\n\t* Missing task driver\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n` |
+| groups `a` (task without a driver) and `b` (task `ShutdownDelay: -1`) | `2 errors occurred:\n\t* Task group a validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\t* Task group b validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n` |
+| two tasks named `tk` | `1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task 2 redefines 'tk' from task 1\n\n\n\n` |
+| `Priority: 1000` and group `Count: -1` | `2 errors occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task group count can't be negative\n\n\n\t* job priority must be between [1, 100]\n\n` |
+| group `ShutdownDelay: -1` | `1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n` (not nested under the group) |
+| no task groups | `1 error occurred:\n\t* Missing job task groups\n\n` |
+
+Two more observations:
+- `PUT /v1/job/v1/plan` with the driverless job answers the same 500 text as `PUT /v1/jobs`.
+- `PUT /v1/validate/job` answers 200 in every case:
+  - **Valid job:** `{"DriverConfigValidated": true, "Error": "", "ValidationErrors": null, "Warnings": ""}`.
+  - **Invalid job:** `Error` is the register text. `ValidationErrors` lists the top-level items, each with its nested text. With groups `a` and `b`, that gives two strings, each starting `Task group a validation failed: 1 error occurred:\n\t* …` and ending `\n\n\n\n`.
+
+**The frame:** a list of n errors prints as `"1 error occurred:"` (or `"<n> errors occurred:"`), then `"\n\t* " + item` for each item, then `"\n\n"`. A nested item is `"Task group <g> validation failed: " + <the group's list>`, and `"Task <t> validation failed: " + <the task's list>`, each list in the same frame. Tabs are not indented further.
+
+### Not in H23
+
+- Validation rules that ronin does not have yet. H23 nests the checks ronin has and adds the two `ShutdownDelay` checks; it does not add new ones.
+- These H19 items: `healthy_seen` lost for a non-running deployment, the leader takeover test, the pause→resume→deadline clock test, and a purged job's watcher evaluation losing `DeploymentID` (Tasks 92–93). They need a client, or a design of their own.
+- The omitempty zero-value question for filters (Q132), and Go's versus Rust's case folding (Q140). Both stay open.
+- The dev image re-pin. It waits for `dev-image.yml` to run in `kamiwaza-project/ronin`.
+
+### H23 Open Questions
+
+- **Q143 (the nested frame, recorded):**
+  - Errors form a tree: job → groups → tasks. Each level prints in the frame above.
+  - A group's or task's own list is wrapped in `Task group <g> validation failed: ` or `Task <t> validation failed: `.
+  - Order:
+    - A group's own errors come before its tasks' items (`count -1` has no task item, so this is provisional).
+    - Groups come in job order.
+    - Group items come before job-level items (recorded: `Priority 1000` + `Count -1`).
+    - Within a level, the checks run in ronin's existing order (provisional where unrecorded).
+- **Q144 (`ShutdownDelay`, recorded):**
+  - A negative task `ShutdownDelay` is a task-level error, `ShutdownDelay must be a positive value`.
+  - A negative group `ShutdownDelay` is the same text at job level, not nested under the group.
+  - This replaces Q142's known gap. The negative-delay choices in the warning rule (Q142) are now moot, because such a job is refused before any warning.
+- **Q145 (`/v1/validate/job`, recorded; revises Q43):**
+  - `DriverConfigValidated` is `true`.
+  - `Error` is the register text, or `""`.
+  - `ValidationErrors` is the list of top-level item texts, or `null`.
+  - `Warnings` is `""`. Provisional: does validate warn the way register does?
+- **Q146 (`plan`, recorded):** `job plan` refuses an invalid job with the same 500 text as register.
+
+### H23 Interfaces
+
+- **`ronin-jobspec::validate`:**
+  - `pub enum Problem { Text(String), Group { name: String, problems: Vec<Problem> }, Task { name: String, problems: Vec<Problem> } }`
+  - `pub fn validate(job: &Job) -> Vec<Problem>`, returning the job-level list in Q143's order.
+  - `pub fn multierror(problems: &[Problem]) -> String`, printing the frame.
+  - `impl Problem { pub fn text(&self) -> String }`: one item's text. `Group` and `Task` items carry their prefix and nested frame.
+- **Callers:** register, plan and validate use `multierror`. `ValidationErrors` uses `Problem::text` for each top-level item. `response.rs`'s flat multierror helper either delegates to `multierror` or stays only for non-validation errors.
+
+### Task 112: Record validation
+
+**Files:**
+- Create `fixtures/api/scenarios/validation.toml`: profile `reference-server`, no client.
+- Create its recording.
+- Update `docs/protocol/schema/samples.toml`.
+- Add a "Job validation" section and a covered-routes row to `docs/protocol/http-api.md`.
+
+- [ ] **Step 1: write the scenario.**
+  - Every job in the Observed table, through `PUT /v1/jobs`.
+  - The driverless job through `PUT /v1/job/v1/plan`.
+  - Through `PUT /v1/validate/job`: a valid job, the job without groups, and the `a`/`b` job.
+  - Add two cases: a task `ShutdownDelay: -1` alone, and a group with two bad tasks, so the order of tasks within a group is recorded.
+  - Record `content-type` and the index headers.
+- [ ] **Step 2:** record twice with `fixtures/api/record.sh fixtures/api/recorded fixtures/api/scenarios/validation.toml`, plus once into `target/`, and diff. Compare with Observed, and correct Q143–Q146 where they differ.
+- [ ] **Step 3:** map the samples, run `./dev cargo xtask schema-check`, and write the docs. **Commit** `feat(fixtures): validation scenario`.
+
+### Task 113: Nested validation errors
+
+**Files:**
+- `crates/ronin-jobspec/src/validate.rs`
+- the register, plan and validate callers in `crates/ronin-http/src/` (`writes.rs`, `jobs.rs`, `job_routes.rs`)
+- `crates/ronin-http/src/response.rs`
+- tests: `crates/ronin-jobspec/tests/validate.rs`, `crates/ronin-http/tests/job_writes.rs`, `job_routes.rs`
+
+- [ ] **Step 1: tests (RED):**
+  - `validation_errors_nest`: each Observed row, comparing `multierror(&validate(job))` byte for byte with the recorded text.
+  - `negative_shutdown_delays_are_refused`: a task delay gives the nested task item; a group delay gives the job-level text.
+  - `register_and_plan_refuse_with_the_nested_text`: the recorded steps through the routes (`as_recorded`).
+  - `validate_answers_as_recorded`: `DriverConfigValidated: true`, `Error`, and `ValidationErrors` as recorded.
+  - `existing_validation_texts_keep_their_place`: every flat text recorded before H23 (the `register-invalid` fixture and others: grep the recordings for `error occurred`) still answers as recorded.
+- [ ] **Step 2: implement** per Q143–Q146 and the Interfaces. Run → PASS.
+- [ ] **Step 3:** run the gates, `./dev compat-api` (13 defaults), coverage and mutants. **Commit** `feat: nested validation errors and the ShutdownDelay checks`.
+
+### Task 114: Recordings left behind
+
+**Files:**
+- `fixtures/api/scenarios/conventions.toml`, `variables.toml`, `system.toml` and `backlog-client.toml`, and their recordings.
+- `docs/protocol/schema/samples.toml`.
+- `docs/protocol/http-api.md`.
+
+- [ ] **Step 1:** in `variables.toml`, add a `DELETE /v1/vars` step (405) and a `PUT /v1/var/x` step with a body over the size limit (413), keeping `vary`.
+- [ ] **Step 2:** in `system.toml`, change the broker-resume body to the recorded default (`SystemSchedulerEnabled: true`), and add the wait for `svc`'s deployment to be `cancelled`.
+- [ ] **Step 3:** in `backlog-client.toml:`
+  - replace `equals = 10` with a wait that doesn't depend on the absolute index (`index_above` a captured `CreateIndex`, or a new "differs from" wait in xtask);
+  - give `pa-all-x` its `expect_status`.
+- [ ] **Step 4:** re-record `conventions`, `variables`, `system` and `backlog-client`: each twice, plus once into `target/`, then diff. Explain every changed value in the report. Repeated headers are now kept joined, so `vary` may change.
+- [ ] **Step 5:** make ronin match where the new recordings differ. Each change needs a test. Run all 13 defaults to 0 violations. **Commit** `fix(fixtures): conventions, variables, system and backlog-client re-recorded`.
+
+### Task 115: Code left behind
+
+**Files:** as each item says.
+
+- [ ] **Step 1: tests and fixes:**
+  - `fields_of` guard (`crates/ronin-structs/tests/filter.rs`): compare `fields_of::<T>()` with the full serde field list of each of the seven types, not with a default value's keys. Allocation and Node are covered too.
+  - Search (`crates/ronin-http/src/search.rs`):
+    - `merged` keeps a bounded top `LIMIT + 1` instead of sorting the whole table;
+    - `State::variables(Some(ns), prefix)` stops once paths pass the prefix (`crates/ronin-state`);
+    - behaviour stays identical, and every search test passes.
+  - Fallback cancel text (H19): in `end_run`, the cancel for a complete parent uses `desc_duplicate`. Note it as provisional in Q117, as ronin's choice, because no recording shows it.
+  - `total_blocked` (H19): count held blocked evaluations in `nomad.nomad.blocked_evals.total_blocked`, with a test. Alternatively, mark the under-count provisional in Q117. Pick one and say why.
+  - The `crates/ronin-server/tests/commit.rs` assertion message citing `Q134 fd-dead` names Q137.
+  - Wrap the long comment lines in `crates/ronin-server/tests/job_routes.rs`, `fixtures/api/scenarios/backlog.toml` and `crates/ronin/src/agent.rs`.
+- [ ] **Step 2:** run the gates, coverage and mutants. **Commit** `chore: deferred items from H19–H22`.
+
+### Task 116: Replay and close
+
+**Files:**
+- `devenv/scripts/compat-api.sh`: `validation` becomes the 14th default.
+- The plan: the H23 row; Q43, Q117 and Q142 revised.
+- `docs/protocol/http-api.md`.
+
+- [ ] **Step 1:** run `./dev compat-api validation`. Fix every violation in ronin, with a test. Then run all 14 defaults to 0 violations, and `validation` five times.
+- [ ] **Step 2:** revise Q43, which Q145 now revises, and Q142, whose gap is closed by Q144. Settle Q143–Q146. **Commit** `test: the validation scenario replays against the dev agent`.
+
+### H23 Review Focus
+
+- **A job with many problems at every level.** The answer lists every problem once, in Q143's order, and never panics on deep nesting (Task 113, `validation_errors_nest` with a job holding one error at each level and two groups).
+- **A valid job.** Nesting must add nothing: register's answer and validate's `Error: ""` / `ValidationErrors: null` stay as recorded (Task 113, in `validate_answers_as_recorded`).
+- **Every existing refusal text.** Texts recorded in other scenarios keep their exact bytes (Task 113, `existing_validation_texts_keep_their_place`).
+- **Re-recording drift.** A re-recorded scenario may change values that earlier tasks pinned. Every change is explained, and no comparison is weakened (Task 114, Step 4).
+- **The bounded search merge.** A bounded top-21 must give the same 20 IDs, and the same truncation, as the full sort, including duplicates across namespaces (Task 115, the existing `prefix_truncates_at_twenty` and duplicate-ID tests unchanged).
