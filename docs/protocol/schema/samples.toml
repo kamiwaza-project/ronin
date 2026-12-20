@@ -711,3 +711,9 @@
 "search/fuzzy-t2" = "-" # no schema type
 "search/fuzzy-t0" = "-" # no schema type
 "search/fuzzy-true" = "-" # no schema type
+# validation.toml (jobs HTTP API plan H23, Task 112). Its refusals are 500
+# text bodies, outside schema-check.
+"validation/validate-valid" = "-" # JobValidateResponse: not in the schema
+"validation/validate-no-groups" = "-" # JobValidateResponse: not in the schema
+"validation/validate-two-groups" = "-" # JobValidateResponse: not in the schema
+"validation/nothing-registered" = "[]JobListStub"

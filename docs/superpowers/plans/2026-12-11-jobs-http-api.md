@@ -4418,21 +4418,25 @@ Two more observations:
 - **Q143 (the nested frame, recorded):**
   - Errors form a tree: job → groups → tasks. Each level prints in the frame above.
   - A group's or task's own list is wrapped in `Task group <g> validation failed: ` or `Task <t> validation failed: `.
-  - Order:
-    - A group's own errors come before its tasks' items (`count -1` has no task item, so this is provisional).
-    - Groups come in job order.
-    - Group items come before job-level items (recorded: `Priority 1000` + `Count -1`).
-    - Within a level, the checks run in ronin's existing order (provisional where unrecorded).
+  - Order (recorded in `validation.toml`, Task 112; the Observed table confirmed byte for byte):
+    - A group's own errors come before its tasks' items (recorded: `count-and-task`, `Count -1` beside a driverless task).
+    - Tasks come in declaration order, not name order (recorded: `two-bad-tasks`, `tz` before `ta`).
+    - Groups come in job order (recorded: `two-groups`).
+    - Group items come before job-level items (recorded: `priority-count`, `Priority 1000` + `Count -1`).
+    - Within a task, `Missing task driver` comes before the `ShutdownDelay` text (recorded: `no-driver-delay`).
+    - Otherwise, within a level, the checks run in ronin's existing order (provisional where unrecorded).
 - **Q144 (`ShutdownDelay`, recorded):**
   - A negative task `ShutdownDelay` is a task-level error, `ShutdownDelay must be a positive value`.
   - A negative group `ShutdownDelay` is the same text at job level, not nested under the group.
+  - Recorded: `task-delay`, `no-driver-delay`, `two-groups`, `two-bad-tasks` (task) and `group-delay` (group).
   - This replaces Q142's known gap. The negative-delay choices in the warning rule (Q142) are now moot, because such a job is refused before any warning.
 - **Q145 (`/v1/validate/job`, recorded; revises Q43):**
   - `DriverConfigValidated` is `true`.
   - `Error` is the register text, or `""`.
-  - `ValidationErrors` is the list of top-level item texts, or `null`.
+  - `ValidationErrors` is the list of top-level item texts, nested frames included, or `null` (recorded: `validate-valid`, `validate-no-groups` → `["Missing job task groups"]`, `validate-two-groups`).
+  - The answer is 200 `application/json` without index headers, valid or not.
   - `Warnings` is `""`. Provisional: does validate warn the way register does?
-- **Q146 (`plan`, recorded):** `job plan` refuses an invalid job with the same 500 text as register.
+- **Q146 (`plan`, recorded):** `job plan` refuses an invalid job with the same 500 text as register (recorded: `plan-no-driver` against `no-driver`, `text/plain; charset=utf-8`, no index headers).
 
 ### H23 Interfaces
 

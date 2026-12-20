@@ -355,6 +355,29 @@ Recorded 2026-12-20 (plan H22, Task 108, Q138–Q141), against the dev reference
     - Group services are searched, with Scope `[namespace, job, group]`: `groupsvc` answers `{"services": [{"ID": "groupsvc", "Scope": ["default", "gs", "grp"]}]}`. `svc` answers `tasksvc` (Scope `[namespace, job, group, task]`, match position 4) before `groupsvc` (position 5).
     - A docker task's `Config.image` is searched under the key `images`, with Scope `[namespace, job, group, task]`: `redis` answers `{"images": [{"ID": "redis:7", "Scope": ["default", "gs", "grp", "tk"]}]}`. A raw_exec task's `Config.image` is not searched (`redis` matched nothing there).
 
+### Job validation (`validation.toml`)
+
+Recorded 2026-12-20 (plan H23, Task 112, Q143–Q146), against a 2.0.7 server without `-dev` (`reference-server`), client-free: every job is refused or only validated. Routes: https://developer.hashicorp.com/nomad/api-docs/jobs and https://developer.hashicorp.com/nomad/api-docs/validate. Three recordings on fresh servers were byte-identical. Each job is a service job with group `grp` and task `tk` unless named otherwise. Step names are given in parentheses.
+
+- **Refusals.** `PUT /v1/jobs` refuses an invalid job with 500, `text/plain; charset=utf-8`, no index headers, and the error list as the body. `PUT /v1/job/:id/plan` refuses the same job with the same status, headers and bytes (`no-driver`, `plan-no-driver`). Nothing is written: `GET /v1/jobs` answers `[]` with `X-Nomad-Index: 0` after every refusal (`nothing-registered`).
+- **The frame.** A list of n errors prints `1 error occurred:` (or `<n> errors occurred:`), then `\n\t* <item>` for each item, then `\n\n`. Nested lists use the same frame, with no further indentation. Errors form a tree, job → groups → tasks:
+  - a group's items are wrapped as one job-level item, `Task group <g> validation failed: <the group's list>`;
+  - a task's items are wrapped as one group-level item, `Task <t> validation failed: <the task's list>`.
+  - So a driverless task answers `1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\n` (`no-driver`).
+- **Order.**
+  - Within a task, `Missing task driver` comes before `ShutdownDelay must be a positive value` (`no-driver-delay`).
+  - Within a group, the group's own errors come before its tasks' items (`Task group count can't be negative`, then `Task tk validation failed: …`: `count-and-task`), and tasks come in declaration order, not name order (`tz` before `ta`: `two-bad-tasks`).
+  - Groups come in job order (`a`, then `b`: `two-groups`), and the group items come before job-level items (`Task group grp validation failed: …`, then `job priority must be between [1, 100]`: `priority-count`).
+- **Texts.**
+  - A group `Count` of -1: `Task group count can't be negative`, a group item (`count-negative`).
+  - Two tasks named `tk`: `Task 2 redefines 'tk' from task 1`, a group item (`duplicate-task`).
+  - No task groups: `Missing job task groups`, a job item (`no-groups`).
+  - A task `ShutdownDelay` of -1: `ShutdownDelay must be a positive value`, a task item (`task-delay`).
+  - A group `ShutdownDelay` of -1: the same text as a job item, not nested under the group: `1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n` (`group-delay`).
+- **`PUT /v1/validate/job`** answers 200 `application/json`, without index headers, for valid and invalid jobs alike:
+  - a valid job: `{"DriverConfigValidated": true, "Error": "", "ValidationErrors": null, "Warnings": ""}` (`validate-valid`);
+  - an invalid job: `Error` is register's text, and `ValidationErrors` holds the text of each job-level item, nested frames included: `["Missing job task groups"]` (`validate-no-groups`); for groups `a` and `b`, two strings, `Task group a validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n` and the same for `b` (`validate-two-groups`). `DriverConfigValidated` stays `true` and `Warnings` `""`.
+
 ## Covered routes
 
 | Group | Routes recorded |
@@ -381,6 +404,7 @@ Recorded 2026-12-20 (plan H22, Task 108, Q138–Q141), against the dev reference
 | Deployments (`deployments.toml`) | `GET /v1/deployments` (+`per_page`, `next_token`, `reverse`), `GET /v1/deployment/:id` (+missing), `/v1/deployment/allocations/:id` (+missing), `POST /v1/deployment/pause`, `promote`, `fail`, `allocation-health`, `unblock` (and their errors) |
 | Backlog (`backlog.toml`, `backlog-client.toml`) | `GET /v1/job/:id/versions` (`diffs`), `GET /v1/jobs` (`meta`, `filter`), `GET /v1/evaluations` (`filter`), `GET /v1/allocations` (`filter`), `GET /v1/job/:id/allocations` (`all`), `POST /v1/job/:id/dispatch` (payloads), `POST /v1/job/:id/scale` (+active deployment), `PUT /v1/jobs` (unchanged, without `Name`), `DELETE /v1/job/:id` (system, sysbatch, purge), `POST /v1/deployment/pause/:id`, `PUT /v1/deployment/fail/:id`, `DELETE /v1/evaluations` (a child's), `DELETE /v1/namespace/:name` and `/v1/node/pool/:name` (pending stop), single reads of deployments, summaries, allocations and nodes |
 | Search (`search.toml`) | `PUT /v1/search` (+`POST`, `namespace`, the errors, `GET`), `PUT /v1/search/fuzzy` (+`POST`, the errors, `GET`), every context and `all`, special characters, the 20-object limits and scans |
+| Job validation (`validation.toml`, against a server without `-dev`) | `PUT /v1/jobs` (invalid jobs: the nested frame, the order, `ShutdownDelay`), `PUT /v1/job/:id/plan` (invalid), `PUT /v1/validate/job` (valid, invalid) |
 
 ## Open items (Phase 1)
 

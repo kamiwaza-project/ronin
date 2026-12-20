@@ -1,0 +1,784 @@
+{
+  "scenario": "validation",
+  "steps": [
+    {
+      "name": "no-driver",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "no-driver",
+            "Name": "no-driver",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "count-negative",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "count-negative",
+            "Name": "count-negative",
+            "TaskGroups": [
+              {
+                "Count": -1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task group count can't be negative\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "no-driver-delay",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "no-driver-delay",
+            "Name": "no-driver-delay",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    },
+                    "ShutdownDelay": -1
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 2 errors occurred:\n\t* Missing task driver\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "two-groups",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "two-groups",
+            "Name": "two-groups",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "a",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              },
+              {
+                "Count": 1,
+                "Name": "b",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    },
+                    "ShutdownDelay": -1
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "2 errors occurred:\n\t* Task group a validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\t* Task group b validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "duplicate-task",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "duplicate-task",
+            "Name": "duplicate-task",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  },
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task 2 redefines 'tk' from task 1\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "priority-count",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "priority-count",
+            "Name": "priority-count",
+            "Priority": 1000,
+            "TaskGroups": [
+              {
+                "Count": -1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "2 errors occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task group count can't be negative\n\n\n\t* job priority must be between [1, 100]\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "group-delay",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "group-delay",
+            "Name": "group-delay",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "ShutdownDelay": -1,
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "no-groups",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "no-groups",
+            "Name": "no-groups",
+            "TaskGroups": [],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Missing job task groups\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "task-delay",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "task-delay",
+            "Name": "task-delay",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    },
+                    "ShutdownDelay": -1
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "two-bad-tasks",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "two-bad-tasks",
+            "Name": "two-bad-tasks",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tz",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  },
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "ta",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    },
+                    "ShutdownDelay": -1
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 2 errors occurred:\n\t* Task tz validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\t* Task ta validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "count-and-task",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "count-and-task",
+            "Name": "count-and-task",
+            "TaskGroups": [
+              {
+                "Count": -1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 2 errors occurred:\n\t* Task group count can't be negative\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "plan-no-driver",
+      "request": {
+        "body": {
+          "Diff": true,
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "v1",
+            "Name": "v1",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/job/v1/plan"
+      },
+      "response": {
+        "body": {
+          "raw": "1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\n"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 500
+      }
+    },
+    {
+      "name": "validate-valid",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "valid",
+            "Name": "valid",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "grp",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/validate/job"
+      },
+      "response": {
+        "body": {
+          "DriverConfigValidated": true,
+          "Error": "",
+          "ValidationErrors": null,
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "validate-no-groups",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "no-groups",
+            "Name": "no-groups",
+            "TaskGroups": [],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/validate/job"
+      },
+      "response": {
+        "body": {
+          "DriverConfigValidated": true,
+          "Error": "1 error occurred:\n\t* Missing job task groups\n\n",
+          "ValidationErrors": [
+            "Missing job task groups"
+          ],
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "validate-two-groups",
+      "request": {
+        "body": {
+          "Job": {
+            "Datacenters": [
+              "*"
+            ],
+            "ID": "two-groups",
+            "Name": "two-groups",
+            "TaskGroups": [
+              {
+                "Count": 1,
+                "Name": "a",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    }
+                  }
+                ]
+              },
+              {
+                "Count": 1,
+                "Name": "b",
+                "Tasks": [
+                  {
+                    "Config": {
+                      "args": [
+                        "3600"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Driver": "raw_exec",
+                    "Name": "tk",
+                    "Resources": {
+                      "CPU": 50,
+                      "MemoryMB": 32
+                    },
+                    "ShutdownDelay": -1
+                  }
+                ]
+              }
+            ],
+            "Type": "service"
+          }
+        },
+        "method": "PUT",
+        "path": "/v1/validate/job"
+      },
+      "response": {
+        "body": {
+          "DriverConfigValidated": true,
+          "Error": "2 errors occurred:\n\t* Task group a validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n\n\t* Task group b validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n",
+          "ValidationErrors": [
+            "Task group a validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* Missing task driver\n\n\n\n",
+            "Task group b validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n"
+          ],
+          "Warnings": ""
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "nothing-registered",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "0",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    }
+  ]
+}

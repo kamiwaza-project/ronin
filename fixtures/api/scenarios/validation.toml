@@ -1,0 +1,142 @@
+# Job validation (jobs HTTP API plan H23, Task 112, Q143–Q146): the nested
+# multierror frame of register, `job plan` and `/v1/validate/job`, and the
+# `ShutdownDelay` checks. Routes: https://developer.hashicorp.com/nomad/api-docs/jobs
+# and https://developer.hashicorp.com/nomad/api-docs/validate.
+# Recorded against a server without -dev (`reference-server`), client-free:
+# every job is refused or only validated, so nothing is placed or written.
+# Each job is a service job with group `grp` and task `tk` unless the step
+# says otherwise. `two-bad-tasks` declares `tz` before `ta`, so the recording
+# tells declaration order from name order; `count-and-task` puts a group's
+# own error beside a task's.
+name = "validation"
+description = "job validation: nested multierror texts for register, plan and validate; ShutdownDelay checks"
+profile = "reference-server"
+
+[normalize]
+headers = ["content-type", "x-nomad-index", "x-nomad-knownleader", "x-nomad-lastcontact"]
+index_keys = ["x-nomad-index", "Index", "CreateIndex", "ModifyIndex", "JobModifyIndex"]
+time_keys = ["SubmitTime"]
+addresses = true
+
+[[step]]
+name = "no-driver"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"no-driver","Name":"no-driver","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "count-negative"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"count-negative","Name":"count-negative","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":-1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "no-driver-delay"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"no-driver-delay","Name":"no-driver-delay","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32},"ShutdownDelay":-1}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "two-groups"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"two-groups","Name":"two-groups","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"a","Count":1,"Tasks":[{"Name":"tk","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]},{"Name":"b","Count":1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32},"ShutdownDelay":-1}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "duplicate-task"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"duplicate-task","Name":"duplicate-task","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}},{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "priority-count"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"priority-count","Name":"priority-count","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":-1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}],"Priority":1000}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "group-delay"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"group-delay","Name":"group-delay","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}],"ShutdownDelay":-1}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "no-groups"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"no-groups","Name":"no-groups","Type":"service","Datacenters":["*"],"TaskGroups":[]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "task-delay"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"task-delay","Name":"task-delay","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32},"ShutdownDelay":-1}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "two-bad-tasks"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"two-bad-tasks","Name":"two-bad-tasks","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tz","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}},{"Name":"ta","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32},"ShutdownDelay":-1}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "count-and-task"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job":{"ID":"count-and-task","Name":"count-and-task","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":-1,"Tasks":[{"Name":"tk","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "plan-no-driver"
+method = "PUT"
+path = "/v1/job/v1/plan"
+body = '{"Job":{"ID":"v1","Name":"v1","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Diff":true}'
+expect_status = 500
+raw = true
+
+[[step]]
+name = "validate-valid"
+method = "PUT"
+path = "/v1/validate/job"
+body = '{"Job":{"ID":"valid","Name":"valid","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"grp","Count":1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "validate-no-groups"
+method = "PUT"
+path = "/v1/validate/job"
+body = '{"Job":{"ID":"no-groups","Name":"no-groups","Type":"service","Datacenters":["*"],"TaskGroups":[]}}'
+expect_status = 200
+
+[[step]]
+name = "validate-two-groups"
+method = "PUT"
+path = "/v1/validate/job"
+body = '{"Job":{"ID":"two-groups","Name":"two-groups","Type":"service","Datacenters":["*"],"TaskGroups":[{"Name":"a","Count":1,"Tasks":[{"Name":"tk","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]},{"Name":"b","Count":1,"Tasks":[{"Name":"tk","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32},"ShutdownDelay":-1}]}]}}'
+expect_status = 200
+
+[[step]]
+name = "nothing-registered"
+path = "/v1/jobs"
+expect_status = 200
+
