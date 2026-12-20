@@ -40,6 +40,7 @@ imbl = "7.0.2"
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = "0.2.38"
 regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip"] }
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_bytes = "0.11.19"

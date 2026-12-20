@@ -1,0 +1,259 @@
+//! The HTTP client (`docs/protocol/cli.md`, "Requests" and "Transport
+//! errors"; region, namespace and token as the public API docs describe
+//! them: `?region=`, `?namespace=`, `X-Nomad-Token`).
+
+use std::error::Error as _;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use reqwest::{Certificate, Identity, Url};
+
+use crate::{ApiError, Config, TlsConfig};
+
+/// Transport text for a request that ran past [`Config::timeout`].
+///
+/// Provisional: no recording shows the reference's wording.
+pub const TIMEOUT_TEXT: &str = "request timed out";
+
+/// The User-Agent ronin sends. Not compared: a replay matches method, path
+/// and query only.
+const USER_AGENT: &str = concat!("ronin/", env!("CARGO_PKG_VERSION"));
+
+/// An answer with a 2xx status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    /// The status code.
+    pub status: u16,
+    /// The `X-Nomad-Index` header, when present and a number.
+    pub index: Option<u64>,
+    /// The `X-Nomad-NextToken` header (pagination), when present.
+    pub next_token: Option<String>,
+    /// The body, decompressed.
+    pub body: Vec<u8>,
+}
+
+/// An HTTP client for one agent address.
+#[derive(Debug)]
+pub struct Client {
+    http: reqwest::Client,
+    cfg: Config,
+}
+
+impl Client {
+    /// Builds the client: one connection pool, gzip on (so
+    /// `Accept-Encoding: gzip` is sent, as recorded), no proxy, the
+    /// configured timeout and TLS files.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Config`] when a TLS file cannot be read or holds no
+    /// usable certificate or key.
+    pub fn new(cfg: Config) -> Result<Client, ApiError> {
+        let builder = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .gzip(true)
+            .no_proxy()
+            .timeout(cfg.timeout);
+        let builder = apply_tls(builder, &cfg.tls)?;
+        let http = builder
+            .build()
+            .map_err(|e| ApiError::Config(error_chain(&e)))?;
+        Ok(Client { http, cfg })
+    }
+
+    /// Sends `GET <address><path>?<query>`. The configured region and
+    /// namespace join the query; the token goes in `X-Nomad-Token`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Transport`] when no answer arrives, [`ApiError::Status`]
+    /// for a status outside 2xx.
+    pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Response, ApiError> {
+        let raw = self.url(path, query);
+        let fail = |text: String| ApiError::Transport {
+            method: "GET",
+            url: raw.clone(),
+            text,
+        };
+        let url = Url::parse(&raw).map_err(|e| fail(e.to_string()))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(fail(format!(
+                "unsupported protocol scheme {:?}",
+                url.scheme()
+            )));
+        }
+        let mut req = self.http.get(url.clone());
+        if let Some(token) = &self.cfg.token {
+            req = req.header("X-Nomad-Token", token);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| fail(transport_text(&e, &url)))?;
+        let status = resp.status().as_u16();
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let index = header("X-Nomad-Index").and_then(|v| v.parse().ok());
+        let next_token = header("X-Nomad-NextToken");
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| fail(transport_text(&e, &url)))?
+            .to_vec();
+        if !(200..300).contains(&status) {
+            return Err(ApiError::Status {
+                code: status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        Ok(Response {
+            status,
+            index,
+            next_token,
+            body,
+        })
+    }
+
+    /// The request URL: the address without a trailing `/`, the path, and
+    /// the query with the region and namespace added, sorted by key and
+    /// escaped as Go does (the recordings show `per_page=20&prefix=web` and
+    /// `namespace=%2A`).
+    fn url(&self, path: &str, query: &[(&str, String)]) -> String {
+        let mut pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        if let Some(ns) = &self.cfg.namespace {
+            pairs.push(("namespace", ns));
+        }
+        if let Some(region) = &self.cfg.region {
+            pairs.push(("region", region));
+        }
+        pairs.sort_by_key(|&(k, _)| k);
+        let mut url = format!("{}{path}", self.cfg.address.trim_end_matches('/'));
+        for (i, (k, v)) in pairs.iter().enumerate() {
+            url.push(if i == 0 { '?' } else { '&' });
+            url.push_str(&query_escape(k));
+            url.push('=');
+            url.push_str(&query_escape(v));
+        }
+        url
+    }
+}
+
+/// Go's query escaping: letters, digits and `-_.~` stay, a space becomes
+/// `+`, every other byte `%XX` in upper case.
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(b));
+            }
+            b' ' => out.push('+'),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// The transport text for a failed request. A refused connection reads as
+/// recorded (`dial tcp <host>:<port>: connect: connection refused`, with the
+/// URL's host and port); a timeout is [`TIMEOUT_TEXT`]; anything else is the
+/// innermost cause's text (provisional, Q3 of the CLI plan).
+fn transport_text(err: &reqwest::Error, url: &Url) -> String {
+    if err.is_timeout() {
+        return TIMEOUT_TEXT.to_owned();
+    }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = err.source();
+    let mut innermost = None;
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            let host = url.host_str().unwrap_or_default();
+            let port = url.port_or_known_default().unwrap_or_default();
+            return format!("dial tcp {host}:{port}: connect: connection refused");
+        }
+        innermost = Some(cause);
+        source = cause.source();
+    }
+    innermost.map_or_else(|| err.to_string(), ToString::to_string)
+}
+
+/// `err` and its causes, joined by `: `.
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let _ = write!(text, ": {cause}");
+        source = cause.source();
+    }
+    text
+}
+
+/// Applies the TLS options. The error texts are provisional.
+fn apply_tls(
+    mut builder: reqwest::ClientBuilder,
+    tls: &TlsConfig,
+) -> Result<reqwest::ClientBuilder, ApiError> {
+    if let Some(file) = &tls.ca_cert {
+        let certs = read_certs(Path::new(file))?;
+        if certs.is_empty() {
+            return Err(ApiError::Config(format!("{file}: no certificate found")));
+        }
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    if let Some(dir) = &tls.ca_path {
+        let entries =
+            std::fs::read_dir(dir).map_err(|e| ApiError::Config(format!("{dir}: {e}")))?;
+        let mut found = 0_usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            for cert in read_certs(&path)? {
+                builder = builder.add_root_certificate(cert);
+                found += 1;
+            }
+        }
+        if found == 0 {
+            return Err(ApiError::Config(format!("{dir}: no certificate found")));
+        }
+    }
+    match (&tls.client_cert, &tls.client_key) {
+        (Some(cert), Some(key)) => {
+            let mut pem = read(Path::new(cert))?;
+            pem.push(b'\n');
+            pem.extend(read(Path::new(key))?);
+            let identity = Identity::from_pem(&pem)
+                .map_err(|e| ApiError::Config(format!("{cert}, {key}: {}", error_chain(&e))))?;
+            builder = builder.identity(identity);
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(ApiError::Config(
+                "a client certificate and a client key must be given together".to_owned(),
+            ));
+        }
+        (None, None) => {}
+    }
+    Ok(builder.tls_danger_accept_invalid_certs(tls.skip_verify))
+}
+
+/// Reads a file, with its path in the error.
+fn read(path: &Path) -> Result<Vec<u8>, ApiError> {
+    std::fs::read(path).map_err(|e| ApiError::Config(format!("{}: {e}", path.display())))
+}
+
+/// The certificates of a PEM file; a file without any yields none.
+fn read_certs(path: &Path) -> Result<Vec<Certificate>, ApiError> {
+    let pem = read(path)?;
+    Certificate::from_pem_bundle(&pem)
+        .map_err(|e| ApiError::Config(format!("{}: {}", path.display(), error_chain(&e))))
+}

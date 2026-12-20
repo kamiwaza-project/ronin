@@ -1,0 +1,513 @@
+//! The HTTP client against a local socket server (`docs/protocol/cli.md`:
+//! global options, transport errors, requests).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use ronin_api::{ApiError, Client, Config, REQUEST_TIMEOUT, TIMEOUT_TEXT, TlsConfig};
+
+/// A request as the server saw it.
+struct Seen {
+    request_line: String,
+    headers: HashMap<String, String>,
+}
+
+/// Reads one request head from `stream`.
+fn read_head(stream: &mut TcpStream) -> Seen {
+    let mut buf = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).unwrap() == 0 {
+            break;
+        }
+        buf.push(byte[0]);
+    }
+    let text = String::from_utf8(buf).unwrap();
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next().unwrap().to_owned();
+    let headers = lines
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (k, v) = l.split_once(':').unwrap();
+            (k.trim().to_ascii_lowercase(), v.trim().to_owned())
+        })
+        .collect();
+    Seen {
+        request_line,
+        headers,
+    }
+}
+
+/// Serves one request with `response` (raw HTTP/1.1) and hands back what it saw.
+fn serve_once(response: Vec<u8>) -> (String, mpsc::Receiver<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let seen = read_head(&mut stream);
+        stream.write_all(&response).unwrap();
+        stream.flush().unwrap();
+        tx.send(seen).unwrap();
+    });
+    (addr, rx)
+}
+
+fn ok_response(extra_headers: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+fn config(address: &str) -> Config {
+    Config {
+        address: address.to_owned(),
+        ..Config::from_env(&|_| None)
+    }
+}
+
+fn tls_file(name: &str) -> String {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("tests/tls");
+    p.push(name);
+    p.to_string_lossy().into_owned()
+}
+
+// req: CLI-002 (the reference's request headers; no region, namespace or token unless set)
+#[tokio::test]
+async fn get_sends_the_recorded_headers() {
+    let (addr, rx) = serve_once(ok_response("", b"[]"));
+    let client = Client::new(config(&addr)).unwrap();
+    let resp = client.get("/v1/jobs", &[]).await.unwrap();
+    assert_eq!(resp.status, 200);
+    let seen = rx.recv().unwrap();
+    assert_eq!(seen.request_line, "GET /v1/jobs HTTP/1.1");
+    assert_eq!(seen.headers["accept-encoding"], "gzip");
+    assert!(
+        seen.headers["user-agent"].starts_with("ronin/"),
+        "{:?}",
+        seen.headers["user-agent"]
+    );
+    assert!(!seen.headers.contains_key("x-nomad-token"));
+}
+
+// req: CLI-002 (region and namespace as query parameters, token as X-Nomad-Token)
+#[tokio::test]
+async fn region_namespace_and_token_go_on_the_request() {
+    let (addr, rx) = serve_once(ok_response("", b"[]"));
+    let cfg = Config {
+        region: Some("eu west".to_owned()),
+        namespace: Some("*".to_owned()),
+        token: Some("s3cret".to_owned()),
+        ..config(&addr)
+    };
+    let client = Client::new(cfg).unwrap();
+    client
+        .get(
+            "/v1/evaluations",
+            &[("per_page", "20".to_owned()), ("job", "a&b<c".to_owned())],
+        )
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    // Keys sorted, values escaped like the recorded `namespace=%2A`.
+    assert_eq!(
+        seen.request_line,
+        "GET /v1/evaluations?job=a%26b%3Cc&namespace=%2A&per_page=20&region=eu+west HTTP/1.1"
+    );
+    assert_eq!(seen.headers["x-nomad-token"], "s3cret");
+}
+
+// req: CLI-002 (a query of the caller's only, sorted by key)
+#[tokio::test]
+async fn query_is_sorted_and_go_escaped() {
+    let (addr, rx) = serve_once(ok_response("", b"[]"));
+    let client = Client::new(config(&format!("{addr}/"))).unwrap();
+    client
+        .get(
+            "/v1/jobs",
+            &[
+                ("prefix", "web-1_.~x/é".to_owned()),
+                ("per_page", "20".to_owned()),
+            ],
+        )
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    assert_eq!(
+        seen.request_line,
+        "GET /v1/jobs?per_page=20&prefix=web-1_.~x%2F%C3%A9 HTTP/1.1"
+    );
+}
+
+// req: CLI-003 (X-Nomad-Index and X-Nomad-NextToken feed pagination)
+#[tokio::test]
+async fn index_and_next_token_are_read() {
+    let (addr, _rx) = serve_once(ok_response(
+        "X-Nomad-Index: 17\r\nX-Nomad-Nexttoken: 15.abc\r\n",
+        b"[1]",
+    ));
+    let client = Client::new(config(&addr)).unwrap();
+    let resp = client
+        .get("/v1/evaluations", &[("per_page", "1".to_owned())])
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.index, Some(17));
+    assert_eq!(resp.next_token.as_deref(), Some("15.abc"));
+    assert_eq!(resp.body, b"[1]");
+}
+
+// req: CLI-003 (no index or token headers: none)
+#[tokio::test]
+async fn missing_or_bad_index_is_none() {
+    let (addr, _rx) = serve_once(ok_response("X-Nomad-Index: nope\r\n", b"{}"));
+    let client = Client::new(config(&addr)).unwrap();
+    let resp = client.get("/v1/agent/self", &[]).await.unwrap();
+    assert_eq!(resp.index, None);
+    assert_eq!(resp.next_token, None);
+    assert_eq!(resp.body, b"{}");
+}
+
+// req: CLI-002 (gzip is asked for, so a gzip body must come back decoded)
+#[tokio::test]
+async fn gzip_bodies_are_decoded() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(b"[\"zipped\"]").unwrap();
+    let gz = enc.finish().unwrap();
+    let (addr, _rx) = serve_once(ok_response("Content-Encoding: gzip\r\n", &gz));
+    let client = Client::new(config(&addr)).unwrap();
+    let resp = client.get("/v1/jobs", &[]).await.unwrap();
+    assert_eq!(resp.body, b"[\"zipped\"]");
+}
+
+// req: CLI-002 (a non-2xx answer is an error carrying code and body)
+#[tokio::test]
+async fn error_status_carries_code_and_body() {
+    let body = b"job not found";
+    let mut raw = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(body);
+    let (addr, _rx) = serve_once(raw);
+    let client = Client::new(config(&addr)).unwrap();
+    let err = client.get("/v1/job/nope", &[]).await.unwrap_err();
+    assert_eq!(
+        err,
+        ApiError::Status {
+            code: 404,
+            body: "job not found".to_owned()
+        }
+    );
+    assert_eq!(err.to_string(), "server answered 404: job not found");
+}
+
+// req: CLI-002 (recorded `cli-basics/refused-address`)
+#[tokio::test]
+async fn refused_connection_reads_like_go() {
+    let client = Client::new(config("http://127.0.0.1:1")).unwrap();
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    assert_eq!(
+        err,
+        ApiError::Transport {
+            method: "GET",
+            url: "http://127.0.0.1:1/v1/jobs".to_owned(),
+            text: "dial tcp 127.0.0.1:1: connect: connection refused".to_owned(),
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        r#"Get "http://127.0.0.1:1/v1/jobs": dial tcp 127.0.0.1:1: connect: connection refused"#
+    );
+}
+
+// req: CLI-002 (an omitted port is the scheme's default, as in the dial text)
+#[tokio::test]
+async fn refused_connection_names_the_default_port() {
+    // Nothing listens on port 80 inside the test environment's loopback.
+    let client = Client::new(config("http://127.0.0.1")).unwrap();
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        r#"Get "http://127.0.0.1/v1/jobs": dial tcp 127.0.0.1:80: connect: connection refused"#
+    );
+}
+
+// req: CLI-002 (recorded `cli-basics/unsupported-scheme`)
+#[tokio::test]
+async fn unsupported_scheme_reads_like_go() {
+    let client = Client::new(config("nope://x")).unwrap();
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        r#"Get "nope://x/v1/jobs": unsupported protocol scheme "nope""#
+    );
+}
+
+// req: CLI-002 (an address that is no URL at all is a transport error, provisional text)
+#[tokio::test]
+async fn unparsable_address_is_a_transport_error() {
+    let client = Client::new(config("127.0.0.1:4646")).unwrap();
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    let ApiError::Transport { method, url, text } = err else {
+        panic!("not a transport error: {err:?}");
+    };
+    assert_eq!(method, "GET");
+    assert_eq!(url, "127.0.0.1:4646/v1/jobs");
+    assert_ne!(text, "");
+}
+
+// req: CLI-002 (env var names from cli.md; default address)
+#[test]
+fn env_defaults_and_overrides() {
+    let d = Config::from_env(&|_| None);
+    assert_eq!(d.address, "http://127.0.0.1:4646");
+    assert_eq!(d.region, None);
+    assert_eq!(d.namespace, None);
+    assert_eq!(d.token, None);
+    assert_eq!(d.tls, TlsConfig::default());
+    assert_eq!(d.timeout, REQUEST_TIMEOUT);
+    assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(30));
+
+    let vars: HashMap<&str, &str> = [
+        ("NOMAD_ADDR", "https://nomad.example:4646"),
+        ("NOMAD_REGION", "eu"),
+        ("NOMAD_NAMESPACE", "prod"),
+        ("NOMAD_TOKEN", "tok"),
+        ("NOMAD_CACERT", "/ca.pem"),
+        ("NOMAD_CAPATH", "/cas"),
+        ("NOMAD_CLIENT_CERT", "/c.pem"),
+        ("NOMAD_CLIENT_KEY", "/k.pem"),
+        ("NOMAD_TLS_SERVER_NAME", "server.global.nomad"),
+        ("NOMAD_SKIP_VERIFY", "true"),
+    ]
+    .into_iter()
+    .collect();
+    let c = Config::from_env(&|k| vars.get(k).map(|v| (*v).to_owned()));
+    assert_eq!(c.address, "https://nomad.example:4646");
+    assert_eq!(c.region.as_deref(), Some("eu"));
+    assert_eq!(c.namespace.as_deref(), Some("prod"));
+    assert_eq!(c.token.as_deref(), Some("tok"));
+    assert_eq!(
+        c.tls,
+        TlsConfig {
+            ca_cert: Some("/ca.pem".to_owned()),
+            ca_path: Some("/cas".to_owned()),
+            client_cert: Some("/c.pem".to_owned()),
+            client_key: Some("/k.pem".to_owned()),
+            server_name: Some("server.global.nomad".to_owned()),
+            skip_verify: true,
+        }
+    );
+}
+
+// req: CLI-002 (empty variables count as unset; NOMAD_SKIP_VERIFY parses like a Go bool)
+#[test]
+fn empty_env_is_unset_and_skip_verify_parses_go_bools() {
+    let c = Config::from_env(&|k| (k != "NOMAD_SKIP_VERIFY").then(String::new));
+    assert_eq!(c.address, "http://127.0.0.1:4646");
+    assert_eq!(c.region, None);
+    assert_eq!(c.namespace, None);
+    assert_eq!(c.token, None);
+    assert_eq!(c.tls.ca_cert, None);
+    for (v, want) in [
+        ("1", true),
+        ("t", true),
+        ("T", true),
+        ("TRUE", true),
+        ("true", true),
+        ("True", true),
+        ("0", false),
+        ("f", false),
+        ("false", false),
+        ("yes", false),
+        ("tRUE", false),
+        ("", false),
+    ] {
+        let c = Config::from_env(&|k| (k == "NOMAD_SKIP_VERIFY").then(|| v.to_owned()));
+        assert_eq!(c.tls.skip_verify, want, "NOMAD_SKIP_VERIFY={v:?}");
+    }
+}
+
+// req: CLI-002 (bounded wait: a silent server times out, provisional text)
+#[tokio::test]
+async fn requests_time_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_head(&mut stream);
+        thread::sleep(Duration::from_secs(5));
+        drop(stream);
+    });
+    let cfg = Config {
+        timeout: Duration::from_millis(200),
+        ..config(&addr)
+    };
+    let client = Client::new(cfg).unwrap();
+    let started = std::time::Instant::now();
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        err,
+        ApiError::Transport {
+            method: "GET",
+            url: format!("{addr}/v1/jobs"),
+            text: TIMEOUT_TEXT.to_owned(),
+        }
+    );
+}
+
+// req: CLI-002 (a connection closed without an answer: provisional text from the cause)
+#[tokio::test]
+async fn closed_connection_is_a_transport_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_head(&mut stream);
+        drop(stream);
+    });
+    let client = Client::new(config(&addr)).unwrap();
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    let ApiError::Transport { text, .. } = &err else {
+        panic!("not a transport error: {err:?}");
+    };
+    assert_ne!(text, "");
+    assert_ne!(text, TIMEOUT_TEXT);
+    assert!(!text.contains("connection refused"), "{text}");
+}
+
+// req: CLI-002 (TLS options: CA file, CA directory, client certificate)
+#[test]
+fn tls_files_are_loaded() {
+    let tls = TlsConfig {
+        ca_cert: Some(tls_file("ca.pem")),
+        ca_path: Some(tls_file("")),
+        client_cert: Some(tls_file("client-cert.pem")),
+        client_key: Some(tls_file("client-key.pem")),
+        server_name: None,
+        skip_verify: true,
+    };
+    let cfg = Config {
+        tls,
+        ..config("https://127.0.0.1:4646")
+    };
+    assert!(Client::new(cfg).is_ok());
+}
+
+// req: CLI-002 (unreadable or broken TLS files are configuration errors)
+#[test]
+fn bad_tls_files_are_config_errors() {
+    let cases = [
+        TlsConfig {
+            ca_cert: Some(tls_file("missing.pem")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            ca_cert: Some(tls_file("../client.rs")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            ca_path: Some(tls_file("missing-dir")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            ca_path: Some(tls_file("../")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            client_cert: Some(tls_file("client-cert.pem")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            client_key: Some(tls_file("client-key.pem")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            client_cert: Some(tls_file("missing.pem")),
+            client_key: Some(tls_file("client-key.pem")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            client_cert: Some(tls_file("client-cert.pem")),
+            client_key: Some(tls_file("missing.pem")),
+            ..TlsConfig::default()
+        },
+        TlsConfig {
+            client_cert: Some(tls_file("ca.pem")),
+            client_key: Some(tls_file("ca.pem")),
+            ..TlsConfig::default()
+        },
+    ];
+    for tls in cases {
+        let cfg = Config {
+            tls: tls.clone(),
+            ..config("https://127.0.0.1:4646")
+        };
+        match Client::new(cfg) {
+            Err(ApiError::Config(msg)) => {
+                assert_ne!(msg, "");
+                assert_eq!(ApiError::Config(msg.clone()).to_string(), msg);
+            }
+            Err(e) => panic!("{tls:?}: not a config error: {e:?}"),
+            Ok(_) => panic!("{tls:?}: accepted"),
+        }
+    }
+}
+
+// req: CLI-002 (Go's method spelling in transport errors)
+#[test]
+fn transport_display_uses_go_method_case() {
+    let e = ApiError::Transport {
+        method: "PUT",
+        url: "http://x/v1/jobs".to_owned(),
+        text: "boom".to_owned(),
+    };
+    assert_eq!(e.to_string(), r#"Put "http://x/v1/jobs": boom"#);
+    let e = ApiError::Transport {
+        method: "",
+        url: "u".to_owned(),
+        text: "t".to_owned(),
+    };
+    assert_eq!(e.to_string(), r#" "u": t"#);
+}
+
+// req: CLI-002 (a broken client identity names its files and the cause)
+#[test]
+fn broken_identity_names_files_and_cause() {
+    let cert = tls_file("ca.pem");
+    let cfg = Config {
+        tls: TlsConfig {
+            client_cert: Some(cert.clone()),
+            client_key: Some(cert.clone()),
+            ..TlsConfig::default()
+        },
+        ..config("https://127.0.0.1:4646")
+    };
+    let Err(ApiError::Config(msg)) = Client::new(cfg) else {
+        panic!("accepted");
+    };
+    let cause = msg.strip_prefix(&format!("{cert}, {cert}: ")).unwrap();
+    assert!(cause.contains("key"), "{msg}");
+}
