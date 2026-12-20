@@ -14,8 +14,8 @@ use ronin_cli::AgentArgs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-fn rng() -> Arc<dyn ronin_core::Rng> {
-    Arc::new(ronin_core::SystemRng::with_seed(1))
+fn rng() -> Arc<dyn kiyome_core::Rng> {
+    Arc::new(kiyome_core::SystemRng::with_seed(1))
 }
 
 fn dev() -> AgentArgs {

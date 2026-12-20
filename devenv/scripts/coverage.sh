@@ -3,7 +3,7 @@
 # Extra arguments are passed to `cargo llvm-cov nextest`.
 set -eu
 
-nightly=${RSMAD_NIGHTLY:?RSMAD_NIGHTLY is set in the dev image}
+nightly=${KIYOME_NIGHTLY:?KIYOME_NIGHTLY is set in the dev image}
 target=${CARGO_TARGET_DIR:-target}
 report="$target/llvm-cov.json"
 

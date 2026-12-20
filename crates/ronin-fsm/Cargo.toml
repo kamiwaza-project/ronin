@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 flate2.workspace = true
-ronin-codec.workspace = true
+kiyome-codec.workspace = true
 ronin-state.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,7 +22,7 @@ thiserror.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 ronin-structs.workspace = true
-ronin-testkit.workspace = true
+kiyome-testkit.workspace = true
 
 [lints]
 workspace = true

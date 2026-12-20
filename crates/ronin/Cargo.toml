@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 ronin-cli.workspace = true
-ronin-core.workspace = true
+kiyome-core.workspace = true
 ronin-http.workspace = true
 ronin-server.workspace = true
 ronin-state.workspace = true

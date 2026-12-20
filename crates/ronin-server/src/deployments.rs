@@ -93,7 +93,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use ronin_core::{Clock, IdGen};
+use kiyome_core::{Clock, IdGen};
 use ronin_state::State;
 use ronin_structs::go::GoTime;
 use ronin_structs::{Allocation, Deployment, DeploymentState, Evaluation, Job};

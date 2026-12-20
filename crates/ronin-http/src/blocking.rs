@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
-use ronin_core::rng::below;
+use kiyome_core::rng::below;
 use ronin_state::{Snapshot, Table, WatchSet};
 use serde::Deserialize;
 

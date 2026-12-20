@@ -11,7 +11,7 @@ ronin is an independent project. It is not affiliated with or endorsed by HashiC
 The only prerequisite is [Podman](https://podman.io/) ≥ 6.1. On macOS or Windows, start a `podman machine` with at least 8 GiB of memory. All toolchains run in the pinned dev image ([spec 13](docs/spec/13-dev-environment.md)).
 
 ```sh
-./dev image build     # build the dev image and pin it in devenv/image.lock
+./dev image pull      # pull the dev image pinned in devenv/image.lock
 ./dev test            # run all tests
 ./dev cov             # coverage with the CI gates
 ./dev shell           # shell inside the dev container
@@ -25,9 +25,11 @@ The only prerequisite is [Podman](https://podman.io/) ≥ 6.1. On macOS or Windo
 | [docs/spec/](docs/spec/README.md) | The specification: scope, architecture, compatibility, testing, roadmap |
 | [docs/adr/](docs/adr/) | Architecture decision records |
 | `crates/` | The Cargo workspace (one crate per component, see [spec 03](docs/spec/03-architecture.md)) |
-| `xtask/` | Repository tooling: `cargo xtask layers`, `coverage-gate`, `exemptions`, `trace`, `similarity` |
-| `devenv/` | Dev image (Containerfile, pinned versions), compose profiles, wrapper tests |
-| `dev` | The dev wrapper script |
+| `xtask/`, `xtask.toml` | Repository tooling: the shared `kiyome-xtask` gates (`cargo xtask layers`, `coverage-gate`, `exemptions`, `trace`, `similarity`, …) and ronin's own commands |
+| `devenv/` | Dev environment: pinned image digest and tool versions, compose profiles, scripts |
+| `dev` | The dev wrapper script, shared with kiyome-crates |
+
+Protocol-neutral crates (`kiyome-core`, `kiyome-codec`, `kiyome-raft`, …), the dev image and `./dev` live in [kiyome-crates](https://github.com/kiyome-project/kiyome-crates) and are shared with unsu ([ADR-0016](docs/adr/0016-shared-crates.md)).
 
 ## Contributing
 

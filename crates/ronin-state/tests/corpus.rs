@@ -13,18 +13,18 @@ use std::collections::BTreeMap;
 use ronin_state::{StateStore, Table};
 
 fn captured_state_bin() -> Vec<u8> {
-    let path = ronin_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");
-    ronin_testkit::wire::snapshot_state_bin(&std::fs::read(path).unwrap()).unwrap()
+    let path = kiyome_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");
+    kiyome_testkit::wire::snapshot_state_bin(&std::fs::read(path).unwrap()).unwrap()
 }
 
 /// `(record type, bytes)` of every record after the header.
 fn split(state_bin: &[u8]) -> Vec<(u8, Vec<u8>)> {
-    let (_, mut at) = ronin_codec::from_slice_partial::<ronin_codec::Value>(state_bin).unwrap();
+    let (_, mut at) = kiyome_codec::from_slice_partial::<kiyome_codec::Value>(state_bin).unwrap();
     let mut out = Vec::new();
     while at < state_bin.len() {
         let kind = state_bin[at];
         let (_, used) =
-            ronin_codec::from_slice_partial::<ronin_codec::Value>(&state_bin[at + 1..]).unwrap();
+            kiyome_codec::from_slice_partial::<kiyome_codec::Value>(&state_bin[at + 1..]).unwrap();
         out.push((kind, state_bin[at + 1..at + 1 + used].to_vec()));
         at += 1 + used;
     }

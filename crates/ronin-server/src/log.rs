@@ -23,7 +23,7 @@
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ronin_core::{Clock, IdGen};
+use kiyome_core::{Clock, IdGen};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;

@@ -28,7 +28,7 @@ fn samples() -> BTreeMap<String, String> {
 #[test]
 fn typed_round_trip_is_byte_identical() {
     let samples = samples();
-    let corpus = ronin_testkit::wire::corpus().unwrap();
+    let corpus = kiyome_testkit::wire::corpus().unwrap();
     let mut checked = 0;
     let mut failures = Vec::new();
     for m in &corpus {

@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use ronin_core::{Env, Supervisor};
+use kiyome_core::{Env, Supervisor};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_server::applier::{PlanResult, apply};
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
@@ -32,7 +33,6 @@ use ronin_structs::{
     Evaluation, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources, NodeResources,
     Resources, Task, TaskGroup,
 };
-use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 use tokio::sync::watch;
 
 const SECOND: i64 = 1_000_000_000;

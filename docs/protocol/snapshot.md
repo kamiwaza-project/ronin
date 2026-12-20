@@ -38,7 +38,7 @@ One msgpack value (the header; observed as an empty map `0x80`), then records un
 [record type u8][msgpack value]
 ```
 
-Record values follow the msgpack rules in `rpc.md` §3. Every record of the capture round-trips byte-identically (`ronin-codec` corpus test).
+Record values follow the msgpack rules in `rpc.md` §3. Every record of the capture round-trips byte-identically (`kiyome-codec` corpus test).
 
 Record types observed so far, with the stored type (checked by `cargo xtask schema-check`, `docs/protocol/schema/samples.toml`):
 

@@ -313,12 +313,12 @@ fn evaluations_are_written_as_given() {
 
 mod purge {
     use super::*;
-    use ronin_core::Env;
+    use kiyome_core::Env;
+    use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
     use ronin_server::commit::report;
     use ronin_server::gc::{GcPlan, Target};
     use ronin_server::{Leader, LeaderConfig};
     use ronin_structs::Allocation;
-    use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 
     fn with_allocs() -> StateStore {
         let mut store = store();

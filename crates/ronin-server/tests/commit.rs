@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use ronin_core::Env;
+use kiyome_core::Env;
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_server::applier::PlanResult;
 use ronin_server::commit::{
     Applied, DESC_DEPLOYMENT_CANCELLED, DESC_DEPLOYMENT_JOB_STOPPED, EVAL_CANCELED, EVAL_FAILED,
@@ -23,7 +24,6 @@ use ronin_server::plan_request::PlanRequest;
 use ronin_server::{Leader, LeaderConfig, Outbox};
 use ronin_state::StateStore;
 use ronin_structs::{Allocation, Deployment, DesiredTransition, Evaluation, Job};
-use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 
 const NOW: i64 = 1_767_225_600_000_000_000;
 
@@ -1291,7 +1291,7 @@ mod outbox_parts {
         match &writes[2] {
             Write::Launches(l) => assert_eq!(
                 l[0].1,
-                ronin_core::IdGen::generate(&SeqIdGen::default()).to_string()
+                kiyome_core::IdGen::generate(&SeqIdGen::default()).to_string()
             ),
             other => panic!("{other:?}"),
         }

@@ -32,7 +32,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ronin_core::{Clock, Rng, rng};
+use kiyome_core::{Clock, Rng, rng};
 use ronin_state::State;
 
 /// Heartbeat settings from the agent's `server` block.

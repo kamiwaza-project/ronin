@@ -23,7 +23,7 @@ fn ready(w: &mut Watch) -> bool {
 
 fn rec(out: &mut Vec<u8>, kind: u8, value: &impl serde::Serialize) {
     out.push(kind);
-    out.extend(ronin_codec::to_vec(value).unwrap());
+    out.extend(kiyome_codec::to_vec(value).unwrap());
 }
 
 fn index(key: &str, value: u64) -> SnapshotIndexEntry {
@@ -101,8 +101,8 @@ fn unknown_record_types_are_kept_in_order() {
     assert_eq!(
         opaque,
         [
-            (99, ronin_codec::to_vec(&vec![1u8, 2]).unwrap()),
-            (14, ronin_codec::to_vec(&"config").unwrap())
+            (99, kiyome_codec::to_vec(&vec![1u8, 2]).unwrap()),
+            (14, kiyome_codec::to_vec(&"config").unwrap())
         ]
     );
 }
@@ -117,7 +117,7 @@ fn malformed_input_fails_and_leaves_the_store_unchanged() {
 
     let err = store.restore(9, &[]).unwrap_err();
     assert!(
-        matches!(err, SnapshotError::Header(ronin_codec::Error::Truncated)),
+        matches!(err, SnapshotError::Header(kiyome_codec::Error::Truncated)),
         "{err}"
     );
     assert_eq!(err.to_string(), "snapshot header: unexpected end of input");
@@ -254,7 +254,7 @@ fn a_decoded_snapshot_installs_at_a_later_index() {
         let mut out = vec![0x80];
         out.push(3); // an evaluation record, no index record
         out.extend(
-            ronin_codec::to_vec(&ronin_structs::Evaluation {
+            kiyome_codec::to_vec(&ronin_structs::Evaluation {
                 id: "f".into(),
                 ..Default::default()
             })
@@ -299,14 +299,14 @@ fn submissions_round_trip_a_snapshot() {
     rec(&mut expected, 29, &submission("web", 1));
     assert_eq!(out, expected);
 
-    let (value, _) = ronin_codec::from_slice_partial::<ronin_codec::Value>(&out[2..]).unwrap();
-    let ronin_codec::Value::Map(entries) = value else {
+    let (value, _) = kiyome_codec::from_slice_partial::<kiyome_codec::Value>(&out[2..]).unwrap();
+    let kiyome_codec::Value::Map(entries) = value else {
         panic!("not a map: {value:?}")
     };
     let keys: Vec<String> = entries
         .iter()
         .map(|(k, _)| match k {
-            ronin_codec::Value::Raw(b) => String::from_utf8(b.clone()).unwrap(),
+            kiyome_codec::Value::Raw(b) => String::from_utf8(b.clone()).unwrap(),
             other => panic!("key {other:?}"),
         })
         .collect();

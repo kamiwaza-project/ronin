@@ -53,7 +53,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post, put};
-use ronin_core::{Clock, IdGen, Rng};
+use kiyome_core::{Clock, IdGen, Rng};
 use ronin_server::LeaderHandle;
 use ronin_server::log::Log;
 use ronin_server::worker::BoxFuture;

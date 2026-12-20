@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use ronin_core::{Clock, Env};
+use kiyome_core::{Clock, Env};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_server::gc::plan;
 use ronin_server::{CoreGc, GcConfig, GcPlan, JobTarget, Leader, LeaderConfig, Target};
 use ronin_state::{Snapshot, StateStore};
 use ronin_structs::{Allocation, Deployment, Evaluation, Job, Node};
-use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 
 const HOUR: i64 = 3_600_000_000_000;
 

@@ -1,0 +1,19 @@
+# kiyome-xtask configuration (`cargo xtask`, ADR-0016).
+product = "ronin"
+
+# Clean-room similarity scan (spec 02 §2, CR-4): corpora come from these env vars.
+[similarity]
+corpus_envs = ["NOMAD_CORPUS_DIR"]
+sources = ["crates", "xtask"]
+
+# Wire schema, generated types and captured wire corpus (spec 03 §2, 04 §4).
+[schema]
+base = "docs/protocol/schema/nomad-1.6.5.toml"
+overlay = "docs/protocol/schema/nomad-2.0.7.toml"
+output = "crates/ronin-structs/src/generated.rs"
+title = "Nomad wire types"
+wire_corpus = "fixtures/wire/rpc"
+
+# Black-box API fixtures (spec 08 §5).
+[fixtures]
+index_header = "x-nomad-index"

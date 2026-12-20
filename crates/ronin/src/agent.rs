@@ -21,7 +21,7 @@ use anyhow::Context;
 use ronin_cli::AgentArgs;
 use std::time::Duration;
 
-use ronin_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
+use kiyome_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
 use ronin_http::{
     AgentInfo, Api, RaftServer, SchedulerSettings, SchedulerWorker, Schedulers, StaticCluster,
     serve,

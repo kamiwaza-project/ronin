@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use ronin_core::{Clock, Env};
+use kiyome_core::{Clock, Env};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_server::{
     DeploymentError, DeploymentUpdate, DeploymentWatcher, Leader, LeaderConfig, Promotion,
 };
@@ -21,7 +22,6 @@ use ronin_structs::go::GoTime;
 use ronin_structs::{
     AllocDeploymentStatus, Allocation, Deployment, DeploymentState, Job, TaskGroup,
 };
-use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 
 const MIN: i64 = 60_000_000_000;
 

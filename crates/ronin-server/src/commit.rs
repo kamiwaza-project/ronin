@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use ronin_core::IdGen;
+use kiyome_core::IdGen;
 use ronin_jobspec::validate::multierror_texts;
 use ronin_scheduler::diff::{DIFF_NONE, job_diff};
 use ronin_state::{State, Txn};

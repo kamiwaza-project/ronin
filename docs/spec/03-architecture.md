@@ -15,21 +15,18 @@
 ```
 ronin/
 ├─ Cargo.toml                      # [workspace], lints, profiles, shared deps
-├─ dev                             # Podman wrapper script (see 13)
-├─ devenv/                         # Containerfile, image.lock, compose.yaml, tools.toml, tests
+├─ dev                             # Podman wrapper script, a copy from kiyome-crates (see 13)
+├─ devenv/                         # dev.conf, image.lock, tools.toml (shared); compose.yaml, scripts, reference configs
 ├─ .devcontainer/                  # devcontainer.json (same image digest)
 ├─ rust-toolchain.toml             # channel = "1.99.0"
 ├─ crates/
 │  ├─ ronin/                       # bin: argument dispatch only
-│  ├─ ronin-core/                  # generic: Clock/Rng/IdGen traits (ARC-7), task supervisor
 │  ├─ ronin-structs/               # domain model: Job, TaskGroup, Alloc, Node, Eval, Deployment…
 │  │                               #   serde for JSON (API) + msgpack (wire), wire-name attributes
 │  ├─ ronin-jobspec/               # HCL2 + JSON jobspec → structs; variables, locals, functions
 │  ├─ ronin-gotemplate/            # Go text/template-compatible engine (no maintained crate exists)
-│  ├─ ronin-codec/                 # msgpack codec matching Go wire encoding; golden fixtures
 │  ├─ ronin-rpc/                   # connection preamble, yamux mux, TLS upgrade, msgpack-RPC client/server, streaming RPC
 │  ├─ ronin-gossip/                # Serf/memberlist-compatible membership, encryption, keyring
-│  ├─ ronin-raft/                  # openraft integration: network (over ronin-rpc), log store, snapshot builder
 │  ├─ ronin-state/                 # MVCC in-memory state store (imbl persistent maps), indexes, watch sets
 │  ├─ ronin-fsm/                   # Raft log apply: message types → state mutations; snapshot encode/decode (Nomad-compatible)
 │  ├─ ronin-scheduler/             # pure: generic/system/sysbatch schedulers, reconciler, feasibility, ranking, preemption
@@ -51,19 +48,35 @@ ronin/
 │  ├─ ronin-api/                   # Rust API client (mirror of Go `api` pkg), used by CLI + tests
 │  ├─ ronin-cli/                   # all `ronin` subcommands; output formatting compatible with Nomad
 │  ├─ ronin-config/                # agent HCL/JSON config parsing, merging, reload
-│  ├─ ronin-telemetry/             # metrics (Nomad-compatible names), tracing, OTel export
-│  └─ ronin-testkit/               # test-only: fake clock, in-mem network, cluster harness, fixtures loader
+│  └─ ronin-telemetry/             # metrics (Nomad-compatible names), tracing, OTel export
 ├─ tests/                          # cross-crate integration & compat suites (see 08)
 ├─ fixtures/                       # protocol team outputs (api/, wire/, cli/, jobspec/, snapshot/)
 ├─ ui/                             # vendored front-end assets + Playwright tests (no bundler)
-├─ xtask/                        # cargo xtask: layers, coverage-gate, exemptions, trace, similarity, mutation-score
+├─ xtask/                        # cargo xtask: kiyome-xtask's gates + gotemplate-golden, fixtures cli-*
+├─ xtask.toml                    # kiyome-xtask configuration (product, similarity, schema, fixtures)
 ├─ coverage.toml                 # coverage thresholds (COV-2/3); coverage-baseline.json (COV-5)
 ├─ bench/                          # criterion/divan benches + cluster-scale benchmarks
 ├─ fuzz/                           # cargo-fuzz targets
 └─ docs/ (spec, protocol, adr)
 ```
 
-Dependency direction: `{core, codec}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, raft}` ← `{server, client}` ← `{http, ui}` ← `ronin`. `ronin-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `ronin-scheduler`).
+Dependency direction: `{kiyome-core, kiyome-codec, kiyome-gotypes, kiyome-bexpr}` ← `structs` ← `{jobspec, state, scheduler, acl}` ← `{fsm, rpc, kiyome-raft}` ← `{server, client}` ← `{http, ui}` ← `ronin`. `ronin-scheduler` MUST NOT depend on tokio or any I/O crate. CI enforces this with `cargo xtask layers`, which checks the layer map in `xtask/layers.toml` and forbidden transitive dependencies (e.g. tokio in `ronin-scheduler`).
+
+### Shared crates
+
+Protocol-neutral code lives in the public repository [kiyome-crates](https://github.com/kiyome-project/kiyome-crates) and is shared with unsu ([ADR-0016](../adr/0016-shared-crates.md)). ronin depends on it by git tag in `[workspace.dependencies]` (`kiyome-<name> = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "vX.Y.Z" }`); local work against a checkout uses a `[patch."https://github.com/kiyome-project/kiyome-crates"]` section in `.cargo/config.toml`, never committed.
+
+| Crate | Holds |
+|---|---|
+| `kiyome-core` | Clock/Rng/IdGen traits (ARC-7), task supervisor |
+| `kiyome-codec` | msgpack codec matching Go's wire encoding |
+| `kiyome-testkit` | test-only: fake clock, seeded RNG, sequential IDs, wire fixtures |
+| `kiyome-raft` | openraft integration: network, log store, snapshots |
+| `kiyome-gotypes` | Go value semantics of the wire types (`GoZero`, `GoTime`, `Bytes`, durations); re-exported as `ronin_structs::{go, duration}` |
+| `kiyome-bexpr` | go-bexpr filter expressions; re-exported as `ronin_structs::filter` |
+| `kiyome-xtask` | the repository gates behind `cargo xtask`, configured by `xtask.toml` |
+
+`cargo xtask layers` checks ronin's own crates; kiyome-crates checks the layers of its crates. A change to a shared crate is made in kiyome-crates, released as a new tag and taken up here by bumping the tag (with `./dev` and `devenv/tools.toml`, see [13](13-dev-environment.md)).
 
 ## 3. Process model
 

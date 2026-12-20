@@ -15,7 +15,7 @@ futures-util = { version = "0.3.34", default-features = false }
 indexmap.workspace = true
 jiff.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
-ronin-core.workspace = true
+kiyome-core.workspace = true
 ronin-fsm.workspace = true
 ronin-jobspec.workspace = true
 ronin-scheduler.workspace = true
@@ -34,7 +34,7 @@ tower = { version = "0.5.3", default-features = false, features = ["util"] }
 regex.workspace = true
 tar.workspace = true
 http-body-util = "0.1.5"
-ronin-testkit.workspace = true
+kiyome-testkit.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time", "test-util"] }
 

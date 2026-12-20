@@ -90,7 +90,7 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
-use ronin_core::{Clock, Env};
+use kiyome_core::{Clock, Env};
 use ronin_state::State;
 use ronin_structs::variable::Variable;
 use ronin_structs::{Evaluation, Job, Node};

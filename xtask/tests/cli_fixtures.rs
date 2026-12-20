@@ -10,6 +10,9 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 const SCENARIO: &str = "name = \"s\"\n[[step]]\nname = \"a\"\nargs = [\"status\"]\n";
+/// The proxy reads `[fixtures] index_header` from the root's xtask.toml.
+const CONFIG: &str = "product = \"t\"\n[similarity]\ncorpus_envs = []\nsources = []\n\
+                      [fixtures]\nindex_header = \"x-nomad-index\"\n";
 
 fn xtask() -> Command {
     Command::cargo_bin("xtask").unwrap()
@@ -65,6 +68,7 @@ fn plans_and_assembles_a_recording() {
 fn the_proxy_runs_until_stopped() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("s.toml"), SCENARIO).unwrap();
+    std::fs::write(dir.path().join("xtask.toml"), CONFIG).unwrap();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

@@ -10,6 +10,7 @@
 )] // test-only
 
 use indexmap::IndexMap;
+use kiyome_testkit::SeqIdGen;
 use ronin_scheduler::plan::{Blocked, EvalStatus, FollowUp, Outcome};
 use ronin_server::eval_writes::{
     EvalWrites, TRIGGER_QUEUED_ALLOCS, TRIGGER_RESCHEDULE_LATER, TRIGGER_ROLLING_UPDATE,
@@ -17,7 +18,6 @@ use ronin_server::eval_writes::{
 };
 use ronin_structs::go::GoTime;
 use ronin_structs::{AllocMetric, DesiredUpdates, Evaluation, PlanAnnotations};
-use ronin_testkit::SeqIdGen;
 
 const NOW: i64 = 1_700_000_000_000_000_000;
 const SECOND: i64 = 1_000_000_000;

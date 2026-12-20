@@ -43,7 +43,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ronin_core::{Clock, IdGen, Supervisor};
+use kiyome_core::{Clock, IdGen, Supervisor};
 use ronin_state::{Snapshot, StateReader};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;

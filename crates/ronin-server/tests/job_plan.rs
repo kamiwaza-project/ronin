@@ -10,13 +10,13 @@
 )] // test-only
 
 use indexmap::IndexMap;
+use kiyome_testkit::SeededRng;
 use ronin_server::job_plan::plan_job;
 use ronin_state::{Snapshot, StateStore};
 use ronin_structs::{
     Allocation, DesiredUpdates, DriverInfo, Job, Node, NodeCpuResources, NodeDiskResources,
     NodeMemoryResources, NodeResources, Resources, Task, TaskGroup,
 };
-use ronin_testkit::SeededRng;
 
 const NOW: i64 = 1_767_225_600_000_000_000;
 

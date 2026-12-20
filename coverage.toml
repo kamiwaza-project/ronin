@@ -22,10 +22,6 @@ branch = 90.0
 line = 95.0
 branch = 90.0
 
-[crates.ronin-codec]
-line = 95.0
-branch = 90.0
-
 [crates.ronin-jobspec]
 line = 95.0
 branch = 90.0

@@ -116,14 +116,14 @@ mod peers {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub(super) fn serialize<S: Serializer>(peers: &[String], s: S) -> Result<S::Ok, S::Error> {
-        let bytes = ronin_codec::to_vec(&peers).map_err(S::Error::custom)?;
+        let bytes = kiyome_codec::to_vec(&peers).map_err(S::Error::custom)?;
         s.serialize_str(&BASE64.encode(bytes))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         let text = String::deserialize(d)?;
         let bytes = BASE64.decode(text).map_err(D::Error::custom)?;
-        ronin_codec::from_slice(&bytes).map_err(D::Error::custom)
+        kiyome_codec::from_slice(&bytes).map_err(D::Error::custom)
     }
 }
 

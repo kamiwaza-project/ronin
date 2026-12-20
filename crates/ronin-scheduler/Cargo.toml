@@ -13,7 +13,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
-ronin-codec.workspace = true
+kiyome-codec.workspace = true
 indexmap.workspace = true
 regex.workspace = true
 semver.workspace = true

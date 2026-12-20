@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ronin_core::{Clock, IdGen};
+use kiyome_core::{Clock, IdGen};
 use ronin_structs::Evaluation;
 use ronin_structs::go::GoZero as _;
 

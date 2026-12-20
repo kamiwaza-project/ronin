@@ -22,7 +22,7 @@
 //! provisional and kept in the constants below (plan Q34).
 
 use indexmap::IndexMap;
-use ronin_core::IdGen;
+use kiyome_core::IdGen;
 use ronin_scheduler::plan::{Outcome, Plan};
 use ronin_state::State;
 use ronin_structs::go::GoTime;

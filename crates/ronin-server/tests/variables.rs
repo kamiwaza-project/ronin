@@ -273,14 +273,14 @@ mod lapse {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ronin_core::Env;
+    use kiyome_core::Env;
+    use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
     use ronin_server::commit::{VarOp, Write, apply, report, writes_of};
     use ronin_server::node_pools::bootstrap;
     use ronin_server::variables::{LockLapse, LockTimers};
     use ronin_server::{Leader, LeaderConfig};
     use ronin_state::StateStore;
     use ronin_structs::variable::{Variable, VariableLock};
-    use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 
     const S: Duration = Duration::from_secs(1);
 

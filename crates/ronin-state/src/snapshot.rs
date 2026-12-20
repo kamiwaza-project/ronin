@@ -14,7 +14,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use ronin_codec::Value;
+use kiyome_codec::Value;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
@@ -48,7 +48,7 @@ const HEADER: u8 = 0x80;
 pub enum SnapshotError {
     /// The header value is malformed or missing.
     #[error("snapshot header: {0}")]
-    Header(#[source] ronin_codec::Error),
+    Header(#[source] kiyome_codec::Error),
     /// A record is malformed, truncated, or does not decode as its type.
     #[error("snapshot record {record} (type {kind}) at byte {offset}: {source}")]
     Record {
@@ -60,14 +60,14 @@ pub enum SnapshotError {
         offset: usize,
         /// The decoding failure.
         #[source]
-        source: ronin_codec::Error,
+        source: kiyome_codec::Error,
     },
     /// A restore must be at a Raft index above 0.
     #[error("snapshot restore at index 0")]
     ZeroIndex,
     /// A stored object could not be encoded.
     #[error("encoding a snapshot record: {0}")]
-    Encode(#[source] ronin_codec::Error),
+    Encode(#[source] kiyome_codec::Error),
     /// Writing the output failed.
     #[error("writing the snapshot: {0}")]
     Io(#[from] std::io::Error),
@@ -107,7 +107,7 @@ impl<'a> Records<'a> {
     /// Reads past the header.
     pub(crate) fn new(input: &'a [u8]) -> Result<Self, SnapshotError> {
         let (_, used) =
-            ronin_codec::from_slice_partial::<Value>(input).map_err(SnapshotError::Header)?;
+            kiyome_codec::from_slice_partial::<Value>(input).map_err(SnapshotError::Header)?;
         Ok(Self {
             input,
             offset: used,
@@ -115,12 +115,12 @@ impl<'a> Records<'a> {
         })
     }
 
-    fn decode(kind: u8, body: &[u8]) -> Result<(Record, usize), ronin_codec::Error> {
+    fn decode(kind: u8, body: &[u8]) -> Result<(Record, usize), kiyome_codec::Error> {
         fn typed<'b, T: serde::Deserialize<'b>>(
             body: &'b [u8],
             wrap: fn(T) -> Record,
-        ) -> Result<(Record, usize), ronin_codec::Error> {
-            ronin_codec::from_slice_partial::<T>(body).map(|(v, used)| (wrap(v), used))
+        ) -> Result<(Record, usize), kiyome_codec::Error> {
+            kiyome_codec::from_slice_partial::<T>(body).map(|(v, used)| (wrap(v), used))
         }
         match kind {
             kind::NODE => typed(body, Record::Node),
@@ -136,7 +136,7 @@ impl<'a> Records<'a> {
             kind::SCHEDULER_CONFIG => typed(body, Record::SchedulerConfig),
             kind::JOB_SUBMISSION => typed(body, Record::JobSubmission),
             _ => {
-                let (_, used) = ronin_codec::from_slice_partial::<Value>(body)?;
+                let (_, used) = kiyome_codec::from_slice_partial::<Value>(body)?;
                 let raw = body.get(..used).unwrap_or_default();
                 Ok((Record::Opaque(kind, raw.into()), used))
             }
@@ -173,7 +173,7 @@ impl Iterator for Records<'_> {
 }
 
 fn record<W: Write, T: Serialize>(out: &mut W, kind: u8, value: &T) -> Result<(), SnapshotError> {
-    let bytes = ronin_codec::to_vec(value).map_err(SnapshotError::Encode)?;
+    let bytes = kiyome_codec::to_vec(value).map_err(SnapshotError::Encode)?;
     out.write_all(&[kind])?;
     out.write_all(&bytes)?;
     Ok(())

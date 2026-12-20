@@ -11,14 +11,14 @@ publish.workspace = true
 [dependencies]
 arc-swap.workspace = true
 imbl.workspace = true
-ronin-codec.workspace = true
+kiyome-codec.workspace = true
 ronin-structs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-ronin-testkit.workspace = true
+kiyome-testkit.workspace = true
 
 [lints]
 workspace = true

@@ -15,6 +15,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use indexmap::IndexMap;
+use kiyome_testkit::{FakeClock, SeededRng};
 use ronin_http::jobs::{ERR_BAD_BODY, PLAN_ID_MISMATCH, PLAN_NO_JOB};
 use ronin_http::{Api, router};
 use ronin_jobspec::canonical::canonicalize;
@@ -23,7 +24,6 @@ use ronin_structs::{
     Allocation, DriverInfo, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
     NodeResources,
 };
-use ronin_testkit::{FakeClock, SeededRng};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -125,7 +125,7 @@ fn api() -> (Api, StateStore) {
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),
-        ids: Arc::new(ronin_testkit::SeqIdGen::default()),
+        ids: Arc::new(kiyome_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster::default()),
         leader: None,
         agent: std::sync::Arc::default(),

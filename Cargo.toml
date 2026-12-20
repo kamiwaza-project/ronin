@@ -14,11 +14,16 @@ publish = false
 
 # Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
 [workspace.dependencies]
+# shared crates (ADR-0016); local work against a checkout uses a [patch] in .cargo/config.toml, never committed
+kiyome-core = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.0" }
+kiyome-codec = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.0" }
+kiyome-testkit = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.0" }
+kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.0" }
+kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.0" }
+kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.0" }
+
 # workspace crates
-ronin-core = { path = "crates/ronin-core" }
-ronin-testkit = { path = "crates/ronin-testkit" }
 ronin-cli = { path = "crates/ronin-cli" }
-ronin-codec = { path = "crates/ronin-codec" }
 ronin-structs = { path = "crates/ronin-structs" }
 ronin-state = { path = "crates/ronin-state" }
 ronin-scheduler = { path = "crates/ronin-scheduler" }
@@ -43,7 +48,6 @@ regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip"] }
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_bytes = "0.11.19"
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 tar = "0.4.46"
@@ -52,7 +56,6 @@ tokio = { version = "1.53.3", features = ["rt", "time", "sync", "macros"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = "1.1.8"
 uuid = { version = "1.28.0", features = ["v4"] }
-walkdir = "2.5.0"
 
 # test
 assert_cmd = "2.2.2"

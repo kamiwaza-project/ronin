@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
+use kiyome_testkit::SeqIdGen;
 use ronin_scheduler::plan::{Plan, PlannedAlloc, PlannedStop, stop_description};
 use ronin_scheduler::reconcile::{NewDeployment, Place, StopReason};
 use ronin_scheduler::score::Scores;
@@ -23,7 +24,6 @@ use ronin_structs::{
     Evaluation, Job, Node, NodeCpuResources, NodeResources, RescheduleEvent, RescheduleTracker,
     Resources, Task, TaskGroup,
 };
-use ronin_testkit::SeqIdGen;
 
 const NOW: i64 = 1_700_000_000_000_000_000;
 

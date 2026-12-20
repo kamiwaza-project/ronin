@@ -3,7 +3,7 @@
 # Fails if the mutation score is below 85 %. Extra arguments go to cargo-mutants.
 set -eu
 
-crates="ronin-scheduler ronin-fsm ronin-state ronin-acl ronin-codec ronin-jobspec ronin-core"
+crates="ronin-scheduler ronin-fsm ronin-state ronin-acl ronin-jobspec"
 set -- --output . "$@"
 for crate in $crates; do
     set -- --package "$crate" "$@"

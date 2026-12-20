@@ -294,7 +294,7 @@ mod jobs {
             driver: "raw_exec".into(),
             config: Some(IndexMap::from([(
                 "command".to_string(),
-                ronin_codec::Value::str(command),
+                kiyome_codec::Value::str(command),
             )])),
             resources: Some(Box::new(Resources {
                 cpu: 50,

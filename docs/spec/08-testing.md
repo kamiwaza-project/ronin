@@ -17,7 +17,7 @@
 |---|---|---|
 | Unit | `cargo nextest`, `rstest` (tables), `proptest`, `insta` | Pure logic. Most of the coverage. |
 | Model/simulation | `turmoil` 0.7 (deterministic network + time), fake `Clock`/`Rng` | Raft integration, RPC, eval broker, plan applier, heartbeats, client reconnect |
-| Crate integration | `tests/` per crate, `ronin-testkit` in-process cluster (N servers + M clients, in-memory transport, mock drivers) | Job → eval → plan → alloc → running |
+| Crate integration | `tests/` per crate, test kit (`kiyome-testkit` plus per-crate harnesses) in-process cluster (N servers + M clients, in-memory transport, mock drivers) | Job → eval → plan → alloc → running |
 | Conformance / differential | Reference Nomad 2.0.7 in containers (`testcontainers`) vs ronin | API, CLI, jobspec, scheduler, wire, snapshots |
 | System / E2E | Real Linux VMs (privileged), real Docker, CNI, Consul, Vault, CSI hostpath | Drivers, networking, volumes, Connect |
 | UI E2E | Playwright + axe | See [07 §5](07-ui.md#5-testing-the-ui) |
@@ -31,7 +31,7 @@
 |---|---|
 | COV-1 | Tool: **cargo-llvm-cov 0.9** with `--branch` (needs a pinned nightly for the coverage job only, `-Z coverage-options=branch`). |
 | COV-2 | **Per crate: ≥ 90 % line, ≥ 80 % branch.** Workspace total is reported but is not a gate (it would let small crates hide behind large ones). |
-| COV-3 | Stricter crates: `ronin-scheduler`, `ronin-fsm`, `ronin-state`, `ronin-acl`, `ronin-codec`, `ronin-jobspec` require **≥ 95 % line / ≥ 90 % branch**. |
+| COV-3 | Stricter crates: `ronin-scheduler`, `ronin-fsm`, `ronin-state`, `ronin-acl`, `ronin-jobspec` require **≥ 95 % line / ≥ 90 % branch**; the shared `kiyome-codec` keeps the same gate in kiyome-crates. |
 | COV-4 | **Patch coverage ≥ 90 %** for changed lines (`diff-cover` on the lcov output). |
 | COV-5 | **No ratchet-down:** a PR may not lower any crate's coverage by more than 0.1 pp. |
 | COV-6 | Exclusions only via `#[cfg_attr(coverage_nightly, coverage(off))]` with a `// coverage-exempt: <reason>` comment. They are listed automatically in `docs/coverage-exemptions.md` and reviewed. Allowed reasons: OS-specific glue tested only in system tests (whose coverage is merged, see COV-7), `unreachable!` after exhaustive validation, generated code. |

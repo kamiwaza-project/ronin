@@ -1,6 +1,6 @@
 //! Randomness injected by the caller (SCH-007).
 //!
-//! The scheduler may not depend on `ronin-core`, which pulls in tokio
+//! The scheduler may not depend on `kiyome-core`, which pulls in tokio
 //! (spec 03 §2), so it has its own trait; the server adapts its injected
 //! generator to it.
 

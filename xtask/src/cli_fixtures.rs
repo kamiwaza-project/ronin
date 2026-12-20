@@ -38,7 +38,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::fixtures::{self, Normalize, UUID, compile};
+use kiyome_xtask::fixtures::{self, Normalize, UUID, compile};
 
 /// A recorded sequence of CLI invocations.
 #[derive(Debug, Deserialize)]
@@ -508,6 +508,7 @@ pub struct Proxy {
     log: Mutex<std::fs::File>,
     setup: Mutex<BTreeMap<String, Vec<fixtures::Step>>>,
     root: std::path::PathBuf,
+    index_header: String,
 }
 
 /// A request as read from the client.
@@ -561,11 +562,18 @@ const HOP_BY_HOP: [&str; 7] = [
 
 impl Proxy {
     /// A proxy to `upstream` (`http://host:port`) that appends to `log`
-    /// and runs `scenario`'s setup calls when a step is marked.
+    /// and runs `scenario`'s setup calls when a step is marked; their
+    /// `index_above` waits read `index_header` (`[fixtures]` in xtask.toml).
     ///
     /// # Errors
     /// Fails if the log cannot be created.
-    pub fn new(upstream: &str, log: &Path, scenario: CliScenario, root: &Path) -> Result<Self> {
+    pub fn new(
+        upstream: &str,
+        log: &Path,
+        scenario: CliScenario,
+        root: &Path,
+        index_header: &str,
+    ) -> Result<Self> {
         std::fs::create_dir_all(log.parent().unwrap_or(log))?;
         let file =
             std::fs::File::create(log).with_context(|| format!("creating {}", log.display()))?;
@@ -587,6 +595,7 @@ impl Proxy {
                     .collect(),
             ),
             root: root.to_path_buf(),
+            index_header: index_header.to_owned(),
         })
     }
 
@@ -630,6 +639,7 @@ impl Proxy {
             compose_profile: None,
             steps,
             root: self.root.clone(),
+            index_header: self.index_header.clone(),
         };
         fixtures::record(
             &scenario,
@@ -1439,7 +1449,7 @@ expect_status = 404
 "#,
         )
         .unwrap();
-        let proxy = Arc::new(Proxy::new(&up, &log, scenario, dir.path()).unwrap());
+        let proxy = Arc::new(Proxy::new(&up, &log, scenario, dir.path(), "x-nomad-index").unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let server = {
@@ -1515,7 +1525,14 @@ expect_status = 404
         let dir = tempfile::tempdir().unwrap();
         // Writes to /dev/full fail with ENOSPC (the dev container is Linux).
         let scenario: CliScenario = toml::from_str("name = \"p\"\nstep = []\n").unwrap();
-        let proxy = Proxy::new(&up, Path::new("/dev/full"), scenario, dir.path()).unwrap();
+        let proxy = Proxy::new(
+            &up,
+            Path::new("/dev/full"),
+            scenario,
+            dir.path(),
+            "x-nomad-index",
+        )
+        .unwrap();
         let request = Request {
             method: "GET".into(),
             target: "/v1/jobs".into(),
@@ -1535,7 +1552,7 @@ expect_status = 404
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log.jsonl");
         let scenario: CliScenario = toml::from_str("name = \"p\"\nstep = []\n").unwrap();
-        let proxy = Proxy::new(&up, &log, scenario, dir.path()).unwrap();
+        let proxy = Proxy::new(&up, &log, scenario, dir.path(), "x-nomad-index").unwrap();
         let request = Request {
             method: "GET".into(),
             target: "/v1/jobs".into(),
@@ -1558,7 +1575,8 @@ expect_status = 404
                 &up,
                 dir.path(),
                 toml::from_str("name = \"p\"\nstep = []\n").unwrap(),
-                dir.path()
+                dir.path(),
+                "x-nomad-index"
             )
             .is_err()
         );

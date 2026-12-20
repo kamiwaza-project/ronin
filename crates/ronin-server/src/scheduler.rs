@@ -37,7 +37,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ronin_core::{Clock, IdGen, Rng};
+use kiyome_core::{Clock, IdGen, Rng};
 use ronin_scheduler::generic::{EvalInput, Unsupported, process};
 use ronin_scheduler::plan::{EvalStatus, Outcome, Plan};
 use ronin_scheduler::random::Random;

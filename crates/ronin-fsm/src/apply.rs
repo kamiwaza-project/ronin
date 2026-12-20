@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
-use ronin_codec::Value;
+use kiyome_codec::Value;
 use ronin_state::{Snapshot, SnapshotError, StateReader, StateStore, Txn};
 use serde::de::DeserializeOwned;
 
@@ -68,7 +68,7 @@ pub enum ApplyError {
         kind: u8,
         /// The decoding failure.
         #[source]
-        source: ronin_codec::Error,
+        source: kiyome_codec::Error,
     },
     /// The handler refused the payload.
     #[error("message type {kind}: {reason}")]
@@ -96,7 +96,7 @@ pub enum ApplyError {
 /// # Errors
 /// [`ApplyError::Payload`] if the payload is not a `T`.
 pub fn decode<T: DeserializeOwned>(kind: u8, payload: &[u8]) -> Result<T, ApplyError> {
-    ronin_codec::from_slice(payload).map_err(|source| ApplyError::Payload { kind, source })
+    kiyome_codec::from_slice(payload).map_err(|source| ApplyError::Payload { kind, source })
 }
 
 /// A snapshot archive that could not be saved or restored. A failed

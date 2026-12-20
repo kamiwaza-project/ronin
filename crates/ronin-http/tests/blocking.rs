@@ -16,6 +16,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use axum::response::Response;
 use common::{json_of, send, text, writable_api_with_clock};
+use kiyome_testkit::FakeClock;
 use ronin_http::Api;
 use ronin_http::blocking::{ERR_BAD_INDEX, ERR_BAD_WAIT, parse_wait};
 use ronin_server::applier::{PlanQueue, PlanResult};
@@ -23,7 +24,6 @@ use ronin_server::commit::Write;
 use ronin_server::log::{LocalLog, Log};
 use ronin_server::plan_request::PlanRequest;
 use ronin_structs::{Allocation, Deployment, Job, Node};
-use ronin_testkit::FakeClock;
 use serde_json::Value;
 use tokio::task::JoinHandle;
 

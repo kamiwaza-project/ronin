@@ -17,10 +17,10 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 use http_body_util::BodyExt;
+use kiyome_testkit::{FakeClock, SeededRng};
 use ronin_http::{Api, router};
 use ronin_state::{StateStore, Txn};
 use ronin_structs::{Allocation, Deployment, Evaluation, Job, JobSummary, Node};
-use ronin_testkit::{FakeClock, SeededRng};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -383,8 +383,8 @@ fn writable_over(store: StateStore) -> (Api, Arc<ronin_server::log::LocalLog>, A
     let clock = Arc::new(FakeClock::new(
         jiff::Timestamp::from_second(1_767_225_600).unwrap(),
     ));
-    let ids = Arc::new(ronin_testkit::SeqIdGen::default());
-    let env = ronin_core::Env::new(clock.clone(), Arc::new(SeededRng::new(1)), ids.clone());
+    let ids = Arc::new(kiyome_testkit::SeqIdGen::default());
+    let env = kiyome_core::Env::new(clock.clone(), Arc::new(SeededRng::new(1)), ids.clone());
     let handle = ronin_server::LeaderHandle::new(
         ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
         clock.clone(),
@@ -410,8 +410,8 @@ pub fn leading_api() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) 
     let clock = Arc::new(FakeClock::new(
         jiff::Timestamp::from_second(1_767_225_600).unwrap(),
     ));
-    let ids = Arc::new(ronin_testkit::SeqIdGen::default());
-    let env = ronin_core::Env::new(clock.clone(), Arc::new(SeededRng::new(1)), ids.clone());
+    let ids = Arc::new(kiyome_testkit::SeqIdGen::default());
+    let env = kiyome_core::Env::new(clock.clone(), Arc::new(SeededRng::new(1)), ids.clone());
     let handle = ronin_server::LeaderHandle::new(
         ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
         clock.clone(),
@@ -442,7 +442,7 @@ pub fn api(store: &StateStore) -> Api {
         region: "global".into(),
         clock: Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
         rng: Arc::new(SeededRng::new(1)),
-        ids: Arc::new(ronin_testkit::SeqIdGen::default()),
+        ids: Arc::new(kiyome_testkit::SeqIdGen::default()),
         cluster: Arc::new(ronin_http::StaticCluster {
             leader: SOME_ADDR.into(),
             peers: vec![SOME_ADDR.into()],

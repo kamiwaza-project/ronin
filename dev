@@ -1,6 +1,6 @@
 #!/bin/sh
-# ronin dev wrapper: runs every dev tool inside the pinned Podman image.
-# Spec: docs/spec/13-dev-environment.md (DEV-004). Host prerequisite: Podman only.
+# kiyome dev wrapper: runs every dev tool inside the pinned Podman image.
+# Product values come from devenv/dev.conf. Host prerequisite: Podman only.
 #
 # Usage: ./dev [--privileged] <command> [args...]
 #   image build|pull|verify|sync
@@ -8,8 +8,7 @@
 #   shell                     interactive shell in the container
 #   test [args]               cargo nextest run --workspace [args]
 #   cov [args]                coverage with gates (as in CI)
-#   compat-api [scenario...]  compat-api against a dev agent (default: the client-free scenarios)
-#   compat-cli [args]         compat-cli: the recorded CLI runs replayed against ronin
+#   compat-<suite> [args]     runs devenv/scripts/compat-<suite>.sh (product compatibility suites)
 #   e2e [args]                Playwright UI suite
 #   fuzz <target> [args]      cargo fuzz run <target> on the pinned nightly
 #   compose <args>            podman compose with devenv/compose.yaml
@@ -21,8 +20,10 @@ PODMAN=${PODMAN:-podman}
 LOCK="$ROOT/devenv/image.lock"
 TOOLS="$ROOT/devenv/tools.toml"
 COMPOSE_FILE="$ROOT/devenv/compose.yaml"
-LOCAL_IMAGE=localhost/rsmad-dev
-COSIGN_IMAGE=${COSIGN_IMAGE:-ghcr.io/sigstore/cosign/cosign:v3.1.3}
+CONF="$ROOT/devenv/dev.conf"
+LOCAL_IMAGE=localhost/kiyome-dev
+# cosign v3.1.3, pinned by digest.
+COSIGN_IMAGE=${COSIGN_IMAGE:-ghcr.io/sigstore/cosign/cosign:v3.1.3@sha256:9e5c2f2edc34351160407ca3416c61855bdf9403c3c5936e0f0be7fc261611b8} # v3.1.3
 PASSTHROUGH_ENV="CARGO_TERM_COLOR RUST_LOG RUST_BACKTRACE NEXTEST_PROFILE CARGO_BUILD_JOBS CI GITHUB_ACTIONS UPDATE_BASELINE"
 
 die() {
@@ -31,7 +32,7 @@ die() {
 }
 
 usage() {
-    sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # Read `key = "value"` from a flat TOML file.
@@ -122,13 +123,11 @@ cmd_image() {
         verify)
             ref=$(image_ref)
             [ "$(toml_get "$LOCK" image)" != "$LOCAL_IMAGE" ] || die "image.lock pins a local build; it is not signed"
-            # Images signed before the repository rename carry the rsmad
-            # workflow; drop it once an image built as ronin is pinned.
-            identity=${COSIGN_IDENTITY_REGEXP:-'^https://github.com/.+/(ronin|rsmad)/\.github/workflows/dev-image\.yml@.+$'}
+            identity=${COSIGN_IDENTITY_REGEXP:-'^https://github.com/kiyome-project/kiyome-crates/\.github/workflows/dev-image\.yml@refs/heads/main$'}
             # cosign runs in a container; give it podman's registry login (read-only).
             set --
             if auth=$(auth_file); then
-                set -- --security-opt label=disable --volume "$auth:/cosign-auth/config.json:ro" --env DOCKER_CONFIG=/cosign-auth
+                set -- --user 0:0 --security-opt label=disable --volume "$auth:/cosign-auth/config.json:ro" --env DOCKER_CONFIG=/cosign-auth
             fi
             "$PODMAN" run --rm "$@" "$COSIGN_IMAGE" verify \
                 --certificate-identity-regexp "$identity" \
@@ -142,6 +141,9 @@ cmd_image() {
 
 # Runs a command inside the dev image. $PRIVILEGED=1 adds privileged flags (DEV-007).
 run_in_container() {
+    [ -f "$CONF" ] || die "devenv/dev.conf missing"
+    product=$(toml_get "$CONF" product)
+    [ -n "$product" ] || die "devenv/dev.conf: missing 'product'"
     ref=$(image_ref)
     set -- "$ref" "$@"
     for name in $PASSTHROUGH_ENV; do
@@ -154,10 +156,11 @@ run_in_container() {
     set -- \
         --volume "$ROOT:/work${DEV_VOLUME_OPTS-:Z}" \
         --workdir /work \
-        --volume rsmad-cargo-registry:/opt/cargo/registry \
-        --volume rsmad-cargo-git:/opt/cargo/git \
-        --volume rsmad-target:/cache/target \
-        --volume rsmad-playwright:/cache/playwright \
+        --volume kiyome-cargo-registry:/opt/cargo/registry \
+        --volume kiyome-cargo-git:/opt/cargo/git \
+        --volume kiyome-cargo-advisory-dbs:/opt/cargo/advisory-dbs:U \
+        --volume "$product-target:/cache/target" \
+        --volume "$product-playwright:/cache/playwright" \
         "$@"
     if [ "${PRIVILEGED:-0}" = 1 ]; then
         set -- --privileged --cgroupns=private "$@"
@@ -194,8 +197,14 @@ case $cmd in
     shell) run_in_container bash "$@" ;;
     test) run_in_container cargo nextest run --workspace "$@" ;;
     cov) run_in_container devenv/scripts/coverage.sh "$@" ;;
-    compat-api) run_in_container devenv/scripts/compat-api.sh "$@" ;;
-    compat-cli) run_in_container devenv/scripts/compat-cli.sh "$@" ;;
+    compat-*)
+        suite=${cmd#compat-}
+        case $suite in
+            *[!a-z0-9-]* | '') die "invalid compat suite name: $suite" ;;
+        esac
+        [ -f "$ROOT/devenv/scripts/compat-$suite.sh" ] || die "no devenv/scripts/compat-$suite.sh in this repository"
+        run_in_container "devenv/scripts/compat-$suite.sh" "$@"
+        ;;
     e2e)
         [ -f "$ROOT/ui/playwright.config.ts" ] || die "no UI E2E suite yet (ui/playwright.config.ts missing; spec 11 Phase 3)"
         # shellcheck disable=SC2016 # expanded inside the container
@@ -204,7 +213,7 @@ case $cmd in
     fuzz)
         [ $# -gt 0 ] || die "usage: ./dev fuzz <target> [args]"
         # shellcheck disable=SC2016 # expanded inside the container
-        run_in_container sh -c 'exec cargo "+$RSMAD_NIGHTLY" fuzz run "$@"' fuzz "$@"
+        run_in_container sh -c 'exec cargo "+${KIYOME_NIGHTLY:-$RSMAD_NIGHTLY}" fuzz run "$@"' fuzz "$@"
         ;;
     compose) exec "$PODMAN" compose --file "$COMPOSE_FILE" "$@" ;;
     *) run_in_container "$cmd" "$@" ;;

@@ -51,4 +51,8 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 # gotmpl fork with Go-parity fixes (ADR-0012), pinned by commit in Cargo.toml.
-allow-git = ["https://github.com/kiyome-project/gotmpl-rs"]
+allow-git = [
+  "https://github.com/kiyome-project/gotmpl-rs",
+  # Shared crates (ADR-0016).
+  "https://github.com/kiyome-project/kiyome-crates",
+]

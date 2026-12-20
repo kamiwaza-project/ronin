@@ -9,8 +9,8 @@
     clippy::indexing_slicing
 )] // test-only
 
+use kiyome_codec::Value;
 use proptest::prelude::*;
-use ronin_codec::Value;
 use ronin_fsm::{
     Applied, ApplyError, ArchiveStateError, Configuration, Fsm, Message, Registry, Response,
     SnapshotMeta, decode,
@@ -75,7 +75,7 @@ fn msg(kind: u8, payload: &[u8]) -> Message<'_> {
 }
 
 fn enc(v: &impl serde::Serialize) -> Vec<u8> {
-    ronin_codec::to_vec(v).unwrap()
+    kiyome_codec::to_vec(v).unwrap()
 }
 
 fn meta(index: u64) -> SnapshotMeta {

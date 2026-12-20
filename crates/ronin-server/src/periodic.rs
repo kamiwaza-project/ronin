@@ -57,7 +57,7 @@ use croner::Cron;
 use croner::parser::{CronParser, Seconds};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Timestamp, Zoned};
-use ronin_core::Clock;
+use kiyome_core::Clock;
 use ronin_state::State;
 use ronin_structs::{Job, PeriodicConfig};
 

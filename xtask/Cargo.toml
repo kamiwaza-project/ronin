@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repository tooling: layer checks, coverage gates, traceability, similarity scanning."
+description = "ronin repository tooling: the shared kiyome-xtask gates plus ronin's own commands."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,24 +10,17 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-clap = { workspace = true, features = ["env"] }
-flate2.workspace = true
-ronin-codec = { path = "../crates/ronin-codec" }
-ronin-testkit = { path = "../crates/ronin-testkit" }
+clap.workspace = true
+kiyome-xtask.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
-walkdir.workspace = true
-sha2 = "0.11.1"
-base64.workspace = true
-tar.workspace = true
 ureq = { version = "3.4.2", default-features = false }
 
 [dev-dependencies]
 assert_cmd.workspace = true
-tar.workspace = true
-serde_json.workspace = true
+flate2.workspace = true
 predicates.workspace = true
 tempfile.workspace = true
 

@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use ronin_core::{Env, Supervisor};
+use kiyome_core::{Env, Supervisor};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_server::commit::Write;
 use ronin_server::drainer::DrainWrites;
 use ronin_server::log::{LocalLog, Log};
@@ -20,7 +21,6 @@ use ronin_server::plan_request::PlanRequest;
 use ronin_server::{Leader, LeaderConfig, LeaderHandle};
 use ronin_state::StateStore;
 use ronin_structs::{Allocation, Evaluation, Node};
-use ronin_testkit::{FakeClock, SeededRng, SeqIdGen};
 use tokio::sync::watch;
 
 fn eval(id: &str) -> Evaluation {

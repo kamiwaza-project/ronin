@@ -12,7 +12,7 @@ publish.workspace = true
 croner.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
-ronin-core.workspace = true
+kiyome-core.workspace = true
 ronin-fsm.workspace = true
 ronin-jobspec.workspace = true
 ronin-scheduler.workspace = true
@@ -27,7 +27,7 @@ tokio-util.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 proptest.workspace = true
-ronin-testkit.workspace = true
+kiyome-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true
 

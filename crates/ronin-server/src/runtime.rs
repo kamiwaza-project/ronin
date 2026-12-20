@@ -22,7 +22,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ronin_core::{Clock, Sleep, Supervisor};
+use kiyome_core::{Clock, Sleep, Supervisor};
 use ronin_state::StateReader;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;

@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 const CAPTURED_MTIME: u64 = 1_792_088_746;
 
 fn captured() -> Vec<u8> {
-    let path = ronin_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");
+    let path = kiyome_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");
     std::fs::read(path).unwrap()
 }
 
@@ -109,7 +109,7 @@ fn reads_the_captured_archive() {
     assert_eq!(a.meta.size, a.state.len() as u64);
     assert_eq!(
         a.state,
-        ronin_testkit::wire::snapshot_state_bin(&captured()).unwrap()
+        kiyome_testkit::wire::snapshot_state_bin(&captured()).unwrap()
     );
 }
 

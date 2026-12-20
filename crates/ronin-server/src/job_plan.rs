@@ -12,7 +12,7 @@
 //! `Diff` of the stored and the submitted job with each group's planned
 //! `Updates` ([`job_diff`], plan Q32, Q55–Q60).
 
-use ronin_core::Rng;
+use kiyome_core::Rng;
 use ronin_scheduler::diff::{DIFF_NONE, job_diff};
 use ronin_scheduler::generic::Unsupported;
 use ronin_state::State;

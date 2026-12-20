@@ -1,18 +1,15 @@
 # Crate dependency layers (docs/spec/03-architecture.md §2).
 # A crate may depend only on workspace crates in a strictly lower layer.
-# Checked by `cargo xtask layers` and in CI.
+# Checked by `cargo xtask layers` and in CI. The shared kiyome-* crates are git
+# dependencies outside this workspace (ADR-0016); kiyome-crates checks their layers.
 
 exempt = ["xtask"]
 
 [layers]
-ronin-core = 0
-ronin-codec = 0
-
 ronin-structs = 1
 ronin-sys = 1
 ronin-gotemplate = 1
 ronin-telemetry = 1
-ronin-testkit = 1
 
 ronin-jobspec = 2
 ronin-state = 2
@@ -33,7 +30,6 @@ ronin-csi = 3
 ronin-plugin-host = 3
 ronin-cli = 3
 
-ronin-raft = 4
 ronin-template = 4
 ronin-drivers = 4
 

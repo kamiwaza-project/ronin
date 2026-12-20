@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use ronin_core::IdGen;
+use kiyome_core::IdGen;
 use ronin_scheduler::alloc::is_live;
 use ronin_scheduler::capacity::Capacity;
 use ronin_scheduler::plan::{Plan, PlannedAlloc, stop_description};
