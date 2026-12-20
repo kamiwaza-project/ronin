@@ -8,6 +8,8 @@ Nomad source code.
 |---|---|
 | `api/scenarios/*.toml` | Request sequences with capture and normalisation rules |
 | `api/recorded/*.json` | Normalised recordings from the reference agent |
+| `cli/scenarios/*.toml` | CLI invocations of the reference `nomad` binary, with setup calls |
+| `cli/recorded/*.json` | Normalised CLI recordings: each step's HTTP exchanges, stdout, stderr and exit code (`docs/protocol/cli.md`) |
 | `sched/recorded/*.json` | Recorded scheduler scenarios for `compat-sched` (`sched/README.md`) |
 | `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
 | `wire/rpc/nomad-2.0.7/` | Raw client↔server RPC recording (`conns/NNN.c2s`, `.s2c`), a snapshot and the workload log (`docs/protocol/rpc.md`, `snapshot.md`); recorded with `spikes/codec-msgpack/capture/capture.sh` |
@@ -85,3 +87,66 @@ stream = { frames = 2, timeout_ms = 1500 }   # frames is optional
 
 The same scenarios replayed against ronin and compared with `fixtures diff` form the `compat-api`
 suite (`docs/spec/08-testing.md` §5).
+
+## CLI recordings
+
+```sh
+fixtures/cli/record.sh                               # all CLI scenarios, each on a fresh reference agent
+fixtures/cli/record.sh /work/target/cli-rec2 cli-lists.toml   # one scenario into another directory
+./dev cargo xtask fixtures diff fixtures/cli/recorded/cli-lists.json target/cli-rec2/cli-lists.json
+```
+
+`record.sh` runs on the host (podman, curl, free port 4747). For each scenario it restarts the
+`reference` profile and starts the recording proxy in the dev container:
+
+```sh
+PUBLISH=4747:4747 ./dev cargo xtask fixtures cli-proxy --listen 0.0.0.0:4747 \
+    --upstream http://host.containers.internal:4646 --log <raw>/log.jsonl --scenario <scenario.toml>
+```
+
+The proxy forwards every request unchanged and logs each exchange as a JSON line. `PUT
+/__step/<name>` runs the step's setup calls against the agent (not through the proxy, not
+recorded) and then starts the step in the log; `GET /__ping` answers once it listens, and `PUT
+/__stop` ends it. The commands `cargo xtask fixtures cli-plan <scenario.toml>` prints run each step
+as `podman exec` in the reference container with `NOMAD_ADDR` pointing at the proxy, saving
+`<raw>/<step>.stdout`, `.stderr` and `.exit`. `cargo xtask fixtures cli-assemble <scenario.toml>
+<raw> <out.json>` joins them and normalises (`normalize_cli` in `xtask/src/cli_fixtures.rs`). The
+raw files stay in `target/cli-record/<scenario>/`.
+
+```toml
+name = "cli-lists"                      # output file name; the same as the file's
+[normalize]
+volatile_keys = ["stats"]               # JSON body keys whose values become "<volatile>"
+                                        # (also time_keys, index_keys; UUIDs and addresses
+                                        # are always normalised as text)
+[[step]]
+name = "eval-list-json"                 # [A-Za-z0-9_.-]+
+args = ["eval", "list", "-json"]        # after `nomad`
+env = { NOMAD_CLI_SHOW_HINTS = "0" }    # extra environment
+usage = false                           # true: stdout is help text, outside compatibility (CR-6)
+address_override = false                # true: no NOMAD_ADDR; the step brings its own address
+
+[[step.setup]]                          # an API scenario step, with `wait` and all
+name = "settled"
+path = "/v1/evaluations"
+wait = { pointer = "/0/Status", equals = "complete" }
+```
+
+A recording:
+
+```json
+{"name": "cli-lists", "steps": [{"name": "eval-list-json", "args": ["eval", "list", "-json"],
+  "env": {"NOMAD_CLI_SHOW_HINTS": "0"}, "usage": false,
+  "exchanges": [{"method": "GET", "path": "/v1/evaluations", "query": "",
+    "request_headers": {"accept-encoding": "gzip", "user-agent": "Go-http-client/1.1"},
+    "status": 200, "headers": {"content-type": "application/json", "x-nomad-index": "17"},
+    "body": "<text>"}],
+  "stdout": "…", "stderr": "", "exit": 0}]}
+```
+
+`body` (and `request_body`, present when the request had one) is the decoded text, normalised: a
+time that was a JSON number is a bare `<time>`, one that was a string a quoted `"<time>"`. Kept
+response headers: `content-type`, `x-nomad-index`, `x-nomad-knownleader`, `x-nomad-lastcontact`,
+`x-nomad-nexttoken`; request headers: `user-agent`, `accept-encoding`, `x-nomad-token`,
+`content-type`. `schema-check` reads the JSON bodies, mapped by `"<METHOD> <path>"` in the `[cli]`
+table of `docs/protocol/schema/samples.toml`.

@@ -1,0 +1,168 @@
+# The list commands of the reference CLI (CLI core plan C1, Task 1): first
+# on an empty dev agent, then with two running batch jobs, `web` and
+# `a&b<c` (Q5: how -json and -t escape `&` and `<`). The setup of the first
+# populated step registers one job, waits until its allocation runs and its
+# evaluation is complete, then does the same with the other: the second
+# evaluation's SnapshotIndex races the first job's writes otherwise. Nothing
+# changes while the list steps run. See docs/protocol/cli.md.
+name = "cli-lists"
+description = "status, job status, eval list and node status: tables, -verbose, -json, -t, pagination, filters"
+
+[normalize]
+volatile_keys = ["stats"]
+
+[[step]]
+name = "empty-status"
+args = ['status']
+
+[[step]]
+name = "empty-job-status"
+args = ['job', 'status']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "empty-eval-list"
+args = ['eval', 'list']
+
+[[step]]
+name = "empty-eval-list-json"
+args = ['eval', 'list', '-json']
+
+[[step]]
+name = "empty-node-status"
+args = ['node', 'status']
+
+[[step]]
+name = "status"
+args = ['status']
+
+[[step.setup]]
+name = "register-0"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-0"
+path = "/v1/job/web/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "evaluated-0"
+path = "/v1/job/web/evaluations"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "complete" }
+
+[[step.setup]]
+name = "register-1"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "a&b<c", "Name": "a&b<c", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-1"
+path = "/v1/job/a%26b%3Cc/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "evaluated-1"
+path = "/v1/job/a%26b%3Cc/evaluations"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "complete" }
+
+[[step]]
+name = "job-status"
+args = ['job', 'status']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "status-all-namespaces"
+args = ['status', '-namespace=*']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "status-verbose"
+args = ['status', '-verbose']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "status-double-dash-verbose"
+args = ['status', '--verbose']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list"
+args = ['eval', 'list']
+
+[[step]]
+name = "eval-list-verbose"
+args = ['eval', 'list', '-verbose']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list-json"
+args = ['eval', 'list', '-json']
+
+[[step]]
+name = "eval-list-template"
+args = ['eval', 'list', '-t', '{{range .}}{{.ID}} {{end}}']
+
+[[step]]
+name = "eval-list-template-job-ids"
+args = ['eval', 'list', '-t', '{{range .}}{{.JobID}} {{end}}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list-json-and-template"
+args = ['eval', 'list', '-json', '-t', 'x']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list-bad-template"
+args = ['eval', 'list', '-t', '{{.Nope']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list-per-page"
+args = ['eval', 'list', '-per-page', '1']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list-bogus-status"
+args = ['eval', 'list', '-status=bogus']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-list-job"
+args = ['eval', 'list', '-job', 'web']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "node-status"
+args = ['node', 'status']
+
+[[step]]
+name = "node-status-verbose"
+args = ['node', 'status', '-verbose']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "node-status-json"
+args = ['node', 'status', '-json']
+
+[[step]]
+name = "node-status-template"
+args = ['node', 'status', '-t', '{{range .}}{{.Name}}{{end}}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }

@@ -535,6 +535,9 @@ pub struct Samples {
     /// API recordings by `"<scenario>/<step>"`; `[]T` for arrays.
     #[serde(default)]
     pub json: BTreeMap<String, String>,
+    /// Response bodies in CLI recordings by `"<METHOD> <path>"`.
+    #[serde(default)]
+    pub cli: BTreeMap<String, String>,
 }
 
 /// Runs all checks; returns the report lines and whether it is clean.
@@ -601,6 +604,11 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
             }
         }
     }
+    // A tree without CLI recordings has none to check.
+    for path in sorted_dirs(&root.join("fixtures/cli/recorded")).unwrap_or_default() {
+        let recording: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        check_cli(&recording, &samples, &mut checker, &mut unmapped);
+    }
     let mut lines: Vec<String> = checker
         .findings()
         .into_iter()
@@ -615,6 +623,63 @@ pub fn run(root: &Path) -> Result<(Vec<String>, bool)> {
         ));
     }
     Ok((lines, clean))
+}
+
+/// A bare placeholder where a JSON value goes (`"CreateTime":<time>`; CLI
+/// recordings normalise text, so a number becomes a bare `<time>`).
+static BARE_PLACEHOLDER: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| crate::fixtures::compile(r"([:\[,]\s*)(<time>)"));
+
+/// Checks the JSON response bodies of a CLI recording, mapped by
+/// `"<METHOD> <path>"` in `[cli]`.
+fn check_cli(
+    recording: &serde_json::Value,
+    samples: &Samples,
+    checker: &mut Checker<'_>,
+    unmapped: &mut BTreeSet<String>,
+) {
+    let text = |v: &serde_json::Value, p: &str| {
+        v.pointer(p)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let scenario = text(recording, "/name");
+    let steps = recording
+        .pointer("/steps")
+        .and_then(serde_json::Value::as_array);
+    for step in steps.into_iter().flatten() {
+        let exchanges = step
+            .pointer("/exchanges")
+            .and_then(serde_json::Value::as_array);
+        for exchange in exchanges.into_iter().flatten() {
+            let status = exchange
+                .pointer("/status")
+                .and_then(serde_json::Value::as_u64);
+            let body = BARE_PLACEHOLDER
+                .replace_all(&text(exchange, "/body"), "$1\"$2\"")
+                .into_owned();
+            let Ok(body) = serde_json::from_str::<serde_json::Value>(&body) else {
+                continue;
+            };
+            if status != Some(200) {
+                continue;
+            }
+            let key = format!("{} {}", text(exchange, "/method"), text(exchange, "/path"));
+            match samples.cli.get(&key) {
+                Some(ty) if ty == "-" => {}
+                Some(ty) => checker.check(
+                    ty,
+                    &Node::from_json(&body),
+                    Format::Json,
+                    &format!("{scenario}/{} {key}", text(step, "/name")),
+                ),
+                None => {
+                    unmapped.insert(format!("cli {key}"));
+                }
+            }
+        }
+    }
 }
 
 fn sorted_dirs(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
@@ -986,6 +1051,44 @@ add = [{ name = "Lock", wire = "Lock", type = "bool", omitempty = true, omitempt
             );
         }
         assert_eq!(lines.len(), 45);
+    }
+
+    #[test]
+    fn cli_recordings_are_checked_by_method_and_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("base.toml"), BASE).unwrap();
+        let schema = Schema::load(&dir.path().join("base.toml"), None).unwrap();
+        let samples: Samples = toml::from_str(
+            "[cli]\n\"GET /v1/things\" = \"[]Outer\"\n\"GET /v1/agent/self\" = \"-\"\n",
+        )
+        .unwrap();
+        let recording = serde_json::json!({"name": "c", "steps": [{"name": "one", "exchanges": [
+            {"method": "GET", "path": "/v1/things", "status": 200, "body": "[{\"When\":<time>,\"Zzz\":1}]"},
+            {"method": "GET", "path": "/v1/agent/self", "status": 200, "body": "{\"a\":1}"},
+            {"method": "GET", "path": "/v1/nope", "status": 200, "body": "{}"},
+            {"method": "GET", "path": "/v1/gone", "status": 404, "body": "{}"},
+            {"method": "GET", "path": "/v1/text", "status": 200, "body": "not json"},
+        ]}]});
+        let mut checker = Checker::new(&schema);
+        let mut unmapped = BTreeSet::new();
+        check_cli(&recording, &samples, &mut checker, &mut unmapped);
+        assert_eq!(unmapped, BTreeSet::from(["cli GET /v1/nope".to_owned()]));
+        let found: Vec<String> = checker
+            .findings()
+            .into_iter()
+            .map(|(f, _)| format!("{} {}.{}: {}", f.category, f.ty, f.key, f.detail))
+            .collect();
+        assert!(
+            found
+                .iter()
+                .any(|f| f.starts_with("unknown-key Outer.Zzz: c/one GET /v1/things")),
+            "{found:#?}"
+        );
+        // The bare <time> was read as a placeholder: When has no kind finding.
+        assert!(
+            !found.iter().any(|f| f.contains("Outer.When")),
+            "{found:#?}"
+        );
     }
 
     #[test]

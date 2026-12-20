@@ -12,3 +12,6 @@
 "s/bad" = "Outer"
 "s/bad2" = "Outer"
 "s/opaque" = "-"
+
+[cli]
+"GET /v1/agent/self" = "-"

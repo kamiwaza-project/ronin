@@ -262,13 +262,14 @@ impl Scenario {
 }
 
 static VAR: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{([A-Za-z0-9_]+)\}"));
-static UUID: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static UUID: LazyLock<Regex> = LazyLock::new(|| {
     compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 });
-static ADDR: LazyLock<Regex> = LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b"));
+pub(crate) static ADDR: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b"));
 
 #[allow(clippy::expect_used)] // constant patterns, covered by tests
-fn compile(pattern: &str) -> Regex {
+pub(crate) fn compile(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid regex")
 }
 

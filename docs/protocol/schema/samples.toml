@@ -717,3 +717,10 @@
 "validation/validate-no-groups" = "-" # JobValidateResponse: not in the schema
 "validation/validate-two-groups" = "-" # JobValidateResponse: not in the schema
 "validation/nothing-registered" = "[]JobListStub"
+
+# CLI recordings (fixtures/cli/recorded): response bodies by "<METHOD> <path>".
+[cli]
+"GET /v1/jobs" = "[]JobListStub"
+"GET /v1/evaluations" = "[]Evaluation"
+"GET /v1/nodes" = "[]NodeListStub"
+"GET /v1/agent/self" = "-" # the agent's own type, not nomad/structs

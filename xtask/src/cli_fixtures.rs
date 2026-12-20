@@ -1,0 +1,1375 @@
+//! Black-box CLI fixture recording (spec 02 §3, CR-2; spec 08 §5 `compat-cli`).
+//!
+//! The reference `nomad` binary runs inside the reference container and
+//! talks to its agent through a recording proxy (`fixtures cli-proxy`). The
+//! proxy forwards every request unchanged and appends one JSON line per
+//! exchange to a log. `PUT /__step/<name>` marks the start of a step in the
+//! log, after running the step's `setup` API calls against the agent; those
+//! calls are API scenario steps ([`fixtures::Step`]) with the same `wait`
+//! rules, and they do not pass through the proxy.
+//!
+//! `fixtures/cli/record.sh` runs the commands `fixtures cli-plan` prints,
+//! which save each step's stdout, stderr and exit code. `fixtures
+//! cli-assemble` joins them with the proxy log and normalises the result
+//! with [`normalize_cli`].
+//!
+//! ```toml
+//! name = "cli-lists"
+//! [[step]]
+//! name = "eval-list-json"
+//! args = ["eval", "list", "-json"]
+//! env = { NOMAD_CLI_SHOW_HINTS = "0" }
+//! [[step.setup]]
+//! name = "settled"
+//! path = "/v1/evaluations"
+//! wait = { pointer = "/0/Status", equals = "complete" }
+//! ```
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, mpsc};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::fixtures::{self, ADDR, Normalize, UUID, compile};
+
+/// A recorded sequence of CLI invocations.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliScenario {
+    /// Name; also the output file name.
+    pub name: String,
+    /// What the scenario covers.
+    #[serde(default)]
+    pub description: String,
+    /// Rules for the JSON bodies of the exchanges, applied before
+    /// [`normalize_cli`]: `volatile_keys`, `time_keys` and `index_keys`.
+    /// UUIDs and addresses are always left to [`normalize_cli`].
+    #[serde(default)]
+    pub normalize: Normalize,
+    /// Invocations, in order.
+    #[serde(rename = "step")]
+    pub steps: Vec<CliStep>,
+}
+
+/// One invocation of the reference CLI.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliStep {
+    /// Step name: `[A-Za-z0-9_.-]+`.
+    pub name: String,
+    /// Arguments after `nomad`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// The step prints a usage text (help text is outside compatibility):
+    /// a replay compares stderr and the exit code only.
+    #[serde(default)]
+    pub usage: bool,
+    /// Do not point `NOMAD_ADDR` at the proxy: the step brings its own
+    /// address (an unreachable or malformed one).
+    #[serde(default)]
+    pub address_override: bool,
+    /// API calls made against the agent before the step, not recorded.
+    #[serde(default)]
+    pub setup: Vec<fixtures::Step>,
+}
+
+static STEP_NAME: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z0-9_.-]+$"));
+
+impl CliScenario {
+    /// Loads a scenario file and checks its step names.
+    ///
+    /// # Errors
+    /// Fails if the file cannot be read or parsed, or a step name is not
+    /// `[A-Za-z0-9_.-]+` or repeats.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let scenario: Self =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for step in &scenario.steps {
+            if !STEP_NAME.is_match(&step.name) {
+                bail!("step name {:?} is not [A-Za-z0-9_.-]+", step.name);
+            }
+            if !seen.insert(step.name.as_str()) {
+                bail!("step name {:?} repeats", step.name);
+            }
+        }
+        Ok(scenario)
+    }
+}
+
+// ---------------------------------------------------------------- normalise
+
+static ID8: LazyLock<Regex> = LazyLock::new(|| compile(r"\b[0-9a-f]{8}\b"));
+static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+});
+/// Unix nanoseconds from 2001 to 2286: 19 digits starting with 1.
+static UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1\d{18}\b"));
+static AGO: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h|d))+ ago\b"));
+static IPV4: LazyLock<Regex> = LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"));
+
+/// UUIDs seen so far in a recording, numbered in order of appearance.
+#[derive(Debug, Default)]
+pub struct IdMap {
+    uuids: HashMap<String, usize>,
+}
+
+impl IdMap {
+    /// The number of `uuid` (lower case), assigning the next one if new.
+    pub fn uuid(&mut self, uuid: &str) -> usize {
+        let next = self.uuids.len() + 1;
+        *self.uuids.entry(uuid.to_ascii_lowercase()).or_insert(next)
+    }
+
+    /// The number of the first-numbered UUID starting with `prefix`.
+    #[must_use]
+    pub fn by_prefix(&self, prefix: &str) -> Option<usize> {
+        self.uuids
+            .iter()
+            .filter(|(uuid, _)| uuid.starts_with(prefix))
+            .map(|(_, n)| *n)
+            .min()
+    }
+}
+
+/// Normalises CLI output or an exchange's text.
+///
+/// A UUID becomes `<uuid:N>`, and an 8-character prefix of a UUID seen
+/// before becomes `<id8:N>` with the same N. RFC 3339 timestamps other than
+/// Go's zero time, and Unix nanoseconds, become `<time>`; relative times
+/// (`15s ago`) become `<ago>`; IPv4 addresses, with or without a port,
+/// become `<addr>`.
+pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
+    let out = UUID.replace_all(text, |c: &regex::Captures<'_>| {
+        format!("<uuid:{}>", map.uuid(&c[0]))
+    });
+    let out = ID8.replace_all(&out, |c: &regex::Captures<'_>| {
+        map.by_prefix(&c[0])
+            .map_or_else(|| c[0].to_owned(), |n| format!("<id8:{n}>"))
+    });
+    let out = RFC3339.replace_all(&out, |c: &regex::Captures<'_>| {
+        if c[0].starts_with("0001-01-01T00:00:00") {
+            c[0].to_owned()
+        } else {
+            "<time>".to_owned()
+        }
+    });
+    let out = UNIX_NANOS.replace_all(&out, "<time>");
+    let out = AGO.replace_all(&out, "<ago>");
+    let out = ADDR.replace_all(&out, "<addr>");
+    IPV4.replace_all(&out, "<addr>").into_owned()
+}
+
+/// A JSON value that keeps the text of its scalars and keys.
+#[derive(Debug)]
+enum RawJson<'a> {
+    Scalar(&'a str),
+    Array(Vec<RawJson<'a>>),
+    Object(Vec<(&'a str, RawJson<'a>)>),
+}
+
+/// A tiny JSON reader that keeps raw token text, so that re-emitting a
+/// value changes nothing but its layout and member order.
+struct RawParser<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> RawParser<'a> {
+    fn skip_ws(&mut self) {
+        let rest = self.text.get(self.at..).unwrap_or_default();
+        self.at += rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len();
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        self.skip_ws();
+        let found = self.peek() == Some(byte);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn string(&mut self) -> Option<&'a str> {
+        let start = self.at;
+        let bytes = self.text.as_bytes();
+        self.at += 1;
+        loop {
+            match bytes.get(self.at)? {
+                b'\\' => self.at += 2,
+                b'"' => {
+                    self.at += 1;
+                    return self.text.get(start..self.at);
+                }
+                _ => self.at += 1,
+            }
+        }
+    }
+
+    fn value(&mut self) -> Option<RawJson<'a>> {
+        self.skip_ws();
+        match self.peek()? {
+            b'"' => self.string().map(RawJson::Scalar),
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                if !self.eat(b']') {
+                    loop {
+                        items.push(self.value()?);
+                        if self.eat(b']') {
+                            break;
+                        }
+                        self.eat(b',').then_some(())?;
+                    }
+                }
+                Some(RawJson::Array(items))
+            }
+            b'{' => {
+                self.at += 1;
+                let mut members = Vec::new();
+                if !self.eat(b'}') {
+                    loop {
+                        self.skip_ws();
+                        (self.peek() == Some(b'"')).then_some(())?;
+                        let key = self.string()?;
+                        self.eat(b':').then_some(())?;
+                        members.push((key, self.value()?));
+                        if self.eat(b'}') {
+                            break;
+                        }
+                        self.eat(b',').then_some(())?;
+                    }
+                }
+                Some(RawJson::Object(members))
+            }
+            _ => {
+                let start = self.at;
+                let rest = self.text.get(start..)?;
+                let len = rest
+                    .find(|c: char| matches!(c, ',' | ']' | '}') || c.is_whitespace())
+                    .unwrap_or(rest.len());
+                self.at += len;
+                (len > 0)
+                    .then(|| rest.get(..len))
+                    .flatten()
+                    .map(RawJson::Scalar)
+            }
+        }
+    }
+}
+
+impl RawJson<'_> {
+    fn sort(&mut self) {
+        match self {
+            Self::Scalar(_) => {}
+            Self::Array(items) => items.iter_mut().for_each(Self::sort),
+            Self::Object(members) => {
+                members.sort_by_cached_key(|(k, _)| {
+                    serde_json::from_str::<String>(k).unwrap_or_default()
+                });
+                for (_, v) in members.iter_mut() {
+                    v.sort();
+                }
+            }
+        }
+    }
+
+    /// Writes the value compact (`indent` = `None`) or as Go's
+    /// `MarshalIndent` with `indent` does.
+    fn emit(&self, indent: Option<&str>, depth: usize, out: &mut String) {
+        let (open, close, items): (char, char, Vec<(Option<&str>, &RawJson<'_>)>) = match self {
+            Self::Scalar(s) => {
+                out.push_str(s);
+                return;
+            }
+            Self::Array(items) => ('[', ']', items.iter().map(|v| (None, v)).collect()),
+            Self::Object(members) => (
+                '{',
+                '}',
+                members.iter().map(|(k, v)| (Some(*k), v)).collect(),
+            ),
+        };
+        out.push(open);
+        for (i, (key, value)) in items.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if let Some(indent) = indent {
+                out.push('\n');
+                out.push_str(&indent.repeat(depth + 1));
+            }
+            if let Some(key) = key {
+                out.push_str(key);
+                out.push(':');
+                if indent.is_some() {
+                    out.push(' ');
+                }
+            }
+            value.emit(indent, depth + 1, out);
+        }
+        if let Some(indent) = indent.filter(|_| !items.is_empty()) {
+            out.push('\n');
+            out.push_str(&indent.repeat(depth));
+        }
+        out.push(close);
+    }
+}
+
+/// Sorts the members of every object in a JSON text by key, keeping the
+/// text of every key and scalar: Go writes map keys in random order. Only
+/// compact text and Go's four-space `MarshalIndent` layout are rewritten;
+/// any other text, and trailing whitespace, stays as it is.
+#[must_use]
+pub fn sort_json(text: &str) -> String {
+    let body = text.trim_end();
+    let mut parser = RawParser { text: body, at: 0 };
+    let Some(mut value) = parser.value().filter(|_| parser.at == body.len()) else {
+        return text.to_owned();
+    };
+    for indent in [None, Some("    ")] {
+        let mut same = String::new();
+        value.emit(indent, 0, &mut same);
+        if same == body {
+            value.sort();
+            let mut sorted = String::new();
+            value.emit(indent, 0, &mut sorted);
+            sorted.push_str(text.get(body.len()..).unwrap_or_default());
+            return sorted;
+        }
+    }
+    text.to_owned()
+}
+
+/// Applies the scenario's JSON rules to a body that parses as JSON; any
+/// other body, or one the rules leave alone, is returned as it is.
+fn normalize_body(body: &str, rules: &Normalize) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(body) else {
+        return body.to_owned();
+    };
+    let original = value.clone();
+    let rules = Normalize {
+        time_keys: rules.time_keys.clone(),
+        index_keys: rules.index_keys.clone(),
+        volatile_keys: rules.volatile_keys.clone(),
+        keep_uuids: true,
+        ..Normalize::default()
+    };
+    fixtures::normalize(&mut value, &rules);
+    if value == original {
+        body.to_owned()
+    } else {
+        value.to_string()
+    }
+}
+
+// --------------------------------------------------------------------- plan
+
+/// Quotes `s` for a POSIX shell.
+#[must_use]
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The shell commands that run a scenario's steps. They expect `mark`
+/// (which announces a step to the proxy), `$CONTAINER` and `$RAW` from the
+/// caller, and write `$RAW/<step>.stdout`, `.stderr` and `.exit`.
+#[must_use]
+pub fn plan(scenario: &CliScenario, address: &str) -> String {
+    let mut out = String::new();
+    for step in &scenario.steps {
+        let mut env = Vec::new();
+        if !step.address_override {
+            env.push(format!("NOMAD_ADDR={address}"));
+        }
+        env.extend(step.env.iter().map(|(k, v)| format!("{k}={v}")));
+        let mut cmd = String::from("podman exec");
+        for e in &env {
+            let _ = write!(cmd, " -e {}", shell_quote(e));
+        }
+        cmd.push_str(" \"$CONTAINER\" nomad");
+        for a in &step.args {
+            let _ = write!(cmd, " {}", shell_quote(a));
+        }
+        let name = &step.name;
+        let _ = writeln!(out, "mark {}", shell_quote(name));
+        let _ = writeln!(
+            out,
+            "if {cmd} >\"$RAW/{name}.stdout\" 2>\"$RAW/{name}.stderr\"; then echo 0; else echo $?; fi >\"$RAW/{name}.exit\""
+        );
+    }
+    out
+}
+
+// -------------------------------------------------------------------- proxy
+
+/// The recording proxy's state.
+pub struct Proxy {
+    upstream: String,
+    agent: ureq::Agent,
+    log: Mutex<std::fs::File>,
+    setup: Mutex<BTreeMap<String, Vec<fixtures::Step>>>,
+    root: std::path::PathBuf,
+}
+
+/// A request as read from the client.
+#[derive(Debug, Default)]
+struct Request {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A response to send back.
+struct Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Response {
+    fn text(status: u16, text: &str) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type".into(), "text/plain".into())],
+            body: text.as_bytes().to_vec(),
+        }
+    }
+}
+
+/// Request and response headers a proxy does not pass on.
+const HOP_BY_HOP: [&str; 7] = [
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "keep-alive",
+    "te",
+    "upgrade",
+];
+
+impl Proxy {
+    /// A proxy to `upstream` (`http://host:port`) that appends to `log`
+    /// and runs `scenario`'s setup calls when a step is marked.
+    ///
+    /// # Errors
+    /// Fails if the log cannot be created.
+    pub fn new(upstream: &str, log: &Path, scenario: CliScenario, root: &Path) -> Result<Self> {
+        std::fs::create_dir_all(log.parent().unwrap_or(log))?;
+        let file =
+            std::fs::File::create(log).with_context(|| format!("creating {}", log.display()))?;
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            // Blocking queries wait up to five minutes.
+            .timeout_global(Some(Duration::from_secs(600)))
+            .build();
+        Ok(Self {
+            upstream: upstream.trim_end_matches('/').to_owned(),
+            agent: ureq::Agent::new_with_config(config),
+            log: Mutex::new(file),
+            setup: Mutex::new(
+                scenario
+                    .steps
+                    .into_iter()
+                    .map(|s| (s.name, s.setup))
+                    .collect(),
+            ),
+            root: root.to_path_buf(),
+        })
+    }
+
+    fn append(&self, line: &Value) -> Result<()> {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        writeln!(log, "{line}")?;
+        log.flush()?;
+        Ok(())
+    }
+
+    /// Answers one request. The second value is true for `PUT /__stop`.
+    fn handle(&self, request: &Request) -> (Response, bool) {
+        match (request.method.as_str(), request.target.as_str()) {
+            ("GET", "/__ping") => (Response::text(200, "ok"), false),
+            ("PUT", "/__stop") => (Response::text(200, "ok"), true),
+            ("PUT", target) if target.starts_with("/__step/") => {
+                let name = target.trim_start_matches("/__step/");
+                match self.mark(name) {
+                    Ok(()) => (Response::text(200, "ok"), false),
+                    Err(e) => (Response::text(500, &format!("{e:#}")), false),
+                }
+            }
+            (_, target) if target.starts_with("/__") => (Response::text(404, "unknown"), false),
+            _ => (self.forward(request), false),
+        }
+    }
+
+    /// Runs a step's setup calls, then starts the step in the log.
+    fn mark(&self, name: &str) -> Result<()> {
+        let steps = self
+            .setup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name)
+            .with_context(|| format!("no step {name:?} left in the scenario"))?;
+        // A step without setup calls records nothing.
+        let scenario = fixtures::Scenario {
+            name: format!("{name}-setup"),
+            description: String::new(),
+            normalize: Normalize::default(),
+            compose_profile: None,
+            steps,
+            root: self.root.clone(),
+        };
+        fixtures::record(
+            &scenario,
+            &self.upstream,
+            &fixtures::HttpTransport::default(),
+        )
+        .with_context(|| format!("setup of step {name:?}"))?;
+        self.append(&json!({ "step": name }))
+    }
+
+    /// Forwards a request upstream and logs the exchange.
+    fn forward(&self, request: &Request) -> Response {
+        let (path, query) = request
+            .target
+            .split_once('?')
+            .unwrap_or((request.target.as_str(), ""));
+        let request_headers: Map<String, Value> = request
+            .headers
+            .iter()
+            .filter(|(k, _)| !HOP_BY_HOP.contains(&k.to_ascii_lowercase().as_str()))
+            .map(|(k, v)| (k.to_ascii_lowercase(), Value::String(v.clone())))
+            .collect();
+        let response = match self.send(request) {
+            Ok(r) => r,
+            Err(e) => Response::text(502, &format!("cli-proxy: {e:#}")),
+        };
+        let mut headers = BTreeMap::new();
+        for (k, v) in &response.headers {
+            headers
+                .entry(k.to_ascii_lowercase())
+                .and_modify(|joined: &mut String| {
+                    joined.push_str(", ");
+                    joined.push_str(v);
+                })
+                .or_insert_with(|| v.clone());
+        }
+        let body = fixtures::decode_body(
+            headers.get("content-encoding").map(String::as_str),
+            response.body.clone(),
+        )
+        .unwrap_or_else(|_| response.body.clone());
+        let line = json!({
+            "method": request.method,
+            "path": path,
+            "query": query,
+            "request_headers": request_headers,
+            "request_body": String::from_utf8_lossy(&request.body),
+            "status": response.status,
+            "headers": headers,
+            "body": String::from_utf8_lossy(&body),
+        });
+        match self.append(&line) {
+            Ok(()) => response,
+            Err(e) => Response::text(502, &format!("cli-proxy: {e:#}")),
+        }
+    }
+
+    fn send(&self, request: &Request) -> Result<Response> {
+        let url = format!("{}{}", self.upstream, request.target);
+        let mut builder = ureq::http::Request::builder()
+            .method(request.method.as_str())
+            .uri(&url);
+        for (k, v) in &request.headers {
+            if !HOP_BY_HOP.contains(&k.to_ascii_lowercase().as_str()) {
+                builder = builder.header(k, v);
+            }
+        }
+        let mut response = self
+            .agent
+            .run(builder.body(request.body.clone())?)
+            .with_context(|| format!("{} {url}", request.method))?;
+        let headers = response
+            .headers()
+            .iter()
+            .filter(|(k, _)| !HOP_BY_HOP.contains(&k.as_str()))
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_owned(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(64 << 20)
+            .read_to_vec()?;
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+/// Reads one request; `None` at the end of the connection.
+fn read_request(reader: &mut dyn BufRead) -> Result<Option<Request>> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    let mut parts = line.split_whitespace();
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        bail!("malformed request line {line:?}");
+    };
+    let mut request = Request {
+        method: method.to_owned(),
+        target: target.to_owned(),
+        ..Request::default()
+    };
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            bail!("connection closed in the headers");
+        }
+        let header = line.trim_end_matches(['\r', '\n']);
+        if header.is_empty() {
+            break;
+        }
+        let (k, v) = header
+            .split_once(':')
+            .with_context(|| format!("malformed header {header:?}"))?;
+        request
+            .headers
+            .push((k.trim().to_owned(), v.trim().to_owned()));
+    }
+    if request
+        .header("transfer-encoding")
+        .is_some_and(|v| v.eq_ignore_ascii_case("chunked"))
+    {
+        request.body = read_chunked(reader)?;
+    } else if let Some(length) = request.header("content-length") {
+        let length: usize = length.parse().context("content-length")?;
+        request.body = vec![0; length];
+        reader.read_exact(&mut request.body)?;
+    }
+    Ok(Some(request))
+}
+
+fn read_chunked(reader: &mut dyn BufRead) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line)?;
+        let size = line.trim().split(';').next().unwrap_or_default();
+        let size = usize::from_str_radix(size, 16).context("chunk size")?;
+        let mut chunk = vec![0; size + 2];
+        reader.read_exact(&mut chunk)?;
+        chunk.truncate(size);
+        if size == 0 {
+            return Ok(body);
+        }
+        body.extend(chunk);
+    }
+}
+
+fn write_response(out: &mut dyn Write, response: &Response) -> Result<()> {
+    let reason = ureq::http::StatusCode::from_u16(response.status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("");
+    let mut head = format!("HTTP/1.1 {} {reason}\r\n", response.status);
+    for (k, v) in &response.headers {
+        let _ = write!(head, "{k}: {v}\r\n");
+    }
+    let _ = write!(head, "Content-Length: {}\r\n\r\n", response.body.len());
+    out.write_all(head.as_bytes())?;
+    out.write_all(&response.body)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn connection(stream: TcpStream, proxy: &Proxy, stop: &mpsc::Sender<()>) -> Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut writer = stream;
+    while let Some(request) = read_request(&mut reader)? {
+        let (response, stopping) = proxy.handle(&request);
+        write_response(&mut writer, &response)?;
+        if stopping {
+            let _ = stop.send(());
+        }
+    }
+    Ok(())
+}
+
+/// Serves `listener` until a client sends `PUT /__stop`.
+///
+/// # Errors
+/// Fails only if the accepting thread ends without a stop.
+pub fn serve(listener: TcpListener, proxy: Arc<Proxy>) -> Result<()> {
+    let (stop, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let proxy = Arc::clone(&proxy);
+            let stop = stop.clone();
+            std::thread::spawn(move || connection(stream, &proxy, &stop));
+        }
+    });
+    stopped.recv().context("the proxy stopped accepting")
+}
+
+// ----------------------------------------------------------------- assemble
+
+/// Response headers a recording keeps.
+const KEEP_HEADERS: [&str; 5] = [
+    "content-type",
+    "x-nomad-index",
+    "x-nomad-knownleader",
+    "x-nomad-lastcontact",
+    "x-nomad-nexttoken",
+];
+/// Request headers a recording keeps.
+const KEEP_REQUEST_HEADERS: [&str; 4] = [
+    "user-agent",
+    "accept-encoding",
+    "x-nomad-token",
+    "content-type",
+];
+
+/// Builds a recording from the proxy log and the step outputs in `raw`
+/// (`<step>.stdout`, `.stderr`, `.exit`), normalised.
+///
+/// # Errors
+/// Fails on unreadable inputs, a malformed log, a log step the scenario
+/// does not have, or a scenario step the log never started.
+pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path) -> Result<Value> {
+    let mut exchanges: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut by_step: HashMap<String, Vec<Value>> = HashMap::new();
+    for (i, line) in log
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let entry: Value =
+            serde_json::from_str(line).with_context(|| format!("log line {}", i + 1))?;
+        if let Some(step) = entry.get("step").and_then(Value::as_str) {
+            current = Some(step.to_owned());
+            by_step.entry(step.to_owned()).or_default();
+            continue;
+        }
+        let step = current
+            .as_ref()
+            .with_context(|| format!("log line {}: an exchange before any step", i + 1))?;
+        by_step.entry(step.clone()).or_default().push(entry);
+    }
+    for name in by_step.keys() {
+        if !scenario.steps.iter().any(|s| &s.name == name) {
+            bail!("the log has step {name:?}, which the scenario does not");
+        }
+    }
+    for step in &scenario.steps {
+        let list = by_step
+            .remove(&step.name)
+            .with_context(|| format!("the log never started step {:?}", step.name))?;
+        exchanges.insert(step.name.as_str(), list);
+    }
+
+    let mut map = IdMap::default();
+    let mut steps = Vec::new();
+    for step in &scenario.steps {
+        let mut recorded = Vec::new();
+        for entry in exchanges.remove(step.name.as_str()).unwrap_or_default() {
+            recorded.push(exchange(&entry, &scenario.normalize, &mut map));
+        }
+        let read = |ext: &str| {
+            let path = raw.join(format!("{}.{ext}", step.name));
+            std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+        };
+        let stdout = normalize_cli(&sort_json(&read("stdout")?), &mut map);
+        let stderr = normalize_cli(&read("stderr")?, &mut map);
+        let exit: i64 = read("exit")?
+            .trim()
+            .parse()
+            .with_context(|| format!("exit code of step {:?}", step.name))?;
+        let mut env = Map::new();
+        for (k, v) in &step.env {
+            env.insert(k.clone(), Value::String(v.clone()));
+        }
+        steps.push(json!({
+            "name": step.name,
+            "args": step.args,
+            "env": env,
+            "usage": step.usage,
+            "exchanges": recorded,
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit": exit,
+        }));
+    }
+    Ok(json!({ "name": scenario.name, "steps": steps }))
+}
+
+/// One logged exchange as recorded.
+fn exchange(entry: &Value, rules: &Normalize, map: &mut IdMap) -> Value {
+    let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
+    let mut norm = |s: &str| normalize_cli(s, map);
+    let path = norm(text("path"));
+    let query = norm(text("query"));
+    let request_body = norm(&sort_json(&normalize_body(text("request_body"), rules)));
+    let kept =
+        |key: &str, keep: &[&str], norm: &mut dyn FnMut(&str) -> String| -> Map<String, Value> {
+            entry
+                .get(key)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| keep.contains(&k.as_str()))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        Value::String(norm(v.as_str().unwrap_or_default())),
+                    )
+                })
+                .collect()
+        };
+    let request_headers = kept("request_headers", &KEEP_REQUEST_HEADERS, &mut norm);
+    let headers = kept("headers", &KEEP_HEADERS, &mut norm);
+    let body = norm(&sort_json(&normalize_body(text("body"), rules)));
+    let mut out = Map::new();
+    out.insert("method".into(), text("method").into());
+    out.insert("path".into(), path.into());
+    out.insert("query".into(), query.into());
+    out.insert("request_headers".into(), Value::Object(request_headers));
+    if !request_body.is_empty() {
+        out.insert("request_body".into(), request_body.into());
+    }
+    let status = entry.get("status").cloned().unwrap_or(Value::Null);
+    out.insert("status".into(), status);
+    out.insert("headers".into(), Value::Object(headers));
+    out.insert("body".into(), body.into());
+    Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read as _;
+
+    const UUID_A: &str = "70d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d";
+    const UUID_B: &str = "70d5e321-0000-4b4e-8d0e-6c1f2a3b4c5d";
+
+    #[test]
+    fn short_ids_follow_their_uuid() {
+        let mut map = IdMap::default();
+        assert_eq!(map.uuid(UUID_A), 1);
+        assert_eq!(normalize_cli("ID  70d5e321  x", &mut map), "ID  <id8:1>  x");
+        // An 8-character word that starts no UUID stays.
+        assert_eq!(normalize_cli("deadbeef", &mut map), "deadbeef");
+        // A second UUID with the same prefix: both full forms are told
+        // apart, and the short form names the first.
+        assert_eq!(
+            normalize_cli(&format!("{UUID_B} {UUID_A}"), &mut map),
+            "<uuid:2> <uuid:1>"
+        );
+        assert_eq!(normalize_cli("70d5e321", &mut map), "<id8:1>");
+        assert_eq!(map.by_prefix("ffffffff"), None);
+        // Upper case maps to the same number.
+        assert_eq!(normalize_cli(&UUID_A.to_uppercase(), &mut map), "<uuid:1>");
+    }
+
+    #[test]
+    fn ago_and_time_are_normalised() {
+        let mut map = IdMap::default();
+        assert_eq!(normalize_cli("Created 15s ago", &mut map), "Created <ago>");
+        assert_eq!(normalize_cli("1m5s ago|2h3m ago", &mut map), "<ago>|<ago>");
+        assert_eq!(normalize_cli("2026-12-20T14:59:01Z", &mut map), "<time>");
+        assert_eq!(
+            normalize_cli("2026-12-20T14:59:01.123456+01:00!", &mut map),
+            "<time>!"
+        );
+        assert_eq!(
+            normalize_cli("0001-01-01T00:00:00Z", &mut map),
+            "0001-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            normalize_cli(r#""CreateTime": 1766242741123456789,"#, &mut map),
+            r#""CreateTime": <time>,"#
+        );
+        assert_eq!(normalize_cli("ago 15 ago", &mut map), "ago 15 ago");
+    }
+
+    #[test]
+    fn addresses_are_normalised() {
+        let mut map = IdMap::default();
+        assert_eq!(
+            normalize_cli("http://127.0.0.1:4646/ui and 10.89.5.2 v2.0.7", &mut map),
+            "http://<addr>/ui and <addr> v2.0.7"
+        );
+    }
+
+    #[test]
+    fn body_rules_apply_to_json_only() {
+        let rules = Normalize {
+            volatile_keys: vec!["stats".into()],
+            time_keys: vec!["T".into()],
+            ..Normalize::default()
+        };
+        assert_eq!(
+            normalize_body(r#"{"stats":{"a":1},"b":2}"#, &rules),
+            r#"{"b":2,"stats":"<volatile>"}"#
+        );
+        // Untouched JSON keeps its text and key order.
+        assert_eq!(
+            normalize_body(r#"{"z":1, "a":2}"#, &rules),
+            r#"{"z":1, "a":2}"#
+        );
+        assert_eq!(normalize_body("not json", &rules), "not json");
+        // UUIDs are left to normalize_cli.
+        let body = format!(r#"{{"T":5,"ID":"{UUID_A}"}}"#);
+        assert_eq!(
+            normalize_body(&body, &rules),
+            format!(r#"{{"ID":"{UUID_A}","T":"<time>"}}"#)
+        );
+    }
+
+    #[test]
+    fn json_members_are_sorted_keeping_their_text() {
+        // Go's MarshalIndent layout, with HTML escapes kept as they are.
+        let go = "[\n    {\n        \"b\": {\n            \"z\": [],\n            \"y\": {}\n        },\n        \"a\": \"\\u0026\",\n        \"c\": [\n            1,\n            true\n        ]\n    }\n]\n";
+        assert_eq!(
+            sort_json(go),
+            "[\n    {\n        \"a\": \"\\u0026\",\n        \"b\": {\n            \"y\": {},\n            \"z\": []\n        },\n        \"c\": [\n            1,\n            true\n        ]\n    }\n]\n"
+        );
+        assert_eq!(
+            sort_json(r#"{"b":1,"a":{"d":"x\"y","c":null}}"#),
+            r#"{"a":{"c":null,"d":"x\"y"},"b":1}"#
+        );
+        assert_eq!(sort_json("[]\n"), "[]\n");
+        assert_eq!(sort_json("7"), "7");
+        // Other layouts, and text that is no JSON, stay.
+        for text in [
+            "{\"b\": 1, \"a\": 2}",
+            " {}",
+            "No running jobs\n",
+            "",
+            "{\"a\" 1}",
+            "{\"a\":1 2}",
+            "[1 2]",
+            "{1:2}",
+            "[\"open",
+            "{\"a\":1}x",
+            "[,]",
+        ] {
+            assert_eq!(sort_json(text), text);
+        }
+    }
+
+    #[test]
+    fn plan_quotes_args_and_env() {
+        let scenario: CliScenario = toml::from_str(
+            r#"
+name = "s"
+[[step]]
+name = "a"
+args = ["eval", "list", "-t", "{{range .}}{{.ID}} {{end}}", "it's"]
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+[[step]]
+name = "b"
+address_override = true
+args = ["status", "-address=http://127.0.0.1:1"]
+"#,
+        )
+        .unwrap();
+        let text = plan(&scenario, "http://proxy:4747");
+        assert_eq!(
+            text,
+            "mark 'a'\n\
+             if podman exec -e 'NOMAD_ADDR=http://proxy:4747' -e 'NOMAD_CLI_SHOW_HINTS=0' \"$CONTAINER\" nomad 'eval' 'list' '-t' '{{range .}}{{.ID}} {{end}}' 'it'\\''s' >\"$RAW/a.stdout\" 2>\"$RAW/a.stderr\"; then echo 0; else echo $?; fi >\"$RAW/a.exit\"\n\
+             mark 'b'\n\
+             if podman exec \"$CONTAINER\" nomad 'status' '-address=http://127.0.0.1:1' >\"$RAW/b.stdout\" 2>\"$RAW/b.stderr\"; then echo 0; else echo $?; fi >\"$RAW/b.exit\"\n"
+        );
+    }
+
+    #[test]
+    fn load_checks_step_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.toml");
+        std::fs::write(&path, "name = \"s\"\n[[step]]\nname = \"a b\"\n").unwrap();
+        assert!(
+            CliScenario::load(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("is not")
+        );
+        std::fs::write(
+            &path,
+            "name = \"s\"\n[[step]]\nname = \"a\"\n[[step]]\nname = \"a\"\n",
+        )
+        .unwrap();
+        assert!(
+            CliScenario::load(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("repeats")
+        );
+        std::fs::write(
+            &path,
+            "name = \"s\"\n[[step]]\nname = \"a\"\nargs = [\"x\"]\n",
+        )
+        .unwrap();
+        assert_eq!(CliScenario::load(&path).unwrap().steps.len(), 1);
+        assert!(CliScenario::load(&dir.path().join("missing.toml")).is_err());
+        std::fs::write(&path, "name = 1").unwrap();
+        assert!(CliScenario::load(&path).is_err());
+    }
+
+    fn two_steps() -> CliScenario {
+        toml::from_str(
+            r#"
+name = "two"
+[normalize]
+volatile_keys = ["stats"]
+[[step]]
+name = "first"
+args = ["eval", "list"]
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+[[step]]
+name = "second"
+args = ["status"]
+usage = true
+"#,
+        )
+        .unwrap()
+    }
+
+    fn write_outputs(dir: &Path, step: &str, stdout: &str, stderr: &str, exit: &str) {
+        std::fs::write(dir.join(format!("{step}.stdout")), stdout).unwrap();
+        std::fs::write(dir.join(format!("{step}.stderr")), stderr).unwrap();
+        std::fs::write(dir.join(format!("{step}.exit")), exit).unwrap();
+    }
+
+    #[test]
+    fn assemble_splits_exchanges_by_step() {
+        let dir = tempfile::tempdir().unwrap();
+        write_outputs(dir.path(), "first", "ID\n70d5e321\n", "", "0\n");
+        write_outputs(dir.path(), "second", "usage", "bad flag", "1\n");
+        let log = format!(
+            "{}\n{}\n\n{}\n{}\n{}\n",
+            json!({"step": "first"}),
+            json!({"method": "GET", "path": "/v1/evaluations", "query": "", "status": 200,
+                "request_headers": {"user-agent": "Go-http-client/1.1", "accept-encoding": "gzip", "x-other": "1"},
+                "request_body": "",
+                "headers": {"content-type": "application/json", "x-nomad-index": "7", "date": "now"},
+                "body": format!(r#"[{{"ID":"{UUID_A}"}}]"#)}),
+            json!({"step": "second"}),
+            json!({"method": "GET", "path": "/v1/jobs", "query": "prefix=web", "status": 200,
+                "request_headers": {}, "request_body": "{}", "headers": {}, "body": "[]"}),
+            json!({"method": "GET", "path": "/v1/agent/self", "query": "", "status": 200,
+                "request_headers": {}, "request_body": "", "headers": {},
+                "body": r#"{"stats":{"uptime":"5s"},"member":{"Addr":"10.89.5.2"}}"#}),
+        );
+        let rec = assemble(&two_steps(), &log, dir.path()).unwrap();
+        assert_eq!(
+            rec,
+            json!({"name": "two", "steps": [
+                {"name": "first", "args": ["eval", "list"], "env": {"NOMAD_CLI_SHOW_HINTS": "0"},
+                 "usage": false,
+                 "exchanges": [{"method": "GET", "path": "/v1/evaluations", "query": "",
+                    "request_headers": {"user-agent": "Go-http-client/1.1", "accept-encoding": "gzip"},
+                    "status": 200,
+                    "headers": {"content-type": "application/json", "x-nomad-index": "7"},
+                    "body": r#"[{"ID":"<uuid:1>"}]"#}],
+                 "stdout": "ID\n<id8:1>\n", "stderr": "", "exit": 0},
+                {"name": "second", "args": ["status"], "env": {}, "usage": true,
+                 "exchanges": [
+                    {"method": "GET", "path": "/v1/jobs", "query": "prefix=web", "request_headers": {},
+                     "request_body": "{}", "status": 200, "headers": {}, "body": "[]"},
+                    {"method": "GET", "path": "/v1/agent/self", "query": "", "request_headers": {},
+                     "status": 200, "headers": {},
+                     "body": r#"{"member":{"Addr":"<addr>"},"stats":"<volatile>"}"#}],
+                 "stdout": "usage", "stderr": "bad flag", "exit": 1},
+            ]})
+        );
+    }
+
+    #[test]
+    fn assemble_rejects_inconsistent_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let scenario = two_steps();
+        let err = |log: &str| format!("{:#}", assemble(&scenario, log, dir.path()).unwrap_err());
+        assert!(err("nope").contains("log line 1"));
+        assert!(err(r#"{"method":"GET"}"#).contains("before any step"));
+        assert!(err(r#"{"step":"third"}"#).contains("does not"));
+        assert!(err(r#"{"step":"first"}"#).contains("never started step \"second\""));
+        let both = "{\"step\":\"first\"}\n{\"step\":\"second\"}\n";
+        assert!(err(both).contains("first.stdout"));
+        write_outputs(dir.path(), "first", "", "", "x");
+        assert!(err(both).contains("exit code"));
+    }
+
+    // ------------------------------------------------------------ proxy
+
+    /// An upstream that answers each connection's first request with a
+    /// fixed gzip body and hands the request text to the test.
+    fn upstream() -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let request = read_request(&mut reader).unwrap().unwrap();
+                let body = if request.target.starts_with("/v1/nodes") {
+                    let mut gz =
+                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    gz.write_all(b"[\"gz\"]").unwrap();
+                    gz.finish().unwrap()
+                } else {
+                    b"[]".to_vec()
+                };
+                tx.send(format!(
+                    "{} {} {:?} {}",
+                    request.method,
+                    request.target,
+                    request.header("x-nomad-token"),
+                    String::from_utf8_lossy(&request.body)
+                ))
+                .unwrap();
+                let mut w = stream;
+                let encoding = if request.target.starts_with("/v1/nodes")
+                    || request.target.starts_with("/v1/bad")
+                {
+                    "Content-Encoding: gzip\r\n"
+                } else {
+                    ""
+                };
+                write!(
+                    w,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Nomad-Index: 9\r\nVary: a\r\nVary: b\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                w.write_all(&body).unwrap();
+            }
+        });
+        (addr, rx)
+    }
+
+    fn send(addr: &str, raw: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(raw.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = String::new();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        out.push_str(&String::from_utf8_lossy(&bytes));
+        out
+    }
+
+    #[test]
+    fn proxy_forwards_logs_and_marks_steps() {
+        let (up, seen) = upstream();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("raw/log.jsonl");
+        let scenario: CliScenario = toml::from_str(
+            r#"
+name = "p"
+[[step]]
+name = "one"
+[[step.setup]]
+name = "register"
+method = "PUT"
+path = "/v1/jobs"
+body = '{"Job": {}}'
+expect_status = 200
+[[step]]
+name = "two"
+[[step.setup]]
+name = "read"
+path = "/v1/jobs"
+expect_status = 404
+"#,
+        )
+        .unwrap();
+        let proxy = Arc::new(Proxy::new(&up, &log, scenario, dir.path()).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = {
+            let proxy = Arc::clone(&proxy);
+            std::thread::spawn(move || serve(listener, proxy))
+        };
+
+        let ping = send(&addr, "GET /__ping HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(ping.starts_with("HTTP/1.1 200 OK\r\n"), "{ping}");
+        assert!(send(&addr, "GET /__nope HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404 "));
+
+        let marked = send(
+            &addr,
+            "PUT /__step/one HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(marked.starts_with("HTTP/1.1 200 "), "{marked}");
+        assert_eq!(seen.recv().unwrap(), "PUT /v1/jobs None {\"Job\": {}}");
+        // A marked step's setup runs once.
+        let again = send(&addr, "PUT /__step/one HTTP/1.1\r\n\r\n");
+        assert!(again.starts_with("HTTP/1.1 500 "), "{again}");
+        assert!(again.contains("no step"), "{again}");
+
+        // Two requests on one connection, the second with a chunked body.
+        let answer = send(
+            &addr,
+            "GET /v1/nodes?prefix=a HTTP/1.1\r\nHost: x\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip\r\nX-Nomad-Token: t\r\n\r\n\
+             PUT /v1/evaluations HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3;x=1\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        );
+        assert_eq!(answer.matches("HTTP/1.1 200 OK").count(), 2, "{answer}");
+        assert!(answer.contains("content-encoding: gzip\r\n"), "{answer}");
+        assert_eq!(seen.recv().unwrap(), "GET /v1/nodes?prefix=a Some(\"t\") ");
+        assert_eq!(seen.recv().unwrap(), "PUT /v1/evaluations None abcde");
+
+        // The setup's expected status does not match: the mark fails.
+        let failed = send(&addr, "PUT /__step/two HTTP/1.1\r\n\r\n");
+        assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");
+        assert!(failed.contains("setup of step"), "{failed}");
+        let _ = seen.recv().unwrap();
+
+        // A body that does not decode as its encoding says is logged as sent.
+        let bad = send(&addr, "GET /v1/bad HTTP/1.1\r\n\r\n");
+        assert!(bad.starts_with("HTTP/1.1 200 "), "{bad}");
+        let _ = seen.recv().unwrap();
+
+        let stopped = send(&addr, "PUT /__stop HTTP/1.1\r\n\r\n");
+        assert!(stopped.starts_with("HTTP/1.1 200 "));
+        server.join().unwrap().unwrap();
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert_eq!(lines[0], json!({"step": "one"}));
+        assert_eq!(lines[1]["path"], "/v1/nodes");
+        assert_eq!(lines[1]["query"], "prefix=a");
+        assert_eq!(lines[1]["body"], "[\"gz\"]");
+        assert_eq!(lines[1]["headers"]["vary"], "a, b");
+        assert_eq!(lines[1]["headers"]["x-nomad-index"], "9");
+        assert_eq!(
+            lines[1]["request_headers"],
+            json!({"user-agent": "Go-http-client/1.1", "accept-encoding": "gzip", "x-nomad-token": "t"})
+        );
+        assert_eq!(lines[2]["request_body"], "abcde");
+        assert_eq!(lines[2]["body"], "[]");
+        assert_eq!(lines[3]["body"], "[]");
+    }
+
+    #[test]
+    fn proxy_answers_502_when_the_log_fails() {
+        let (up, seen) = upstream();
+        let dir = tempfile::tempdir().unwrap();
+        // Writes to /dev/full fail with ENOSPC (the dev container is Linux).
+        let scenario: CliScenario = toml::from_str("name = \"p\"\nstep = []\n").unwrap();
+        let proxy = Proxy::new(&up, Path::new("/dev/full"), scenario, dir.path()).unwrap();
+        let request = Request {
+            method: "GET".into(),
+            target: "/v1/jobs".into(),
+            ..Request::default()
+        };
+        let (response, _) = proxy.handle(&request);
+        assert_eq!(seen.recv().unwrap(), "GET /v1/jobs None ");
+        assert_eq!(response.status, 502);
+        assert!(String::from_utf8_lossy(&response.body).starts_with("cli-proxy: "));
+    }
+
+    #[test]
+    fn proxy_reports_an_unreachable_upstream() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log.jsonl");
+        let scenario: CliScenario = toml::from_str("name = \"p\"\nstep = []\n").unwrap();
+        let proxy = Proxy::new(&up, &log, scenario, dir.path()).unwrap();
+        let request = Request {
+            method: "GET".into(),
+            target: "/v1/jobs".into(),
+            ..Request::default()
+        };
+        let (response, stop) = proxy.handle(&request);
+        assert!(!stop);
+        assert_eq!(response.status, 502);
+        let line: Value =
+            serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+        assert_eq!(line["status"], 502);
+        assert!(
+            line["body"]
+                .as_str()
+                .unwrap()
+                .starts_with("cli-proxy: GET ")
+        );
+        assert!(
+            Proxy::new(
+                &up,
+                dir.path(),
+                toml::from_str("name = \"p\"\nstep = []\n").unwrap(),
+                dir.path()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn malformed_requests_end_the_connection() {
+        let read = |raw: &str| read_request(&mut raw.as_bytes()).map(|r| r.map(|r| r.target));
+        assert_eq!(read("").unwrap(), None);
+        assert!(
+            read("GET\r\n")
+                .unwrap_err()
+                .to_string()
+                .contains("request line")
+        );
+        assert!(
+            read("GET / HTTP/1.1\r\n")
+                .unwrap_err()
+                .to_string()
+                .contains("closed")
+        );
+        assert!(read("GET / HTTP/1.1\r\nnocolon\r\n\r\n").is_err());
+        assert!(read("GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n").is_err());
+        assert!(read("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n").is_err());
+        assert_eq!(
+            read("GET /a HTTP/1.1\r\n\r\n").unwrap().as_deref(),
+            Some("/a")
+        );
+    }
+}

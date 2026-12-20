@@ -1,0 +1,39 @@
+# What the reference CLI's `-json` output changes in an API body, per Go
+# type (docs/protocol/cli.md, "-json"). Each list comes from the key sets of
+# the recorded API body and the CLI's `-json` stdout of the same step; none
+# is guessed.
+#
+#   fill: keys the API body leaves out, printed with a zero value. TOML has
+#         no null, so each value is the zero value's JSON text.
+#   drop: keys of the API body the CLI does not print.
+#   evidence: the recording step, `<scenario>/<step>` in fixtures/cli/recorded.
+#
+# A type not listed here prints its API body unchanged, keys sorted and
+# indented by four spaces.
+
+[types.Evaluation]
+evidence = "cli-lists/eval-list-json (two evaluations, both complete, triggered by job-register)"
+drop = []
+
+[types.Evaluation.fill]
+AnnotatePlan = "false"
+BlockedEval = '""'
+ClassEligibility = "null"
+DeploymentID = '""'
+EscapedComputedClass = "false"
+FailedTGAllocs = "null"
+MissingNonNodeResources = "null"
+NextEval = '""'
+NodeID = '""'
+NodeModifyIndex = "0"
+PreviousEval = '""'
+QuotaLimitReached = '""'
+RelatedEvals = "null"
+StatusDescription = '""'
+Wait = "0"
+WaitUntil = "null"
+
+[types.NodeListStub]
+evidence = "cli-lists/node-status-json (one node; its HostVolumes was {}, so whether a non-empty one prints is open)"
+fill = {}
+drop = ["HostVolumes"]

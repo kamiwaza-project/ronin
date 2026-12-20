@@ -9,11 +9,12 @@
 //! | `similarity` | 02 §2: clean-room similarity scanner (CR-4) |
 //! | `mutation-score` | 08 §3: minimum cargo-mutants score (COV-8) |
 //! | `ui-vendor` | 07 §1: vendored UI assets match `ui/vendor.lock` |
-//! | `fixtures` | 02 §3, 08 §5: record and diff black-box API fixtures |
+//! | `fixtures` | 02 §3, 08 §5: record and diff black-box API and CLI fixtures |
 //! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `ronin-gotemplate` |
 //! | `schema-check` | 02 §3, 04 §4: captured objects against `docs/protocol/schema` |
 //! | `structs-gen` | 03 §2: `ronin-structs` types from `docs/protocol/schema` |
 
+pub mod cli_fixtures;
 pub mod coverage;
 pub mod exemptions;
 pub mod fixtures;
@@ -150,6 +151,38 @@ enum FixturesCommand {
         /// A scenario file: both sides are normalised with its rules first.
         #[arg(long)]
         scenario: Option<PathBuf>,
+    },
+    /// Forward CLI requests to an agent and log every exchange (`fixtures/cli/record.sh`).
+    CliProxy {
+        /// Address to listen on.
+        #[arg(long, default_value = "0.0.0.0:4747")]
+        listen: String,
+        /// Base URL of the agent.
+        #[arg(long)]
+        upstream: String,
+        /// The exchange log (JSON lines) to write.
+        #[arg(long)]
+        log: PathBuf,
+        /// The CLI scenario whose setup calls run when a step is marked.
+        #[arg(long)]
+        scenario: PathBuf,
+    },
+    /// Print the shell commands that run a CLI scenario's steps.
+    CliPlan {
+        /// The CLI scenario.
+        scenario: PathBuf,
+        /// `NOMAD_ADDR` for the steps: the proxy as the reference container sees it.
+        #[arg(long, default_value = "http://host.containers.internal:4747")]
+        address: String,
+    },
+    /// Join a proxy log and the step outputs into a normalised CLI recording.
+    CliAssemble {
+        /// The CLI scenario.
+        scenario: PathBuf,
+        /// The directory with `log.jsonl` and `<step>.stdout`, `.stderr`, `.exit`.
+        raw: PathBuf,
+        /// The recording to write.
+        out: PathBuf,
     },
 }
 
@@ -369,6 +402,44 @@ fn fixtures_command(command: FixturesCommand, root: &Path, out: &mut dyn Write) 
             };
             report_violations(out, "fixtures diff", &differences)
         }
+        FixturesCommand::CliProxy {
+            listen,
+            upstream,
+            log,
+            scenario,
+        } => {
+            let scenario = cli_fixtures::CliScenario::load(&root.join(scenario))?;
+            let proxy = cli_fixtures::Proxy::new(&upstream, &root.join(log), scenario, root)?;
+            let listener = std::net::TcpListener::bind(&listen)
+                .with_context(|| format!("listening on {listen}"))?;
+            writeln!(out, "cli-proxy: listening on {listen}")?;
+            out.flush()?;
+            cli_fixtures::serve(listener, std::sync::Arc::new(proxy))?;
+            writeln!(out, "cli-proxy: stopped")?;
+            Ok(())
+        }
+        FixturesCommand::CliPlan { scenario, address } => {
+            let scenario = cli_fixtures::CliScenario::load(&root.join(scenario))?;
+            write!(out, "{}", cli_fixtures::plan(&scenario, &address))?;
+            Ok(())
+        }
+        FixturesCommand::CliAssemble {
+            scenario,
+            raw,
+            out: file,
+        } => {
+            let scenario = cli_fixtures::CliScenario::load(&root.join(scenario))?;
+            let raw = root.join(raw);
+            let log = std::fs::read_to_string(raw.join("log.jsonl"))
+                .with_context(|| format!("reading {}", raw.join("log.jsonl").display()))?;
+            let recording = cli_fixtures::assemble(&scenario, &log, &raw)?;
+            let file = root.join(file);
+            fixtures::write(&file, &recording)?;
+            let steps = scenario.steps.len();
+            let (name, file) = (&scenario.name, file.display());
+            writeln!(out, "assembled {name} ({steps} steps) to {file}")?;
+            Ok(())
+        }
     }
 }
 
@@ -421,6 +492,123 @@ mod tests {
         let err = report_violations(&mut out, "x", &["a".into(), "b".into()]).unwrap_err();
         assert_eq!(err.to_string(), "x: 2 violation(s)");
         assert_eq!(String::from_utf8(out).unwrap(), "x: ok\n  - a\n  - b\n");
+    }
+
+    #[test]
+    fn cli_fixture_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(
+            dir.path().join("s.toml"),
+            "name = \"s\"\n[[step]]\nname = \"a\"\nargs = [\"status\"]\n",
+        )
+        .unwrap();
+        let (code, out, _) = run_args(&["xtask", "--root", root, "fixtures", "cli-plan", "s.toml"]);
+        assert_eq!(code, 0);
+        assert!(out.starts_with(
+            "mark 'a'\nif podman exec -e 'NOMAD_ADDR=http://host.containers.internal:4747'"
+        ));
+
+        std::fs::create_dir(dir.path().join("raw")).unwrap();
+        std::fs::write(dir.path().join("raw/log.jsonl"), "{\"step\":\"a\"}\n").unwrap();
+        for (ext, text) in [
+            ("stdout", "No running jobs\n"),
+            ("stderr", ""),
+            ("exit", "0\n"),
+        ] {
+            std::fs::write(dir.path().join(format!("raw/a.{ext}")), text).unwrap();
+        }
+        let (code, out, err) = run_args(&[
+            "xtask",
+            "--root",
+            root,
+            "fixtures",
+            "cli-assemble",
+            "s.toml",
+            "raw",
+            "out/s.json",
+        ]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("assembled s (1 steps)"));
+        let rec = fixtures::read(&dir.path().join("out/s.json")).unwrap();
+        assert_eq!(rec["steps"][0]["stdout"], "No running jobs\n");
+        let (code, _, err) = run_args(&[
+            "xtask",
+            "--root",
+            root,
+            "fixtures",
+            "cli-assemble",
+            "s.toml",
+            "nope",
+            "out/s.json",
+        ]);
+        assert_eq!(code, 1);
+        assert!(err.contains("log.jsonl"));
+    }
+
+    #[test]
+    fn cli_proxy_command_runs_until_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("s.toml"), "name = \"s\"\nstep = []\n").unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let listen = format!("127.0.0.1:{port}");
+        let args: Vec<String> = [
+            "xtask",
+            "--root",
+            root,
+            "fixtures",
+            "cli-proxy",
+            "--listen",
+            &listen,
+            "--upstream",
+            "http://127.0.0.1:1",
+            "--log",
+            "raw/proxy.jsonl",
+            "--scenario",
+            "s.toml",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let proxy = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let code = run(refs.as_slice(), &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap())
+        });
+        let mut stream = loop {
+            if let Ok(s) = std::net::TcpStream::connect(&listen) {
+                break s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        stream.write_all(b"PUT /__stop HTTP/1.1\r\n\r\n").unwrap();
+        let (code, out) = proxy.join().unwrap();
+        assert_eq!(code, 0);
+        assert!(out.ends_with("cli-proxy: stopped\n"), "{out}");
+        let (code, _, err) = run_args(&[
+            "xtask",
+            "--root",
+            root,
+            "fixtures",
+            "cli-proxy",
+            "--listen",
+            "nope",
+            "--upstream",
+            "http://127.0.0.1:1",
+            "--log",
+            "raw/proxy.jsonl",
+            "--scenario",
+            "s.toml",
+        ]);
+        assert_eq!(code, 1);
+        assert!(err.contains("listening on nope"));
     }
 
     #[test]

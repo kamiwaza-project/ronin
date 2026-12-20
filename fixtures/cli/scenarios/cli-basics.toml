@@ -1,0 +1,56 @@
+# Exit codes, usage errors, transport errors, hints and Go `flag` parsing
+# of the reference CLI (CLI core plan C1, Task 1). Recorded on an empty dev
+# agent; see docs/protocol/cli.md.
+name = "cli-basics"
+description = "no command, group without subcommand, unknown command and flag, bad addresses, hints, flags after a positional argument"
+
+[normalize]
+volatile_keys = ["stats"]
+
+[[step]]
+name = "no-command"
+usage = true
+
+[[step]]
+name = "group-without-subcommand"
+args = ["job"]
+usage = true
+
+[[step]]
+name = "unknown-command"
+args = ["nope"]
+usage = true
+
+[[step]]
+name = "unknown-flag"
+args = ["status", "-nope"]
+usage = true
+
+[[step]]
+name = "refused-address"
+args = ["status", "-address=http://127.0.0.1:1"]
+address_override = true
+
+[[step]]
+name = "unsupported-scheme"
+env = { NOMAD_ADDR = "nope://x" }
+args = ["status"]
+address_override = true
+
+[[step]]
+name = "hints-on"
+args = ["status"]
+
+[[step]]
+name = "hints-off"
+args = ["status"]
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "double-dash-flag"
+args = ["status", "--verbose"]
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "flag-after-positional"
+args = ["job", "status", "web", "-json"]
