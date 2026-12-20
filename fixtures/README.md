@@ -162,7 +162,7 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 A replay serves the bodies with each `<uuid:N>` restored to a fixed UUID (their 8-character
 prefixes must differ, or every `<id8:N>` collapses to the lowest N), puts its own address in place
 of `<cli-addr>`, and
-normalises ronin's output with the same rules (`normalize_cli`, `sort_json`). Kept
+normalises ronin's output with the text rules of `normalize_cli` (not `sort_json`; see below). Kept
 response headers: `content-type`, `x-nomad-index`, `x-nomad-knownleader`, `x-nomad-lastcontact`,
 `x-nomad-nexttoken`; request headers: `user-agent`, `accept-encoding`, `x-nomad-token`,
 `content-type`. `schema-check` reads the JSON bodies, mapped by `"<METHOD> <path>"` in the `[cli]`
@@ -172,5 +172,7 @@ table of `docs/protocol/schema/samples.toml`.
 each step's exchanges, `ronin_cli::run` runs the step's arguments with `NOMAD_ADDR` pointing at it
 (steps with `address_override` in the scenario keep their own address), and stdout (not for
 `usage` steps), stderr, the exit code and the requests' method, path and query are compared. It
-applies the text rules only: ronin prints JSON keys sorted, so `sort_json` has nothing to do.
+applies the text rules only. The recorded `-json` output has its keys sorted at every depth
+(structs as printed, Go maps by `sort_json`), and ronin prints every key sorted, so the replay needs
+no `sort_json`.
 Steps in `cli/pending.toml` wait for the milestone named there; the replay fails once one passes.
