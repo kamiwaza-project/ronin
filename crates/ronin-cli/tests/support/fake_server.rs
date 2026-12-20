@@ -2,8 +2,8 @@
 //!
 //! Each request is answered by the first unused recorded exchange with the
 //! same method, path and query; a request without one gets a 404 with
-//! [`NO_EXCHANGE`]. Every request is kept, in order, for the replay to
-//! compare with the recording.
+//! [`NO_EXCHANGE`]. Every request is kept, in order, with its body, for the
+//! replay to compare with the recording.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -27,12 +27,13 @@ pub struct Exchange {
     pub body: String,
 }
 
-/// A request as received: method, path and query, raw.
+/// A request as received: method, path, query and body, raw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     pub method: String,
     pub path: String,
     pub query: String,
+    pub body: String,
 }
 
 struct State {
@@ -140,6 +141,7 @@ fn connection(stream: TcpStream, state: &Mutex<State>) {
             method,
             path: path.to_owned(),
             query: query.to_owned(),
+            body: String::from_utf8_lossy(&body).into_owned(),
         };
         let answer = answer(state, seen);
         if writer.write_all(&answer).is_err() || close {
@@ -219,7 +221,8 @@ mod tests {
                 Seen {
                     method: "GET".into(),
                     path: "/v1/jobs".into(),
-                    query: "prefix=web".into()
+                    query: "prefix=web".into(),
+                    body: String::new(),
                 };
                 2
             ]

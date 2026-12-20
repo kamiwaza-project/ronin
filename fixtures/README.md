@@ -196,8 +196,10 @@ table of `docs/protocol/schema/samples.toml`.
 `./dev compat-cli` is that replay (`crates/ronin-cli/tests/compat_cli.rs`): a fake agent serves
 each step's exchanges, `ronin_cli::run` runs the step's arguments with `NOMAD_ADDR` pointing at it
 (steps with `address_override` in the scenario keep their own address), and stdout (not for
-`usage` steps), stderr, the exit code and the requests' method, path and query are compared. It
-applies the text rules only. The recorded `-json` output has its keys sorted at every depth
+`usage` steps), stderr, the exit code and the requests' method, path, query and body are compared.
+A request body is compared as JSON (a body that is no JSON, or none, as text), after the
+scenario's `volatile_keys` and the text rules, as the recorder normalises it. Output gets the
+text rules only. The recorded `-json` output has its keys sorted at every depth
 (structs as printed, Go maps by `sort_json`), and ronin prints every key sorted, so the replay needs
 no `sort_json`.
 Steps in `cli/pending.toml` wait for the milestone named there; the replay fails once one passes.
