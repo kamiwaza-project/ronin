@@ -88,6 +88,12 @@ enum Leaf {
     JobPlan,
     JobRun,
     JobValidate,
+    JobStop,
+    JobEval,
+    JobScale,
+    JobRevert,
+    JobDispatch,
+    JobPeriodicForce,
     AllocStatus,
     EvalList,
     EvalStatus,
@@ -103,6 +109,7 @@ const TOP: &[(&str, Leaf, &str)] = &[
         "Register a job and follow it (job run)",
     ),
     ("status", Leaf::Status, "List the jobs"),
+    ("stop", Leaf::JobStop, "Stop a job and follow it (job stop)"),
     (
         "version",
         Leaf::Version,
@@ -140,15 +147,33 @@ const GROUPS: &[Group] = &[
                 Leaf::JobDeployments,
                 "List a job's deployments",
             ),
+            (
+                "dispatch",
+                Leaf::JobDispatch,
+                "Start an instance of a parameterized job",
+            ),
+            ("eval", Leaf::JobEval, "Evaluate a job again"),
             ("history", Leaf::JobHistory, "List a job's versions"),
             ("inspect", Leaf::JobInspect, "Print a job as JSON"),
+            (
+                "periodic force",
+                Leaf::JobPeriodicForce,
+                "Launch a periodic job now",
+            ),
             (
                 "plan",
                 Leaf::JobPlan,
                 "Show what registering a job would do",
             ),
+            (
+                "revert",
+                Leaf::JobRevert,
+                "Go back to an earlier job version",
+            ),
             ("run", Leaf::JobRun, "Register a job and follow it"),
+            ("scale", Leaf::JobScale, "Change a task group's count"),
             ("status", Leaf::JobStatus, "List the jobs or show one"),
+            ("stop", Leaf::JobStop, "Stop a job and follow it"),
             ("validate", Leaf::JobValidate, "Check a job file"),
         ],
     ),
@@ -200,13 +225,24 @@ fn run_os(
         return dispatch(*leaf, name, about, words.collect(), env, out, err);
     }
     if let Some((group, summary, subs)) = GROUPS.iter().find(|(n, _, _)| *n == first) {
-        let second = words.next();
-        let second = second.as_ref().and_then(|s| s.to_str()).unwrap_or_default();
+        let mut second = words
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .unwrap_or_default();
+        // A subcommand of two words (`job periodic force`) takes the next one.
+        let two_words = |(n, _, _): &&(&str, Leaf, &str)| {
+            n.split_once(' ').is_some_and(|(first, _)| first == second)
+        };
+        if subs.iter().any(|s| two_words(&s))
+            && let Some(third) = words.next()
+        {
+            second = format!("{second} {}", third.to_string_lossy());
+        }
         if let Some((sub, leaf, about)) = subs.iter().find(|(n, _, _)| *n == second) {
             let name = format!("{group} {sub}");
             return dispatch(*leaf, &name, about, words.collect(), env, out, err);
         }
-        let code = u8::from(!is_help(second));
+        let code = u8::from(!is_help(&second));
         return Outcome::Exit(usage(out, err, &group_usage(group, summary, subs), code));
     }
     Outcome::Exit(usage(out, err, &top_usage(), EXIT_NO_COMMAND))
@@ -273,6 +309,30 @@ fn dispatch(
         Leaf::JobValidate => exit(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::job_validate(&a, env, out, err)),
+        ),
+        Leaf::JobStop => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_stop(&a, env, out, err)),
+        ),
+        Leaf::JobEval => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_eval(&a, env, out, err)),
+        ),
+        Leaf::JobScale => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_scale(&a, env, out, err)),
+        ),
+        Leaf::JobRevert => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_revert(&a, env, out, err)),
+        ),
+        Leaf::JobDispatch => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_dispatch(&a, env, out, err)),
+        ),
+        Leaf::JobPeriodicForce => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_periodic_force(&a, env, out, err)),
         ),
         Leaf::AllocStatus => exit(
             parse(name, about, args, out, err)

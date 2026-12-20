@@ -901,3 +901,86 @@ fn write_flags_join_the_request() {
     step["stdout"] = text(&step, "stdout").replace("<id8:", "<uuid:").into();
     assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
 }
+
+/// `step` with `id` in place of the job `web`: in its arguments, the
+/// lookup's prefix, the paths (escaped as `cli-job-writes/stop-detach`
+/// shows) and the bodies.
+fn with_job_id(step: &Value, id: &str, path_id: &str, query_id: &str) -> Value {
+    let mut step = step.clone();
+    for a in step["args"].as_array_mut().unwrap() {
+        if a == "web" {
+            *a = id.into();
+        }
+    }
+    let quoted = serde_json::to_string(id).unwrap();
+    for e in step["exchanges"].as_array_mut().unwrap() {
+        e["path"] = text(e, "path")
+            .replace("/web", &format!("/{path_id}"))
+            .into();
+        e["query"] = text(e, "query")
+            .replace("prefix=web", &format!("prefix={query_id}"))
+            .into();
+        for key in ["body", "request_body"] {
+            e[key] = text(e, key).replace("\"web\"", &quoted).into();
+        }
+    }
+    step
+}
+
+// req: CLI-001 (a job ID that needs escaping: `&` kept and `<` escaped in
+// the path, both escaped in the lookup's prefix; job stop as recorded,
+// cli-job-writes/stop-detach; job eval with the same ID, unrecorded)
+#[test]
+fn stop_escapes_id() {
+    let volatile = volatile_keys("cli-job-writes");
+    let (step, uuids) = job_writes_step("stop-detach");
+    let paths: Vec<&str> = step["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| text(e, "path"))
+        .collect();
+    assert_eq!(paths, ["/v1/jobs", "/v1/job/a&b%3Cc", "/v1/job/a&b%3Cc"]);
+    assert_eq!(replay(&step, false, uuids, &volatile), Vec::<String>::new());
+
+    let (step, uuids) = job_writes_step("eval-detach");
+    let step = with_job_id(&step, "a&b<c", "a&b%3Cc", "a%26b%3Cc");
+    assert_eq!(
+        text(&step["exchanges"][1], "path"),
+        "/v1/job/a&b%3Cc/evaluate"
+    );
+    assert_eq!(replay(&step, false, uuids, &volatile), Vec::<String>::new());
+}
+
+// req: CLI-001 (job stop's and job eval's flags join the recorded query and
+// body; -yes asks nothing; provisional, Q19)
+#[test]
+fn stop_and_eval_flags_join_the_request() {
+    let (mut step, uuids) = job_writes_step("stop-detach");
+    step["args"] = [
+        "job",
+        "stop",
+        "-detach",
+        "-yes",
+        "-global",
+        "-no-shutdown-delay",
+        "-eval-priority=70",
+        "a&b<c",
+    ]
+    .into_iter()
+    .collect();
+    step["exchanges"][2]["query"] =
+        "eval_priority=70&global=true&namespace=default&no_shutdown_delay=true&purge=false".into();
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+
+    let (step, uuids) = job_writes_step("eval-detach");
+    let mut step = step;
+    step["args"] = ["job", "eval", "-detach", "-force-reschedule", "web"]
+        .into_iter()
+        .collect();
+    let e = &mut step["exchanges"][1];
+    let mut body: Value = serde_json::from_str(text(e, "request_body")).unwrap();
+    body["EvalOptions"]["ForceReschedule"] = true.into();
+    e["request_body"] = body.to_string().into();
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+}

@@ -3,15 +3,3 @@
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
-[cli-job-writes]
-# Every monitor step needs its command (Task 14). Until then compat_cli.rs
-# runs the monitor alone on their exchanges (monitor_replays_recorded_steps).
-eval-detach = "C3 Task 14"
-eval-monitor = "C3 Task 14"
-scale = "C3 Task 14"
-revert = "C3 Task 14"
-stop = "C3 Task 14"
-stop-purge = "C3 Task 14"
-stop-detach = "C3 Task 14"
-dispatch = "C3 Task 14"
-periodic-force = "C3 Task 14"

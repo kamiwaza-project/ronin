@@ -66,7 +66,8 @@ impl CliError {
     }
 }
 
-/// The job whose ID starts with `prefix`: `GET /v1/jobs?per_page=20&prefix=`.
+/// The job whose ID starts with `prefix`: `GET /v1/jobs?per_page=20&prefix=`,
+/// with `filter=` when given (`cli-job-writes/dispatch`, `periodic-force`).
 /// Several matches list the job table of `status` on stderr, with its
 /// `Namespace` column when `ns` is `*` and Submit Dates in `tz`
 /// (`cli-job-reads/job-status-ambiguous`).
@@ -77,11 +78,13 @@ impl CliError {
 pub async fn job_id(
     client: &Client,
     prefix: &str,
+    filter: Option<&str>,
     ns: Option<&str>,
     tz: &TimeZone,
 ) -> Result<(String, String), CliError> {
-    let per_page = [("per_page", "20".to_owned())];
-    let jobs = list(client, "/v1/jobs", &per_page, prefix, ERR_QUERYING_JOBS).await?;
+    let mut query = vec![("per_page", "20".to_owned())];
+    query.extend(filter.map(|f| ("filter", f.to_owned())));
+    let jobs = list(client, "/v1/jobs", &query, prefix, ERR_QUERYING_JOBS).await?;
     pick(&jobs, prefix, ERR_NO_JOB, |jobs| {
         CliError::Failed(format!(
             "Prefix {prefix:?} matched multiple jobs\n\n{}",
@@ -269,7 +272,7 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             match kind {
-                Kind::Job => job_id(&client, prefix, None, &TimeZone::UTC).await,
+                Kind::Job => job_id(&client, prefix, None, None, &TimeZone::UTC).await,
                 Kind::Alloc => alloc_id(&client, prefix).await,
                 Kind::Eval => eval_id(&client, prefix).await,
             }

@@ -2,19 +2,26 @@
 //! (`docs/protocol/cli.md`; flag names from the public command docs).
 //!
 //! C1 builds the lists: `status` and `job status` without an ID, `eval
-//! list` and `node status` without an ID. C2 builds the job reads. What
-//! later milestones build answers [`ERR_NOT_BUILT`] until then.
+//! list` and `node status` without an ID. C2 builds the job reads, C3 the
+//! job writes. What later milestones build answers [`ERR_NOT_BUILT`] until
+//! then.
 
 mod alloc_status;
 mod eval_list;
 mod eval_status;
 mod job_allocs;
 pub(crate) mod job_deployments;
+mod job_dispatch;
+mod job_eval;
 mod job_history;
 mod job_inspect;
+mod job_periodic;
 mod job_plan;
+mod job_revert;
 mod job_run;
+mod job_scale;
 mod job_status;
+mod job_stop;
 mod job_validate;
 mod jobspec;
 mod node_status;
@@ -22,13 +29,14 @@ pub(crate) mod status;
 
 use std::io::Write;
 
-use ronin_api::Client;
+use ronin_api::{ApiError, Client, Response};
 use serde_json::Value;
 use tokio::runtime::Runtime;
 
 use crate::flags::go_bool;
 use crate::global::Global;
 use crate::lookup::{self, CliError};
+use crate::monitor::monitor;
 use crate::output::{self, Format};
 use crate::report;
 
@@ -38,14 +46,20 @@ pub use eval_list::{ERR_QUERYING_EVALS, HINT_EVALS, NO_EVALS, PAGINATED, eval_li
 pub use eval_status::{HINT_EVAL, eval_status};
 pub use job_allocs::job_allocs;
 pub use job_deployments::job_deployments;
+pub use job_dispatch::{DISPATCH_FILTER, DISPATCHED, ERR_DISPATCHING, job_dispatch};
+pub use job_eval::{CREATED_EVAL, ERR_EVALUATING, job_eval};
 pub use job_history::job_history;
 pub use job_inspect::job_inspect;
+pub use job_periodic::{ERR_FORCING, PERIODIC_FILTER, job_periodic_force};
 pub use job_plan::{
     ALL_PLACED, CHECK_INDEX_ADVICE, DRY_RUN, ERR_PLANNING, EXIT_PLAN_ERROR, FAILED_PLACEMENTS,
     job_plan,
 };
+pub use job_revert::{ERR_REVERT_ARGS, ERR_REVERTING, job_revert};
 pub use job_run::{ERR_REGISTERING, EVAL_ID, HINT_RUN, JOB_NOT_UPDATED, REGISTERED, job_run};
+pub use job_scale::{ERR_SCALE_ARGS, ERR_SCALING, SCALE_MESSAGE, job_scale};
 pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
+pub use job_stop::{ERR_STOPPING, job_stop};
 pub use job_validate::{ERR_VALIDATING, VALIDATION_ERRORS, VALIDATION_OK, job_validate};
 pub use jobspec::{ERR_JOB_STRUCT, ERR_PARSE_JSON, UNEXPECTED_EOF};
 pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
@@ -70,6 +84,12 @@ pub const ERR_JOB_ARG: &str = "This command takes one argument: <job>";
 ///
 /// Provisional (CLI core plan Q12): unrecorded; it follows [`ERR_JOB_ARG`].
 pub const ERR_ONE_ARG: &str = "This command takes one argument:";
+
+/// `job scale`'s count or `job revert`'s version is no whole number;
+/// followed by the quoted argument.
+///
+/// Provisional (CLI core plan Q19): unrecorded.
+pub const ERR_NUMBER: &str = "Error: not a whole number:";
 
 /// `job status` with more than one argument (`cli-basics/flag-after-positional`).
 pub const ERR_JOB_STATUS_ARGS: &str = "This command takes either no arguments or one: <job>";
@@ -313,6 +333,83 @@ pub struct JobRunArgs {
     pub args: Vec<String>,
 }
 
+/// `job stop [options] <job>` and `stop`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobStopArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print the evaluation ID and return instead of following it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub detach: Option<bool>,
+    /// Remove the job from the agent's state after stopping it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub purge: Option<bool>,
+    /// Stop the job in every region of a multiregion job.
+    #[arg(long = "global", num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub all_regions: Option<bool>,
+    /// Skip the tasks' shutdown delay.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub no_shutdown_delay: Option<bool>,
+    /// The priority of the evaluation the stop creates.
+    #[arg(long, value_name = "priority")]
+    pub eval_priority: Option<i64>,
+    /// Accepted; ronin never asks for confirmation (CLI core plan Q19).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub yes: Option<bool>,
+    /// Print full IDs while following the evaluation.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// The job, by ID or prefix.
+    #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job eval [options] <job>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobEvalArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print the evaluation ID and return instead of following it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub detach: Option<bool>,
+    /// Reschedule failed allocations even when their policy would not.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub force_reschedule: Option<bool>,
+    /// Print full IDs.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// The job, by ID or prefix.
+    #[arg(value_name = "job")]
+    pub args: Vec<String>,
+}
+
+/// `job scale`, `job revert`, `job dispatch` and `job periodic force`:
+/// `[options] <job> [args]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobFollowArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Print full IDs while following the evaluation.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// The job, by ID or prefix, and the command's arguments.
+    #[arg(value_name = "args")]
+    pub args: Vec<String>,
+}
+
 /// `alloc status [options] <alloc>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct AllocStatusArgs {
@@ -471,11 +568,48 @@ fn get_value(
     query: &[(&str, String)],
     what: &str,
 ) -> Result<Value, String> {
-    let resp = rt
-        .block_on(client.get(path, query))
-        .map_err(|e| format!("{what} {e}"))?;
+    answer(rt.block_on(client.get(path, query)), what)
+}
+
+/// An answer's body as JSON; the error is the line to print, `what` and
+/// the error.
+fn answer(resp: Result<Response, ApiError>, what: &str) -> Result<Value, String> {
+    let resp = resp.map_err(|e| format!("{what} {e}"))?;
     // The decode error's text is provisional, as for the lists.
     serde_json::from_slice(&resp.body).map_err(|e| format!("{what} {e}"))
+}
+
+/// `PUT <path>` with `body`, in the namespace `ns` of a lookup
+/// ([`lookup::ns_query`]): the answer as JSON; the error is the line to
+/// print, `what` and the error.
+fn put(
+    (rt, client): &(Runtime, Client),
+    path: &str,
+    ns: &str,
+    body: Option<&Value>,
+    what: &str,
+) -> Result<Value, String> {
+    answer(
+        rt.block_on(client.put(path, &lookup::ns_query(ns), body)),
+        what,
+    )
+}
+
+/// Follows a write's evaluation `eval` with the monitor and returns its
+/// exit code. Provisional (CLI core plan Q19): an answer without an
+/// evaluation ends at once with 0.
+fn follow(
+    (rt, client): &(Runtime, Client),
+    eval: &str,
+    verbose: Option<bool>,
+    env: Env<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    if eval.is_empty() {
+        return 0;
+    }
+    rt.block_on(monitor(client, eval, verbose == Some(true), out, err, env))
 }
 
 /// The items of a list body, newest first (CLI core plan Q14); a body that
@@ -494,11 +628,12 @@ fn formatted(format: &Format, value: &Value, ty: &str) -> Option<Result<String, 
     }
 }
 
-/// Connects and looks the job `prefix` up ([`lookup::job_id`]): the
-/// connection, the job's ID and its namespace.
+/// Connects and looks the job `prefix` up ([`lookup::job_id`], with
+/// `filter` when given): the connection, the job's ID and its namespace.
 fn job_lookup(
     global: &Global,
     prefix: &str,
+    filter: Option<&str>,
     env: Env<'_>,
 ) -> Result<((Runtime, Client), String, String), CliError> {
     let conn = connect(global, env).map_err(CliError::Failed)?;
@@ -506,7 +641,7 @@ fn job_lookup(
     let tz = status::time_zone(env);
     let (id, ns) = conn
         .0
-        .block_on(lookup::job_id(&conn.1, prefix, ns.as_deref(), &tz))?;
+        .block_on(lookup::job_id(&conn.1, prefix, filter, ns.as_deref(), &tz))?;
     Ok((conn, id, ns))
 }
 
@@ -1576,6 +1711,187 @@ pub(crate) mod tests {
         };
         assert_eq!(job_run(&a, &env, &mut Broken, &mut err), 1);
         assert_eq!(String::from_utf8(err).unwrap(), "closed\nclosed\nclosed\n");
+    }
+
+    // req: CLI-002 (the job writes' argument counts, numbers, lookups and
+    // failed requests; provisional texts, Q19)
+    #[test]
+    fn job_action_errors() {
+        let refused = "HTTP/1.1 500 x\r\nnope";
+        for (args, want) in [
+            (&["stop"][..], ERR_JOB_ARG.to_owned()),
+            (&["job", "eval", "a", "b"], ERR_JOB_ARG.to_owned()),
+            (&["job", "dispatch"], ERR_JOB_ARG.to_owned()),
+            (&["job", "periodic", "force"], ERR_JOB_ARG.to_owned()),
+            (&["job", "scale", "web", "2"], ERR_SCALE_ARGS.to_owned()),
+            (&["job", "revert", "web"], ERR_REVERT_ARGS.to_owned()),
+            (
+                &["job", "scale", "web", "g", "x"],
+                format!("{ERR_NUMBER} \"x\""),
+            ),
+            (
+                &["job", "revert", "web", "-1"],
+                format!("{ERR_NUMBER} \"-1\""),
+            ),
+        ] {
+            assert_eq!(
+                ronin_env(args, &|_| None),
+                (Exit(1), String::new(), format!("{want}\n")),
+                "{args:?}"
+            );
+        }
+        for args in [
+            &["job", "stop", "web"][..],
+            &["job", "eval", "web"],
+            &["job", "scale", "web", "g", "2"],
+            &["job", "revert", "web", "0"],
+            &["job", "dispatch", "web"],
+            &["job", "periodic", "force", "web"],
+        ] {
+            assert_eq!(
+                quiet(args, "[]"),
+                (
+                    Exit(1),
+                    String::new(),
+                    "No job(s) with prefix or ID \"web\" found\n".to_owned()
+                ),
+                "{args:?}"
+            );
+        }
+        for (args, bodies, want) in [
+            (&["job", "stop", "web"][..], vec![WEB], ERR_QUERYING_JOB),
+            (
+                &["job", "stop", "web"],
+                vec![WEB, "{}", refused],
+                ERR_STOPPING,
+            ),
+            (&["job", "eval", "web"], vec![WEB, refused], ERR_EVALUATING),
+            (
+                &["job", "scale", "web", "g", "2"],
+                vec![WEB],
+                ERR_QUERYING_JOB,
+            ),
+            (
+                &["job", "scale", "web", "g", "2"],
+                vec![WEB, "{}", refused],
+                ERR_SCALING,
+            ),
+            (
+                &["job", "scale", "web", "g", "2"],
+                vec![WEB, "{}", "{}"],
+                ERR_QUERYING_JOB,
+            ),
+            (
+                &["job", "revert", "web", "0"],
+                vec![WEB, refused],
+                ERR_REVERTING,
+            ),
+            (
+                &["job", "dispatch", "web"],
+                vec![WEB, refused],
+                ERR_DISPATCHING,
+            ),
+            (
+                &["job", "periodic", "force", "web"],
+                vec![WEB, refused],
+                ERR_FORCING,
+            ),
+        ] {
+            let (code, out, err) = quiet_all(args, bodies);
+            assert_eq!((code, out.as_str()), (Exit(1), ""), "{args:?}: {err}");
+            assert!(err.starts_with(&format!("{want} ")), "{args:?}: {err}");
+        }
+    }
+
+    // req: CLI-004 (an answer without an evaluation ends the write with
+    // exit 0 and no monitor; eval -detach -verbose prints the full ID;
+    // provisional, Q19)
+    #[test]
+    fn job_actions_without_an_evaluation() {
+        for args in [
+            &["job", "stop", "web"][..],
+            &["job", "eval", "web"],
+            &["job", "scale", "web", "g", "2"],
+            &["job", "revert", "web", "0"],
+            &["job", "periodic", "force", "web"],
+        ] {
+            let (code, out, err) = quiet_all(args, vec![WEB, "{}", "{}", "{}"]);
+            assert_eq!(
+                (code, out.as_str(), err.as_str()),
+                (Exit(0), "", ""),
+                "{args:?}"
+            );
+        }
+        let (code, out, _) = quiet_all(
+            &["job", "eval", "-detach", "-verbose", "web"],
+            vec![WEB, r#"{"EvalID":"0123456789"}"#],
+        );
+        assert_eq!(
+            (code, out.as_str()),
+            (Exit(0), "Created eval ID: \"0123456789\" \n")
+        );
+    }
+
+    // req: CLI-004 (a job write follows its evaluation with the monitor;
+    // job stop -detach prints the full evaluation ID, cli-job-writes/stop,
+    // stop-detach)
+    #[test]
+    fn job_actions_follow_or_detach() {
+        let eval = r#"{"ID":"e1","Status":"complete","JobID":"cron"}"#;
+        let (code, out, _) = quiet_all(
+            &["job", "periodic", "force", "web"],
+            vec![WEB, r#"{"EvalID":"e1"}"#, eval, "[]"],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.ends_with("Evaluation \"e1\" finished with status \"complete\"\n"),
+            "{out}"
+        );
+        let (code, out, _) = quiet_all(
+            &["stop", "-detach", "web"],
+            vec![WEB, "{}", r#"{"EvalID":"0123456789"}"#],
+        );
+        assert_eq!((code, out.as_str()), (Exit(0), "0123456789\n"));
+    }
+
+    // req: CLI-003 (job dispatch prints the child job and evaluation, then
+    // the hint naming the child with its `/` escaped, cli-job-writes/dispatch;
+    // no hint without an agent; stdout that cannot be written)
+    #[test]
+    fn dispatch_output_and_hint() {
+        let answer = r#"{"DispatchedJobID":"p/c","EvalID":""}"#;
+        let (code, out, err) = ronin(&["job", "dispatch", "web"], vec![WEB, answer, "{}"]);
+        assert_eq!(
+            (code, out.as_str()),
+            (Exit(0), "Dispatched Job ID = p/c\nEvaluation ID     = \n\n")
+        );
+        assert!(err.ends_with("/ui/jobs/p%2Fc@default\n\n"), "{err}");
+        let (code, _, err) = ronin(&["job", "dispatch", "web"], vec![WEB, answer]);
+        assert_eq!((code, err.as_str()), (Exit(0), ""));
+        let addr = serve(vec![WEB, answer]);
+        let env = |k: &str| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "NOMAD_CLI_SHOW_HINTS" => Some("0".into()),
+            _ => None,
+        };
+        let a = JobFollowArgs {
+            args: vec!["web".into()],
+            ..Default::default()
+        };
+        let mut err = Vec::new();
+        assert_eq!(job_dispatch(&a, &env, &mut Broken, &mut err), 1);
+        assert_eq!(err, b"closed\n");
+    }
+
+    // req: CLI-002 (`job periodic` takes `force`; anything else prints the
+    // group's usage with exit 1)
+    #[test]
+    fn periodic_needs_force() {
+        for args in [&["job", "periodic"][..], &["job", "periodic", "nope"]] {
+            let (code, out, err) = ronin_env(args, &|_| None);
+            assert_eq!((code, err.as_str()), (Exit(1), ""), "{args:?}");
+            assert!(out.contains("    periodic force "), "{out}");
+        }
     }
 
     struct Broken;

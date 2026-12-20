@@ -33,7 +33,7 @@ pub fn job_deployments(
         Ok(f) => f,
         Err(e) => return report(err, e),
     };
-    let (conn, id, ns) = match job_lookup(&a.global, prefix, env) {
+    let (conn, id, ns) = match job_lookup(&a.global, prefix, None, env) {
         Ok(found) => found,
         Err(e) => return e.print(out, err),
     };

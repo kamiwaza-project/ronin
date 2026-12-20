@@ -55,7 +55,7 @@ fn show(a: &JobStatusArgs, id: &str, env: Env<'_>, out: &mut dyn Write, err: &mu
         Ok(f) => f,
         Err(e) => return report(err, e),
     };
-    let (conn, id, ns) = match job_lookup(&a.global, id, env) {
+    let (conn, id, ns) = match job_lookup(&a.global, id, None, env) {
         Ok(found) => found,
         Err(e) => return e.print(out, err),
     };

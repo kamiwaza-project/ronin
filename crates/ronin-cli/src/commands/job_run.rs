@@ -3,10 +3,12 @@
 
 use std::io::Write;
 
-use ronin_api::ApiError;
+use ronin_api::{ApiError, Client};
 use serde_json::{Map, Value, json};
+use tokio::runtime::Runtime;
 
 use super::{Env, JobRunArgs, cell, connect, jobspec};
+use crate::global::Global;
 use crate::monitor::monitor;
 use crate::output;
 use crate::report;
@@ -40,17 +42,17 @@ pub const ERR_REGISTERING: &str = "Error registering the job:";
 /// and a non-zero `-eval-priority` add `PolicyOverride`, `PreserveCounts`
 /// and `EvalPriority` to the body, the public API docs' names, which no
 /// recording sends; an answer without an evaluation prints [`REGISTERED`]
-/// alone; the hint names the job's namespace, else the configured one,
-/// else `default`, and the job ID unescaped.
+/// alone; the hint as [`job_page`] has it.
 pub fn job_run(a: &JobRunArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (_, source, job) = match jobspec::read(a.json, &a.args) {
         Ok(file) => file,
         Err(e) => return report(err, &e),
     };
-    let (rt, client) = match connect(&a.global, env) {
+    let conn = match connect(&a.global, env) {
         Ok(conn) => conn,
         Err(e) => return report(err, &e),
     };
+    let (rt, client) = &conn;
     let on = |flag: Option<bool>| (flag == Some(true)).then_some(Value::Bool(true));
     let submission =
         json!({"Source": source, "Format": "json", "VariableFlags": null, "Variables": ""});
@@ -85,14 +87,13 @@ pub fn job_run(a: &JobRunArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn 
             Err(e) => return report(err, &format!("{ERR_REGISTERING} {e}")),
         },
     };
-    let ns = Some(cell(&job, "Namespace"))
-        .filter(|n| !n.is_empty())
-        .or(a.global.config(env).namespace)
-        .unwrap_or_else(|| "default".to_owned());
-    let url = output::hints_on(env)
-        .then(|| rt.block_on(output::ui_base(&client)))
-        .flatten()
-        .map(|base| format!("{base}/ui/jobs/{}@{ns}", cell(&job, "ID")));
+    let url = job_page(
+        &conn,
+        &a.global,
+        env,
+        &cell(&job, "ID"),
+        &cell(&job, "Namespace"),
+    );
     let eval = cell(&answer, "EvalID");
     let (code, text) = if a.detach == Some(true) {
         (0, format!("{REGISTERED}\n{EVAL_ID} {eval}\n"))
@@ -101,7 +102,7 @@ pub fn job_run(a: &JobRunArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn 
     } else {
         let verbose = a.verbose == Some(true);
         (
-            rt.block_on(monitor(&client, &eval, verbose, out, err, env)),
+            rt.block_on(monitor(client, &eval, verbose, out, err, env)),
             String::new(),
         )
     };
@@ -116,4 +117,26 @@ pub fn job_run(a: &JobRunArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn 
         }
     }
     code
+}
+
+/// With hints on, the Web UI page of the job `id` for the hint after a
+/// write, read after `GET /v1/agent/self` ([`output::ui_base`]):
+/// `<address>/ui/jobs/<id>@<ns>`, `ns` else the configured namespace, else
+/// `default`. A child job's `/` is escaped (`cli-job-writes/dispatch`).
+// shortcut: only `/` is escaped, the one character recorded; escape the rest like a path segment once recorded.
+pub(super) fn job_page(
+    (rt, client): &(Runtime, Client),
+    global: &Global,
+    env: Env<'_>,
+    id: &str,
+    ns: &str,
+) -> Option<String> {
+    let ns = Some(ns.to_owned())
+        .filter(|n| !n.is_empty())
+        .or(global.config(env).namespace)
+        .unwrap_or_else(|| "default".to_owned());
+    let base = output::hints_on(env)
+        .then(|| rt.block_on(output::ui_base(client)))
+        .flatten()?;
+    Some(format!("{base}/ui/jobs/{}@{ns}", id.replace('/', "%2F")))
 }

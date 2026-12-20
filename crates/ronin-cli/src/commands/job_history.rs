@@ -26,7 +26,7 @@ pub fn job_history(
     let [prefix] = a.args.as_slice() else {
         return report(err, ERR_JOB_ARG);
     };
-    let (conn, id, ns) = match job_lookup(&a.global, prefix, env) {
+    let (conn, id, ns) = match job_lookup(&a.global, prefix, None, env) {
         Ok(found) => found,
         Err(e) => return e.print(out, err),
     };
