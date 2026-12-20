@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use ronin_jobspec::canonical::canonicalize;
-use ronin_jobspec::validate::validate;
+use ronin_jobspec::validate::{Problem, validate};
 use ronin_server::job_plan::plan_job;
 use ronin_structs::Job;
 use serde::Deserialize;
@@ -113,7 +113,9 @@ pub async fn plan(
     }
     let problems = validate(&job);
     if !problems.is_empty() {
-        return Err(ApiError::Invalid(problems));
+        return Err(ApiError::Invalid(
+            problems.iter().map(Problem::text).collect(),
+        ));
     }
     let now = i64::try_from(api.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
     // Scheduling is CPU-bound: off the async workers.

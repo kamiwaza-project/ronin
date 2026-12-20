@@ -895,3 +895,94 @@ mod namespaces {
         }
     }
 }
+
+mod validation {
+    use super::*;
+    use common::recording;
+
+    /// The steps of `scenario` that send a job to register or plan and are
+    /// refused with a multierror text: `(name, method, path, body, text)`.
+    fn refusals(scenario: &str) -> Vec<(String, String, String, Value, String)> {
+        recording(scenario)["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| {
+                let path = s["request"]["path"].as_str()?;
+                let body = &s["response"]["body"];
+                let text = body["raw"].as_str().or(body["text"].as_str())?;
+                let job = path.starts_with("/v1/jobs")
+                    || (path.starts_with("/v1/job/") && path.ends_with("/plan"));
+                (job && text.contains(" occurred:")).then(|| {
+                    (
+                        s["name"].as_str().unwrap().to_owned(),
+                        s["request"]["method"].as_str().unwrap().to_owned(),
+                        path.to_owned(),
+                        s["request"]["body"].clone(),
+                        text.to_owned(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Sends each refusal to a fresh API and compares the answer with the
+    /// recording byte for byte: a 500 `text/plain` without index headers,
+    /// nothing written.
+    async fn refused_as_recorded(scenario: &str) -> usize {
+        let steps = refusals(scenario);
+        for (name, method, path, body, want) in &steps {
+            let (api, log) = writable_api();
+            let r = send(api, method, path, body).await;
+            assert_eq!(
+                r.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{scenario}/{name}"
+            );
+            assert_eq!(
+                r.headers()["content-type"],
+                "text/plain; charset=utf-8",
+                "{scenario}/{name}"
+            );
+            assert!(r.headers().get("x-nomad-index").is_none(), "{name}");
+            assert_eq!(&text(r).await, want, "{scenario}/{name}");
+            assert_eq!(
+                log.reader().snapshot().index(),
+                0,
+                "{name}: nothing written"
+            );
+        }
+        steps.len()
+    }
+
+    // req: API-003 (the recorded refusals of register and `job plan`, nested
+    // texts byte for byte: `validation` steps `no-driver` … `count-and-task`
+    // and `plan-no-driver`; plan Q143, Q146)
+    #[tokio::test]
+    async fn register_and_plan_refuse_with_the_nested_text() {
+        assert_eq!(refused_as_recorded("validation").await, 12);
+    }
+
+    // req: API-003 (every job refusal recorded before H23 keeps its exact
+    // bytes: `jobs` `register-invalid`, `namespaces` `register-missing-body`,
+    // `register-missing-query`, `register-missing-pool`. The other recorded
+    // multierror texts are not job validation: namespace and pool names and
+    // deletes, and variable lock TTLs, pinned in their own tests)
+    #[tokio::test]
+    async fn existing_validation_texts_keep_their_place() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/api/recorded");
+        let mut scenarios: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
+            .filter(|s| s != "validation")
+            .collect();
+        scenarios.sort();
+        let mut seen = 0;
+        for scenario in &scenarios {
+            seen += refused_as_recorded(scenario).await;
+        }
+        assert_eq!(seen, 4);
+    }
+}

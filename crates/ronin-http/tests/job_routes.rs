@@ -674,8 +674,9 @@ mod validate {
         r
     }
 
-    // req: API-001 (a valid job validates: no errors, drivers not
-    // validated, no index headers, Q43)
+    // req: API-001 (a valid job validates: no errors, no index headers;
+    // `DriverConfigValidated` true as recorded, `validation`
+    // `validate-valid`, Q145)
     #[tokio::test]
     async fn a_valid_job_validates() {
         let (api, _log) = writable_api();
@@ -684,7 +685,7 @@ mod validate {
         assert_eq!(r.headers()["content-type"], "application/json");
         assert_eq!(
             json_of(r).await,
-            json!({"DriverConfigValidated": false, "Error": "", "ValidationErrors": null, "Warnings": ""})
+            json!({"DriverConfigValidated": true, "Error": "", "ValidationErrors": null, "Warnings": ""})
         );
     }
 
@@ -706,6 +707,44 @@ mod validate {
             got["Error"],
             "1 error occurred:\n\t* Missing job task groups\n\n"
         );
+    }
+
+    // req: API-002 (the recorded validations, byte for byte: `validation`
+    // steps `validate-valid`, `validate-no-groups`, `validate-two-groups`;
+    // `ValidationErrors` holds the top-level items with their nested
+    // frames; plan Q145)
+    #[tokio::test]
+    async fn validate_answers_as_recorded() {
+        let (api, _log) = writable_api();
+        for step in [
+            "validate-valid",
+            "validate-no-groups",
+            "validate-two-groups",
+        ] {
+            let request = common::recording("validation")["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == step)
+                .unwrap()["request"]
+                .clone();
+            let want = common::recorded("validation", step);
+            let r = send(
+                api.clone(),
+                request["method"].as_str().unwrap(),
+                request["path"].as_str().unwrap(),
+                &request["body"],
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK, "{step}");
+            assert_eq!(
+                r.headers()["content-type"],
+                want["headers"]["content-type"].as_str().unwrap(),
+                "{step}"
+            );
+            assert!(r.headers().get("x-nomad-index").is_none(), "{step}");
+            assert_eq!(json_of(r).await, want["body"], "{step}");
+        }
     }
 
     // req: API-001 (a body that is the job itself validates too, Q43)

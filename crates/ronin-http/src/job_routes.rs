@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
-use ronin_jobspec::validate::validate as problems_of;
+use ronin_jobspec::validate::{Problem, multierror, validate as problems_of};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -27,7 +27,7 @@ use crate::blocking::{BlockingQuery, HEADER_LAST_CONTACT, blocking};
 use crate::jobs::{ERR_BAD_BODY, PLAN_ID_MISMATCH, submitted_job};
 use crate::query::Query;
 use crate::reads::{ReadQuery, read_index};
-use crate::response::{ApiError, Scope, json_read, json_write, multierror};
+use crate::response::{ApiError, Scope, json_read, json_write};
 use crate::writes::refused;
 
 /// 400: a revert names both a version and a tag (provisional text, plan
@@ -388,22 +388,36 @@ fn evaluated_answer(
     }
 }
 
-/// The answer of a validation (public Validate API docs; plan Q43).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// The answer of a validation (recorded `validation` `validate-*`; plan
+/// Q145, revising Q43).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct JobValidateResponse {
-    /// Always false: driver configs are validated by clients.
+    /// True, as recorded.
     pub driver_config_validated: bool,
-    /// The problems' multierror text, empty when there are none.
+    /// The problems' multierror text, as register refuses with; empty when
+    /// there are none.
     pub error: String,
-    /// The problems, `null` when there are none.
+    /// The text of each top-level item, nested frames included; `null`
+    /// when there are none.
     pub validation_errors: Option<Vec<String>>,
-    /// Always empty.
+    /// Always empty (provisional, plan Q145).
     pub warnings: String,
 }
 
+impl Default for JobValidateResponse {
+    fn default() -> Self {
+        Self {
+            driver_config_validated: true,
+            error: String::new(),
+            validation_errors: None,
+            warnings: String::new(),
+        }
+    }
+}
+
 /// `POST`/`PUT /v1/validate/job`: validates a job as registration would,
-/// without writing (plan Q43). The body is `{Job}`, or the job itself.
+/// without writing (plan Q43, Q145). The body is `{Job}`, or the job itself.
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] for a body that is not a job.
@@ -426,7 +440,8 @@ pub async fn validate(
         } else {
             multierror(&problems)
         },
-        validation_errors: (!problems.is_empty()).then_some(problems),
+        validation_errors: (!problems.is_empty())
+            .then(|| problems.iter().map(Problem::text).collect()),
         ..JobValidateResponse::default()
     };
     Ok(Json(body).into_response())

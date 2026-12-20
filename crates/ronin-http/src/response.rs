@@ -5,7 +5,7 @@ use axum::Json;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ronin_jobspec::validate::INVALID_TYPE;
+use ronin_jobspec::validate::{self, INVALID_TYPE, Problem};
 use ronin_scheduler::generic::Unsupported;
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::task::JoinError;
@@ -136,21 +136,13 @@ pub fn unknown_filter_field(selector: &[String]) -> String {
     )
 }
 
-/// `errors` as Go's multierror prints them: `1 error occurred:\n\t* …\n\n`
-/// (recorded), `{n} errors occurred:` for several (provisional).
+/// `errors` as Go's multierror prints them: `1 error occurred:\n\t* …\n\n`,
+/// `{n} errors occurred:` for several (recorded). The frame is
+/// [`ronin_jobspec::validate::multierror`]'s, each error a plain item.
 #[must_use]
 pub fn multierror(errors: &[String]) -> String {
-    let mut text = if errors.len() == 1 {
-        "1 error occurred:".to_owned()
-    } else {
-        format!("{} errors occurred:", errors.len())
-    };
-    for e in errors {
-        text.push_str("\n\t* ");
-        text.push_str(e);
-    }
-    text.push_str("\n\n");
-    text
+    let items: Vec<Problem> = errors.iter().cloned().map(Problem::Text).collect();
+    validate::multierror(&items)
 }
 
 /// The `region` and `namespace` query parameters.

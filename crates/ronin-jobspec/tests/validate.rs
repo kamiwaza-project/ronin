@@ -1,5 +1,5 @@
-//! Job validation (JS-004; recorded scenario `jobs.toml`, step
-//! `register-invalid`).
+//! Job validation (JS-004; recorded scenarios `jobs.toml`, step
+//! `register-invalid`, and `validation.toml`).
 
 #![allow(
     clippy::unwrap_used,
@@ -10,11 +10,29 @@
 )] // test-only
 
 use ronin_jobspec::canonical::canonicalize;
-use ronin_jobspec::validate::{INVALID_TYPE, validate, warnings};
+use ronin_jobspec::validate::{INVALID_TYPE, Problem, multierror, validate, warnings};
 use serde_json::{Value, json};
 
+/// The job-level items' texts.
 fn problems(raw: &Value) -> Vec<String> {
     validate(&canonicalize(raw, "global").unwrap())
+        .iter()
+        .map(Problem::text)
+        .collect()
+}
+
+/// The multierror text of `raw`'s problems.
+fn refusal(raw: &Value) -> String {
+    multierror(&validate(&canonicalize(raw, "global").unwrap()))
+}
+
+/// The recording of the `validation` scenario.
+fn recording() -> Value {
+    let path = format!(
+        "{}/../../fixtures/api/recorded/validation.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 // req: JS-004 (the recorded invalid job: only its missing groups)
@@ -26,7 +44,7 @@ fn a_job_without_groups_is_invalid() {
 }
 
 fn valid() -> Value {
-    json!({"ID": "v", "Type": "batch", "TaskGroups": [{"Name": "g", "Tasks": [{"Name": "t"}]}]})
+    json!({"ID": "v", "Type": "batch", "TaskGroups": [{"Name": "g", "Tasks": [{"Name": "t", "Driver": "raw_exec"}]}]})
 }
 
 // req: JS-004 (a job type no scheduler runs)
@@ -127,8 +145,8 @@ fn a_group_shutdown_delay_silences_the_group_item() {
 fn a_task_shutdown_delay_silences_the_group_item() {
     let mut raw = group_service();
     raw["TaskGroups"][0]["Tasks"] = json!([
-        {"Name": "t"},
-        {"Name": "u", "ShutdownDelay": 1_000_000_000_i64},
+        {"Name": "t", "Driver": "raw_exec"},
+        {"Name": "u", "Driver": "raw_exec", "ShutdownDelay": 1_000_000_000_i64},
     ]);
     assert!(warned(&raw).is_empty());
 }
@@ -175,5 +193,136 @@ fn warnings_follow_the_tasks() {
             "task \"x\" in group \"a\" defines services, but has no shutdown_delay set",
             "task \"z\" in group \"b\" defines services, but has no shutdown_delay set",
         ]
+    );
+}
+
+// req: JS-004 (every refusal of the `validation` recording, byte for byte:
+// steps `no-driver`, `count-negative`, `no-driver-delay`, `two-groups`,
+// `duplicate-task`, `priority-count`, `group-delay`, `no-groups`,
+// `task-delay`, `two-bad-tasks`, `count-and-task`, `plan-no-driver`;
+// plan Q143)
+#[test]
+fn validation_errors_nest() {
+    let recording = recording();
+    let mut seen = 0;
+    for step in recording["steps"].as_array().unwrap() {
+        let Some(want) = step["response"]["body"]["raw"].as_str() else {
+            continue;
+        };
+        let name = step["name"].as_str().unwrap();
+        assert_eq!(refusal(&step["request"]["body"]["Job"]), want, "{name}");
+        seen += 1;
+    }
+    assert_eq!(seen, 12);
+}
+
+/// A driver-run task named `name`.
+fn task(name: &str) -> Value {
+    json!({"Name": name, "Driver": "raw_exec"})
+}
+
+// req: JS-004 (a job with an error at every level and two groups: each
+// problem once, groups in job order, a group's own errors before its
+// tasks', the job's after its groups'; plan Q143, the job-level order
+// provisional)
+#[test]
+fn every_level_nests_in_order() {
+    let raw = json!({"ID": "deep", "Type": "service", "Priority": 1000, "TaskGroups": [
+        {"Name": "a", "Count": -1, "Tasks": [{"Name": "x"}, task("y")]},
+        {"Name": "b", "ShutdownDelay": -1, "Tasks": [
+            task("z"),
+            {"Name": "z", "ShutdownDelay": -1},
+        ]},
+    ]});
+    assert_eq!(
+        refusal(&raw),
+        "4 errors occurred:\n\t* Task group a validation failed: 2 errors occurred:\n\t* \
+         Task group count can't be negative\n\t* Task x validation failed: 1 error occurred:\n\t* \
+         Missing task driver\n\n\n\n\n\t* Task group b validation failed: 2 errors occurred:\n\t* \
+         Task 2 redefines 'z' from task 1\n\t* Task z validation failed: 2 errors occurred:\n\t* \
+         Missing task driver\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\t* \
+         job priority must be between [1, 100]\n\t* ShutdownDelay must be a positive value\n\n"
+    );
+}
+
+// req: JS-004 (a negative task `ShutdownDelay` is the nested task item, a
+// negative group one the job-level text; recorded `task-delay`,
+// `group-delay`; plan Q144)
+#[test]
+fn negative_shutdown_delays_are_refused() {
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Tasks"][0]["ShutdownDelay"] = json!(-1);
+    assert_eq!(
+        validate(&canonicalize(&raw, "global").unwrap()),
+        [Problem::Group {
+            name: "g".into(),
+            problems: vec![Problem::Task {
+                name: "t".into(),
+                problems: vec![Problem::Text(
+                    "ShutdownDelay must be a positive value".into()
+                )],
+            }],
+        }]
+    );
+    let mut raw = valid();
+    raw["TaskGroups"][0]["ShutdownDelay"] = json!(-1);
+    assert_eq!(problems(&raw), ["ShutdownDelay must be a positive value"]);
+    // Zero and positive delays are fine.
+    for delay in [0, 1] {
+        let mut raw = valid();
+        raw["TaskGroups"][0]["ShutdownDelay"] = json!(delay);
+        raw["TaskGroups"][0]["Tasks"][0]["ShutdownDelay"] = json!(delay);
+        assert!(problems(&raw).is_empty(), "{delay}");
+    }
+}
+
+// req: JS-004 (the rules the `validation` recording shows, at their
+// bounds: `count-negative`, `priority-count`, `duplicate-task`, `no-driver`)
+#[test]
+fn the_recorded_rules_hold_at_their_bounds() {
+    for (priority, ok) in [(1, true), (100, true), (101, false), (-1, false)] {
+        let mut raw = valid();
+        raw["Priority"] = json!(priority);
+        let want: &[&str] = if ok {
+            &[]
+        } else {
+            &["job priority must be between [1, 100]"]
+        };
+        assert_eq!(problems(&raw), want, "{priority}");
+    }
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Count"] = json!(0);
+    assert!(problems(&raw).is_empty());
+    // A third task of the same name names the first.
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Tasks"] = json!([task("t"), task("u"), task("t"), task("u")]);
+    assert_eq!(
+        problems(&raw),
+        ["Task group g validation failed: 2 errors occurred:\n\t* \
+          Task 3 redefines 't' from task 1\n\t* Task 4 redefines 'u' from task 2\n\n"]
+    );
+}
+
+// req: JS-004 (an item's text: a plain item is itself, a nested one its
+// prefix and its list's frame)
+#[test]
+fn an_item_prints_its_nested_frame() {
+    assert_eq!(Problem::Text("x".into()).text(), "x");
+    let task = Problem::Task {
+        name: "t".into(),
+        problems: vec![Problem::Text("x".into()), Problem::Text("y".into())],
+    };
+    assert_eq!(
+        task.text(),
+        "Task t validation failed: 2 errors occurred:\n\t* x\n\t* y\n\n"
+    );
+    let group = Problem::Group {
+        name: "g".into(),
+        problems: vec![task],
+    };
+    assert_eq!(
+        multierror(&[group]),
+        "1 error occurred:\n\t* Task group g validation failed: 1 error occurred:\n\t* \
+         Task t validation failed: 2 errors occurred:\n\t* x\n\t* y\n\n\n\n\n\n"
     );
 }
