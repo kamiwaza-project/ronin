@@ -181,8 +181,6 @@ static MEMORY_USED: LazyLock<Regex> =
 /// `%2F`), then `periodic-<launch time>` or `dispatch-<launch time>-<random>`.
 static CHILD_JOB: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(periodic|dispatch)-1\d{9}(-[0-9a-f]{8})?\b"));
-/// A monitor's allocation line (`    <time>: Allocation "<id8>" created: …`).
-static ALLOC_LINE: LazyLock<Regex> = LazyLock::new(|| compile(r#"^    \S+: Allocation ""#));
 /// A blocking query's index (Q15).
 static QUERY_INDEX: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|&)index=(\d+)"));
 /// The indexes `job plan` prints.
@@ -280,20 +278,14 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let out = IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
+    IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
         if c[0].starts_with("127.") {
             c[0].to_owned()
         } else {
             DIGIT.replace_all(&c[0], "0").into_owned()
         }
-    });
-    // The monitor prints one poll's allocations in the API body's order,
-    // which is by random ID: each run of allocation lines is sorted.
-    let mut lines: Vec<&str> = out.split('\n').collect();
-    for run in lines.chunk_by_mut(|a, b| ALLOC_LINE.is_match(a) && ALLOC_LINE.is_match(b)) {
-        run.sort_unstable();
-    }
-    lines.join("\n")
+    })
+    .into_owned()
 }
 
 /// A JSON key's text decoded.
@@ -1603,14 +1595,12 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
     }
 
     #[test]
-    fn monitor_allocation_lines_are_sorted() {
-        // One poll's allocations come in the API body's order, by random ID.
+    fn monitor_allocation_lines_keep_their_order() {
+        // The reference printed the created allocation before the modified
+        // one whatever the body order (cli-job-writes/scale): kept as printed.
         let mut map = IdMap::default();
-        let text = "    t: Evaluation within deployment: \"d\"\n    t: Allocation \"b\" created: x\n    t: Allocation \"a\" modified: x\n    t: Evaluation status changed\n    t: Allocation \"z\" created\n";
-        assert_eq!(
-            normalize_cli(text, &mut map),
-            "    t: Evaluation within deployment: \"d\"\n    t: Allocation \"a\" modified: x\n    t: Allocation \"b\" created: x\n    t: Evaluation status changed\n    t: Allocation \"z\" created\n"
-        );
+        let text = "    t: Allocation \"b\" created: x\n    t: Allocation \"a\" modified: x\n";
+        assert_eq!(normalize_cli(text, &mut map), text);
     }
 
     #[test]

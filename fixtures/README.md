@@ -177,8 +177,10 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name` |
 | With `index_keys`: a raft index in a response body member under those keys, the `x-nomad-index` header, an `index=` query value, `job plan`'s `Job Modify Index: <n>` and `-check-index <n>` | its ascending rank among the recording's indexes, a number (0 stays 0; request bodies are left alone) |
 | A periodic or dispatched child job's launch time and random suffix (`periodic-1797800109`, `dispatch-1797800109-f4a2a04a`) | `periodic-1000000000`, `dispatch-1000000000-00000000` |
-| Adjacent monitor allocation lines (`    <time>: Allocation "…`), printed in the body's random ID order | sorted |
 | A JSON block in text output (a line `{` to the next line `}`) | its Go maps sorted like `-json` output |
+
+The monitor's allocation lines keep their order: the reference printed the `created` allocation before
+the `modified` one whatever the body's order (`cli-job-writes/scale`; provisional, `docs/protocol/cli.md`).
 
 A replay serves the bodies with each `<uuid:N>` restored to a fixed UUID (their 8-character
 prefixes must differ, or every `<id8:N>` collapses to the lowest N; so a recording whose UUIDs
