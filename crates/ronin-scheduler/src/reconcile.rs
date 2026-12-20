@@ -488,7 +488,8 @@ impl GroupCtx<'_> {
 
     /// Places new allocations up to `count` at the lowest free indexes;
     /// none while this version's deployment of the group failed (recorded
-    /// `backlog` `fd-evaluations`: the watcher's evaluation places 0).
+    /// with no allocation, `backlog` `fd-evaluations`: the watcher's
+    /// evaluation places 0; provisional beyond that, plan Q137).
     fn fill(&self, slots: &[Slot<'_>], count: usize, out: &mut Reconciled) -> usize {
         let failed = self
             .current

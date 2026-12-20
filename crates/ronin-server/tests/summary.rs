@@ -485,9 +485,10 @@ fn a_job_that_had_a_deployment_has_run() {
 }
 
 // req: STS-2 (a stopped system job is `dead` at once, without waiting
-// for its `job-deregister` evaluation: recorded `backlog` `jobs`, `sy`
-// dead at its stop's index 41; a sysbatch job waits, `sb` dead at 44;
-// plan Q134)
+// for its `job-deregister` evaluation or its live allocations: recorded
+// `backlog` `jobs`, `sy` dead at its stop's index 41, and observed on the
+// 2.0.7 reference with a running allocation (docs/protocol/http-api.md,
+// Backlog); a sysbatch or service job waits, `sb` dead at 44; plan Q137)
 #[test]
 fn a_stopped_system_job_is_dead_at_once() {
     for (kind, want) in [
@@ -495,23 +496,84 @@ fn a_stopped_system_job_is_dead_at_once() {
         ("sysbatch", "pending"),
         ("service", "pending"),
     ] {
-        let stopped = Job {
-            stop: true,
-            r#type: kind.into(),
-            ..job(&["g"])
-        };
-        let stop = Evaluation {
-            triggered_by: "job-deregister".into(),
-            ..eval("s", "pending", 1, &[])
-        };
-        let store = store_with(stopped, vec![], vec![stop]);
-        let s = store.reader().snapshot();
-        assert_eq!(
-            job_status(&s, s.job("default", "web").unwrap()),
-            want,
-            "{kind}"
-        );
+        for allocs in [vec![], vec![alloc("a", "g", "running")]] {
+            let live = !allocs.is_empty();
+            let stopped = Job {
+                stop: true,
+                r#type: kind.into(),
+                status: if live { "running" } else { "pending" }.into(),
+                ..job(&["g"])
+            };
+            let stop = Evaluation {
+                triggered_by: "job-deregister".into(),
+                ..eval("s", "pending", 1, &[])
+            };
+            let store = store_with(stopped, allocs, vec![stop]);
+            let s = store.reader().snapshot();
+            let want = if live && kind != "system" {
+                "running"
+            } else {
+                want
+            };
+            assert_eq!(
+                job_status(&s, s.job("default", "web").unwrap()),
+                want,
+                "{kind}, live allocation: {live}"
+            );
+        }
     }
+}
+
+// req: STS-4 (so the namespace and node pool of a stopped system job
+// whose allocation still runs can be deleted: the job is `dead`; plan
+// Q137, provisional: the deletes themselves were not probed)
+#[test]
+fn a_stopped_system_jobs_namespace_and_pool_can_be_deleted() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    txn.upsert_namespace(ronin_structs::Namespace {
+        name: "ns2".into(),
+        ..Default::default()
+    });
+    txn.upsert_node_pool(ronin_structs::NodePool {
+        name: "p2".into(),
+        ..Default::default()
+    });
+    txn.upsert_job(Job {
+        namespace: "ns2".into(),
+        node_pool: "p2".into(),
+        r#type: "system".into(),
+        status: "running".into(),
+        ..job(&["g"])
+    });
+    txn.upsert_alloc(Allocation {
+        namespace: "ns2".into(),
+        ..alloc("a", "g", "running")
+    });
+    txn.commit();
+    let mut txn = store.txn(2).unwrap();
+    let stop = Write::Deregister {
+        namespace: "ns2".into(),
+        job_id: "web".into(),
+        purge: false,
+        eval_id: "stop".into(),
+    };
+    apply(&mut txn, stop, 0).unwrap();
+    for w in [
+        Write::DeleteNamespace {
+            name: "ns2".into(),
+            region: "global".into(),
+        },
+        Write::DeleteNodePool {
+            name: "p2".into(),
+            region: "global".into(),
+        },
+    ] {
+        apply(&mut txn, w, 0).unwrap();
+    }
+    txn.commit();
+    let s = store.reader().snapshot();
+    assert!(s.namespace("ns2").is_none() && s.node_pool("p2").is_none());
 }
 
 // req: STS-2 (a stopped job keeps its status while its `job-deregister`

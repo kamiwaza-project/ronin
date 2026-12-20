@@ -144,6 +144,23 @@ pub fn process<V: ClusterView>(
     Ok((plan, outcome))
 }
 
+/// The type whose scheduler runs `eval` of `job`. For a stopped or gone
+/// job the evaluation's type picks it: a stopped system job's
+/// `job-deregister` evaluation is `service` and runs the service scheduler
+/// (recorded `backlog` `sy-stop-done`, `sb-stop-done`). A live job's own
+/// type decides, so a `service` evaluation never runs the service
+/// scheduler on a live system job (provisional, plan Q137); so does an
+/// evaluation without a type.
+fn scheduler_kind<'a>(job: Option<&'a Job>, eval: &'a Evaluation) -> &'a str {
+    let job_type = job.map_or("", |j| j.r#type.as_str());
+    let live = job.is_some_and(|j| !j.stop);
+    if live || eval.r#type.is_empty() {
+        job_type
+    } else {
+        eval.r#type.as_str()
+    }
+}
+
 /// The job's reconciled allocations, and whether it is a system job.
 fn reconciled<V: ClusterView>(
     view: &V,
@@ -151,14 +168,7 @@ fn reconciled<V: ClusterView>(
 ) -> Result<(Reconciled, bool), Unsupported> {
     let eval = input.eval;
     let job_type = input.job.map_or("", |j| j.r#type.as_str());
-    // The evaluation's type picks the scheduler: a stopped system job's
-    // `job-deregister` evaluation is `service` and runs the service
-    // scheduler (recorded `backlog` `sy-stop-done`, `sb-stop-done`).
-    let kind = if eval.r#type.is_empty() {
-        job_type
-    } else {
-        eval.r#type.as_str()
-    };
+    let kind = scheduler_kind(input.job, eval);
     let known = |t: &str| SYSTEM_TYPES.contains(&t) || GENERIC_TYPES.contains(&t);
     if let Some(unknown) = [job_type, kind].into_iter().find(|t| !known(t)) {
         return Err(Unsupported::JobType(unknown.to_owned()));

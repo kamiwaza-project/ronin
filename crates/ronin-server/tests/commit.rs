@@ -1186,8 +1186,9 @@ mod outbox_parts {
                 submit_time: 3,
                 ..rev(0)
             });
-            // Both pending, as the refresh will find the job, so only the
-            // revert sets its index.
+            // Both pending; the revert's write refreshes the job to `dead`
+            // (it had a deployment and nothing waits, plan Q137), at that
+            // write's own index.
             let current = Job {
                 create_index: 2,
                 status: "pending".into(),

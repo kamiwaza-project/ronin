@@ -1218,6 +1218,23 @@ mod dispatch {
             assert_eq!(job["Stop"], true);
         }
 
+        // req: API-001 (plan Q136: `SUB_ROUTES` names every
+        // `/v1/job/{job_id}/…` route the router serves, and nothing else)
+        #[test]
+        fn sub_routes_match_the_router() {
+            let source = include_str!("../src/lib.rs");
+            let re = regex::Regex::new(r#""/v1/job/\{job_id\}/([^"]+)""#).unwrap();
+            let mut routed: Vec<&str> = re
+                .captures_iter(source)
+                .map(|c| c.get(1).unwrap().as_str())
+                .collect();
+            routed.sort_unstable();
+            routed.dedup();
+            let mut listed = ronin_http::job_paths::SUB_ROUTES.to_vec();
+            listed.sort_unstable();
+            assert_eq!(routed, listed);
+        }
+
         // req: API-001 (plan Q136: the ID before a sub-route's name, or the
         // whole rest, has its `/` encoded; other paths are left alone)
         #[test]

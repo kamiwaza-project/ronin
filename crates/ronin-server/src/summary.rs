@@ -22,12 +22,15 @@
 //!   or blocked or nothing ran yet; `dead` once all its allocations are
 //!   terminal, and still `dead` (or, from `running`, now `dead`) once they
 //!   are collected; `dead` too without allocations once it had a
-//!   deployment and nothing waits (recorded `backlog` `fd-dead`: a failed
-//!   deployment's job, plan Q134);
+//!   deployment and nothing waits (ronin's reading of the recorded
+//!   `backlog` `fd-dead`, a failed deployment's job; provisional, plan
+//!   Q137);
 //! - a stopped job keeps its status while a `job-deregister` evaluation
 //!   of it is pending, and is `dead` after (`events.json`, indexes 28 and
 //!   30), also when that evaluation fails; a stopped system job (not
-//!   sysbatch) is `dead` at once (recorded `backlog` `jobs`, plan Q134);
+//!   sysbatch) is `dead` at once, also with live allocations (recorded
+//!   `backlog` `jobs`, and a 2.0.7 probe, `docs/protocol/http-api.md`;
+//!   plan Q137);
 //! - the status is recomputed with the summary: on a write that touches
 //!   the job, its evaluations or its allocations, or that ends one of its
 //!   deployments (provisional), not on a deployment's other writes (the
@@ -46,7 +49,7 @@ use crate::deployments::TERMINAL as DEPLOYMENT_TERMINAL;
 use crate::eval_writes::TRIGGER_JOB_DEREGISTER;
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
 
-/// The system job type, whose stop does not wait (plan Q134).
+/// The system job type, whose stop does not wait (plan Q137).
 const JOB_SYSTEM: &str = "system";
 
 /// Job status: waiting to run.
@@ -140,8 +143,9 @@ pub fn status_after_eval_delete(state: &State, job: &Job) -> &'static str {
 
 /// [`job_status`], with `ran` saying the job counts as having run.
 fn status_of(state: &State, job: &Job, ran: bool) -> &'static str {
-    // A stopped system job does not wait for its evaluation (recorded
-    // `backlog` `jobs`: `sy` dead at its stop's index).
+    // A stopped system job waits neither for its evaluation nor for its
+    // allocations (recorded `backlog` `jobs`: `sy` dead at its stop's
+    // index; a 2.0.7 probe with a running allocation, plan Q137).
     if job.stop && job.r#type == JOB_SYSTEM {
         return JOB_DEAD;
     }
@@ -175,8 +179,8 @@ fn status_of(state: &State, job: &Job, ran: bool) -> &'static str {
         .evals_by_job(&job.namespace, &job.id)
         .any(|e| e.status == EVAL_PENDING || e.status == EVAL_BLOCKED);
     // Without allocations, a job that ran (its allocations collected, or
-    // a deployment of it: recorded `backlog` `fd-dead`) stays dead; one
-    // that never ran is pending.
+    // any deployment of it: ronin's reading of `backlog` `fd-dead`,
+    // provisional, plan Q137) stays dead; one that never ran is pending.
     let ran = ran
         || !allocs.is_empty()
         || job.status == JOB_RUNNING

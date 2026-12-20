@@ -624,6 +624,50 @@ fn a_service_deregister_of_a_system_job_runs_the_service_scheduler() {
         assert_eq!((g.place, g.stop, g.ignore), (0, 0, 0), "{kind}");
         assert_eq!(o.queued.get("g"), Some(&0), "{kind}");
         assert_eq!(o.status, EvalStatus::Complete);
+        // An evaluation without a type falls back to the job's: the
+        // system scheduler, which annotates no group of a stopped job.
+        let untyped = Evaluation {
+            r#type: String::new(),
+            ..e.clone()
+        };
+        let input = EvalInput {
+            eval: &untyped,
+            ..input
+        };
+        let (_, o) = process(&nodes(2), &input, &Seeded::new(1)).unwrap();
+        let desired = o.annotations.desired_tg_updates.unwrap_or_default();
+        assert!(!desired.contains_key("g"), "{kind}");
+    }
+}
+
+// req: SCH-001 (a system job stopped and registered again before its
+// `service` `job-deregister` evaluation runs is live: the system scheduler
+// places it on every node, not `Count` allocations as the service
+// scheduler would; plan Q137, provisional, consistent with the 2.0.7
+// probe in docs/protocol/http-api.md)
+#[test]
+fn a_service_deregister_of_a_live_system_job_runs_the_system_scheduler() {
+    for kind in ["system", "sysbatch"] {
+        let j = job(kind, vec![group("g", 100)]);
+        let e = Evaluation {
+            triggered_by: "job-deregister".into(),
+            ..eval("service")
+        };
+        let input = EvalInput {
+            eval: &e,
+            job: Some(&j),
+            deployment: None,
+            params: SchedulerParams {
+                algorithm: Algorithm::Binpack,
+                oversubscription: false,
+                node_limit: 100,
+                preemption: ronin_scheduler::select::Preemption::default(),
+            },
+            now: NOW,
+        };
+        let (p, o) = process(&nodes(3), &input, &Seeded::new(1)).unwrap();
+        assert_eq!(placed(&p), ["n0", "n1", "n2"], "{kind}");
+        assert_eq!(o.status, EvalStatus::Complete);
     }
 }
 

@@ -295,6 +295,10 @@ How the scenarios avoid the reference's races:
   - the stopped system job `sy` is `dead` at its stop's index 41, while the sysbatch job `sb` turns `dead` at its stop's completion, 44 (`jobs`);
   - the `job-deregister` evaluations of the system and sysbatch stops annotate the group with zeros and queue 0, as the service scheduler does for a stopped job (`sy-stop-done`, `sb-stop-done`);
   - a job `Update` of `{"MaxParallel": 0}` reads back with `Stagger` 0, while its group's update has the defaults, `Stagger` 30 s included (`mp0-read`); `{"MaxParallel": 1}` gets `Stagger` 30 s (`system` `svc-dead`).
+- **System jobs and their stops** (observed with `curl` on the 2.0.7 dev reference, 2026-12-20, black-box; not in a recording):
+  - A system job in the empty pool `empty`, before any stop: its `job-register` evaluation is `complete` with `QueuedAllocations {"g": 0}` and no blocked evaluation, and the job is `running`. So `sy` was `running` before its stop (`jobs`: `dead` at the stop's index 41).
+  - A system job in the pool `default` with one allocation running on the dev client, stopped with the broker paused: the job is `dead` at once (`Stop: true`) while its allocation is still `ClientStatus` `running`, `DesiredStatus` `run`, and the `job-deregister` evaluation is pending. Once the broker resumes, the allocation goes `complete`/`stop`. A stopped system job is `dead` at once, live allocations or not.
+  - A system job stopped and registered again before its `service`-typed `job-deregister` evaluation runs (broker paused): after the resume every evaluation completes, and the job is `running` with one allocation of version 2. With one node this cannot show which scheduler ran the deregister evaluation.
 
 ## Covered routes
 
