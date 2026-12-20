@@ -119,8 +119,19 @@ Known gap (ronin, C1): `-tls-server-name` / `NOMAD_TLS_SERVER_NAME` is read but 
 
 `eval list -per-page 1` prints the table, a blank line, `Results have been paginated. To get the next page run:`, a blank line, and `nomad eval list -per-page 1 -page-token <token>`, where the token is the answer's `X-Nomad-NextToken` header (`<CreateIndex>.<ID>` of the next evaluation) (`cli-lists/eval-list-per-page`).
 
+## Built in ronin
+
+C1 of the CLI core plan builds these, and every recorded step above replays clean against them (`compat-cli`):
+
+- `status` and `job status` without an ID: the job list, `No running jobs`, the `Namespace` column with `-namespace=*`, `Submit Date` in the time zone `TZ` names (empty or unknown: UTC; unset: the system's). `status -ui` is accepted and opens nothing.
+- `job status <id>`: the prefix lookup `GET /v1/jobs?per_page=20&prefix=<id>` only; no match prints `No job(s) with prefix or ID "<id>" found`, exit 1 (unrecorded, provisional). The job view is C2.
+- `eval list` with `-verbose`, `-json`, `-t`, `-per-page`, `-page-token`, `-filter`, `-job` and `-status`. `-page-token` and `-filter` go out as the `next_token` and `filter` query parameters of the public API docs (unrecorded).
+- `node status` without an ID, with `-verbose`, `-json` and `-t`.
+
+**`eval list` order (provisional):** ronin reverses the API body. That matches every recording; sorting by `CreateIndex` would too, see Open.
+
 ## Open
 
-- How `eval list` orders evaluations beyond two (sort by `CreateIndex` or reversal).
+- How `eval list` orders evaluations beyond two (sort by `CreateIndex` or reversal); ronin reverses until a recording tells.
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (`<ago>`), colour and terminal width: no recorded step prints them.

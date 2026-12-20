@@ -1,19 +1,30 @@
 //! The commands that talk to an agent, each with its flags
 //! (`docs/protocol/cli.md`; flag names from the public command docs).
 //!
-//! C1 Task 3 builds the frame: flags, the global options, the argument
-//! checks and the requests' error texts. `status` and `job status` answer
-//! an empty job list; every other output comes with the output kit and the
-//! list commands (C1 Task 5) and answers [`ERR_NOT_BUILT`] until then.
+//! C1 builds the lists: `status` and `job status` without an ID, `eval
+//! list` and `node status` without an ID. What later milestones build
+//! answers [`ERR_NOT_BUILT`] until then.
+
+mod eval_list;
+mod job_status;
+mod node_status;
+mod status;
 
 use std::io::Write;
 
 use ronin_api::Client;
+use serde_json::Value;
+use tokio::runtime::Runtime;
 
 use crate::flags::go_bool;
 use crate::global::Global;
-use crate::output;
+use crate::output::{self, Format};
 use crate::report;
+
+pub use eval_list::{ERR_QUERYING_EVALS, HINT_EVALS, NO_EVALS, PAGINATED, eval_list};
+pub use job_status::{ERR_NO_JOB, job_status};
+pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
+pub use status::status;
 
 /// What a command that is not built yet answers (exit 1).
 ///
@@ -56,6 +67,10 @@ pub struct StatusArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub verbose: Option<bool>,
+    /// Accepted and ignored: ronin opens no browser (CLI core plan Q10).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub ui: Option<bool>,
     /// A job, allocation, evaluation, deployment or node, by ID or prefix.
     #[arg(value_name = "identifier")]
     pub args: Vec<String>,
@@ -143,63 +158,21 @@ pub struct NodeStatusArgs {
 }
 
 /// The environment a command reads its variables from.
+/// The environment a command reads its variables from.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// `status`: the job list without an argument.
-pub fn status(a: &StatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    jobs(&a.args, &a.global, ERR_STATUS_ARGS, env, out, err)
-}
-
-/// `job status`: the job list without an argument.
-pub fn job_status(a: &JobStatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    jobs(&a.args, &a.global, ERR_JOB_STATUS_ARGS, env, out, err)
-}
-
-/// `status` and `job status`: the job list without an argument, `too_many`
-/// with more than one.
-fn jobs(
-    args: &[String],
-    global: &Global,
-    too_many: &str,
-    env: Env<'_>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> u8 {
-    match args.len() {
-        0 => match connect(global, env) {
-            Ok((rt, client)) => {
-                let code = list_jobs(&rt.block_on(client.get("/v1/jobs", &[])), out, err);
-                // `job status` with hints on is unrecorded; it gets the hint
-                // `status` gets, as `status` without an argument is `job status`.
-                if code == 0
-                    && output::hints_on(env)
-                    && let Some(base) = rt.block_on(output::ui_base(&client))
-                {
-                    output::hint(err, HINT_JOBS, &format!("{base}/ui/jobs"));
-                }
-                code
-            }
-            Err(e) => report(err, &format!("{ERR_CLIENT} {e}")),
-        },
-        1 => report(err, ERR_NOT_BUILT),
-        _ => report(err, &format!("{too_many}\n{HELP_HINT_STATUS}")),
-    }
-}
-
 /// The client for the global options, and the current-thread runtime its
-/// requests run on.
+/// requests run on; the error is the line to print.
 // coverage-exempt: OS glue; building a current-thread runtime fails only when
 // the OS refuses its I/O driver, which no test can arrange (the client error
 // is tested by unusable_tls_files_are_client_errors).
 #[cfg_attr(coverage_nightly, coverage(off))]
-fn connect(
-    global: &Global,
-    env: Env<'_>,
-) -> Result<(tokio::runtime::Runtime, Client), Box<dyn std::error::Error>> {
-    let client = Client::new(global.config(env))?;
+fn connect(global: &Global, env: Env<'_>) -> Result<(Runtime, Client), String> {
+    let client = Client::new(global.config(env)).map_err(|e| format!("{ERR_CLIENT} {e}"))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+        .map_err(|e| format!("{ERR_CLIENT} {e}"))?;
     Ok((rt, client))
 }
 
@@ -209,25 +182,64 @@ fn connect(
 /// Provisional: no recording uses TLS.
 pub const ERR_CLIENT: &str = "Error initializing client:";
 
-/// The answer to `GET /v1/jobs`: [`NO_RUNNING_JOBS`] for an empty list.
-fn list_jobs(
-    answer: &Result<ronin_api::Response, ronin_api::ApiError>,
+/// `GET <path>` of a list: its items and the next page's token. The error
+/// is the line to print, `what` and the error.
+fn get_list(
+    rt: &Runtime,
+    client: &Client,
+    path: &str,
+    query: &[(&str, String)],
+    what: &str,
+) -> Result<(Vec<Value>, Option<String>), String> {
+    let resp = rt
+        .block_on(client.get(path, query))
+        .map_err(|e| format!("{what} {e}"))?;
+    // The decode error's text is provisional: no recording has a body that
+    // is no JSON array.
+    let items = serde_json::from_slice(&resp.body).map_err(|e| format!("{what} {e}"))?;
+    Ok((items, resp.next_token))
+}
+
+/// What `-json` or `-t` print for `items` as the reference's Go type `ty`;
+/// `None` for a table.
+fn formatted(format: &Format, items: &[Value], ty: &str) -> Option<Result<String, String>> {
+    let items = Value::Array(items.to_vec());
+    match format {
+        Format::Table => None,
+        Format::Json => Some(Ok(output::go_json(&items, Some(ty)))),
+        Format::Template(t) => Some(output::render_template(t, &output::fill(&items, Some(ty)))),
+    }
+}
+
+/// Prints `text` on stdout, then, with hints on, the hint `hint` names:
+/// its text and the Web UI page.
+fn finish(
+    text: &str,
+    hint: Option<(&str, &str)>,
+    (rt, client): &(Runtime, Client),
+    env: Env<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let resp = match answer {
-        Ok(r) => r,
-        Err(e) => return report(err, &format!("{ERR_QUERYING_JOBS} {e}")),
-    };
-    // The decode error's text is provisional: no recording has a body that
-    // is no JSON array.
-    match serde_json::from_slice::<Vec<serde_json::Value>>(&resp.body) {
-        Ok(jobs) if jobs.is_empty() => match writeln!(out, "{NO_RUNNING_JOBS}") {
-            Ok(()) => 0,
-            Err(e) => report(err, &e.to_string()),
-        },
-        Ok(_) => report(err, ERR_NOT_BUILT),
-        Err(e) => report(err, &format!("{ERR_QUERYING_JOBS} {e}")),
+    if let Err(e) = write!(out, "{text}") {
+        return report(err, &e.to_string());
+    }
+    if let Some((what, page)) = hint
+        && output::hints_on(env)
+        && let Some(base) = rt.block_on(output::ui_base(client))
+    {
+        output::hint(err, what, &format!("{base}/ui/{page}"));
+    }
+    0
+}
+
+/// A table cell: a string as it is, a missing value empty, any other value
+/// as its JSON text (`50`, `false`).
+fn cell(item: &Value, key: &str) -> String {
+    match item.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        None | Some(Value::Null) => String::new(),
+        Some(v) => v.to_string(),
     }
 }
 
@@ -251,9 +263,12 @@ mod tests {
                     line.clear();
                 }
                 let mut stream = stream;
+                // A body may start with header lines, ended by a blank line.
+                let (head, body) = body.split_at(body.find("\r\n\r\n").map_or(0, |i| i + 2));
+                let body = body.trim_start_matches("\r\n");
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -281,11 +296,6 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(job_list("[]", &mut out), (0, String::new()));
         assert_eq!(String::from_utf8(out).unwrap(), "No running jobs\n");
-
-        let mut out = Vec::new();
-        let (code, err) = job_list(r#"[{"ID":"web"}]"#, &mut out);
-        assert_eq!((code, err), (1, format!("{ERR_NOT_BUILT}\n")));
-        assert_eq!(out, b"");
 
         let (code, err) = job_list("{}", &mut Vec::new());
         assert_eq!(code, 1);
@@ -360,6 +370,239 @@ mod tests {
         assert!(
             err.starts_with("Error initializing client: /nonexistent/ca.pem"),
             "{err}"
+        );
+    }
+
+    use crate::Outcome::{self, Exit};
+
+    /// `ronin <args>` against an agent answering `bodies`, hints on:
+    /// exit code, stdout, stderr.
+    fn ronin(args: &[&str], bodies: Vec<&'static str>) -> (Outcome, String, String) {
+        let addr = serve(bodies);
+        ronin_env(args, &|k| (k == "NOMAD_ADDR").then(|| addr.clone()))
+    }
+
+    /// `ronin <args>` with `env`: exit code, stdout, stderr.
+    fn ronin_env(args: &[&str], env: Env<'_>) -> (Outcome, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let words = std::iter::once("ronin").chain(args.iter().copied());
+        let code = crate::run(words, env, &mut out, &mut err);
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    /// `ronin <args>` against an agent answering `body`, hints off.
+    fn quiet(args: &[&str], body: &'static str) -> (Outcome, String, String) {
+        let addr = serve(vec![body]);
+        ronin_env(args, &|k| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "NOMAD_CLI_SHOW_HINTS" => Some("0".into()),
+            _ => None,
+        })
+    }
+
+    // req: CLI-002 (an empty job list prints No running jobs and the hint,
+    // cli-lists/empty-status)
+    #[test]
+    fn empty_job_list() {
+        let (code, out, err) = ronin(&["job", "status"], vec!["[]", "{}"]);
+        assert_eq!((code, out.as_str()), (Exit(0), "No running jobs\n"));
+        assert!(
+            err.starts_with(&format!("\n\n==> {HINT_JOBS}: http://")),
+            "{err}"
+        );
+    }
+
+    // req: CLI-002 (an empty evaluation list prints No evals found and no
+    // hint, cli-lists/empty-eval-list)
+    #[test]
+    fn empty_eval_list() {
+        let (code, out, err) = ronin(&["eval", "list"], vec!["[]"]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Exit(0), "No evals found\n", "")
+        );
+    }
+
+    // req: CLI-001 (the eval list flags become the query; a failed list
+    // request names what it lists)
+    #[test]
+    fn list_requests_and_their_errors() {
+        let env = |k: &str| (k == "NOMAD_ADDR").then(|| "nope://x".to_owned());
+        let scheme = "unsupported protocol scheme \"nope\"\n";
+        for (args, want) in [
+            (
+                &[
+                    "eval",
+                    "list",
+                    "-filter",
+                    "a==b",
+                    "-page-token",
+                    "t",
+                    "-per-page",
+                    "2",
+                ][..],
+                "Error querying evaluations: Get \"nope://x/v1/evaluations?filter=a%3D%3Db&next_token=t&per_page=2\": ",
+            ),
+            (
+                &["node", "status"],
+                "Error querying nodes: Get \"nope://x/v1/nodes\": ",
+            ),
+            (
+                &["job", "status", "web"],
+                "Error querying jobs: Get \"nope://x/v1/jobs?per_page=20&prefix=web\": ",
+            ),
+        ] {
+            assert_eq!(
+                ronin_env(args, &env),
+                (Exit(1), String::new(), format!("{want}{scheme}"))
+            );
+        }
+    }
+
+    // req: CLI-002 (job status <id> looks the prefix up; no match is an
+    // error)
+    #[test]
+    fn job_prefix_lookup() {
+        let (code, out, err) = quiet(&["job", "status", "web"], "[]");
+        assert_eq!((code, out.as_str()), (Exit(1), ""));
+        assert_eq!(err, "No job(s) with prefix or ID \"web\" found\n");
+        let (code, _, err) = quiet(&["job", "status", "web"], r#"[{"ID":"web"}]"#);
+        assert_eq!((code, err), (Exit(1), format!("{ERR_NOT_BUILT}\n")));
+        // -ui is accepted and opens nothing.
+        assert_eq!(quiet(&["status", "-ui"], "[]").0, Exit(0));
+    }
+
+    // req: CLI-003 (table cells: short node IDs, placement failures, a
+    // missing value; format errors after the request)
+    #[test]
+    fn list_cells_and_format_errors() {
+        let (code, out, _) = quiet(
+            &["eval", "list"],
+            r#"[{"ID":"0123456789","NodeID":"abcdefghij","FailedTGAllocs":{"g":{}}}]"#,
+        );
+        assert_eq!(code, Exit(0));
+        assert_eq!(
+            out.lines()
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["01234567", "abcdefgh", "true"]
+        );
+        let (code, out, _) = quiet(
+            &["eval", "list", "-verbose"],
+            r#"[{"NodeID":"abcdefghij","FailedTGAllocs":{}}]"#,
+        );
+        assert_eq!(code, Exit(0));
+        assert_eq!(
+            out.lines()
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["abcdefghij", "false"]
+        );
+        let (_, out, _) = quiet(&["node", "status"], r#"[{"NodeClass":"gpu"}]"#);
+        assert!(out.contains("  gpu  "), "{out}");
+        let (code, out, err) = ronin(&["node", "status"], vec!["[]", "{}"]);
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.starts_with("ID  Node Pool  DC  Name  Class  Drain"),
+            "{out}"
+        );
+        assert!(err.contains(HINT_NODES), "{err}");
+        let (code, _, err) = quiet(&["node", "status", "-json", "-t", "x"], "[]");
+        assert_eq!(
+            (code, err.as_str()),
+            (
+                Exit(1),
+                "Both json and template formatting are not allowed\n"
+            )
+        );
+        let (code, _, err) = quiet(&["eval", "list", "-json", "-t", "x"], "[]");
+        assert_eq!(
+            (code, err.as_str()),
+            (
+                Exit(1),
+                "Both json and template formatting are not allowed\n"
+            )
+        );
+        assert_eq!(
+            quiet(&["node", "status", "-json"], "[]"),
+            (Exit(0), "[]\n".to_owned(), String::new())
+        );
+        let (code, _, err) = quiet(&["node", "status", "-t", "{{"], "[]");
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error formatting the data:"), "{err}");
+        let (code, _, err) = quiet(&["eval", "list", "-t", "{{"], "[]");
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error formatting the data:"), "{err}");
+    }
+
+    // req: CLI-002 (unusable TLS files fail every list before a request)
+    #[test]
+    fn list_client_errors() {
+        let ca = "-ca-cert=/nonexistent";
+        for args in [
+            &["eval", "list", ca][..],
+            &["node", "status", ca],
+            &["job", "status", ca, "x"],
+        ] {
+            let (code, _, err) = ronin_env(args, &|_| None);
+            assert_eq!(code, Exit(1));
+            assert!(err.starts_with("Error initializing client:"), "{err}");
+        }
+    }
+
+    // req: CLI-003 (the list tables' optional columns and the pagination
+    // footer, cli-lists/status-all-namespaces, node-status-verbose,
+    // eval-list-per-page)
+    #[test]
+    fn optional_columns_and_footer() {
+        let addr = serve(vec![
+            r#"[{"ID":"web","Namespace":"ns","Type":"batch","Priority":50,"Status":"running","SubmitTime":0}]"#,
+        ]);
+        let env = |k: &str| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "NOMAD_CLI_SHOW_HINTS" => Some("0".into()),
+            "TZ" => Some(String::new()),
+            _ => None,
+        };
+        let (code, out, _) = ronin_env(&["status", "-namespace=*"], &env);
+        assert_eq!(code, Exit(0));
+        assert_eq!(
+            out.lines().nth(1).unwrap(),
+            "web  ns         batch  50        running  1970-01-01T00:00:00Z"
+        );
+        // Without TZ the system's zone applies; the date is there.
+        let (_, out, _) = quiet(&["status"], r#"[{"ID":"web","SubmitTime":0}]"#);
+        assert!(out.contains("web  "), "{out}");
+        let (_, out, _) = quiet(
+            &["node", "status", "-verbose"],
+            r#"[{"ID":"0123456789","Address":"10.0.0.1","Version":"2.0.7"}]"#,
+        );
+        assert_eq!(
+            out.lines()
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["0123456789", "<none>", "10.0.0.1", "2.0.7"]
+        );
+        let (_, out, _) = quiet(
+            &["eval", "list", "-per-page", "1"],
+            "X-Nomad-NextToken: 9.x\r\n\r\n[{\"ID\":\"0123456789\"}]",
+        );
+        assert!(out.contains("  <none>  "), "{out}");
+        assert!(
+            out.ends_with(&format!(
+                "\n\n{PAGINATED}\n\nnomad eval list -per-page 1 -page-token 9.x\n"
+            )),
+            "{out}"
         );
     }
 

@@ -2,28 +2,5 @@
 # skips until the named milestone of the CLI core plan builds what they need.
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
-
-[cli-lists]
-empty-eval-list = "C1 Task 5"
-empty-eval-list-json = "C1 Task 5"
-empty-node-status = "C1 Task 5"
-status = "C1 Task 5"
-job-status = "C1 Task 5"
-status-time-zone = "C1 Task 5"
-status-all-namespaces = "C1 Task 5"
-status-verbose = "C1 Task 5"
-status-double-dash-verbose = "C1 Task 5"
-eval-list = "C1 Task 5"
-eval-list-verbose = "C1 Task 5"
-eval-list-json = "C1 Task 5"
-eval-list-template = "C1 Task 5"
-eval-list-template-job-ids = "C1 Task 5"
-eval-list-json-and-template = "C1 Task 5"
-eval-list-bad-template = "C1 Task 5"
-eval-list-per-page = "C1 Task 5"
-eval-list-bogus-status = "C1 Task 5"
-eval-list-job = "C1 Task 5"
-node-status = "C1 Task 5"
-node-status-verbose = "C1 Task 5"
-node-status-json = "C1 Task 5"
-node-status-template = "C1 Task 5"
+#
+# Empty since C1: every recorded step replays clean.

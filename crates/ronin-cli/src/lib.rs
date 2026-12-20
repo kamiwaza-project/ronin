@@ -206,12 +206,12 @@ fn dispatch(
                 .map_or_else(|c| c, |a| commands::job_status(&a, env, out, err)),
         ),
         Leaf::EvalList => exit(
-            parse::<commands::EvalListArgs>(name, about, args, out, err)
-                .map_or_else(|c| c, |_| report(err, commands::ERR_NOT_BUILT)),
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::eval_list(&a, env, out, err)),
         ),
         Leaf::NodeStatus => exit(
-            parse::<commands::NodeStatusArgs>(name, about, args, out, err)
-                .map_or_else(|c| c, |_| report(err, commands::ERR_NOT_BUILT)),
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::node_status(&a, env, out, err)),
         ),
     }
 }
@@ -394,9 +394,9 @@ mod tests {
     fn unbuilt_commands_say_so() {
         for args in [
             &["ronin", "status", "web"][..],
-            &["ronin", "job", "status", "web"],
-            &["ronin", "eval", "list", "-per-page", "1"],
-            &["ronin", "node", "status", "-verbose"],
+            &["ronin", "job", "status", "-json"],
+            &["ronin", "job", "status", "-t", "x"],
+            &["ronin", "node", "status", "web"],
         ] {
             let (code, out, err) = run_args(args);
             assert_eq!(code, Outcome::Exit(1), "{args:?}");

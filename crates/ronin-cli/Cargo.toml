@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+jiff.workspace = true
 ronin-api = { path = "../ronin-api" }
 ronin-gotemplate = { path = "../ronin-gotemplate" }
 serde_json.workspace = true
