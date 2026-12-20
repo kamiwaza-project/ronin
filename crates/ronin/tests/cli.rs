@@ -22,13 +22,29 @@ fn version_command_succeeds() {
         ));
 }
 
+// req: CLI-002 (an unknown command exits 127 with the usage on stdout)
 #[test]
-fn unknown_command_fails_with_exit_code_1() {
+fn unknown_command_fails_with_exit_code_127() {
     ronin()
         .arg("nope")
         .assert()
+        .code(127)
+        .stdout(predicate::str::starts_with("Usage: ronin"))
+        .stderr("");
+}
+
+// req: CLI-001 (NOMAD_ADDR reaches the client through the process
+// environment)
+#[test]
+fn nomad_addr_comes_from_the_environment() {
+    ronin()
+        .args(["status"])
+        .env("NOMAD_ADDR", "nope://x")
+        .assert()
         .code(1)
-        .stderr(predicate::str::contains("nope"));
+        .stderr(
+            "Error querying jobs: Get \"nope://x/v1/jobs\": unsupported protocol scheme \"nope\"\n",
+        );
 }
 
 // req: ARC-1 (the agent command: only -dev)

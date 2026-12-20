@@ -9,6 +9,7 @@
 #   test [args]               cargo nextest run --workspace [args]
 #   cov [args]                coverage with gates (as in CI)
 #   compat-api [scenario...]  compat-api against a dev agent (default: the client-free scenarios)
+#   compat-cli [args]         compat-cli: the recorded CLI runs replayed against ronin
 #   e2e [args]                Playwright UI suite
 #   fuzz <target> [args]      cargo fuzz run <target> on the pinned nightly
 #   compose <args>            podman compose with devenv/compose.yaml
@@ -30,7 +31,7 @@ die() {
 }
 
 usage() {
-    sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # Read `key = "value"` from a flat TOML file.
@@ -194,6 +195,7 @@ case $cmd in
     test) run_in_container cargo nextest run --workspace "$@" ;;
     cov) run_in_container devenv/scripts/coverage.sh "$@" ;;
     compat-api) run_in_container devenv/scripts/compat-api.sh "$@" ;;
+    compat-cli) run_in_container devenv/scripts/compat-cli.sh "$@" ;;
     e2e)
         [ -f "$ROOT/ui/playwright.config.ts" ] || die "no UI E2E suite yet (ui/playwright.config.ts missing; spec 11 Phase 3)"
         # shellcheck disable=SC2016 # expanded inside the container

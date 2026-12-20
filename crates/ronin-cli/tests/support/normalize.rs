@@ -1,0 +1,210 @@
+//! The recordings' text normalisation, applied to ronin's output, and its
+//! inverse for the fake server's answers.
+//!
+//! The rules are those of `docs/protocol/cli.md` ("Recording procedure"),
+//! copied from the recorder because a crate cannot depend on `xtask`. Only
+//! the text rules are copied: ronin prints JSON with sorted keys, so the
+//! recorder's sorting of Go maps (`map_keys`) leaves ronin's output as it is.
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+fn compile(re: &str) -> Regex {
+    Regex::new(re).unwrap()
+}
+
+static UUID: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+});
+static ID8: LazyLock<Regex> = LazyLock::new(|| compile(r"\b[0-9a-f]{8}\b"));
+static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+});
+static UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1\d{18}\b"));
+static AGO: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h|d))+ ago\b"));
+static IPV4: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
+static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
+
+/// The date and time a masked RFC 3339 time shows.
+const MASKED_TIME: &str = "2000-01-01T00:00:00";
+/// The fraction a masked time with a fraction shows.
+const MASKED_FRACTION: &str = ".999999999";
+/// What masked Unix nanoseconds show.
+const MASKED_NANOS: &str = "1000000000000000000";
+
+/// The address the replay's output shows for the CLI's own address.
+pub const CLI_ADDR: &str = "<cli-addr>";
+
+/// UUIDs seen so far, numbered in order of appearance.
+#[derive(Debug, Default)]
+pub struct IdMap {
+    uuids: HashMap<String, usize>,
+}
+
+impl IdMap {
+    /// A map that already knows the restored UUIDs `1..=count` by their
+    /// numbers, so ronin's output numbers them as the recording does.
+    pub fn seeded(count: usize) -> IdMap {
+        let mut map = IdMap::default();
+        for n in 1..=count {
+            map.uuids.insert(uuid(n), n);
+        }
+        map
+    }
+
+    fn uuid(&mut self, uuid: &str) -> usize {
+        let next = self.uuids.len() + 1;
+        *self.uuids.entry(uuid.to_ascii_lowercase()).or_insert(next)
+    }
+
+    fn by_prefix(&self, prefix: &str) -> Option<usize> {
+        self.uuids
+            .iter()
+            .filter(|(uuid, _)| uuid.starts_with(prefix))
+            .map(|(_, n)| *n)
+            .min()
+    }
+}
+
+/// Normalises CLI output as the recorder does (`docs/protocol/cli.md`).
+pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
+    let out = UUID.replace_all(text, |c: &Captures<'_>| {
+        format!("<uuid:{}>", map.uuid(&c[0]))
+    });
+    let out = ID8.replace_all(&out, |c: &Captures<'_>| {
+        map.by_prefix(&c[0])
+            .map_or_else(|| c[0].to_owned(), |n| format!("<id8:{n}>"))
+    });
+    let out = RFC3339.replace_all(&out, |c: &Captures<'_>| {
+        let time = &c[0];
+        if time.starts_with("0001-01-01T00:00:00") {
+            return time.to_owned();
+        }
+        let rest = &time[MASKED_TIME.len()..];
+        let offset = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+        let fraction = if rest.len() > offset.len() {
+            MASKED_FRACTION
+        } else {
+            ""
+        };
+        format!("{MASKED_TIME}{fraction}{offset}")
+    });
+    let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
+    let out = AGO.replace_all(&out, "<ago>");
+    IPV4.replace_all(&out, |c: &Captures<'_>| {
+        if c[0].starts_with("127.") {
+            c[0].to_owned()
+        } else {
+            DIGIT.replace_all(&c[0], "0").into_owned()
+        }
+    })
+    .into_owned()
+}
+
+/// The concrete UUID served for `<uuid:n>`. Each has its own first eight
+/// characters, so that `<id8:n>` maps back to `n` alone.
+pub fn uuid(n: usize) -> String {
+    format!("{:08x}-1111-4222-8333-{n:012x}", 0xc0ff_ee00_usize + n)
+}
+
+/// The concrete time served for a masked RFC 3339 time, before its fraction
+/// and offset.
+const RESTORED_TIME: &str = "2026-12-20T15:18:10";
+/// The fraction served for a masked fraction.
+const RESTORED_FRACTION: &str = ".123456789";
+/// The Unix nanoseconds served for masked ones.
+const RESTORED_NANOS: &str = "1766243890123456789";
+
+static MASKED_ID: LazyLock<Regex> = LazyLock::new(|| compile(r"<(uuid|id8):(\d+)>"));
+static MASKED_RFC3339: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"2000-01-01T00:00:00(\.999999999)?(Z|[+-]\d{2}:\d{2})"));
+static MASKED_UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1000000000000000000\b"));
+
+/// Puts concrete values in place of the masks in recorded text: UUIDs and
+/// their prefixes, times (keeping fraction and offset) and Unix
+/// nanoseconds. Masked addresses (`00.00.0.0`) and `<volatile>` stay.
+pub fn restore(text: &str) -> String {
+    let out = MASKED_ID.replace_all(text, |c: &Captures<'_>| {
+        let full = uuid(c[2].parse().unwrap());
+        if &c[1] == "uuid" {
+            full
+        } else {
+            full[..8].to_owned()
+        }
+    });
+    let out = MASKED_RFC3339.replace_all(&out, |c: &Captures<'_>| {
+        let fraction = if c.get(1).is_some() {
+            RESTORED_FRACTION
+        } else {
+            ""
+        };
+        format!("{RESTORED_TIME}{fraction}{}", &c[2])
+    });
+    MASKED_UNIX_NANOS
+        .replace_all(&out, RESTORED_NANOS)
+        .into_owned()
+}
+
+/// The highest `N` of a `<uuid:N>` in `text`, 0 when there is none.
+pub fn uuid_count(text: &str) -> usize {
+    MASKED_ID
+        .captures_iter(text)
+        .filter_map(|c| c[2].parse().ok())
+        .max()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // req: CLI-003 (the replay's normalisation matches the recorder's)
+    #[test]
+    fn recorded_strings_round_trip() {
+        // From cli-lists: eval-list, status-time-zone, node-status-verbose,
+        // eval-list-per-page, eval-list-json and the node list body.
+        let recorded = [
+            "<id8:4>  50        job-register  a&b<c   default    <none>   complete  false\n",
+            "a&b<c  batch  50        running  2000-01-01T00:00:00+05:30\n",
+            "web    batch  50        running  2000-01-01T00:00:00Z\n",
+            "<uuid:2>  default    dc1  nomad-reference  <none>  00.00.0.0  2.0.7    false  eligible     ready\n",
+            "nomad eval list -per-page 1 -page-token 15.<uuid:4>\n",
+            "        \"CreateTime\": 1000000000000000000,\n",
+            "\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"",
+        ];
+        let count = recorded.iter().map(|t| uuid_count(t)).max().unwrap();
+        for text in recorded {
+            let served = restore(text);
+            assert!(
+                !served.contains("<uuid") && !served.contains("<id8"),
+                "{served}"
+            );
+            let mut map = IdMap::seeded(count);
+            assert_eq!(normalize_cli(&served, &mut map), text);
+        }
+    }
+
+    #[test]
+    fn rules_follow_the_recorder() {
+        let mut map = IdMap::default();
+        let text = "a 70d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d 70d5e321 deadbeef \
+                    0001-01-01T00:00:00Z 15s ago 1m3s ago 10.89.5.2:4647 127.0.0.1:4646";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "a <uuid:1> <id8:1> deadbeef 0001-01-01T00:00:00Z <ago> <ago> \
+             00.00.0.0:0000 127.0.0.1:4646"
+        );
+    }
+
+    #[test]
+    fn restored_prefixes_are_distinct() {
+        let prefixes: std::collections::HashSet<String> =
+            (1..=300).map(|n| uuid(n)[..8].to_owned()).collect();
+        assert_eq!(prefixes.len(), 300);
+        assert_eq!(uuid_count("no ids"), 0);
+    }
+}

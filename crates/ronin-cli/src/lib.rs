@@ -1,13 +1,22 @@
 //! ronin command-line interface (spec 04 §3).
 //!
-//! So far `ronin version` and `ronin agent -dev` (from the public `agent`
-//! command docs, jobs HTTP API plan Q20). Nomad-compatible commands follow
-//! once `docs/protocol/cli.md` exists (spec 02 §3).
+//! [`run`] reads a command line in the Go `flag` style of the reference CLI
+//! ([`flags`]), with the global options of [`global`], and runs the command
+//! (`docs/protocol/cli.md`). `ronin version` and `ronin agent -dev` are
+//! ronin's own (jobs HTTP API plan Q20); the API commands are in
+//! [`commands`]. Help and usage text is ronin's own (CR-6).
+
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::Write;
 
-use clap::{Parser, Subcommand};
+use clap::{ArgMatches, Args, Command, FromArgMatches};
+
+pub mod commands;
+pub mod flags;
+pub mod global;
 
 /// ronin version, from the package manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -20,45 +29,36 @@ pub const ERR_NOT_DEV: &str = "only -dev agents are supported yet";
 /// `ronin agent -config …` (provisional, plan Q20).
 pub const ERR_NO_CONFIG: &str = "-config is not supported yet";
 
-/// The `agent` flags that take a value: the word after them is never a
-/// flag.
-const AGENT_VALUE_FLAGS: &[&str] = &["bind", "region", "dc", "node", "config"];
+/// `run`, `job run`, `job plan` and `job validate` without `-json`
+/// (provisional, CLI core plan Q9: HCL jobspecs have their own plan).
+pub const ERR_HCL: &str = "Error: HCL jobspecs are not supported yet; use -json";
 
-#[derive(Debug, Parser)]
-#[command(name = "ronin", disable_version_flag = true)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Print the ronin version and the compatibility baseline.
-    Version,
-    /// Run an agent (only `-dev` so far).
-    Agent(AgentArgs),
-}
+/// Exit code without a command or for an unknown one
+/// (`cli-basics/no-command`, `cli-basics/unknown-command`).
+pub const EXIT_NO_COMMAND: u8 = 127;
 
 /// The `agent` command's flags (public `agent` command docs; plan Q20).
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct AgentArgs {
     /// Run a development agent.
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1, require_equals = true, default_value = "false",
+          default_missing_value = "true", value_parser = flags::go_bool,
+          action = clap::ArgAction::Set)]
     pub dev: bool,
     /// The address to bind to.
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub bind: Option<String>,
     /// The region.
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub region: Option<String>,
     /// The datacenter (not used yet).
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub dc: Option<String>,
     /// The node name (not used yet).
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub node: Option<String>,
     /// Configuration files or directories (not supported yet).
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub config: Vec<String>,
 }
 
@@ -71,95 +71,217 @@ pub enum Outcome {
     Agent(AgentArgs),
 }
 
+/// A command `ronin` runs, found by its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaf {
+    Version,
+    Agent,
+    Status,
+    JobStatus,
+    EvalList,
+    NodeStatus,
+}
+
+/// The commands without a group: name, command, summary (ronin's words).
+const TOP: &[(&str, Leaf, &str)] = &[
+    ("agent", Leaf::Agent, "Run an agent (only -dev so far)"),
+    ("status", Leaf::Status, "List the jobs"),
+    (
+        "version",
+        Leaf::Version,
+        "Print the ronin version and the compatibility baseline",
+    ),
+];
+
+/// The command groups: name, summary, subcommands (name, command, summary).
+type Group = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, Leaf, &'static str)],
+);
+const GROUPS: &[Group] = &[
+    (
+        "eval",
+        "Work with evaluations",
+        &[("list", Leaf::EvalList, "List evaluations")],
+    ),
+    (
+        "job",
+        "Work with jobs",
+        &[("status", Leaf::JobStatus, "List the jobs or show one")],
+    ),
+    (
+        "node",
+        "Work with client nodes",
+        &[("status", Leaf::NodeStatus, "List the nodes or show one")],
+    ),
+];
+
 /// Runs the CLI: runs a command and says how to exit, or says to run an
-/// agent.
+/// agent. `env` reads environment variables (`main` passes the process
+/// environment; tests pass their own).
 ///
-/// Usage errors exit with 1; help output exits with 0.
-pub fn run<I, T>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> Outcome
+/// No command and an unknown command print the usage and exit with 127; a
+/// group without a known subcommand prints the group's usage and exits with
+/// 1; flag errors exit with 1 (`docs/protocol/cli.md`, "Exit codes and
+/// usage errors"). Help output exits with 0.
+pub fn run<I, T>(
+    args: I,
+    env: &dyn Fn(&str) -> Option<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Outcome
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    run_os(args.into_iter().map(Into::into).collect(), out, err)
+    run_os(args.into_iter().map(Into::into).collect(), env, out, err)
 }
 
 /// [`run`] on the arguments as collected: one copy of the logic, whatever
 /// the caller's argument type.
-fn run_os(args: Vec<OsString>, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
-    match Cli::try_parse_from(single_dash(args)) {
-        Ok(Cli {
-            command: Command::Version,
-        }) => match version(out) {
-            Ok(()) => Outcome::Exit(0),
-            Err(e) => Outcome::Exit(report(err, &e.to_string())),
-        },
-        Ok(Cli {
-            command: Command::Agent(agent),
-        }) => {
-            if !agent.config.is_empty() {
-                Outcome::Exit(report(err, ERR_NO_CONFIG))
-            } else if agent.dev {
-                Outcome::Agent(agent)
-            } else {
-                Outcome::Exit(report(err, ERR_NOT_DEV))
-            }
+fn run_os(
+    args: Vec<OsString>,
+    env: &dyn Fn(&str) -> Option<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Outcome {
+    let mut words = args.into_iter().skip(1);
+    let Some(first) = words.next() else {
+        return Outcome::Exit(usage(out, err, &top_usage(), EXIT_NO_COMMAND));
+    };
+    let first = first.to_str().unwrap_or_default();
+    if is_help(first) {
+        return Outcome::Exit(usage(out, err, &top_usage(), 0));
+    }
+    if let Some((name, leaf, about)) = TOP.iter().find(|(n, _, _)| *n == first) {
+        return dispatch(*leaf, name, about, words.collect(), env, out, err);
+    }
+    if let Some((group, summary, subs)) = GROUPS.iter().find(|(n, _, _)| *n == first) {
+        let second = words.next();
+        let second = second.as_ref().and_then(|s| s.to_str()).unwrap_or_default();
+        if let Some((sub, leaf, about)) = subs.iter().find(|(n, _, _)| *n == second) {
+            let name = format!("{group} {sub}");
+            return dispatch(*leaf, &name, about, words.collect(), env, out, err);
         }
-        Err(e) if e.use_stderr() => Outcome::Exit(report(err, &e.render().to_string())),
-        Err(e) => Outcome::Exit(match write!(out, "{}", e.render()) {
+        let code = u8::from(!is_help(second));
+        return Outcome::Exit(usage(out, err, &group_usage(group, summary, subs), code));
+    }
+    Outcome::Exit(usage(out, err, &top_usage(), EXIT_NO_COMMAND))
+}
+
+fn is_help(word: &str) -> bool {
+    matches!(word, "-h" | "-help" | "--help")
+}
+
+/// Parses a command's flags and runs it.
+fn dispatch(
+    leaf: Leaf,
+    name: &str,
+    about: &str,
+    args: Vec<OsString>,
+    env: &dyn Fn(&str) -> Option<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Outcome {
+    let exit = |code| Outcome::Exit(code);
+    match leaf {
+        Leaf::Version => exit(match version(out) {
             Ok(()) => 0,
-            Err(_) => 1,
+            Err(e) => report(err, &e.to_string()),
         }),
+        Leaf::Agent => match parse::<AgentArgs>(name, about, args, out, err) {
+            Err(code) => exit(code),
+            Ok(agent) if !agent.config.is_empty() => exit(report(err, ERR_NO_CONFIG)),
+            Ok(agent) if agent.dev => Outcome::Agent(agent),
+            Ok(_) => exit(report(err, ERR_NOT_DEV)),
+        },
+        Leaf::Status => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::status(&a, env, out, err)),
+        ),
+        Leaf::JobStatus => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::job_status(&a, env, out, err)),
+        ),
+        Leaf::EvalList => exit(
+            parse::<commands::EvalListArgs>(name, about, args, out, err)
+                .map_or_else(|c| c, |_| report(err, commands::ERR_NOT_BUILT)),
+        ),
+        Leaf::NodeStatus => exit(
+            parse::<commands::NodeStatusArgs>(name, about, args, out, err)
+                .map_or_else(|c| c, |_| report(err, commands::ERR_NOT_BUILT)),
+        ),
     }
 }
 
-/// Turns the single-dash long flags of the `agent` command (`-dev`,
-/// `-bind=x`, `-bind x`) into their double-dash form for the parser, as
-/// Nomad's flags are written (CLI-005); Nomad has no short flags. A flag's
-/// value, a single letter (`-x`), anything after `--` and other commands'
-/// arguments are left alone.
-#[must_use]
-pub fn single_dash(args: Vec<OsString>) -> Vec<OsString> {
-    let mut out = Vec::with_capacity(args.len());
-    let mut iter = args.into_iter();
-    out.extend(iter.next());
-    let Some(command) = iter.next() else {
-        return out;
-    };
-    let agent = command == "agent";
-    out.push(command);
-    if !agent {
-        out.extend(iter);
-        return out;
-    }
-    let mut value_next = false;
-    for arg in iter.by_ref() {
-        if std::mem::take(&mut value_next) {
-            out.push(arg);
-            continue;
+/// Parses the arguments after a command's name in the Go `flag` style.
+///
+/// # Errors
+///
+/// The exit code when the command is not to run: 0 after help (on
+/// stdout), 1 after a flag error, which prints the recorded two lines on
+/// stderr and the command's usage on stdout (`cli-basics/unknown-flag`).
+fn parse<T: Args + FromArgMatches>(
+    name: &str,
+    about: &str,
+    args: Vec<OsString>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<T, u8> {
+    let mut cmd = T::augment_args(
+        Command::new("ronin")
+            .bin_name(format!("ronin {name}"))
+            .about(about.to_owned())
+            .no_binary_name(true)
+            .disable_version_flag(true),
+    );
+    let value_flags = flags::value_flags(&cmd);
+    let value_flags: Vec<&str> = value_flags.iter().map(String::as_str).collect();
+    let matches: Result<ArgMatches, clap::Error> =
+        cmd.try_get_matches_from_mut(flags::go_flags(args, &value_flags));
+    match matches.and_then(|m| T::from_arg_matches(&m)) {
+        Ok(parsed) => Ok(parsed),
+        Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
+            Err(usage(out, err, &cmd.render_help().to_string(), 0))
         }
-        let Some(text) = arg.to_str() else {
-            out.push(arg);
-            continue;
-        };
-        if text == "--" {
-            out.push(arg);
-            break;
-        }
-        let dashes = text.len() - text.trim_start_matches('-').len();
-        let rest = text.trim_start_matches('-');
-        let (name, inline) = rest
-            .split_once('=')
-            .map_or((rest, false), |(n, _)| (n, true));
-        let flag = (dashes == 1 && rest.chars().count() > 1) || dashes == 2;
-        value_next = flag && !inline && AGENT_VALUE_FLAGS.contains(&name);
-        if flag {
-            out.push(format!("--{rest}").into());
-        } else {
-            out.push(arg);
+        Err(e) => {
+            let _ = write!(err, "{}", flags::usage_error(&flags::flag_error_text(&e)));
+            Err(usage(out, err, &cmd.render_help().to_string(), 1))
         }
     }
-    out.extend(iter);
-    out
+}
+
+/// The top-level usage (ronin's own text, CR-6).
+fn top_usage() -> String {
+    let mut text = String::from("Usage: ronin <command> [options] [args]\n\nCommands:\n");
+    let mut rows: Vec<(&str, &str)> = TOP.iter().map(|(n, _, a)| (*n, *a)).collect();
+    rows.extend(GROUPS.iter().map(|(n, a, _)| (*n, *a)));
+    rows.sort_unstable();
+    for (name, about) in rows {
+        let _ = writeln!(text, "    {name:<10} {about}");
+    }
+    text.push_str("\nRun 'ronin <command> -help' for a command's options.\n");
+    text
+}
+
+/// A group's usage (ronin's own text, CR-6).
+fn group_usage(group: &str, summary: &str, subs: &[(&str, Leaf, &str)]) -> String {
+    let mut text = format!(
+        "Usage: ronin {group} <subcommand> [options] [args]\n\n{summary}.\n\nSubcommands:\n"
+    );
+    for (name, _, about) in subs {
+        let _ = writeln!(text, "    {name:<10} {about}");
+    }
+    text
+}
+
+/// Prints usage text on stdout and returns `code`, or 1 when stdout fails.
+fn usage(out: &mut dyn Write, err: &mut dyn Write, text: &str, code: u8) -> u8 {
+    match write!(out, "{text}") {
+        Ok(()) => code,
+        Err(e) => report(err, &e.to_string()),
+    }
 }
 
 fn version(out: &mut dyn Write) -> std::io::Result<()> {
@@ -167,9 +289,9 @@ fn version(out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "Nomad compatibility baseline: {COMPAT_BASELINE}")
 }
 
+/// Prints `message` and a newline on stderr; returns exit code 1.
 fn report(err: &mut dyn Write, message: &str) -> u8 {
-    let _ = write!(err, "{}", message.trim_end());
-    let _ = writeln!(err);
+    let _ = writeln!(err, "{}", message.trim_end());
     1
 }
 
@@ -180,7 +302,7 @@ mod tests {
     fn run_args(args: &[&str]) -> (Outcome, String, String) {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = run(args, &mut out, &mut err);
+        let code = run(args, &|_| None, &mut out, &mut err);
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -199,19 +321,96 @@ mod tests {
         assert_eq!(err, "");
     }
 
+    // req: CLI-002 (no command and an unknown command exit 127, usage on
+    // stdout, cli-basics/no-command, unknown-command)
     #[test]
     fn unknown_command_is_a_usage_error() {
-        let (code, out, err) = run_args(&["ronin", "frobnicate"]);
+        for args in [&["ronin", "frobnicate"][..], &["ronin"], &["ronin", "-x"]] {
+            let (code, out, err) = run_args(args);
+            assert_eq!(code, Outcome::Exit(127));
+            assert!(out.starts_with("Usage: ronin <command>"), "{out}");
+            assert!(out.contains("    status     List the jobs\n"), "{out}");
+            assert_eq!(err, "");
+        }
+    }
+
+    // req: CLI-002 (a group without a subcommand exits 1,
+    // cli-basics/group-without-subcommand)
+    #[test]
+    fn group_without_subcommand_prints_its_usage() {
+        for args in [&["ronin", "job"][..], &["ronin", "eval", "nope"]] {
+            let (code, out, err) = run_args(args);
+            assert_eq!(code, Outcome::Exit(1));
+            assert!(
+                out.starts_with(&format!("Usage: ronin {} <subcommand>", args[1])),
+                "{out}"
+            );
+            assert_eq!(err, "");
+        }
+        let (code, out, _) = run_args(&["ronin", "node", "-help"]);
+        assert_eq!(code, Outcome::Exit(0));
+        assert!(
+            out.contains("    status     List the nodes or show one\n"),
+            "{out}"
+        );
+    }
+
+    // req: CLI-005 (unknown flags read as recorded, cli-basics/unknown-flag)
+    #[test]
+    fn unknown_flag_reads_like_go() {
+        let (code, out, err) = run_args(&["ronin", "status", "-nope"]);
+        assert_eq!(code, Outcome::Exit(1));
+        assert_eq!(
+            err,
+            "flag provided but not defined: -nope\nError parsing arguments: \"flag provided but not defined: -nope\"\n"
+        );
+        assert!(out.contains("Usage: ronin status"), "{out}");
+    }
+
+    // req: CLI-005 (parsing stops at the first positional argument,
+    // cli-basics/flag-after-positional)
+    #[test]
+    fn flags_after_a_positional_argument_are_arguments() {
+        let (code, out, err) = run_args(&["ronin", "job", "status", "web", "-json"]);
         assert_eq!(code, Outcome::Exit(1));
         assert_eq!(out, "");
-        assert!(err.contains("frobnicate"));
+        assert_eq!(
+            err,
+            "This command takes either no arguments or one: <job>\nFor additional help try 'nomad status -help'\n"
+        );
+        let (code, _, err) = run_args(&["ronin", "status", "a", "b"]);
+        assert_eq!(code, Outcome::Exit(1));
+        assert_eq!(
+            err,
+            format!(
+                "{}\n{}\n",
+                commands::ERR_STATUS_ARGS,
+                commands::HELP_HINT_STATUS
+            )
+        );
     }
 
     #[test]
-    fn missing_command_is_a_usage_error() {
-        let (code, _, err) = run_args(&["ronin"]);
-        assert_eq!(code, Outcome::Exit(1));
-        assert!(err.contains("Usage"));
+    fn unbuilt_commands_say_so() {
+        for args in [
+            &["ronin", "status", "web"][..],
+            &["ronin", "job", "status", "web"],
+            &["ronin", "eval", "list", "-per-page", "1"],
+            &["ronin", "node", "status", "-verbose"],
+        ] {
+            let (code, out, err) = run_args(args);
+            assert_eq!(code, Outcome::Exit(1), "{args:?}");
+            assert_eq!(out, "");
+            assert_eq!(err, format!("{}\n", commands::ERR_NOT_BUILT));
+        }
+    }
+
+    #[test]
+    fn command_help_goes_to_stdout() {
+        let (code, out, err) = run_args(&["ronin", "eval", "list", "-h"]);
+        assert_eq!(code, Outcome::Exit(0));
+        assert!(out.contains("--per-page"), "{out}");
+        assert_eq!(err, "");
     }
 
     #[test]
@@ -232,7 +431,7 @@ mod tests {
     }
 
     fn run_outcome(args: &[&str], out: &mut Vec<u8>, err: &mut Vec<u8>) -> Outcome {
-        run(args.iter().copied(), out, err)
+        run(args.iter().copied(), &|_| None, out, err)
     }
 
     // req: ARC-1 (the agent command line, single-dash flags as Nomad's)
@@ -298,35 +497,21 @@ mod tests {
         assert_eq!(a.node.as_deref(), Some("-x"));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn arguments_that_are_no_text_stay() {
-        use std::os::unix::ffi::OsStringExt;
-        let bad = OsString::from_vec(vec![0x2d, 0xff, 0xfe]);
-        let args = vec![
-            OsString::from("ronin"),
-            OsString::from("agent"),
-            bad.clone(),
-        ];
-        assert_eq!(single_dash(args)[2], bad);
+    fn agent_bool_flags_take_go_values() {
+        let (code, err) = agent(&["ronin", "agent", "-dev=false"]).unwrap_err();
+        assert_eq!((code, err.trim_end()), (1, ERR_NOT_DEV));
+        assert!(agent(&["ronin", "agent", "-dev=true"]).unwrap().dev);
+        let (code, out, _) = run_args(&["ronin", "agent", "-help"]);
+        assert_eq!(code, Outcome::Exit(0));
+        assert!(out.contains("--bind"), "{out}");
     }
 
     #[test]
-    fn single_dash_leaves_other_arguments_alone() {
-        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(
-            single_dash(os(&["ronin", "version", "-dev"])),
-            os(&["ronin", "version", "-dev"])
-        );
-        assert_eq!(
-            single_dash(os(&["ronin", "agent", "-dev", "--", "-bind"])),
-            os(&["ronin", "agent", "--dev", "--", "-bind"])
-        );
-        assert_eq!(
-            single_dash(os(&["ronin", "agent", "-x", "-"])),
-            os(&["ronin", "agent", "-x", "-"])
-        );
-        assert_eq!(single_dash(os(&["ronin"])), os(&["ronin"]));
+    fn version_ignores_its_arguments() {
+        let (code, out, _) = run_args(&["ronin", "version", "-dev"]);
+        assert_eq!(code, Outcome::Exit(0));
+        assert!(out.starts_with("ronin v"));
     }
 
     struct Broken;
@@ -344,12 +529,12 @@ mod tests {
     fn write_failures_exit_non_zero() {
         let mut err = Vec::new();
         assert_eq!(
-            run(["ronin", "version"], &mut Broken, &mut err),
+            run(["ronin", "version"], &|_| None, &mut Broken, &mut err),
             Outcome::Exit(1)
         );
         assert_eq!(String::from_utf8(err).unwrap(), "closed\n");
         assert_eq!(
-            run(["ronin", "--help"], &mut Broken, &mut Vec::new()),
+            run(["ronin", "--help"], &|_| None, &mut Broken, &mut Vec::new()),
             Outcome::Exit(1)
         );
         Broken.flush().unwrap();

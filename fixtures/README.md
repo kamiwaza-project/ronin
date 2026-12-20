@@ -10,6 +10,7 @@ Nomad source code.
 | `api/recorded/*.json` | Normalised recordings from the reference agent |
 | `cli/scenarios/*.toml` | CLI invocations of the reference `nomad` binary, with setup calls |
 | `cli/recorded/*.json` | Normalised CLI recordings: each step's HTTP exchanges, stdout, stderr and exit code (`docs/protocol/cli.md`) |
+| `cli/pending.toml` | Recorded CLI steps `compat-cli` waits on, each with the milestone that builds it; the list only shrinks |
 | `sched/recorded/*.json` | Recorded scheduler scenarios for `compat-sched` (`sched/README.md`) |
 | `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
 | `wire/rpc/nomad-2.0.7/` | Raw client↔server RPC recording (`conns/NNN.c2s`, `.s2c`), a snapshot and the workload log (`docs/protocol/rpc.md`, `snapshot.md`); recorded with `spikes/codec-msgpack/capture/capture.sh` |
@@ -166,3 +167,10 @@ response headers: `content-type`, `x-nomad-index`, `x-nomad-knownleader`, `x-nom
 `x-nomad-nexttoken`; request headers: `user-agent`, `accept-encoding`, `x-nomad-token`,
 `content-type`. `schema-check` reads the JSON bodies, mapped by `"<METHOD> <path>"` in the `[cli]`
 table of `docs/protocol/schema/samples.toml`.
+
+`./dev compat-cli` is that replay (`crates/ronin-cli/tests/compat_cli.rs`): a fake agent serves
+each step's exchanges, `ronin_cli::run` runs the step's arguments with `NOMAD_ADDR` pointing at it
+(steps with `address_override` in the scenario keep their own address), and stdout (not for
+`usage` steps), stderr, the exit code and the requests' method, path and query are compared. It
+applies the text rules only: ronin prints JSON keys sorted, so `sort_json` has nothing to do.
+Steps in `cli/pending.toml` wait for the milestone named there; the replay fails once one passes.
