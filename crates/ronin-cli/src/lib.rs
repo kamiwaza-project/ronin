@@ -242,7 +242,8 @@ fn run_os(
             let name = format!("{group} {sub}");
             return dispatch(*leaf, &name, about, words.collect(), env, out, err);
         }
-        let code = u8::from(!is_help(&second));
+        // `job periodic -h` asks for help too.
+        let code = u8::from(!second.split(' ').any(is_help));
         return Outcome::Exit(usage(out, err, &group_usage(group, summary, subs), code));
     }
     Outcome::Exit(usage(out, err, &top_usage(), EXIT_NO_COMMAND))
@@ -546,6 +547,18 @@ mod tests {
         assert_eq!(code, Outcome::Exit(0));
         assert!(out.contains("--per-page"), "{out}");
         assert_eq!(err, "");
+    }
+
+    #[test]
+    fn help_before_a_second_word_succeeds() {
+        for help in ["-h", "-help", "--help"] {
+            let (code, out, err) = run_args(&["ronin", "job", "periodic", help]);
+            assert_eq!(code, Outcome::Exit(0), "{help}");
+            assert!(out.contains("periodic force"), "{out}");
+            assert_eq!(err, "");
+        }
+        let (code, _, _) = run_args(&["ronin", "job", "periodic", "nope"]);
+        assert_eq!(code, Outcome::Exit(1));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::io::Write;
 use serde_json::json;
 
 use super::{
-    ERR_NUMBER, ERR_QUERYING_JOB, Env, JobFollowArgs, answer, cell, follow, get_value, job_lookup,
+    ERR_NUMBER, ERR_QUERYING_JOB, Env, JobFollowArgs, cell, follow, get_value, job_lookup, put,
 };
 use crate::lookup::ns_query;
 use crate::report;
@@ -54,12 +54,7 @@ pub fn job_scale(a: &JobFollowArgs, env: Env<'_>, out: &mut dyn Write, err: &mut
     });
     let scale = format!("{path}/scale");
     let scaled = get_value(rt, client, &scale, &query, ERR_QUERYING_JOB)
-        .and_then(|_| {
-            answer(
-                rt.block_on(client.put(&scale, &query, Some(&body))),
-                ERR_SCALING,
-            )
-        })
+        .and_then(|_| put(&conn, &scale, &ns, Some(&body), ERR_SCALING))
         .and_then(|scaled| get_value(rt, client, &path, &query, ERR_QUERYING_JOB).map(|_| scaled));
     match scaled {
         Ok(scaled) => follow(&conn, &cell(&scaled, "EvalID"), a.verbose, env, out, err),

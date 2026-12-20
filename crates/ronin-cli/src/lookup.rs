@@ -19,7 +19,8 @@ use crate::output::{ago, columns, short_id};
 use crate::report;
 
 /// No job matches; followed by the quoted prefix and `found`
-/// (`cli-job-reads/job-status-missing`).
+/// (`cli-job-reads/job-status-missing`). Provisional (CLI core plan Q19)
+/// after a filtered lookup ([`job_id`] with `filter`): unrecorded there.
 pub const ERR_NO_JOB: &str = "No job(s) with prefix or ID";
 /// No allocation matches; followed by the quoted prefix and `found`
 /// (`cli-alloc-eval/alloc-status-no-match`; `id` in lower case).
@@ -70,7 +71,7 @@ impl CliError {
 /// with `filter=` when given (`cli-job-writes/dispatch`, `periodic-force`).
 /// Several matches list the job table of `status` on stderr, with its
 /// `Namespace` column when `ns` is `*` and Submit Dates in `tz`
-/// (`cli-job-reads/job-status-ambiguous`).
+/// (`cli-job-reads/job-status-ambiguous`; provisional with `filter`, Q19).
 ///
 /// # Errors
 ///
@@ -183,10 +184,16 @@ pub(crate) fn ns_query(ns: &str) -> Vec<(&'static str, String)> {
     }
 }
 
-/// Newest first, by `CreateIndex` (CLI core plan Q14; provisional key).
+/// Newest first, by `CreateIndex`, ties by `Name` (CLI core plan Q14 and
+/// Q18; provisional keys).
 pub(crate) fn newest_first(items: &[Value]) -> Vec<Value> {
     let mut items = items.to_vec();
-    items.sort_by_key(|i| std::cmp::Reverse(i.get("CreateIndex").and_then(Value::as_u64)));
+    let index = |i: &Value| i.get("CreateIndex").and_then(Value::as_u64);
+    items.sort_by(|a, b| {
+        index(b)
+            .cmp(&index(a))
+            .then_with(|| cell(a, "Name").cmp(&cell(b, "Name")))
+    });
     items
 }
 
@@ -410,5 +417,21 @@ mod tests {
         let mut full: &mut [u8] = &mut [];
         assert_eq!(CliError::Listed("b".into()).print(&mut full, &mut err), 1);
         assert_eq!(err, b"failed to write whole buffer\n");
+    }
+
+    #[test]
+    fn a_create_index_tie_sorts_by_name() {
+        let item = |ci: u64, name: &str| serde_json::json!({"CreateIndex": ci, "Name": name});
+        let shuffled = [
+            item(5, "w[2]"),
+            item(9, "x"),
+            item(5, "w[0]"),
+            item(5, "w[1]"),
+        ];
+        let names: Vec<_> = newest_first(&shuffled)
+            .iter()
+            .map(|i| cell(i, "Name"))
+            .collect();
+        assert_eq!(names, ["x", "w[0]", "w[1]", "w[2]"]);
     }
 }
