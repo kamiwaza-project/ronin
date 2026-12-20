@@ -9,12 +9,12 @@ mod alloc_status;
 mod eval_list;
 mod eval_status;
 mod job_allocs;
-mod job_deployments;
+pub(crate) mod job_deployments;
 mod job_history;
 mod job_inspect;
 mod job_status;
 mod node_status;
-mod status;
+pub(crate) mod status;
 
 use std::io::Write;
 

@@ -294,6 +294,8 @@ C1 and C2 of the CLI core plan build these, and every recorded step above replay
 - `eval list` with `-verbose`, `-json`, `-t`, `-per-page`, `-page-token`, `-filter`, `-job` and `-status`. `-page-token` and `-filter` go out as the `next_token` and `filter` query parameters of the public API docs (unrecorded).
 - `node status` without an ID, with `-verbose`, `-json` and `-t`.
 
+- The monitor (C3 Task 12, `ronin_cli::monitor`), not yet behind a command: run alone on the exchanges of each recorded monitor step, it prints the recorded lines and sends the recorded reads, and stops with exit 1 at `run-failing`'s failed deployment (`crates/ronin-cli/tests/compat_cli.rs`, `monitor_replays_recorded_steps`). Its unrecorded parts are provisional (CLI core plan Q19): allocation lines newest `CreateIndex` first, `created` for an allocation whose `CreateIndex` is above the evaluation's.
+
 **List order (provisional key):** ronin sorts allocations, evaluations and deployments newest first by `CreateIndex`, `eval list` included (C2 Task 8; see "Order and `-json`").
 
 ## Open

@@ -18,6 +18,7 @@ pub mod commands;
 pub mod flags;
 pub mod global;
 pub mod lookup;
+pub mod monitor;
 pub mod output;
 
 /// ronin version, from the package manifest.

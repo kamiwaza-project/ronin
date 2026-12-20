@@ -91,7 +91,7 @@ fn table(deployments: &Value, verbose: bool) -> String {
 /// `-latest`: the key block, a blank line and [`deployed`]
 /// (`cli-job-reads/job-deployments-latest`). A job without a deployment
 /// prints nothing (provisional, unrecorded).
-fn latest_block(d: &Value, verbose: bool, tz: &TimeZone) -> String {
+pub(crate) fn latest_block(d: &Value, verbose: bool, tz: &TimeZone) -> String {
     if d.is_null() {
         return String::new();
     }

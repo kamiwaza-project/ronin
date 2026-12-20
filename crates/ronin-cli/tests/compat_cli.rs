@@ -25,10 +25,14 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use ronin_api::{Client, Config};
+use ronin_cli::monitor::monitor;
 use serde_json::Value;
-use support::fake_server::{Exchange, FakeServer, Seen};
+use support::fake_server::{Exchange, FakeServer, NO_EXCHANGE, Seen};
 use support::normalize::{CLI_ADDR, IdMap, normalize_cli, restore, uuid_count};
 
 fn fixtures() -> PathBuf {
@@ -328,4 +332,357 @@ fn request_bodies_compare_as_normalised_json() {
     );
     assert_eq!(sent_body("", &volatile, &mut map), body(""));
     assert_eq!(body("not json"), Value::String("not json".into()));
+}
+
+/// A step of `cli-job-writes`, and the recording's UUID count.
+fn job_writes_step(name: &str) -> (Value, usize) {
+    let file = fixtures().join("recorded/cli-job-writes.json");
+    let recording: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let step = recording["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| text(s, "name") == name)
+        .unwrap()
+        .clone();
+    (step, uuid_count(&recording.to_string()))
+}
+
+/// What one run of the monitor did, normalised like a replay.
+#[derive(Debug)]
+struct Monitored {
+    exit: u8,
+    stdout: String,
+    stderr: String,
+    requests: Vec<String>,
+}
+
+/// The empty `TZ` of a replay: UTC, as recorded.
+fn utc(key: &str) -> Option<String> {
+    (key == "TZ").then(String::new)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn client(address: String) -> Client {
+    Client::new(Config {
+        address,
+        ..Config::default()
+    })
+    .unwrap()
+}
+
+/// Runs the monitor on the evaluation `step` reads, against the step's
+/// exchanges, writing stdout to `out`.
+fn monitor_into(step: &Value, uuids: usize, verbose: bool, out: &mut dyn Write) -> Monitored {
+    let exchanges: Vec<Exchange> = step["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(exchange)
+        .collect();
+    let eval = exchanges
+        .iter()
+        .find_map(|e| e.path.strip_prefix("/v1/evaluation/"))
+        .unwrap()
+        .trim_end_matches("/allocations")
+        .to_owned();
+    let server = FakeServer::start(exchanges);
+    let client = client(server.url());
+    let mut buf = Vec::new();
+    let mut err = Vec::new();
+    let exit = runtime().block_on(monitor(&client, &eval, verbose, &mut buf, &mut err, &utc));
+    out.write_all(&buf).unwrap();
+    let mut map = IdMap::seeded(uuids);
+    let stdout = normalize_cli(&String::from_utf8(buf).unwrap(), &mut map);
+    let stderr = normalize_cli(&String::from_utf8(err).unwrap(), &mut map);
+    let requests = server
+        .seen()
+        .iter()
+        .map(|s| {
+            let path = normalize_cli(&s.path, &mut map);
+            format!("{} {path}?{}", s.method, normalize_cli(&s.query, &mut map))
+        })
+        .collect();
+    Monitored {
+        exit,
+        stdout,
+        stderr,
+        requests,
+    }
+}
+
+fn monitor_step(step: &Value, uuids: usize, verbose: bool) -> Monitored {
+    monitor_into(step, uuids, verbose, &mut std::io::sink())
+}
+
+/// The recorded monitor output of a step: its stdout from the first `==>`.
+fn recorded_monitor(step: &Value) -> &str {
+    let stdout = text(step, "stdout");
+    &stdout[stdout.find("==> ").unwrap()..]
+}
+
+/// The recorded requests of the monitor: from the evaluation read on.
+fn recorded_requests(step: &Value) -> Vec<String> {
+    step["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip_while(|e| text(e, "query") != "related=true")
+        .map(|e| {
+            format!(
+                "{} {}?{}",
+                text(e, "method"),
+                text(e, "path"),
+                text(e, "query")
+            )
+        })
+        .collect()
+}
+
+/// The steps whose stdout holds the monitor.
+const MONITOR_STEPS: [&str; 9] = [
+    "run-monitor",
+    "eval-monitor",
+    "scale",
+    "revert",
+    "stop",
+    "stop-purge",
+    "dispatch",
+    "periodic-force",
+    "run-failing",
+];
+
+// req: CLI-004 (the monitor prints the recorded lines and sends the recorded
+// reads for every recorded monitor step, cli-job-writes)
+#[test]
+fn monitor_replays_recorded_steps() {
+    for name in MONITOR_STEPS {
+        let (step, uuids) = job_writes_step(name);
+        let got = monitor_step(&step, uuids, false);
+        assert_eq!(got.stdout, recorded_monitor(&step), "{name}");
+        assert_eq!(got.stderr, "", "{name}");
+        assert_eq!(got.requests, recorded_requests(&step), "{name}");
+        assert_eq!(
+            i64::from(got.exit),
+            step["exit"].as_i64().unwrap(),
+            "{name}"
+        );
+    }
+}
+
+// req: CLI-004 (a failed deployment ends the monitor with exit 1 after the
+// recorded reads, no further read; cli-job-writes/run-failing)
+#[test]
+fn monitor_stops_on_failed_deployment() {
+    let (step, uuids) = job_writes_step("run-failing");
+    let got = monitor_step(&step, uuids, false);
+    assert_eq!(got.exit, 1);
+    assert!(
+        got.stdout
+            .ends_with("Status      = failed\nDescription = Failed due to unhealthy allocations\n\nDeployed\nTask Group  Desired  Placed  Healthy  Unhealthy  Progress Deadline\ng           1        1       0        1          2000-01-01T00:00:00Z\n"),
+        "{}",
+        got.stdout
+    );
+    assert_eq!(got.requests, recorded_requests(&step));
+}
+
+// req: CLI-004 (a batch job's evaluation names no deployment: the eval
+// lines only, no deployment read; cli-job-writes/dispatch, periodic-force,
+// stop-purge)
+#[test]
+fn monitor_no_deployment() {
+    for name in ["dispatch", "periodic-force", "stop-purge"] {
+        let (step, uuids) = job_writes_step(name);
+        let got = monitor_step(&step, uuids, false);
+        assert_eq!(got.exit, 0, "{name}");
+        assert!(
+            got.stdout.ends_with("finished with status \"complete\"\n"),
+            "{name}: {}",
+            got.stdout
+        );
+        assert!(!got.stdout.contains("deployment"), "{name}");
+        assert!(
+            got.requests.iter().all(|r| !r.contains("/v1/deployment/")),
+            "{name}: {:?}",
+            got.requests
+        );
+    }
+}
+
+// req: CLI-004 (-verbose: full IDs in the monitor; provisional, Q19)
+#[test]
+fn monitor_verbose_prints_full_ids() {
+    let (step, uuids) = job_writes_step("scale");
+    let got = monitor_step(&step, uuids, true);
+    assert_eq!(
+        got.stdout,
+        recorded_monitor(&step).replace("<id8:", "<uuid:")
+    );
+}
+
+/// `step` with the body of its evaluation read changed by `f`.
+fn with_eval(step: &Value, f: impl Fn(&mut Value)) -> Value {
+    let mut step = step.clone();
+    for e in step["exchanges"].as_array_mut().unwrap() {
+        if e["query"] == "related=true" {
+            let mut body: Value = serde_json::from_str(text(e, "body")).unwrap();
+            f(&mut body);
+            e["body"] = body.to_string().into();
+        }
+    }
+    step
+}
+
+// req: CLI-004 (an evaluation still pending is read again with a blocking
+// read until it is not; provisional, Q19)
+#[test]
+fn monitor_waits_for_a_pending_evaluation() {
+    let (step, uuids) = job_writes_step("run-monitor");
+    let pending = with_eval(&step, |b| b["Status"] = "pending".into());
+    let mut again = step["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["query"] == "related=true")
+        .unwrap()
+        .clone();
+    let index = text(&again["headers"], "x-nomad-index").to_owned();
+    again["query"] = format!("index={index}&related=true").into();
+    let mut pending = pending;
+    pending["exchanges"].as_array_mut().unwrap().push(again);
+    let got = monitor_step(&pending, uuids, false);
+    assert_eq!(got.stdout, recorded_monitor(&step));
+    assert_eq!(got.exit, 0);
+    let mut want = recorded_requests(&step);
+    want.insert(
+        1,
+        format!(
+            "{}&related=true",
+            want[0].replace("related=true", &format!("index={index}"))
+        ),
+    );
+    assert_eq!(got.requests, want);
+}
+
+// req: CLI-004 (an evaluation that ends other than `complete` ends the
+// monitor with exit 1 and no deployment read; provisional, Q19)
+#[test]
+fn monitor_stops_on_an_incomplete_evaluation() {
+    let (step, uuids) = job_writes_step("run-monitor");
+    let failed = with_eval(&step, |b| b["Status"] = "failed".into());
+    let got = monitor_step(&failed, uuids, false);
+    assert_eq!(got.exit, 1);
+    assert!(
+        got.stdout
+            .ends_with("Evaluation status changed: \"pending\" -> \"failed\"\n==> 2000-01-01T00:00:00Z: Evaluation \"<id8:3>\" finished with status \"failed\"\n"),
+        "{}",
+        got.stdout
+    );
+    assert!(got.requests.iter().all(|r| !r.contains("/v1/deployment/")));
+}
+
+/// `step` with an evaluation read whose body is no JSON.
+fn garbled(step: &Value) -> Value {
+    let mut step = step.clone();
+    for e in step["exchanges"].as_array_mut().unwrap() {
+        if e["query"] == "related=true" {
+            e["body"] = "{".into();
+        }
+    }
+    step
+}
+
+/// `step` without the exchanges `drop` picks.
+fn without(step: &Value, drop: impl Fn(&Value) -> bool) -> Value {
+    let mut step = step.clone();
+    step["exchanges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| !drop(e));
+    step
+}
+
+// req: CLI-002 (a failed read of the monitor prints the error with exit 1;
+// the texts are provisional, Q19)
+#[test]
+fn monitor_read_errors() {
+    let (step, uuids) = job_writes_step("run-monitor");
+    let missing = format!("Unexpected response code: 404 ({NO_EXCHANGE})\n");
+    let cases = [
+        (
+            without(&step, |e| e["query"] == "related=true"),
+            format!("Error querying evaluation: {missing}"),
+        ),
+        (
+            without(&step, |e| text(e, "path").ends_with("/allocations")),
+            format!("Error querying evaluation: {missing}"),
+        ),
+        (
+            without(&step, |e| e["query"] == "index=6&stale="),
+            format!("Error querying deployment: {missing}"),
+        ),
+        (
+            garbled(&step),
+            "Error querying evaluation: EOF while parsing an object at line 1 column 1\n"
+                .to_owned(),
+        ),
+    ];
+    for (broken, want) in cases {
+        let got = monitor_step(&broken, uuids, false);
+        assert_eq!((got.exit, got.stderr.as_str()), (1, want.as_str()));
+        assert!(got.stdout.starts_with("==> "), "{}", got.stdout);
+    }
+}
+
+// req: CLI-002 (stdout that cannot be written ends the monitor with exit 1)
+#[test]
+fn monitor_write_error() {
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let client = client("http://127.0.0.1:1".into());
+    let mut err = Vec::new();
+    let exit = runtime().block_on(monitor(&client, "e", false, &mut Broken, &mut err, &utc));
+    assert_eq!(
+        (exit, String::from_utf8(err).unwrap()),
+        (1, "closed\n".to_owned())
+    );
+}
+
+// req: CLI-004 (Ctrl-C: the monitor dropped while it waits on a read ends
+// without a panic, with what it printed so far; Q19)
+#[test]
+fn monitor_dropped_midway() {
+    // A listener that never accepts: the evaluation read waits forever.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = client(format!("http://{}", listener.local_addr().unwrap()));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let id = "c0ffee01-1111-4222-8333-000000000001";
+    let timed_out = runtime().block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            monitor(&client, id, false, &mut out, &mut err, &utc),
+        )
+        .await
+        .is_err()
+    });
+    assert!(timed_out);
+    let stdout = normalize_cli(&String::from_utf8(out).unwrap(), &mut IdMap::seeded(1));
+    assert_eq!(
+        stdout,
+        "==> 2000-01-01T00:00:00Z: Monitoring evaluation \"<id8:1>\"\n"
+    );
+    assert_eq!(String::from_utf8(err).unwrap(), "");
 }
