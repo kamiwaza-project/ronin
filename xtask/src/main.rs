@@ -5,7 +5,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     ExitCode::from(xtask::run(
         std::env::args_os(),
-        &mut std::io::stdout().lock(),
-        &mut std::io::stderr().lock(),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
     ))
 }
