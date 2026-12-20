@@ -158,7 +158,6 @@ pub struct NodeStatusArgs {
 }
 
 /// The environment a command reads its variables from.
-/// The environment a command reads its variables from.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// The client for the global options, and the current-thread runtime its

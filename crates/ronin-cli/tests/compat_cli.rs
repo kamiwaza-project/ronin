@@ -95,6 +95,9 @@ fn replay(step: &Value, own_address: bool, uuids: usize) -> Vec<String> {
         .iter()
         .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
         .collect();
+    // The recordings ran in UTC; an empty TZ is UTC, so the host's zone
+    // cannot leak in (a step's own TZ still wins).
+    env.entry("TZ".into()).or_default();
     if !own_address {
         env.insert("NOMAD_ADDR".into(), server.url());
     }
