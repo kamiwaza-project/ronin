@@ -2,3 +2,29 @@
 # skips until the named milestone of the CLI core plan builds what they need.
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
+
+[cli-job-writes]
+# The failing deployment: the monitor's stop at a failed status (Task 12's
+# monitor_stops_on_failed_deployment); replays once `job run` lands (Task 13).
+run-failing = "C3 Task 12"
+validate = "C3 Task 13"
+validate-invalid = "C3 Task 13"
+plan-new = "C3 Task 13"
+run-check-index = "C3 Task 13"
+run-invalid-json = "C3 Task 13"
+run-detach = "C3 Task 13"
+plan-unchanged = "C3 Task 13"
+plan-meta = "C3 Task 13"
+plan-meta-verbose = "C3 Task 13"
+plan-count = "C3 Task 13"
+plan-no-diff = "C3 Task 13"
+run-monitor = "C3 Task 13"
+eval-detach = "C3 Task 14"
+eval-monitor = "C3 Task 14"
+scale = "C3 Task 14"
+revert = "C3 Task 14"
+stop = "C3 Task 14"
+stop-purge = "C3 Task 14"
+stop-detach = "C3 Task 14"
+dispatch = "C3 Task 14"
+periodic-force = "C3 Task 14"

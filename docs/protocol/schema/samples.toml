@@ -738,6 +738,18 @@
 "GET /v1/allocation/*" = "Allocation"
 "GET /v1/evaluation/*" = "Evaluation"
 "GET /v1/evaluation/*/allocations" = "[]AllocListStub"
+# Job writes (C3).
+"PUT /v1/validate/job" = "-" # JobValidateResponse: not in the schema
+"PUT /v1/jobs" = "JobRegisterResponse"
+"PUT /v1/job/*/plan" = "JobPlanResponse"
+"PUT /v1/job/*/evaluate" = "JobRegisterResponse"
+"PUT /v1/job/*/revert" = "JobRegisterResponse"
+"PUT /v1/job/*/scale" = "JobRegisterResponse"
+"GET /v1/job/*/scale" = "-" # JobScaleStatus: not in the schema
+"DELETE /v1/job/*" = "JobDeregisterResponse"
+"PUT /v1/job/*/dispatch" = "-" # dispatch reply: type not extracted yet
+"PUT /v1/job/*/periodic/force" = "-" # periodic force reply: type not extracted yet
+"GET /v1/deployment/*" = "Deployment"
 # Client endpoints (the client's own structs package): Phase 2.
 "GET /v1/client/allocation/*/checks" = "-"
 "GET /v1/client/allocation/*/stats" = "-"

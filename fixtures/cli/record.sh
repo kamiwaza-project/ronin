@@ -53,6 +53,8 @@ for scenario in "$@"; do
         [ "$tries" -lt 60 ] || { echo "reference agent did not become ready" >&2; exit 1; }
         sleep 1
     done
+    # Job files the steps name as /jobs/<file> (`job run -json /jobs/web.json`).
+    podman cp "$ROOT/fixtures/cli/jobs" "$CONTAINER:/jobs"
 
     PUBLISH=4747:4747 "$ROOT/dev" cargo xtask fixtures cli-proxy --listen 0.0.0.0:4747 \
         --upstream http://host.containers.internal:4646 --log "$raw/log.jsonl" \

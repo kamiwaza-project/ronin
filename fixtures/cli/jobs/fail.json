@@ -1,0 +1,8 @@
+{"ID": "fail", "Name": "fail", "Type": "service", "Datacenters": ["*"],
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 5000000000, "HealthyDeadline": 9000000000,
+    "ProgressDeadline": 10000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1,
+    "RestartPolicy": {"Attempts": 0, "Mode": "fail", "Interval": 60000000000, "Delay": 1000000000},
+    "ReschedulePolicy": {"Attempts": 0, "Unlimited": false},
+    "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sh", "args": ["-c", "sleep 2; exit 1"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}

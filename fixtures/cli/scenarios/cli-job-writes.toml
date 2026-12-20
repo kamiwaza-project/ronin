@@ -1,0 +1,293 @@
+# The job write commands of the reference CLI (CLI core plan C3, Task 10):
+# job validate, job plan and job run with JSON job files (`fixtures/cli/jobs/`,
+# copied to /jobs in the reference container by record.sh), the eval and
+# deployment monitor, job eval, job scale, job revert, job stop, job dispatch
+# and job periodic force. The steps run in order on one agent and build on
+# each other: `web` is registered by `run-detach` (version 0), changed by
+# `run-monitor` (1), scaled to 2 (2), reverted to 0 (3), stopped and purged.
+# Steps after a change wait for settled state in their setup: no evaluation
+# pending, no allocation pending or stopping (the client's writes otherwise
+# interleave with the step's), and before `plan-unchanged` the deployment
+# successful. See docs/protocol/cli.md.
+name = "cli-job-writes"
+description = "job validate, plan, run (and its monitor), eval, scale, revert, stop, dispatch, periodic force"
+
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates", "Options", "Tags", "Meta", "Summary", "TaskGroups", "TaskStates", "Config", "Details", "Updates"]
+
+[normalize]
+volatile_keys = ["stats"]
+# Raft indexes differ between runs (client writes interleave differently):
+# they become their rank over the recording (fixtures/README.md).
+index_keys = ["Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex", "JobSpecModifyIndex", "EvalCreateIndex", "SnapshotIndex", "VolumeEvalIndex"]
+
+[[step]]
+name = "validate"
+args = ['job', 'validate', '-json', '/jobs/web.json']
+
+[[step]]
+name = "validate-invalid"
+args = ['job', 'validate', '-json', '/jobs/invalid.json']
+
+[[step]]
+name = "plan-new"
+args = ['job', 'plan', '-json', '/jobs/web.json']
+
+[[step]]
+name = "run-check-index"
+args = ['job', 'run', '-json', '-check-index', '5', '/jobs/web.json']
+
+[[step]]
+name = "run-invalid-json"
+args = ['job', 'run', '-json', '/jobs/broken.json']
+
+[[step]]
+name = "run-detach"
+args = ['job', 'run', '-json', '-detach', '/jobs/web.json']
+
+[[step]]
+name = "plan-unchanged"
+args = ['job', 'plan', '-json', '/jobs/web.json']
+
+[[step.setup]]
+name = "deployed-web-0"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "plan-meta"
+args = ['job', 'plan', '-json', '/jobs/web-meta.json']
+
+[[step]]
+name = "plan-meta-verbose"
+args = ['job', 'plan', '-json', '-verbose', '/jobs/web-meta.json']
+
+[[step]]
+name = "plan-count"
+args = ['job', 'plan', '-json', '/jobs/web-count.json']
+
+[[step]]
+name = "plan-no-diff"
+args = ['job', 'plan', '-json', '-diff=false', '/jobs/web-meta.json']
+
+[[step]]
+name = "run-monitor"
+args = ['job', 'run', '-json', '/jobs/web-meta.json']
+
+[[step]]
+name = "eval-detach"
+args = ['job', 'eval', '-detach', 'web']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "eval-monitor"
+args = ['job', 'eval', 'web']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "scale"
+args = ['job', 'scale', 'web', 'g', '2']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "revert"
+args = ['job', 'revert', 'web', '0']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "stop"
+args = ['job', 'stop', 'web']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "stop-purge"
+args = ['job', 'stop', '-purge', 'web']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+# A job ID that needs escaping (`&` and `<`), stopped without the monitor.
+[[step]]
+name = "stop-detach"
+args = ['job', 'stop', '-detach', 'a&b<c']
+
+[[step.setup]]
+name = "register-escaped"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "a&b<c", "Name": "a&b<c", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-escaped"
+path = "/v1/job/a%26b%3Cc/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "dispatch"
+args = ['job', 'dispatch', 'dispatch']
+
+[[step.setup]]
+name = "register-dispatch"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "dispatch", "Name": "dispatch", "Type": "batch", "Datacenters": ["*"],
+  "ParameterizedJob": {"Payload": "optional"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "periodic-force"
+args = ['job', 'periodic', 'force', 'cron']
+
+[[step.setup]]
+name = "register-cron"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "cron", "Name": "cron", "Type": "batch", "Datacenters": ["*"],
+  "Periodic": {"Enabled": true, "SpecType": "cron", "Spec": "0 0 1 1 *"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+# A deployment that fails: the task exits 1 after two seconds, before its
+# five seconds of min_healthy_time, without restarts or rescheduling; the
+# monitor's first deployment read is always before the failure.
+[[step]]
+name = "run-failing"
+args = ['job', 'run', '-json', '/jobs/fail.json']
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }

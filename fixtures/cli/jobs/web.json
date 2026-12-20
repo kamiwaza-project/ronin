@@ -1,0 +1,5 @@
+{"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"], "Meta": {"v": "0"},
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}

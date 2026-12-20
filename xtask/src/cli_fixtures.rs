@@ -50,8 +50,9 @@ pub struct CliScenario {
     #[serde(default)]
     pub description: String,
     /// Rules for the JSON bodies of the exchanges, applied before
-    /// [`normalize_cli`]: `volatile_keys`, `time_keys` and `index_keys`.
-    /// UUIDs and addresses are always left to [`normalize_cli`].
+    /// [`normalize_cli`]: `volatile_keys` and `time_keys`; `index_keys`
+    /// ranks raft indexes over the whole recording, as numbers (see
+    /// `IndexRanks`). UUIDs and addresses are always left to [`normalize_cli`].
     #[serde(default)]
     pub normalize: Normalize,
     /// Keys whose values are Go maps: their members come in random order,
@@ -176,6 +177,17 @@ static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| compile(r"(?m)^(Allocation
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
+/// A periodic or dispatched child job's ID: the parent's ID, `/` (or
+/// `%2F`), then `periodic-<launch time>` or `dispatch-<launch time>-<random>`.
+static CHILD_JOB: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(periodic|dispatch)-1\d{9}(-[0-9a-f]{8})?\b"));
+/// A monitor's allocation line (`    <time>: Allocation "<id8>" created: …`).
+static ALLOC_LINE: LazyLock<Regex> = LazyLock::new(|| compile(r#"^    \S+: Allocation ""#));
+/// A blocking query's index (Q15).
+static QUERY_INDEX: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|&)index=(\d+)"));
+/// The indexes `job plan` prints.
+static PLAN_INDEX: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?:Job Modify Index: |-check-index )(\d+)"));
 
 /// The date and time a masked RFC 3339 time shows.
 pub const MASKED_TIME: &str = "2000-01-01T00:00:00";
@@ -222,9 +234,15 @@ impl IdMap {
 /// (`10.89.5.2:4647` → `00.00.0.0:0000`). Relative times (`15s ago`)
 /// become `<ago>`; measured values, an `Allocation Time` line's value and a
 /// memory amount before `/`, become `<measured>`. In a block (lines between
-/// blank lines) with either, every run of spaces is cut to two.
+/// blank lines) with either, every run of spaces is cut to two. A periodic
+/// or dispatched child job's launch time shows `1000000000` and a
+/// dispatched one's random suffix `00000000`.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
-    let out = UUID.replace_all(text, |c: &regex::Captures<'_>| {
+    let out = CHILD_JOB.replace_all(text, |c: &regex::Captures<'_>| {
+        let suffix = if c.get(2).is_some() { "-00000000" } else { "" };
+        format!("{}-1000000000{suffix}", &c[1])
+    });
+    let out = UUID.replace_all(&out, |c: &regex::Captures<'_>| {
         format!("<uuid:{}>", map.uuid(&c[0]))
     });
     let out = ID8.replace_all(&out, |c: &regex::Captures<'_>| {
@@ -262,14 +280,20 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
+    let out = IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
         if c[0].starts_with("127.") {
             c[0].to_owned()
         } else {
             DIGIT.replace_all(&c[0], "0").into_owned()
         }
-    })
-    .into_owned()
+    });
+    // The monitor prints one poll's allocations in the API body's order,
+    // which is by random ID: each run of allocation lines is sorted.
+    let mut lines: Vec<&str> = out.split('\n').collect();
+    for run in lines.chunk_by_mut(|a, b| ALLOC_LINE.is_match(a) && ALLOC_LINE.is_match(b)) {
+        run.sort_unstable();
+    }
+    lines.join("\n")
 }
 
 /// A JSON key's text decoded.
@@ -437,10 +461,11 @@ impl RawJson<'_> {
                 for v in items.iter_mut() {
                     v.canonical(measured, lists);
                 }
-                let keys: Option<Vec<u64>> = items.iter().map(RawJson::uuid_create_index).collect();
+                let keys: Option<Vec<(u64, String)>> =
+                    items.iter().map(RawJson::list_key).collect();
                 if let Some(keys) = keys.filter(|_| lists) {
                     let mut pairs: Vec<_> = keys.into_iter().zip(items.drain(..)).collect();
-                    pairs.sort_by_key(|(k, _)| *k);
+                    pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
                     items.extend(pairs.into_iter().map(|(_, v)| v));
                 }
             }
@@ -457,8 +482,10 @@ impl RawJson<'_> {
         }
     }
 
-    /// The `CreateIndex` of an object whose `ID` is a UUID.
-    fn uuid_create_index(&self) -> Option<u64> {
+    /// The `CreateIndex` of an object whose `ID` is a UUID, and its `Name`
+    /// (empty without one): allocations placed by one plan share a
+    /// `CreateIndex` (Q18).
+    fn list_key(&self) -> Option<(u64, String)> {
         let Self::Object(members) = self else {
             return None;
         };
@@ -473,7 +500,8 @@ impl RawJson<'_> {
         };
         let id = serde_json::from_str::<String>(member("ID")?).ok()?;
         UUID.is_match(&id).then_some(())?;
-        member("CreateIndex")?.parse().ok()
+        let name = member("Name").map(decoded).unwrap_or_default();
+        Some((member("CreateIndex")?.parse().ok()?, name))
     }
 
     /// Writes the value compact (`indent` = `None`) or as Go's
@@ -529,7 +557,7 @@ pub fn sort_json(text: &str, map_keys: &[String]) -> String {
 
 /// [`sort_json`], and then: numbers under a key in `measured` (measured
 /// values that differ between runs) become `0`; with `lists`, arrays of
-/// objects whose `ID` is a UUID are sorted by `CreateIndex`, because the
+/// objects whose `ID` is a UUID are sorted by `CreateIndex`, then `Name`, because the
 /// agent lists them by ID, which is random (bodies only: the CLI's own
 /// order is a fact).
 #[must_use]
@@ -609,7 +637,6 @@ fn normalize_body(body: &str, rules: &Normalize) -> String {
     let original = value.clone();
     let rules = Normalize {
         time_keys: rules.time_keys.clone(),
-        index_keys: rules.index_keys.clone(),
         volatile_keys: rules.volatile_keys.clone(),
         keep_uuids: true,
         ..Normalize::default()
@@ -1075,6 +1102,7 @@ const KEEP_REQUEST_HEADERS: [&str; 4] = [
 /// does not have, or a scenario step the log never started.
 pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) -> Result<Value> {
     let (exchanges, resolved) = split_log(scenario, log)?;
+    let ranks = IndexRanks::new(&scenario.normalize.index_keys, exchanges.values().flatten());
     let mut map = IdMap::default();
     let mut steps = Vec::new();
     let mut looks_like_maps = BTreeSet::new();
@@ -1085,7 +1113,7 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
         for step in &scenario.steps {
             let mut recorded = Vec::new();
             for entry in exchanges.get(step.name.as_str()).into_iter().flatten() {
-                recorded.push(exchange(entry, scenario, &mut map));
+                recorded.push(exchange(entry, scenario, &mut map, &ranks));
             }
             let read = |ext: &str| {
                 let path = raw.join(format!("{}.{ext}", step.name));
@@ -1102,6 +1130,7 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
                 }
             };
             let (stdout, stderr) = (own(read("stdout")?), own(read("stderr")?));
+            let stdout = ranks.rank(Some(&PLAN_INDEX), &stdout);
             // A failed log write leaves no exchange, only the CLI's output.
             if stdout.contains(PROXY_ERROR) || stderr.contains(PROXY_ERROR) {
                 bail!("step {:?}: the proxy failed, not the agent", step.name);
@@ -1213,14 +1242,74 @@ fn warn_unlisted_maps(scenario: &str, keys: BTreeSet<String>) {
     }
 }
 
+/// Raft indexes differ between runs when the client's writes interleave
+/// differently (Q15): with `index_keys`, every index of a recording becomes
+/// its ascending rank among the recording's indexes, a number still, so
+/// that a replay serves it and the CLI sends it back (`index=`) as recorded.
+/// Ranked are the response body members under `index_keys`, the
+/// `x-nomad-index` header, `index=` in queries, and the indexes
+/// `job plan` prints; 0 stays 0. Request bodies keep the user's numbers
+/// (`-check-index 5`).
+#[derive(Debug, Default)]
+struct IndexRanks {
+    member: Option<Regex>,
+    ranks: BTreeMap<u64, u64>,
+}
+
+impl IndexRanks {
+    fn new<'a>(keys: &[String], entries: impl Iterator<Item = &'a Value>) -> Self {
+        if keys.is_empty() {
+            return Self::default();
+        }
+        let names: Vec<String> = keys.iter().map(|k| regex::escape(k)).collect();
+        let member = compile(&format!(r#""(?:{})":(\d+)"#, names.join("|")));
+        let mut seen = BTreeSet::new();
+        for entry in entries {
+            let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
+            let mut found = |re: &Regex, text: &str| {
+                seen.extend(
+                    re.captures_iter(text)
+                        .filter_map(|c| c[1].parse::<u64>().ok()),
+                );
+            };
+            found(&member, text("body"));
+            found(&QUERY_INDEX, text("query"));
+            let header = entry
+                .pointer("/headers/x-nomad-index")
+                .and_then(Value::as_str);
+            seen.extend(header.and_then(|h| h.parse::<u64>().ok()));
+        }
+        seen.remove(&0);
+        Self {
+            member: Some(member),
+            ranks: seen.into_iter().zip(1..).collect(),
+        }
+    }
+
+    /// `text` with the index each match of `re` captures ranked.
+    fn rank(&self, re: Option<&Regex>, text: &str) -> String {
+        let Some(re) = re.filter(|_| !self.ranks.is_empty()) else {
+            return text.to_owned();
+        };
+        re.replace_all(text, |c: &regex::Captures<'_>| {
+            let (all, index) = (&c[0], &c[1]);
+            match index.parse().ok().and_then(|i: u64| self.ranks.get(&i)) {
+                Some(rank) => format!("{}{rank}", all.strip_suffix(index).unwrap_or(all)),
+                None => all.to_owned(),
+            }
+        })
+        .into_owned()
+    }
+}
+
 /// One logged exchange as recorded.
-fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap) -> Value {
+fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap, ranks: &IndexRanks) -> Value {
     let (rules, maps) = (&scenario.normalize, scenario.map_keys.as_slice());
     let measured = scenario.measured_keys.as_slice();
     let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
     let mut norm = |s: &str| normalize_cli(s, map);
     let path = norm(text("path"));
-    let query = norm(text("query"));
+    let query = norm(&ranks.rank(Some(&QUERY_INDEX), text("query")));
     let request_body = norm(&sort_json(
         &normalize_body(text("request_body"), rules),
         maps,
@@ -1242,9 +1331,14 @@ fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap) -> Value {
                 .collect()
         };
     let request_headers = kept("request_headers", &KEEP_REQUEST_HEADERS, &mut norm);
-    let headers = kept("headers", &KEEP_HEADERS, &mut norm);
+    let mut headers = kept("headers", &KEEP_HEADERS, &mut norm);
+    if let Some(Value::String(index)) = headers.get_mut("x-nomad-index")
+        && let Some(rank) = index.parse().ok().and_then(|i: u64| ranks.ranks.get(&i))
+    {
+        *index = rank.to_string();
+    }
     let body = norm(&canonical_json(
-        &normalize_body(text("body"), rules),
+        &normalize_body(&ranks.rank(ranks.member.as_ref(), text("body")), rules),
         maps,
         measured,
         true,
@@ -1445,6 +1539,91 @@ mod tests {
         assert_eq!(
             sort_json(text, &maps),
             "Full = JSON Job:\n{\n    \"Config\": {\n        \"a\": 2,\n        \"b\": 1\n    }\n}\n\nVersion = 0\n{\nnot json\n}\n{"
+        );
+    }
+
+    #[test]
+    fn same_create_index_sorts_by_name() {
+        // Allocations placed by one plan share a CreateIndex (Q18).
+        let a = "70d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d";
+        let b = "10d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d";
+        let c = "20d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d";
+        let body = format!(
+            r#"[{{"ID":"{a}","CreateIndex":9,"Name":"web.g[1]"}},{{"ID":"{b}","CreateIndex":9,"Name":"web.g[0]"}},{{"ID":"{c}","CreateIndex":3}}]"#
+        );
+        assert_eq!(
+            canonical_json(&body, &[], &[], true),
+            format!(
+                r#"[{{"ID":"{c}","CreateIndex":3}},{{"ID":"{b}","CreateIndex":9,"Name":"web.g[0]"}},{{"ID":"{a}","CreateIndex":9,"Name":"web.g[1]"}}]"#
+            )
+        );
+    }
+
+    #[test]
+    fn raft_indexes_become_ranks() {
+        // Q15: indexes differ between runs; their order over the recording
+        // stays. 0 stays 0; numbers under other keys stay.
+        let scenario: CliScenario = toml::from_str(
+            r#"
+name = "r"
+step = []
+[normalize]
+index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
+"#,
+        )
+        .unwrap();
+        let entries = [
+            json!({"method": "GET", "path": "/v1/deployment/x", "query": "index=73&stale=&reindex=3",
+                "headers": {"x-nomad-index": "75"}, "request_body": r#"{"JobModifyIndex":11}"#,
+                "body": r#"{"CreateIndex":9,"ModifyIndex":73,"Other":5,"Index":0,"JobModifyIndex":11}"#}),
+            json!({"query": "", "headers": {"x-nomad-index": "9"}, "body": "[]"}),
+        ];
+        let ranks = IndexRanks::new(&scenario.normalize.index_keys, entries.iter());
+        let recorded = exchange(&entries[0], &scenario, &mut IdMap::default(), &ranks);
+        assert_eq!(recorded["query"], "index=3&stale=&reindex=3");
+        assert_eq!(recorded["headers"]["x-nomad-index"], "4");
+        assert_eq!(
+            recorded["body"],
+            r#"{"CreateIndex":1,"ModifyIndex":3,"Other":5,"Index":0,"JobModifyIndex":2}"#
+        );
+        // Request bodies hold the user's numbers (`-check-index 5`).
+        assert_eq!(recorded["request_body"], r#"{"JobModifyIndex":11}"#);
+        assert_eq!(
+            ranks.rank(
+                Some(&PLAN_INDEX),
+                "Job Modify Index: 11\nnomad job run -check-index 11 x\nJob Modify Index: 0 7"
+            ),
+            "Job Modify Index: 2\nnomad job run -check-index 2 x\nJob Modify Index: 0 7"
+        );
+        // Without index_keys nothing is ranked.
+        let none = IndexRanks::new(&[], entries.iter());
+        assert_eq!(none.rank(Some(&QUERY_INDEX), "index=73"), "index=73");
+        let recorded = exchange(&entries[0], &two_steps(), &mut IdMap::default(), &none);
+        assert_eq!(recorded["headers"]["x-nomad-index"], "75");
+    }
+
+    #[test]
+    fn monitor_allocation_lines_are_sorted() {
+        // One poll's allocations come in the API body's order, by random ID.
+        let mut map = IdMap::default();
+        let text = "    t: Evaluation within deployment: \"d\"\n    t: Allocation \"b\" created: x\n    t: Allocation \"a\" modified: x\n    t: Evaluation status changed\n    t: Allocation \"z\" created\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "    t: Evaluation within deployment: \"d\"\n    t: Allocation \"a\" modified: x\n    t: Allocation \"b\" created: x\n    t: Evaluation status changed\n    t: Allocation \"z\" created\n"
+        );
+    }
+
+    #[test]
+    fn child_job_ids_are_normalised() {
+        // A periodic child's ID carries its launch time, a dispatched one's
+        // also a random suffix; both keep their width.
+        let mut map = IdMap::default();
+        assert_eq!(
+            normalize_cli(
+                "cron/periodic-1797800109 dispatch/dispatch-1797800109-f4a2a04a ui/jobs/dispatch%2Fdispatch-1797800017-848cb30e@default periodic-17",
+                &mut map
+            ),
+            "cron/periodic-1000000000 dispatch/dispatch-1000000000-00000000 ui/jobs/dispatch%2Fdispatch-1000000000-00000000@default periodic-17"
         );
     }
 

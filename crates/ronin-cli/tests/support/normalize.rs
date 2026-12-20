@@ -35,6 +35,11 @@ static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| compile(r"(?m)^(Allocation
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
+/// A periodic or dispatched child job's launch time and random suffix.
+static CHILD_JOB: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(periodic|dispatch)-1\d{9}(-[0-9a-f]{8})?\b"));
+/// A monitor's allocation line (`    <time>: Allocation "<id8>" created: …`).
+static ALLOC_LINE: LazyLock<Regex> = LazyLock::new(|| compile(r#"^    \S+: Allocation ""#));
 
 /// The date and time a masked RFC 3339 time shows.
 const MASKED_TIME: &str = "2000-01-01T00:00:00";
@@ -79,7 +84,11 @@ impl IdMap {
 
 /// Normalises CLI output as the recorder does (`docs/protocol/cli.md`).
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
-    let out = UUID.replace_all(text, |c: &Captures<'_>| {
+    let out = CHILD_JOB.replace_all(text, |c: &Captures<'_>| {
+        let suffix = if c.get(2).is_some() { "-00000000" } else { "" };
+        format!("{}-1000000000{suffix}", &c[1])
+    });
+    let out = UUID.replace_all(&out, |c: &Captures<'_>| {
         format!("<uuid:{}>", map.uuid(&c[0]))
     });
     let out = ID8.replace_all(&out, |c: &Captures<'_>| {
@@ -117,14 +126,20 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    IPV4.replace_all(&out, |c: &Captures<'_>| {
+    let out = IPV4.replace_all(&out, |c: &Captures<'_>| {
         if c[0].starts_with("127.") {
             c[0].to_owned()
         } else {
             DIGIT.replace_all(&c[0], "0").into_owned()
         }
-    })
-    .into_owned()
+    });
+    // The monitor prints one poll's allocations in the API body's order,
+    // which is by random ID: each run of allocation lines is sorted.
+    let mut lines: Vec<&str> = out.split('\n').collect();
+    for run in lines.chunk_by_mut(|a, b| ALLOC_LINE.is_match(a) && ALLOC_LINE.is_match(b)) {
+        run.sort_unstable();
+    }
+    lines.join("\n")
 }
 
 /// The concrete UUID served for `<uuid:n>`. Each has its own first eight
@@ -232,6 +247,29 @@ mod tests {
         assert_eq!(
             normalize_cli(long, &mut map),
             normalize_cli(short, &mut map)
+        );
+    }
+
+    #[test]
+    fn monitor_allocation_lines_are_sorted() {
+        // One poll's allocations come in the API body's order, by random ID.
+        let mut map = IdMap::default();
+        let text = "    t: Evaluation within deployment: \"d\"\n    t: Allocation \"b\" created: x\n    t: Allocation \"a\" modified: x\n    t: Evaluation status changed\n    t: Allocation \"z\" created\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "    t: Evaluation within deployment: \"d\"\n    t: Allocation \"a\" modified: x\n    t: Allocation \"b\" created: x\n    t: Evaluation status changed\n    t: Allocation \"z\" created\n"
+        );
+    }
+
+    #[test]
+    fn child_job_ids_follow_the_recorder() {
+        let mut map = IdMap::default();
+        assert_eq!(
+            normalize_cli(
+                "cron/periodic-1797800109 dispatch/dispatch-1797800109-f4a2a04a jobs/dispatch%2Fdispatch-1797800017-848cb30e@default periodic-17",
+                &mut map
+            ),
+            "cron/periodic-1000000000 dispatch/dispatch-1000000000-00000000 jobs/dispatch%2Fdispatch-1000000000-00000000@default periodic-17"
         );
     }
 

@@ -1,6 +1,6 @@
 # CLI
 
-Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). Later commands follow in the same form: scenario, recording, then this document.
+Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3) are recorded, not built yet. Later commands follow in the same form: scenario, recording, then this document.
 
 ## Sources (CR-1, CR-2)
 
@@ -31,7 +31,13 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
   - Measured values: numbers under a scenario's `measured_keys` (`AllocationTime`, `RSS`) become `0` in bodies and in `-json` stdout; the text derived from them becomes `<measured>`: the value of an `Allocation Time` line and a memory amount before `/` (`1.4 MiB/32 MiB` → `<measured>/32 MiB`).
   - Relative times and measured values change width, and with them the padding of their table or key block: in a block (lines between blank lines) with an `<ago>` or a `<measured>`, every run of two or more spaces becomes two (the `Task Resources` header is padded for the real memory cell, which ronin never sees). Such blocks keep their column order and texts, not their alignment; the alignment is checked in the `-verbose` steps, which print absolute times, except in blocks with a `<measured>` value (the first key block of `cli-alloc-eval/alloc-status-verbose`).
   - Go maps inside text output (the job JSON of `job history -full`, from a line `{` to the next line `}`) are sorted like `-json` output.
-- Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before. `cli-job-reads` was recorded again twice with the steps `job-status-all-json` and `job-status-all-template` added at its end; both runs compared equal, and every earlier step stayed byte for byte as before (2026-12-20).
+  - Job files: the steps of `cli-job-writes` name JSON job files as `/jobs/<file>`; `record.sh` copies `fixtures/cli/jobs/` there in the reference container.
+  - Raft indexes (Q15): they differ between runs when the client's writes interleave differently with a step's (`cli-job-writes` drifted by one from `run-monitor` on). A scenario's `[normalize] index_keys` turn every index of the recording into its ascending rank among the recording's indexes, as a number, so that a replay serves it and the CLI sends it back unchanged: the response body members under those keys, the `x-nomad-index` header, `index=` in queries, and the indexes `job plan` prints (`Job Modify Index: <n>`, `-check-index <n>`). 0 stays 0; request bodies keep the user's numbers (`-check-index 5`). The replay needs no rule for them. Only `cli-job-writes` sets `index_keys`; the earlier recordings keep their raw indexes, which were the same in every run.
+  - A periodic or dispatched child job's ID carries its launch time in Unix seconds and, dispatched, a random suffix of eight hex digits: `cron/periodic-1797800109` and `dispatch/dispatch-1797800109-f4a2a04a` show `periodic-1000000000` and `dispatch-1000000000-00000000`, also in paths and hints (`dispatch%2Fdispatch-…`).
+  - The monitor prints the allocations of one evaluation read in the order of the API body, which lists them by ID (random): adjacent `    <time>: Allocation "…` lines are sorted by their normalised text, in the recording and in the replay. In `cli-job-writes/scale` the recording therefore shows `<id8:11>` (new) before `<id8:5>` (old), while the body is stored oldest first.
+  - Body lists sorted by `CreateIndex` break ties by `Name` (Q18: allocations placed by one plan share a `CreateIndex`). No recorded body has such a tie yet.
+- `cli-job-writes` runs its steps on one agent, in order; a step after a change waits in its setup until no evaluation is pending and no allocation is pending or stopping (`/v1/evaluations?filter=…`, `/v1/allocations?filter=…`, both `[]`), and `plan-unchanged` also for the successful deployment. Without the allocation wait, the stopped job's status write landed before or after `stop-purge`'s lookup depending on the run.
+- Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before. `cli-job-reads` was recorded again twice with the steps `job-status-all-json` and `job-status-all-template` added at its end; both runs compared equal, and every earlier step stayed byte for byte as before (2026-12-20). `cli-job-writes` was recorded three times on 2026-12-20; all three compared equal.
 
 ## Observed (nomad 2.0.7)
 
@@ -209,6 +215,72 @@ Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=
 - The CLI orders allocations, evaluations and deployments newest first itself, in tables and in `-json`. The saved recordings cannot show this: their bodies are stored sorted by `CreateIndex`, oldest first (Recording procedure). It was seen only in the raw proxy logs of the recording runs (`target/cli-record/`, not kept), where the agent listed them by ID, in a different order per run, while the output kept its order: steps `cli-job-reads/job-status`, `job-status-verbose`, `job-status-json`, `job-allocs-json` and `job-deployments-json` (raw bodies `[12, 20]` and `[20, 12]` by `CreateIndex` in two runs, output `[20, 12]` in both). The sort key is provisional: `CreateIndex` rises with `ModifyIndex` and `CreateTime` in every recording, so any of them fits.
 - Keys the CLI adds to or drops from each type are in `docs/protocol/cli-json.toml` (C2 part).
 
+### Job writes (C3)
+
+Recorded in `cli-job-writes`: the JSON job files of `fixtures/cli/jobs/` (`web.json`, a bare job; `web-meta.json`, the same job wrapped in `{"Job": …}` with `Meta` `v` = `1`; `web-count.json`, count 2; `invalid.json`, no driver; `broken.json`, cut off; `fail.json`, a service job whose task exits 1 after two seconds), the service job `web` through versions 0 to 3, the batch job `a&b<c`, the parameterized batch job `dispatch` and the periodic batch job `cron` (registered by setup calls). Hints are on in every step.
+
+#### Requests
+
+Lookups as in "Job reads": `GET /v1/jobs?per_page=20&prefix=<id>`; the reads and writes after it carry `namespace=default`. `job validate`, `job plan` and `job run` send no lookup. No request carries a `Content-Type` header (`request_headers` of every write). `<id>` is `web` unless the step says otherwise.
+
+| Command | Requests | Step |
+|---|---|---|
+| `job validate -json <file>` | `PUT /v1/validate/job`, body `{"Job": <job>, "Region": "", "Namespace": "", "SecretID": ""}` | `cli-job-writes/validate` |
+| `job plan -json <file>` | `PUT /v1/job/<id>/plan` (no query), body `{"Job": <job>, "Diff": true, "PolicyOverride": false, "Region": "", "Namespace": "", "SecretID": ""}`; `-diff=false` and `-verbose` send the same body | `cli-job-writes/plan-new`, `plan-no-diff`, `plan-meta-verbose` |
+| `job run -json <file>` | `PUT /v1/jobs` (no query), body `{"Submission": {"Source": <the file's text>, "Format": "json", "VariableFlags": null, "Variables": ""}, "Job": <job>, "Region": "", "Namespace": "", "SecretID": ""}`; with `-check-index 5` also `"EnforceIndex": true, "JobModifyIndex": 5`. Then `GET /v1/agent/self` for the hint, then the monitor | `cli-job-writes/run-detach`, `run-check-index`, `run-monitor` |
+| `job eval <id>` | `PUT /v1/job/<id>/evaluate`, body `{"JobID": "web", "EvalOptions": {"ForceReschedule": false}, "Region": "", "Namespace": "", "SecretID": ""}`, then the monitor | `cli-job-writes/eval-detach`, `eval-monitor` |
+| `job scale <id> <group> <count>` | `GET /v1/job/<id>/scale`, `PUT /v1/job/<id>/scale` with `{"Count": 2, "Target": {"Group": "g", "Job": "web"}, "Message": "submitted using the Nomad CLI", "Error": false, "Meta": null, "Region": "", "Namespace": "", "SecretID": "", "PolicyOverride": false, "JobModifyIndex": 0}`, `GET /v1/job/<id>`, then the monitor | `cli-job-writes/scale` |
+| `job revert <id> <version>` | `PUT /v1/job/<id>/revert` with `{"JobID": "web", "JobVersion": 0, "EnforcePriorVersion": null, "Region": "", "Namespace": "", "SecretID": ""}`, then the monitor | `cli-job-writes/revert` |
+| `job stop <id>` | `GET /v1/job/<id>`, then `DELETE /v1/job/<id>?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=false` (`purge=true` with `-purge`), then the monitor (not with `-detach`) | `cli-job-writes/stop`, `stop-purge`, `stop-detach` |
+| `job dispatch <id>` | the lookup with `filter=ParentID+%3D%3D+%22%22+and+ParameterizedJob+is+not+nil` before `per_page` and `prefix` (spaces as `+`), `PUT /v1/job/<id>/dispatch` with `{"JobID": "dispatch", "Payload": null, "Meta": {}, "IdPrefixTemplate": "", "Priority": 0}`, `GET /v1/agent/self`, then the monitor | `cli-job-writes/dispatch` |
+| `job periodic force <id>` | the lookup with `filter=Periodic+is+not+nil`, `PUT /v1/job/<id>/periodic/force` without a body, then the monitor | `cli-job-writes/periodic-force` |
+
+- `<job>` is the job of the file, unwrapped from `{"Job": …}` when the file has that form (`run-monitor` sends `web-meta.json`'s inner job), written with every field of the CLI's job type: 38 keys at the top, `null` for each field the file leaves out (`"Region": null`, `"Priority": null`, …), `""` for an unset task `Driver` and `User`, and Go maps (a task's `Config`) with sorted keys (`{"args": …, "command": …}`). The recorded request bodies are the reference for this encoding (`cli-job-writes/validate`, `plan-new`, `run-detach`).
+- `Submission.Source` is the file's text byte for byte, wrapper and newlines included.
+- A file that is not valid JSON sends no request (`cli-job-writes/run-invalid-json`).
+
+#### The monitor (CLI-004)
+
+- Requests: `GET /v1/evaluation/<eval>?related=true`, `GET /v1/evaluation/<eval>/allocations`; then, when the evaluation names a deployment, `GET /v1/deployment/<deployment>?stale=`, and while its status is `running`, blocking reads `GET /v1/deployment/<deployment>?index=<n>&stale=`, `<n>` the previous answer's `X-Nomad-Index`, one per deployment change, until the status is terminal (`cli-job-writes/run-monitor`, `scale`, `revert`: three reads, `running` with nothing healthy, `running` all healthy, `successful`; `run-failing`: `running`, `running` with one unhealthy, `failed`). No `wait=` parameter is sent. In every recorded step the evaluation was complete at its first read, so it was read once; what the monitor does with a pending evaluation is unrecorded.
+- Output (stdout), times RFC 3339 to the second (UTC in the recordings):
+  - `==> <time>: Monitoring evaluation "<eval8>"`;
+  - indented by four spaces: `<time>: Evaluation triggered by job "<job>"`, `<time>: Evaluation within deployment: "<dep8>"` (when the evaluation names one), one line per allocation, `<time>: Allocation "<alloc8>" created: node "<node8>", group "<group>"` or `... modified: node ...` (`scale`: the new allocation created, the existing one modified), and `<time>: Evaluation status changed: "pending" -> "complete"`, printed although the first read already showed `complete`;
+  - `==> <time>: Evaluation "<eval8>" finished with status "complete"`;
+  - with a deployment: `==> <time>: Monitoring deployment "<dep8>"`, then per deployment read a line of four spaces, a line with the time alone, and the deployment block of `job deployments -latest` (`ID`, `Job ID`, `Job Version`, `Status`, `Description`, a blank line, `Deployed`, `Task Group  Desired  Placed  Healthy  Unhealthy  Progress Deadline`).
+  (`cli-job-writes/run-monitor`.)
+- An evaluation without a deployment ends after the `finished` line: batch jobs (`dispatch`, `periodic-force`) and a purged job (`stop-purge`, no `within deployment` line).
+- A job whose deployment is already terminal (`eval-monitor`, `stop`: the evaluation names the job's successful deployment) gets one deployment read, no blocking read.
+- Exit code: 0 when the deployment is `successful` or there is none; **1 when it is `failed`** (`Description = Failed due to unhealthy allocations`; `cli-job-writes/run-failing`).
+- The hint after the monitor: `View this job in the Web UI: <cli-addr>/ui/jobs/<id>@<namespace>` on stderr for `job run` and `job dispatch`, with an extra newline at the end (`\n\n==> …\n\n`); `job run -detach` ends it with one newline. The dispatched job's ID is escaped in the hint (`dispatch%2Fdispatch-…`). `job eval`, `job scale`, `job revert`, `job stop` and `job periodic force` print no hint and send no `/v1/agent/self`.
+
+#### Outputs
+
+| Step | stdout | stderr | Exit |
+|---|---|---|---|
+| `validate` | `Job validation successful` | | 0 |
+| `validate-invalid` | | `Job validation errors:`, then the answer's `Error` text (the agent answers 200 with `Error` and `ValidationErrors` set) and a newline | 1 |
+| `run-check-index` (no such job) | | the agent's 500 text `Enforcing job modify index 5: job does not exist`, then `Job not updated` | 1 |
+| `run-invalid-json` | | `Error getting job struct: Failed to parse JSON job: unexpected EOF` | 1 |
+| `run-detach` | `Job registration successful`, `Evaluation ID: <full eval id>` | the hint | 0 |
+| `eval-detach` | `Created eval ID: "<eval8>" ` (with a trailing space) | | 0 |
+| `stop-detach` | the full evaluation ID alone | | 0 |
+| `dispatch` | `Dispatched Job ID = <parent>/dispatch-<seconds>-<hex8>`, `Evaluation ID     = <eval8>`, a blank line, then the monitor | the hint | 0 |
+
+- `job stop` and `job scale` ask nothing without a terminal (Q19; every step runs without a tty).
+- Escaping: `a&b<c` goes into the lookup as `prefix=a%26b%3Cc` and into the read and the `DELETE` as `/v1/job/a&b%3Cc` (`cli-job-writes/stop-detach`).
+
+#### `job plan`
+
+- The diff tree, then a blank line, `Scheduler dry-run:`, `- All tasks successfully allocated.`, a blank line, `Job Modify Index: <n>`, `To submit the job with version verification run:`, a blank line, `nomad job run -check-index <n> <file>` (the file as given), a blank line and a four-line paragraph (`When running the job with the check-index flag, …`). `<n>` is the answer's `JobModifyIndex`, `0` for a new job (`cli-job-writes/plan-new`).
+- **Exit 1 when the plan has changes, 0 when it has none** (`plan-unchanged`).
+- Diff trees (Q17):
+  - a new job: `+ Job: "web"`, `+ Task Group: "g" (1 create)`, `  + Task: "t" (forces create)` (`plan-new`);
+  - an unchanged job: `Job: "web"`, `Task Group: "g" (1 ignore)`, `  Task: "t"` (`plan-unchanged`);
+  - a changed job `Meta`: `+/- Job: "web"`, `+/- Meta[v]: "0" => "1"`, `    Task Group: "g" (1 create/destroy update)`, `      Task: "t"` (`plan-meta`);
+  - a changed count: `+/- Job: "web"`, `+/- Task Group: "g" (1 create, 1 in-place update)`, `  +/- Count: "1" => "2" (forces create)`, `      Task: "t"` (`plan-count`).
+  - The markers come from the diff's `Type` (`Added` `+`, `Edited` `+/-`, `None` none); the counts from the plan's `Annotations.DesiredTGUpdates`; `(forces create)` from a field's or task's `Annotations`. `Deleted` is unrecorded.
+- `-verbose` printed the same as without it for the `Meta` change (`plan-meta-verbose`); `-diff=false` leaves out the tree and starts with `Scheduler dry-run:` (`plan-no-diff`).
+
 ## Built in ronin
 
 C1 and C2 of the CLI core plan build these, and every recorded step above replays clean against them (`compat-cli`):
@@ -229,6 +301,7 @@ C1 and C2 of the CLI core plan build these, and every recorded step above replay
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded).
 - Colour and terminal width: no recorded step prints them.
+- The monitor with an evaluation still pending at its first read, and with several evaluation reads (every recorded evaluation was complete at the first read); `Deleted` entries of a plan diff; what `job plan -verbose` adds (nothing for a `Meta` change); the monitor's order of allocation lines within one read (recorded sorted, see the procedure); a `CreateIndex` tie in a body list (Q18).
 - What `alloc status` prints when `/v1/client/allocation/<id>/checks` or `/stats` fails (Q12): the reference agent answered both even for a stopped allocation, after a client GC; not provoked. ronin prints the server-side sections and leaves out `Task Resources` without `/stats` (provisional).
 - The CPU used in `Task Resources` was `0` in every recording; it is not normalised.
 - Flags of the C2 commands that the public command pages (developer.hashicorp.com, `nomad/commands/job/status`, `job/inspect`, `job/history`, `alloc/status`, `eval/status`) name but ronin refuses with `flag provided but not defined`: `job status` `-evals`, `-all-allocs`, `-short`, `-ui`; `job inspect` `-json`, `-hcl`, `-with-vars`; `job history` `-version`, `-t`, `-diff-version`, `-diff-tag`; `alloc status` `-ui`; `eval status` `-monitor`, `-ui`. None is recorded; building them is C6 scope (`-ui` can be accepted and open nothing, as `status -ui` is).

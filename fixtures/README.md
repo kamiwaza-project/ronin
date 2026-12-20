@@ -11,6 +11,7 @@ Nomad source code.
 | `cli/scenarios/*.toml` | CLI invocations of the reference `nomad` binary, with setup calls |
 | `cli/recorded/*.json` | Normalised CLI recordings: each step's HTTP exchanges, stdout, stderr and exit code (`docs/protocol/cli.md`) |
 | `cli/pending.toml` | Recorded CLI steps `compat-cli` waits on, each with the milestone that builds it; the list only shrinks |
+| `cli/jobs/*.json` | JSON job files the CLI steps name as `/jobs/<file>`; `cli/record.sh` copies them into the reference container |
 | `sched/recorded/*.json` | Recorded scheduler scenarios for `compat-sched` (`sched/README.md`) |
 | `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
 | `wire/rpc/nomad-2.0.7/` | Raw client↔server RPC recording (`conns/NNN.c2s`, `.s2c`), a snapshot and the workload log (`docs/protocol/rpc.md`, `snapshot.md`); recorded with `spikes/codec-msgpack/capture/capture.sh` |
@@ -128,8 +129,9 @@ measured_keys = ["RSS"]                 # numbers that differ between runs: beco
                                         # -json stdout (the text derived from them: <measured>)
 [normalize]
 volatile_keys = ["stats"]               # JSON body keys whose values become "<volatile>"
-                                        # (also time_keys, index_keys; UUIDs and addresses
-                                        # are always normalised as text)
+                                        # (also time_keys; UUIDs and addresses are always
+                                        # normalised as text)
+index_keys = ["ModifyIndex"]            # raft indexes: ranked over the recording (below)
 [[step]]
 name = "eval-list-json"                 # [A-Za-z0-9_.-]+
 args = ["eval", "list", "-json"]        # after `nomad`; "${alloc}" / "${alloc:8}" is a value
@@ -172,12 +174,16 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | A number under a key in `measured_keys`, in a body or `-json` stdout | `0` |
 | An `Allocation Time` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`) | `<measured>` |
 | Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` or a `<measured>` | two spaces |
-| In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex` |
+| In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name` |
+| With `index_keys`: a raft index in a response body member under those keys, the `x-nomad-index` header, an `index=` query value, `job plan`'s `Job Modify Index: <n>` and `-check-index <n>` | its ascending rank among the recording's indexes, a number (0 stays 0; request bodies are left alone) |
+| A periodic or dispatched child job's launch time and random suffix (`periodic-1797800109`, `dispatch-1797800109-f4a2a04a`) | `periodic-1000000000`, `dispatch-1000000000-00000000` |
+| Adjacent monitor allocation lines (`    <time>: Allocation "…`), printed in the body's random ID order | sorted |
 | A JSON block in text output (a line `{` to the next line `}`) | its Go maps sorted like `-json` output |
 
 A replay serves the bodies with each `<uuid:N>` restored to a fixed UUID (their 8-character
 prefixes must differ, or every `<id8:N>` collapses to the lowest N; so a recording whose UUIDs
-share their first 8 characters cannot replay), puts its own address in place
+share their first 8 characters cannot replay; ranked indexes are served as they are and come back
+unchanged in `index=`), puts its own address in place
 of `<cli-addr>`, and
 normalises ronin's output with the text rules of `normalize_cli` (not `sort_json`; see below). Kept
 response headers: `content-type`, `x-nomad-index`, `x-nomad-knownleader`, `x-nomad-lastcontact`,
