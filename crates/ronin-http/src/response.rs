@@ -137,15 +137,6 @@ pub fn unknown_filter_field(selector: &[String]) -> String {
     )
 }
 
-/// `errors` as Go's multierror prints them: `1 error occurred:\n\t* …\n\n`,
-/// `{n} errors occurred:` for several (recorded). The frame is
-/// [`ronin_jobspec::validate::multierror`]'s, each error a plain item.
-#[must_use]
-pub fn multierror(errors: &[String]) -> String {
-    let items: Vec<Problem> = errors.iter().cloned().map(Problem::Text).collect();
-    validate::multierror(&items)
-}
-
 /// The `region` and `namespace` query parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Scope {

@@ -10,7 +10,9 @@
 )] // test-only
 
 use ronin_jobspec::canonical::canonicalize;
-use ronin_jobspec::validate::{INVALID_TYPE, Problem, multierror, validate, warnings};
+use ronin_jobspec::validate::{
+    INVALID_TYPE, Problem, multierror, multierror_texts, validate, warnings,
+};
 use serde_json::{Value, json};
 
 /// The job-level items' texts.
@@ -324,5 +326,19 @@ fn an_item_prints_its_nested_frame() {
         multierror(&[group]),
         "1 error occurred:\n\t* Task group g validation failed: 1 error occurred:\n\t* \
          Task t validation failed: 2 errors occurred:\n\t* x\n\t* y\n\n\n\n\n\n"
+    );
+}
+
+// req: API-003 (refusals that are not job validation print plain texts in
+// the same frame: the recorded node pool, namespace and variables texts)
+#[test]
+fn plain_texts_print_in_the_frame() {
+    assert_eq!(
+        multierror_texts(&["a".into()]),
+        "1 error occurred:\n\t* a\n\n"
+    );
+    assert_eq!(
+        multierror_texts(&["a".into(), "b".into()]),
+        "2 errors occurred:\n\t* a\n\t* b\n\n"
     );
 }

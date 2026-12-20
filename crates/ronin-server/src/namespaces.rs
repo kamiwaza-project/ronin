@@ -5,6 +5,7 @@
 //! Every cluster has the namespace `default`. A dev agent writes it with
 //! the built-in node pools, at index 1, as the reference does (Q79).
 
+use ronin_jobspec::validate::multierror_texts;
 use ronin_structs::Namespace;
 use ronin_structs::go::Bytes;
 use sha2::{Digest, Sha256};
@@ -33,7 +34,7 @@ pub fn validate(ns: &Namespace) -> Result<(), String> {
     if !valid {
         return Err(format!(
             "Invalid namespace {name:?}: {}",
-            crate::node_pools::multierror(&[format!(
+            multierror_texts(&[format!(
                 "invalid name {name:?}. Must match regex {NAME_PATTERN}"
             )])
         ));

@@ -8,12 +8,13 @@
 #
 # Usage: devenv/scripts/compat-api.sh [scenario...]  (default: example-status,
 # conventions, node_pools, namespaces, variables, operator, raft, snapshot,
-# metrics, events, system, backlog and search, the scenarios a dev agent
-# without a client passes; `events` since H19, jobs HTTP API plan Q113;
-# `system` since H20; `backlog` since H21; `search` since H22)
+# metrics, events, system, backlog, search and validation, the scenarios a
+# dev agent without a client passes; `events` since H19, jobs HTTP API plan
+# Q113; `system` since H20; `backlog` since H21; `search` since H22;
+# `validation` since H23)
 set -eu
 
-[ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables operator raft snapshot metrics events system backlog search
+[ $# -gt 0 ] || set -- example-status conventions node_pools namespaces variables operator raft snapshot metrics events system backlog search validation
 target=${CARGO_TARGET_DIR:-target}
 out="$target/compat-api"
 addr=127.0.0.1:4646

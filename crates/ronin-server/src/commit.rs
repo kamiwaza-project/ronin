@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use indexmap::IndexMap;
 use ronin_core::IdGen;
+use ronin_jobspec::validate::multierror_texts;
 use ronin_scheduler::diff::{DIFF_NONE, job_diff};
 use ronin_state::{State, Txn};
 use ronin_structs::go::{Bytes, GoTime};
@@ -1958,7 +1959,7 @@ fn delete_node_pool(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), C
         ));
     }
     if !in_use.is_empty() {
-        return Err(CommitError::Failed(node_pools::multierror(&in_use)));
+        return Err(CommitError::Failed(multierror_texts(&in_use)));
     }
     if name == node_pools::POOL_DEFAULT {
         // Provisional: only a `default` in use was recorded.
@@ -2128,12 +2129,12 @@ fn delete_namespace(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), C
         .jobs()
         .any(|j| j.namespace == name && j.status != JOB_DEAD)
     {
-        return Err(CommitError::Failed(node_pools::multierror(&[format!(
+        return Err(CommitError::Failed(multierror_texts(&[format!(
             "namespace {name:?} has non-terminal jobs in regions: [{region}]"
         )])));
     }
     if state.variables(Some(name), "").next().is_some() {
-        return Err(CommitError::Failed(node_pools::multierror(&[format!(
+        return Err(CommitError::Failed(multierror_texts(&[format!(
             "namespace {name:?} has variables associated with it in regions: [{region}]"
         )])));
     }
@@ -2147,7 +2148,7 @@ fn delete_namespace(txn: &mut Txn<'_>, name: &str, region: &str) -> Result<(), C
 fn check_job_home(state: &State, job: &Job) -> Result<(), CommitError> {
     namespaces::check_job_namespace(state, job)
         .and_then(|()| node_pools::check_job_pool(state, job))
-        .map_err(|e| CommitError::Failed(node_pools::multierror(&[e])))
+        .map_err(|e| CommitError::Failed(multierror_texts(&[e])))
 }
 
 /// Replaces the autopilot configuration unless `cas` names another

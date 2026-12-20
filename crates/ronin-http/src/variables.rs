@@ -22,6 +22,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::header::{CONTENT_TYPE, VARY};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ronin_jobspec::validate::multierror_texts;
 use ronin_server::commit::{CommitError, VarConflict, VarOp, Write};
 use ronin_server::log::LogError;
 use ronin_server::variables::{
@@ -41,9 +42,7 @@ use crate::conventions::redirect_to;
 use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal};
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::query::Query;
-use crate::response::{
-    ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write, multierror,
-};
+use crate::response::{ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write};
 use crate::writes::refused;
 
 /// 400: `GET /v1/var/` (recorded `read-no-path`).
@@ -183,9 +182,12 @@ pub async fn no_path() -> Result<Response, ApiError> {
 
 /// The largest variable write body read: well above the 64 KiB of items
 /// (ronin's own limit; final review of H14). Any body over it is refused
-/// as the item size check refuses (`ERR_TOO_BIG`), before every other
-/// check: a malformed body, `namespace=*`, a bad `cas` and the rest; only
-/// the `//` redirect comes first (provisional, plan Q135). The reference
+/// as the item size check refuses (`ERR_TOO_BIG`), before the handler's
+/// other checks: a malformed body, `namespace=*`, a `cas` that is no
+/// number and the rest (provisional, plan Q135). Two answers come before
+/// it: a query string that does not deserialize into [`VarWriteQuery`]
+/// (the `Query` extractor runs first and answers axum's query rejection,
+/// for example `?cas=1&cas=2`), and the `//` redirect. The reference
 /// reads any body and answers that for oversized items (recorded
 /// `over-one-mib`, 1 MiB + 1 byte; bodies up to 256 MiB answered alike by
 /// `curl`, H23 Task 114); that it would read a larger body whose items are
@@ -506,7 +508,7 @@ fn acquired_lock(api: &Api, body: Option<&LockBody>) -> Result<VariableLock, Ref
     let in_bounds = ttl == 0 || (nanos(MIN_LOCK_TTL)..=nanos(MAX_LOCK_TTL)).contains(&ttl);
     let lock = new_lock(String::new(), as_duration(ttl), as_duration(delay));
     if !in_bounds {
-        return Err(rpc_refused(&multierror(&[ERR_LOCK_TTL.to_owned()])));
+        return Err(rpc_refused(&multierror_texts(&[ERR_LOCK_TTL.to_owned()])));
     }
     Ok(VariableLock {
         id: api.ids.generate().to_string(),

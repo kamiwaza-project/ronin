@@ -787,8 +787,8 @@ async fn a_blocking_read_waits_for_its_own_variable() {
 // req: VAR-001 (a body far over the 64 KiB limit is refused before it is
 // buffered whole, with the item size refusal the reference answers: no
 // 413, recorded `variables` `over-one-mib`, a body of 1 MiB + 1 byte; H23
-// Task 114; any body over 1 MiB, before every other check, provisional,
-// plan Q135)
+// Task 114; any body over 1 MiB, before the handler's other checks,
+// provisional, plan Q135)
 #[tokio::test]
 async fn an_oversized_body_is_refused_as_too_big() {
     let (api, _log) = common::writable_api_with_pools();
@@ -804,8 +804,10 @@ async fn an_oversized_body_is_refused_as_too_big() {
         text(r).await,
         "RPC Error:: 400,variables are limited to 64KiB in total size"
     );
-    // Any body over the limit, before every other check: malformed,
-    // `namespace=*`, a bad `cas` (provisional, plan Q135).
+    // Any body over the limit, before the handler's other checks:
+    // malformed, `namespace=*`, a `cas` that is no number (provisional,
+    // plan Q135). Only a query that does not deserialize and the `//`
+    // redirect come before it.
     let over = vec![b'{'; ronin_http::variables::MAX_BODY + 1];
     for uri in ["/v1/var/x", "/v1/var/x?namespace=*", "/v1/var/x?cas=nope"] {
         let r = common::send_raw(api.clone(), "PUT", uri, &over).await;

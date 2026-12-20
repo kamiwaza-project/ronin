@@ -90,6 +90,15 @@ pub fn multierror(problems: &[Problem]) -> String {
     text
 }
 
+/// `errors` in [`multierror`]'s frame, each a plain item: the one entry
+/// point for refusals that are not job validation (node pools,
+/// namespaces, variables; recorded).
+#[must_use]
+pub fn multierror_texts(errors: &[String]) -> String {
+    let items: Vec<Problem> = errors.iter().cloned().map(Problem::Text).collect();
+    multierror(&items)
+}
+
 /// A negative task or group `ShutdownDelay` (recorded `task-delay`,
 /// `group-delay`; plan Q144).
 pub const NEGATIVE_SHUTDOWN_DELAY: &str = "ShutdownDelay must be a positive value";

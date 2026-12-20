@@ -14,8 +14,8 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use http_body_util::BodyExt;
-use ronin_http::response::{ApiError, Scope, json_read, json_write, multierror};
-use ronin_jobspec::validate::Problem;
+use ronin_http::response::{ApiError, Scope, json_read, json_write};
+use ronin_jobspec::validate::{Problem, multierror_texts};
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -89,7 +89,7 @@ async fn validation_errors_are_a_500_multierror() {
 #[test]
 fn two_errors_use_the_plural() {
     assert_eq!(
-        multierror(&["a".into(), "b".into()]),
+        multierror_texts(&["a".into(), "b".into()]),
         "2 errors occurred:\n\t* a\n\t* b\n\n"
     );
 }

@@ -956,18 +956,19 @@ mod validation {
     }
 
     // req: API-003 (the recorded refusals of register and `job plan`, nested
-    // texts byte for byte: `validation` steps `no-driver` … `count-and-task`
-    // and `plan-no-driver`; plan Q143, Q146)
+    // texts byte for byte: 12 steps of `validation`, the 11 registrations
+    // `no-driver` … `count-and-task` and `plan-no-driver`; plan Q143, Q146)
     #[tokio::test]
     async fn register_and_plan_refuse_with_the_nested_text() {
         assert_eq!(refused_as_recorded("validation").await, 12);
     }
 
-    // req: API-003 (every job refusal recorded before H23 keeps its exact
-    // bytes: `jobs` `register-invalid`, `namespaces` `register-missing-body`,
-    // `register-missing-query`, `register-missing-pool`. The other recorded
-    // multierror texts are not job validation: namespace and pool names and
-    // deletes, and variable lock TTLs, pinned in their own tests)
+    // req: API-003 (every job refusal recorded outside `validation` keeps
+    // its exact bytes: 4 steps, `jobs` `register-invalid` and `namespaces`
+    // `register-missing-body`, `register-missing-query` and
+    // `register-missing-pool`. The other recorded multierror texts are not
+    // job validation: namespace and pool names and deletes, and variable
+    // lock TTLs, pinned in their own tests)
     #[tokio::test]
     async fn existing_validation_texts_keep_their_place() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/api/recorded");
