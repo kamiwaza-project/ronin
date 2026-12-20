@@ -1,6 +1,6 @@
 # CLI
 
-Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`). Later commands follow in the same form: scenario, recording, then this document.
+Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, not built yet). Later commands follow in the same form: scenario, recording, then this document.
 
 ## Sources (CR-1, CR-2)
 
@@ -25,8 +25,13 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
   - IPv4 addresses outside 127.0.0.0/8, with or without a port, keep their width: every digit becomes `0` (`10.89.5.2` → `00.00.0.0`, so the `Address` column keeps its width). Loopback addresses stay as they are. The node's address was `10.89.5.2` in every recording so far.
   - `15s ago` forms become `<ago>`.
   - The members of Go maps, the objects under a key in the scenario's `map_keys` (`Drivers`, `Attributes`, `QueuedAllocations`, `DesiredTGUpdates`), are sorted by key, in bodies and in stdout, keeping the text of every key and value, because Go writes map keys in random order (see `-json` below). Every other object, a struct's, keeps its key order as printed.
-  - A scenario's `[normalize] volatile_keys` apply to JSON bodies (`stats` of `/v1/agent/self`).
-- Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20.
+  - A scenario's `[normalize] volatile_keys` apply to JSON bodies (`stats` of `/v1/agent/self`; `Pids` of `/v1/client/allocation/<id>/stats`, keyed by process ID).
+  - Arguments with captured values: a step's argument `${name}` (or `${name:8}`, the first 8 characters) is a value a setup call captured (an allocation or evaluation ID the agent picked). The recording keeps the argument normalised like stdout (`<uuid:N>`, `<id8:N>`), and a replay restores it. UUIDs are numbered over the whole recording before anything is normalised, so a short ID that shows before its full form (an argument, a `prefix=` query) maps too.
+  - Lists the agent orders by a random ID: in bodies, an array of objects whose `ID` is a UUID is sorted by `CreateIndex`, ascending (`/v1/job/<id>/allocations`, `/evaluations`, `/deployments`, `/v1/evaluations` list them by ID). The CLI's own output keeps its order, which is a fact (below: newest first).
+  - Measured values: numbers under a scenario's `measured_keys` (`AllocationTime`, `RSS`) become `0` in bodies and in `-json` stdout; the text derived from them becomes `<measured>`: the value of an `Allocation Time` line and a memory amount before `/` (`1.4 MiB/32 MiB` → `<measured>/32 MiB`).
+  - Relative times change width, and with them the padding of their table or key block: in a block (lines between blank lines) with an `<ago>`, every run of two or more spaces becomes two. Such blocks keep their column order and texts, not their alignment; the alignment is checked in the `-verbose` steps, which print absolute times.
+  - Go maps inside text output (the job JSON of `job history -full`, from a line `{` to the next line `}`) are sorted like `-json` output.
+- Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before.
 
 ## Observed (nomad 2.0.7)
 
@@ -119,6 +124,89 @@ Known gap (ronin, C1): `-tls-server-name` / `NOMAD_TLS_SERVER_NAME` is read but 
 
 `eval list -per-page 1` prints the table, a blank line, `Results have been paginated. To get the next page run:`, a blank line, and `nomad eval list -per-page 1 -page-token <token>`, where the token is the answer's `X-Nomad-NextToken` header (`<CreateIndex>.<ID>` of the next evaluation) (`cli-lists/eval-list-per-page`).
 
+### Job reads (C2)
+
+Recorded in `cli-job-reads` (service job `web` at version 1 after a re-register with another `Meta`, its two deployments successful; batch jobs `web2`, `a&b<c` and `batch`) and `cli-alloc-eval` (service job `web` and batch job `other`, one allocation each; batch job `big` that cannot be placed; batch job `stopme`, stopped).
+
+#### Requests
+
+Every command that takes a job ID first looks it up with `GET /v1/jobs?per_page=20&prefix=<id>`; `alloc status` with `GET /v1/allocations?prefix=<id>`, `eval status` with `GET /v1/evaluations?prefix=<id>`. The reads after the lookup under `/v1/job/` and `/v1/allocation/` carry `namespace=default` (sorted after the other parameters: `all=false&namespace=default`); the evaluation reads and the client routes carry no query but their own. The table leaves `namespace=default` out.
+
+| Command | Requests after the lookup | Step |
+|---|---|---|
+| `job status <id>` | `GET /v1/job/<id>`, `/v1/job/<id>/allocations?all=false`, `/evaluations`, `/deployment`, `/summary`, then `GET /v1/agent/self` for the hint | `cli-job-reads/job-status` |
+| `job status -json <id>`, `-t` | `GET /v1/job/<id>`, `/summary`, `/allocations?all=false`, `/deployment`, `/evaluations`; no hint | `cli-job-reads/job-status-json`, `job-status-template` |
+| `job inspect <id>` | `GET /v1/job/<id>` | `cli-job-reads/job-inspect` |
+| `job inspect -version 0 <id>` | `GET /v1/job/<id>/versions?diffs=false` | `cli-job-reads/job-inspect-version` |
+| `job history <id>`, `-full`, `-json` | `GET /v1/job/<id>/versions?diffs=false` | `cli-job-reads/job-history`, `job-history-full`, `job-history-json` |
+| `job history -p <id>` | `GET /v1/job/<id>/versions?diffs=true` | `cli-job-reads/job-history-p` |
+| `job allocs <id>` | `GET /v1/job/<id>`, `/v1/job/<id>/allocations?all=false` (`all=true` with `-all`) | `cli-job-reads/job-allocs`, `job-allocs-all` |
+| `job deployments <id>` | `GET /v1/job/<id>/deployments?all=false` | `cli-job-reads/job-deployments` |
+| `job deployments -latest <id>` | `GET /v1/job/<id>/deployment` | `cli-job-reads/job-deployments-latest` |
+| `alloc status <id>` | `GET /v1/allocation/<id>?namespace=default`, `GET /v1/client/allocation/<id>/checks`, `GET /v1/client/allocation/<id>/stats` (no query), then `GET /v1/agent/self` for the hint | `cli-alloc-eval/alloc-status` |
+| `alloc status -short`, `-json`, `-t` | `GET /v1/allocation/<id>?namespace=default` only | `cli-alloc-eval/alloc-status-short`, `alloc-status-json`, `alloc-status-template` |
+| `eval status <id>` | `GET /v1/evaluation/<id>?related=true`, `GET /v1/evaluation/<id>/allocations`, then `GET /v1/agent/self` for the hint | `cli-alloc-eval/eval-status` |
+| `eval status -json`, `-t` | `GET /v1/evaluation/<id>?related=true` only | `cli-alloc-eval/eval-status-json`, `eval-status-template` |
+
+- The lookup sends the ID as given; the read after it uses the full ID the lookup found (`alloc status <8 characters>` reads `/v1/allocation/<full id>`; `cli-alloc-eval/alloc-status`). A full ID is looked up too (`cli-alloc-eval/alloc-status-full-id`).
+- **Escaping in paths:** the job ID `a&b<c` goes into the query as `prefix=a%26b%3Cc`, but into paths as `/v1/job/a&b%3Cc` (`&` as it is, `<` escaped; `cli-job-reads/job-status-escaped`).
+- `job inspect`, `job history`, `job allocs` and `job deployments` print no hint and send no `/v1/agent/self`, with hints on (`cli-job-reads/job-inspect`, `job-history`, `job-allocs`, `job-deployments`). Neither do `-json`, `-t` or the lookup errors below.
+
+#### Prefixes (Q13)
+
+| Case | Output | Exit | Step |
+|---|---|---|---|
+| a job prefix that matches several jobs | stderr: `Prefix "we" matched multiple jobs`, a blank line, then the job table (`ID  Type  Priority  Status  Submit Date`) | 1 | `cli-job-reads/job-status-ambiguous` |
+| a job prefix that matches none | stderr: `No job(s) with prefix or ID "nope" found` | 1 | `cli-job-reads/job-status-missing` |
+| an allocation prefix that matches several (the empty prefix; the lookup sends no `prefix` then) | **stdout**: `Prefix matched multiple allocations`, a blank line, then the allocation table (`ID  Node ID  Task Group  Version  Desired  Status  Created  Modified`), newest first | **0** | `cli-alloc-eval/alloc-status-ambiguous` |
+| an evaluation prefix that matches several (the empty prefix) | stderr: `Prefix matched multiple evaluations`, a blank line, then the `eval list` table, newest first | 1 | `cli-alloc-eval/eval-status-ambiguous` |
+| a hex prefix that matches none | stderr: `No allocation(s) with prefix or id "0000" found`, `No evaluation(s) with prefix or id "0000" found` (`id` in lower case, unlike jobs) | 1 | `cli-alloc-eval/alloc-status-no-match`, `eval-status-no-match` |
+| a prefix that is no hex (`nope`) | the agent answers 500; stderr: `Error querying allocation: Unexpected response code: 500 (alloc lookup failed: index error: Invalid UUID: encoding/hex: invalid byte: U+006E 'n')`, and `Error querying evaluation: … (eval lookup failed: …)` | 1 | `cli-alloc-eval/alloc-status-missing`, `eval-status-missing` |
+| a one-character allocation ID (`e`) | stderr: `Identifier must contain at least two characters.`, no request | 1 | `cli-alloc-eval/alloc-status-one-char` |
+
+#### `job status <id>`
+
+- A key block: `ID`, `Name`, `Submit Date`, `Type`, `Priority`, `Datacenters`, `Namespace`, `Node Pool`, `Status`, `Periodic`, `Parameterized`, keys padded to the longest, then ` = ` (`cli-job-reads/job-status`).
+- Then, each after a blank line: `Summary` (`Task Group  Queued  Starting  Running  Failed  Complete  Lost  Unknown`); `Latest Deployment` (key block `ID`, `Status`, `Description`, then a blank line, `Deployed` and `Task Group  Desired  Placed  Healthy  Unhealthy  Progress Deadline`); `Allocations` (`ID  Node ID  Task Group  Version  Desired  Status  Created  Modified`). Allocations come newest first (by `CreateIndex`), times as `<ago>` (`cli-job-reads/job-status`).
+- A job without a deployment (a batch job) has no `Latest Deployment` section; `/deployment` answers `null` (`cli-job-reads/job-status-batch`, `job-status-escaped`).
+- `-verbose`: full IDs; an `Evaluations` section after `Summary` (`ID  Priority  Triggered By  Status  Placement Failures`, newest first); `Allocations` gains `Eval ID` and `Node Name` and prints `Created`/`Modified` as RFC 3339 times (`cli-job-reads/job-status-verbose`).
+- The hint: `View job details and metrics in the Web UI: <cli-addr>/ui/jobs/web@default` (`cli-job-reads/job-status`).
+- `-json`: an array of one object with the keys `Allocations` (newest first), `Evaluations` (newest first), `LatestDeployment` and `Summary`; no `Job` (`cli-job-reads/job-status-json`). `-t` runs over that array: `{{.ID}}` fails with `Error formatting the data: template: :1:2: executing "" at <.ID>: can't evaluate field ID in type []command.JobJson`, exit 1 (`job-status-template`); `{{range .}}{{.Summary.JobID}}{{end}}` prints `web` (`job-status-template-range`).
+
+#### `job inspect`, `job history`
+
+- `job inspect` prints `{"Job": <job>}` as `-json` does (four spaces, keys sorted; `cli-job-reads/job-inspect`); `-version 0` prints version 0 from the versions list (`job-inspect-version`). `-t` runs over the job itself: `{{.ID}}` prints `web` (`job-inspect-template-id`); `{{.Job.ID}}` fails with `... can't evaluate field Job in type *api.Job` (`job-inspect-template`).
+- `job history`: one key block per version, newest first, separated by blank lines: `Version`, `Stable`, `Submit Date` (`cli-job-reads/job-history`). `-full` adds `Full        = JSON Job:` and the job as four-space JSON (`job-history-full`); in that JSON, Go maps such as a task's `Config` come in random order (the recording sorts them). `-p` adds `Diff        = ` (with a trailing space) and the diff, to every version but the oldest: `+/- Job: "web"`, `+/- Meta[v]: "0" => "1"`, `    Task Group: "g"`, `      Task: "t"` (`job-history-p`).
+- `job history -json`: the `Versions` array of the answer, newest first (`cli-job-reads/job-history-json`).
+
+#### `job allocs`, `job deployments`
+
+- `job allocs`: the `Allocations` table of `job status`, newest first; `-verbose` the verbose one; `-all` sends `all=true` (`cli-job-reads/job-allocs`, `job-allocs-verbose`, `job-allocs-all`). `-json`: the allocation stubs, newest first (`job-allocs-json`).
+- `job deployments`: `ID  Job ID  Job Version  Status  Description`, newest first (`cli-job-reads/job-deployments`); `-latest` prints the key block `ID`, `Job ID`, `Job Version`, `Status`, `Description`, a blank line and the `Deployed` table (`job-deployments-latest`); `-json` the deployments, newest first (`job-deployments-json`).
+
+#### `alloc status`
+
+- A key block: `ID` (full), `Eval ID`, `Name`, `Node ID`, `Node Name`, `Job ID`, `Job Version`, `Client Status`, `Client Description`, `Desired Status`, `Desired Description` (`<none>` when empty), `Created`, `Modified`, and for a service allocation `Deployment ID` and `Deployment Health` (`cli-alloc-eval/alloc-status`; the batch allocation of `alloc-status-stopped` has neither).
+- Then per task: `Task "t" is "running"`; `Task Resources:` with `CPU  Memory  Disk  Addresses` and one row such as `0/50 MHz  <measured>/32 MiB  300 MiB  ` (used/limit from `/stats`; the row ends with two spaces); `Task Events:` (`Started At`, `Finished At` = `N/A` while running, `Total Restarts`, `Last Restart` = `N/A`); `Recent Events:` (`Time  Type  Description`, newest first, RFC 3339 times) (`cli-alloc-eval/alloc-status`).
+- A stopped allocation (job stopped): `Client Status = complete`, `Desired Description = alloc not needed due to job update`, `Task "t" is "dead"`, a `Finished At` time, and the events `Killing` (`Sent interrupt. Waiting 5s before force killing`), `Terminated` (`Exit Code: 130, Signal: 2`), `Killed` (`Task successfully killed`). The client routes still answer 200 for it (`cli-alloc-eval/alloc-status-stopped`).
+- `-verbose`: full IDs, absolute times, the keys `Evaluated Nodes`, `Filtered Nodes`, `Exhausted Nodes`, `Allocation Time`, `Failures` after `Deployment Health`, and a `Placement Metrics` table at the end (`Node  binpack  job-anti-affinity  node-affinity  node-reschedule-penalty  final score`) (`cli-alloc-eval/alloc-status-verbose`).
+- `-short`: a key block `ID`, `Name`, `Created`, `Modified`, then `Tasks` with `Name  State  Last Event  Time  Lifecycle` (`t  running  Started  <time>  main`); no client route is read (`cli-alloc-eval/alloc-status-short`).
+- `-json` prints the allocation; `-t '{{.ID}}'` the full ID (`cli-alloc-eval/alloc-status-json`, `alloc-status-template`).
+- The hint: `View allocation details in the Web UI: <cli-addr>/ui/allocations/<full id>` (`cli-alloc-eval/alloc-status`).
+
+#### `eval status`
+
+- A key block: `ID` (short), `Create Time`, `Modify Time` (`<ago>`), `Status`, `Status Description`, `Type`, `TriggeredBy`, `Job ID`, `Namespace`, `Priority`, `Placement Failures`, `Previous Eval`, `Next Eval`, `Blocked Eval` (`<none>` when empty); then `Plan Annotations` (`Task Group  Ignore  Place  Stop  InPlace  Destructive`) and `Placed Allocations` (the allocation table) (`cli-alloc-eval/eval-status`). `Status Description` shows `complete` although the body's `StatusDescription` is empty.
+- `-verbose`: full IDs, absolute times, and `Plan Annotations` gains `Migrate  Canary  Preemptions  Reschedule Now  Reschedule Later  Disconnect  Reconnect` (`cli-alloc-eval/eval-status-verbose`).
+- An evaluation that could not place (`big` asks for 100000 MHz): `Placement Failures = true`, `Blocked Eval = <id8>`, a `Related Evaluations` section (`ID  Priority  Triggered By  Node ID  Status  Description`) before `Plan Annotations`, then `Failed Placements`, `Task Group "g" (failed to place 1 allocation):`, `  * Resources exhausted on 1 nodes`, `  * Dimension "cpu" exhausted on 1 nodes`, a blank line and `Evaluation "<id8>" waiting for additional capacity to place remainder`; no `Placed Allocations` (`cli-alloc-eval/eval-status-blocked`).
+- `-json` prints the evaluation, filled like `eval list -json`; `-t '{{.ID}}'` the full ID (`cli-alloc-eval/eval-status-json`, `eval-status-template`).
+- The hint: `View evaluation details in the Web UI: <cli-addr>/ui/evaluations?currentEval=<full id>` (`cli-alloc-eval/eval-status`).
+
+#### Order and `-json`
+
+- The CLI orders allocations, evaluations and deployments newest first itself, in tables and in `-json`: the raw bodies list them by ID, which differs from run to run, and the output kept its order in every recording (`cli-job-reads/job-allocs-json`, `job-deployments-json`, `job-status-json`).
+- Keys the CLI adds to or drops from each type are in `docs/protocol/cli-json.toml` (C2 part).
+
 ## Built in ronin
 
 C1 of the CLI core plan builds these, and every recorded step above replays clean against them (`compat-cli`):
@@ -134,4 +222,7 @@ C1 of the CLI core plan builds these, and every recorded step above replays clea
 
 - How `eval list` orders evaluations beyond two (sort by `CreateIndex` or reversal); ronin reverses until a recording tells.
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
-- Relative times (`<ago>`), colour and terminal width: no recorded step prints them.
+- Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded).
+- Colour and terminal width: no recorded step prints them.
+- What `alloc status` prints when `/v1/client/allocation/<id>/checks` or `/stats` fails (Q12): the reference agent answered both even for a stopped allocation, after a client GC; not provoked.
+- The CPU used in `Task Resources` was `0` in every recording; it is not normalised.

@@ -1,0 +1,230 @@
+# The job read commands of the reference CLI (CLI core plan C2, Task 6):
+# job status <id>, job inspect, job history, job allocs and job deployments.
+# The setup of the first step registers the service job `web` and waits for
+# its deployment; registers it again with another Meta (version 1) and
+# waits for that deployment too; then registers the batch jobs `web2` (so
+# that `we` is ambiguous), `a&b<c` (escaping) and `batch` (no deployment)
+# one after the other, each until its allocation runs and its evaluation is
+# complete. Nothing changes while the steps run. See docs/protocol/cli.md.
+name = "cli-job-reads"
+description = "job status <id> (-verbose, -json, -t, prefixes), job inspect, job history, job allocs, job deployments"
+
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates", "Options", "Tags", "Meta", "Summary", "TaskGroups", "TaskStates", "Config", "Details"]
+
+[normalize]
+volatile_keys = ["stats"]
+
+[[step]]
+name = "job-status"
+args = ['job', 'status', 'web']
+
+[[step.setup]]
+name = "register-web-0"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"], "Meta": {"v": "0"},
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "deployed-web-0"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "register-web-1"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"], "Meta": {"v": "1"},
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "deployment-web-1"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/JobVersion", equals = 1 }
+
+[[step.setup]]
+name = "deployed-web-1"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "register-web2"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web2", "Name": "web2", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-web2"
+path = "/v1/job/web2/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "evaluated-web2"
+path = "/v1/job/web2/evaluations"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "complete" }
+
+[[step.setup]]
+name = "register-escaped"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "a&b<c", "Name": "a&b<c", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-escaped"
+path = "/v1/job/a%26b%3Cc/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "evaluated-escaped"
+path = "/v1/job/a%26b%3Cc/evaluations"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "complete" }
+
+[[step.setup]]
+name = "register-batch"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "batch", "Name": "batch", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-batch"
+path = "/v1/job/batch/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "evaluated-batch"
+path = "/v1/job/batch/evaluations"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "complete" }
+
+[[step]]
+name = "job-status-verbose"
+args = ['job', 'status', '-verbose', 'web']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "job-status-json"
+args = ['job', 'status', '-json', 'web']
+
+[[step]]
+name = "job-status-template"
+args = ['job', 'status', '-t', '{{.ID}}', 'web']
+
+# The data of -t is the -json array, so '{{.ID}}' fails; this one works.
+[[step]]
+name = "job-status-template-range"
+args = ['job', 'status', '-t', '{{range .}}{{.Summary.JobID}}{{end}}', 'web']
+
+[[step]]
+name = "job-status-ambiguous"
+args = ['job', 'status', 'we']
+
+[[step]]
+name = "job-status-missing"
+args = ['job', 'status', 'nope']
+
+[[step]]
+name = "job-status-escaped"
+args = ['job', 'status', 'a&b<c']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "job-status-batch"
+args = ['job', 'status', 'batch']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "job-inspect"
+args = ['job', 'inspect', 'web']
+
+[[step]]
+name = "job-inspect-template"
+args = ['job', 'inspect', '-t', '{{.Job.ID}}', 'web']
+
+# The data of -t is the job itself, so '{{.Job.ID}}' fails; this one works.
+[[step]]
+name = "job-inspect-template-id"
+args = ['job', 'inspect', '-t', '{{.ID}}', 'web']
+
+[[step]]
+name = "job-inspect-version"
+args = ['job', 'inspect', '-version', '0', 'web']
+
+[[step]]
+name = "job-history"
+args = ['job', 'history', 'web']
+
+[[step]]
+name = "job-history-full"
+args = ['job', 'history', '-full', 'web']
+
+[[step]]
+name = "job-history-p"
+args = ['job', 'history', '-p', 'web']
+
+[[step]]
+name = "job-history-json"
+args = ['job', 'history', '-json', 'web']
+
+[[step]]
+name = "job-allocs"
+args = ['job', 'allocs', 'web']
+
+[[step]]
+name = "job-allocs-verbose"
+args = ['job', 'allocs', '-verbose', 'web']
+
+[[step]]
+name = "job-allocs-all"
+args = ['job', 'allocs', '-all', 'web']
+
+[[step]]
+name = "job-allocs-json"
+args = ['job', 'allocs', '-json', 'web']
+
+[[step]]
+name = "job-deployments"
+args = ['job', 'deployments', 'web']
+
+[[step]]
+name = "job-deployments-latest"
+args = ['job', 'deployments', '-latest', 'web']
+
+[[step]]
+name = "job-deployments-json"
+args = ['job', 'deployments', '-json', 'web']

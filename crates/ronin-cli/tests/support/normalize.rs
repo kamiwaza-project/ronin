@@ -4,7 +4,8 @@
 //! The rules are those of `docs/protocol/cli.md` ("Recording procedure"),
 //! copied from the recorder because a crate cannot depend on `xtask`. Only
 //! the text rules are copied: ronin prints JSON with sorted keys, so the
-//! recorder's sorting of Go maps (`map_keys`) leaves ronin's output as it is.
+//! recorder's sorting of Go maps (`map_keys`) leaves ronin's output as it is,
+//! and the numbers it zeroes (`measured_keys`) are served as recorded.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -28,6 +29,12 @@ static AGO: LazyLock<Regex> =
 static IPV4: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
+/// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
+/// `Allocation Time`, and the memory used before `/<limit>` in `Task Resources`.
+static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| compile(r"(?m)^(Allocation Time +=) .*$"));
+static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
+static MEMORY_USED: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
 
 /// The date and time a masked RFC 3339 time shows.
 const MASKED_TIME: &str = "2000-01-01T00:00:00";
@@ -95,6 +102,21 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     });
     let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
     let out = AGO.replace_all(&out, "<ago>");
+    // A relative time's width varies, and with it the padding of its table
+    // or key block: there, runs of spaces are cut to two.
+    let out = out
+        .split("\n\n")
+        .map(|block| {
+            if block.contains("<ago>") {
+                SPACES.replace_all(block, "  ").into_owned()
+            } else {
+                block.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
+    let out = MEMORY_USED.replace_all(&out, "<measured>/");
     IPV4.replace_all(&out, |c: &Captures<'_>| {
         if c[0].starts_with("127.") {
             c[0].to_owned()
@@ -198,6 +220,12 @@ mod tests {
             normalize_cli(text, &mut map),
             "a <uuid:1> <id8:1> deadbeef 0001-01-01T00:00:00Z <ago> <ago> \
              00.00.0.0:0000 127.0.0.1:4646"
+        );
+        let text =
+            "A    B\n9s ago    x\n\nAllocation Time     = 96.625µs\n0/50 MHz  1.4 MiB/32 MiB";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "A  B\n<ago>  x\n\nAllocation Time     = <measured>\n0/50 MHz  <measured>/32 MiB"
         );
     }
 

@@ -726,3 +726,18 @@
 "GET /v1/evaluations" = "[]Evaluation"
 "GET /v1/nodes" = "[]NodeListStub"
 "GET /v1/agent/self" = "-" # the agent's own type, not nomad/structs
+# Paths with an ID: `*` stands for one segment.
+"GET /v1/job/*" = "Job"
+"GET /v1/job/*/allocations" = "[]AllocListStub"
+"GET /v1/job/*/evaluations" = "[]Evaluation"
+"GET /v1/job/*/deployment" = "*Deployment" # null for a job without one
+"GET /v1/job/*/deployments" = "[]Deployment"
+"GET /v1/job/*/summary" = "JobSummary"
+"GET /v1/job/*/versions" = "JobVersionsResponse"
+"GET /v1/allocations" = "[]AllocListStub"
+"GET /v1/allocation/*" = "Allocation"
+"GET /v1/evaluation/*" = "Evaluation"
+"GET /v1/evaluation/*/allocations" = "[]AllocListStub"
+# Client endpoints (the client's own structs package): Phase 2.
+"GET /v1/client/allocation/*/checks" = "-"
+"GET /v1/client/allocation/*/stats" = "-"

@@ -9,7 +9,7 @@ name = "cli-lists"
 description = "status, job status, eval list and node status: tables, -verbose, -json, -t, pagination, filters"
 
 # Go maps: their keys come in random order, so the recording sorts them.
-map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates"]
+map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates", "Options", "Tags"]
 
 [normalize]
 volatile_keys = ["stats"]

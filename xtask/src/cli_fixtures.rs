@@ -59,6 +59,12 @@ pub struct CliScenario {
     /// bodies and in stdout. Every other object keeps its order as printed.
     #[serde(default)]
     pub map_keys: Vec<String>,
+    /// Keys whose numbers are measured and differ between runs (an
+    /// allocation's placement time, a process's memory): they become `0`
+    /// in bodies and in JSON stdout; the text the CLI derives from them is
+    /// left to [`normalize_cli`].
+    #[serde(default)]
+    pub measured_keys: Vec<String>,
     /// Invocations, in order.
     #[serde(rename = "step")]
     pub steps: Vec<CliStep>,
@@ -70,7 +76,9 @@ pub struct CliScenario {
 pub struct CliStep {
     /// Step name: `[A-Za-z0-9_.-]+`.
     pub name: String,
-    /// Arguments after `nomad`.
+    /// Arguments after `nomad`. `${name}` stands for a value captured by a
+    /// setup call of this or an earlier step, `${name:N}` for its first N
+    /// characters (IDs the agent picks).
     #[serde(default)]
     pub args: Vec<String>,
     /// Extra environment variables.
@@ -90,18 +98,52 @@ pub struct CliStep {
 }
 
 static STEP_NAME: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z0-9_.-]+$"));
+static VAR: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::(\d+))?\}"));
+
+/// Whether a step's arguments name captured values.
+fn has_vars(args: &[String]) -> bool {
+    args.iter().any(|a| VAR.is_match(a))
+}
+
+/// Puts captured values in place of `${name}` and `${name:N}` in an argument.
+fn resolve(arg: &str, vars: &BTreeMap<String, String>) -> Result<String> {
+    let mut missing = None;
+    let out = VAR.replace_all(arg, |c: &regex::Captures<'_>| {
+        let Some(value) = vars.get(&c[1]) else {
+            missing = Some(c[1].to_owned());
+            return String::new();
+        };
+        match c.get(2).and_then(|n| n.as_str().parse().ok()) {
+            Some(n) => value.chars().take(n).collect(),
+            None => value.clone(),
+        }
+    });
+    if let Some(name) = missing {
+        bail!("no captured value {name:?}");
+    }
+    Ok(out.into_owned())
+}
 
 impl CliScenario {
-    /// Loads a scenario file and checks its step names.
+    /// Loads a scenario file and checks its name and step names.
     ///
     /// # Errors
-    /// Fails if the file cannot be read or parsed, or a step name is not
+    /// Fails if the file cannot be read or parsed, the scenario name is not
+    /// `[A-Za-z0-9_.-]+` or is `.` or `..`, or a step name is not
     /// `[A-Za-z0-9_.-]+` or repeats.
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let scenario: Self =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        // The name becomes the output file name.
+        if !STEP_NAME.is_match(&scenario.name) || matches!(scenario.name.as_str(), "." | "..") {
+            bail!(
+                "scenario name {:?} is not [A-Za-z0-9_.-]+ (nor . or ..)",
+                scenario.name
+            );
+        }
         let mut seen = std::collections::BTreeSet::new();
         for step in &scenario.steps {
             if !STEP_NAME.is_match(&step.name) {
@@ -128,6 +170,12 @@ static AGO: LazyLock<Regex> =
 static IPV4: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
+/// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
+/// `Allocation Time`, and the memory used before `/<limit>` in `Task Resources`.
+static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| compile(r"(?m)^(Allocation Time +=) .*$"));
+static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
+static MEMORY_USED: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
 
 /// The date and time a masked RFC 3339 time shows.
 pub const MASKED_TIME: &str = "2000-01-01T00:00:00";
@@ -172,7 +220,9 @@ impl IdMap {
 /// nanoseconds show [`MASKED_NANOS`]; an IPv4 address outside 127.0.0.0/8,
 /// with or without a port, has every digit replaced by `0`
 /// (`10.89.5.2:4647` → `00.00.0.0:0000`). Relative times (`15s ago`)
-/// become `<ago>`.
+/// become `<ago>`, and in a block (lines between blank lines) with one,
+/// every run of spaces is cut to two. Measured values, an `Allocation Time` line's value and a
+/// memory amount before `/`, become `<measured>`.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = UUID.replace_all(text, |c: &regex::Captures<'_>| {
         format!("<uuid:{}>", map.uuid(&c[0]))
@@ -197,6 +247,21 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     });
     let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
     let out = AGO.replace_all(&out, "<ago>");
+    // A relative time's width varies, and with it the padding of its table
+    // or key block: there, runs of spaces are cut to two.
+    let out = out
+        .split("\n\n")
+        .map(|block| {
+            if block.contains("<ago>") {
+                SPACES.replace_all(block, "  ").into_owned()
+            } else {
+                block.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
+    let out = MEMORY_USED.replace_all(&out, "<measured>/");
     IPV4.replace_all(&out, |c: &regex::Captures<'_>| {
         if c[0].starts_with("127.") {
             c[0].to_owned()
@@ -205,6 +270,11 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         }
     })
     .into_owned()
+}
+
+/// A JSON key's text decoded.
+fn decoded(key: &str) -> String {
+    serde_json::from_str::<String>(key).unwrap_or_default()
 }
 
 /// A JSON value that keeps the text of its scalars and keys.
@@ -321,7 +391,6 @@ impl RawJson<'_> {
                 }
             }
             Self::Object(members) => {
-                let decoded = |k: &str| serde_json::from_str::<String>(k).unwrap_or_default();
                 if is_map {
                     members.sort_by_cached_key(|(k, _)| decoded(k));
                 }
@@ -358,6 +427,53 @@ impl RawJson<'_> {
                 }
             }
         }
+    }
+
+    /// See [`canonical_json`].
+    fn canonical(&mut self, measured: &[String], lists: bool) {
+        match self {
+            Self::Scalar(_) => {}
+            Self::Array(items) => {
+                for v in items.iter_mut() {
+                    v.canonical(measured, lists);
+                }
+                let keys: Option<Vec<u64>> = items.iter().map(RawJson::uuid_create_index).collect();
+                if let Some(keys) = keys.filter(|_| lists) {
+                    let mut pairs: Vec<_> = keys.into_iter().zip(items.drain(..)).collect();
+                    pairs.sort_by_key(|(k, _)| *k);
+                    items.extend(pairs.into_iter().map(|(_, v)| v));
+                }
+            }
+            Self::Object(members) => {
+                for (k, v) in members.iter_mut() {
+                    let number = matches!(v, Self::Scalar(s) if s.parse::<f64>().is_ok());
+                    if number && measured.contains(&decoded(k)) {
+                        *v = Self::Scalar("0");
+                    } else {
+                        v.canonical(measured, lists);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `CreateIndex` of an object whose `ID` is a UUID.
+    fn uuid_create_index(&self) -> Option<u64> {
+        let Self::Object(members) = self else {
+            return None;
+        };
+        let member = |name: &str| {
+            members
+                .iter()
+                .find(|(k, _)| decoded(k) == name)
+                .and_then(|(_, v)| match v {
+                    Self::Scalar(s) => Some(*s),
+                    _ => None,
+                })
+        };
+        let id = serde_json::from_str::<String>(member("ID")?).ok()?;
+        UUID.is_match(&id).then_some(())?;
+        member("CreateIndex")?.parse().ok()
     }
 
     /// Writes the value compact (`indent` = `None`) or as Go's
@@ -408,23 +524,68 @@ impl RawJson<'_> {
 /// any other text, and trailing whitespace, stays as it is.
 #[must_use]
 pub fn sort_json(text: &str, map_keys: &[String]) -> String {
+    rewrite_json(text, &mut |v| v.sort(map_keys, false))
+}
+
+/// [`sort_json`], and then: numbers under a key in `measured` (measured
+/// values that differ between runs) become `0`; with `lists`, arrays of
+/// objects whose `ID` is a UUID are sorted by `CreateIndex`, because the
+/// agent lists them by ID, which is random (bodies only: the CLI's own
+/// order is a fact).
+#[must_use]
+pub fn canonical_json(text: &str, map_keys: &[String], measured: &[String], lists: bool) -> String {
+    rewrite_json(text, &mut |v| {
+        v.sort(map_keys, false);
+        v.canonical(measured, lists);
+    })
+}
+
+/// Applies `f` to a JSON text in compact or Go's four-space layout, keeping
+/// trailing whitespace; in other text, to each block from a line `{` to the
+/// next line `}` (`job history -full`). Anything else stays as it is.
+fn rewrite_json(text: &str, f: &mut dyn FnMut(&mut RawJson<'_>)) -> String {
     let body = text.trim_end();
-    let mut parser = RawParser { text: body, at: 0 };
-    let Some(mut value) = parser.value().filter(|_| parser.at == body.len()) else {
-        return text.to_owned();
-    };
+    if let Some(mut out) = rewrite_whole(body, f) {
+        out.push_str(text.get(body.len()..).unwrap_or_default());
+        return out;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut start = None;
+    for (i, line) in lines.iter().enumerate() {
+        match (*line, start) {
+            ("{", None) => start = Some(i),
+            ("}", Some(from)) => {
+                let block = lines.get(from..=i).unwrap_or_default().join("\n");
+                out.push(rewrite_whole(&block, f).unwrap_or(block));
+                start = None;
+            }
+            (_, None) => out.push((*line).to_owned()),
+            (_, Some(_)) => {}
+        }
+    }
+    if let Some(from) = start {
+        out.extend(lines.iter().skip(from).map(|l| (*l).to_owned()));
+    }
+    out.join("\n")
+}
+
+/// `f` applied to `text` if it is exactly one JSON value in compact or Go's
+/// four-space layout.
+fn rewrite_whole(text: &str, f: &mut dyn FnMut(&mut RawJson<'_>)) -> Option<String> {
+    let mut parser = RawParser { text, at: 0 };
+    let mut value = parser.value().filter(|_| parser.at == text.len())?;
     for indent in [None, Some("    ")] {
         let mut same = String::new();
         value.emit(indent, 0, &mut same);
-        if same == body {
-            value.sort(map_keys, false);
-            let mut sorted = String::new();
-            value.emit(indent, 0, &mut sorted);
-            sorted.push_str(text.get(body.len()..).unwrap_or_default());
-            return sorted;
+        if same == text {
+            f(&mut value);
+            let mut out = String::new();
+            value.emit(indent, 0, &mut out);
+            return Some(out);
         }
     }
-    text.to_owned()
+    None
 }
 
 /// The keys outside `map_keys` whose objects in a JSON text look like Go
@@ -470,7 +631,8 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 /// The shell commands that run a scenario's steps. They expect `mark`
-/// (which announces a step to the proxy), `$CONTAINER` and `$RAW` from the
+/// (which announces a step to the proxy and saves its answer, the resolved
+/// arguments, as `$RAW/<step>.args`), `$CONTAINER` and `$RAW` from the
 /// caller, and write `$RAW/<step>.stdout`, `.stderr` and `.exit`.
 #[must_use]
 pub fn plan(scenario: &CliScenario, address: &str) -> String {
@@ -486,10 +648,15 @@ pub fn plan(scenario: &CliScenario, address: &str) -> String {
             let _ = write!(cmd, " -e {}", shell_quote(e));
         }
         cmd.push_str(" \"$CONTAINER\" nomad");
-        for a in &step.args {
-            let _ = write!(cmd, " {}", shell_quote(a));
-        }
         let name = &step.name;
+        if has_vars(&step.args) {
+            // `mark` saved the arguments the proxy resolved, one per line.
+            cmd = format!("(set -f; IFS='\n'; exec {cmd} $(cat \"$RAW/{name}.args\"))");
+        } else {
+            for a in &step.args {
+                let _ = write!(cmd, " {}", shell_quote(a));
+            }
+        }
         let _ = writeln!(out, "mark {}", shell_quote(name));
         let _ = writeln!(
             out,
@@ -507,6 +674,8 @@ pub struct Proxy {
     agent: ureq::Agent,
     log: Mutex<std::fs::File>,
     setup: Mutex<BTreeMap<String, Vec<fixtures::Step>>>,
+    args: BTreeMap<String, Vec<String>>,
+    vars: Mutex<BTreeMap<String, String>>,
     root: std::path::PathBuf,
     index_header: String,
 }
@@ -587,6 +756,11 @@ impl Proxy {
             upstream: upstream.trim_end_matches('/').to_owned(),
             agent: ureq::Agent::new_with_config(config),
             log: Mutex::new(file),
+            args: scenario
+                .steps
+                .iter()
+                .map(|s| (s.name.clone(), s.args.clone()))
+                .collect(),
             setup: Mutex::new(
                 scenario
                     .steps
@@ -594,6 +768,7 @@ impl Proxy {
                     .map(|s| (s.name, s.setup))
                     .collect(),
             ),
+            vars: Mutex::default(),
             root: root.to_path_buf(),
             index_header: index_header.to_owned(),
         })
@@ -614,7 +789,7 @@ impl Proxy {
             ("PUT", target) if target.starts_with("/__step/") => {
                 let name = target.trim_start_matches("/__step/");
                 match self.mark(name) {
-                    Ok(()) => (Response::text(200, "ok"), false),
+                    Ok(args) => (Response::text(200, &args), false),
                     Err(e) => (Response::text(500, &format!("{e:#}")), false),
                 }
             }
@@ -623,8 +798,10 @@ impl Proxy {
         }
     }
 
-    /// Runs a step's setup calls, then starts the step in the log.
-    fn mark(&self, name: &str) -> Result<()> {
+    /// Runs a step's setup calls, keeps their captured values, then starts
+    /// the step in the log, with its resolved arguments if it has
+    /// variables. Answers those arguments, one per line.
+    fn mark(&self, name: &str) -> Result<String> {
         let steps = self
             .setup
             .lock()
@@ -635,19 +812,42 @@ impl Proxy {
         let scenario = fixtures::Scenario {
             name: format!("{name}-setup"),
             description: String::new(),
-            normalize: Normalize::default(),
+            normalize: Normalize {
+                keep_uuids: true,
+                ..Normalize::default()
+            },
             compose_profile: None,
             steps,
             root: self.root.clone(),
             index_header: self.index_header.clone(),
         };
-        fixtures::record(
+        let recording = fixtures::record(
             &scenario,
             &self.upstream,
             &fixtures::HttpTransport::default(),
         )
         .with_context(|| format!("setup of step {name:?}"))?;
-        self.append(&json!({ "step": name }))
+        let mut vars = self.vars.lock().unwrap_or_else(PoisonError::into_inner);
+        let recorded = recording.get("steps").and_then(Value::as_array);
+        for (step, rec) in scenario.steps.iter().zip(recorded.into_iter().flatten()) {
+            for (var, pointer) in &step.capture {
+                let body = rec.pointer("/response/body").unwrap_or(&Value::Null);
+                let value = fixtures::capture(body, pointer)?;
+                vars.insert(var.clone(), value);
+            }
+        }
+        let args = self.args.get(name).map(Vec::as_slice).unwrap_or_default();
+        let resolved = args
+            .iter()
+            .map(|a| resolve(a, &vars))
+            .collect::<Result<Vec<_>>>()
+            .with_context(|| format!("arguments of step {name:?}"))?;
+        if has_vars(args) {
+            self.append(&json!({ "step": name, "args": resolved }))?;
+        } else {
+            self.append(&json!({ "step": name }))?;
+        }
+        Ok(resolved.iter().map(|a| a.clone() + "\n").collect())
     }
 
     /// Forwards a request upstream and logs the exchange.
@@ -874,9 +1074,90 @@ const KEEP_REQUEST_HEADERS: [&str; 4] = [
 /// Fails on unreadable inputs, a malformed log, a log step the scenario
 /// does not have, or a scenario step the log never started.
 pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) -> Result<Value> {
+    let (exchanges, resolved) = split_log(scenario, log)?;
+    let mut map = IdMap::default();
+    let mut steps = Vec::new();
+    let mut looks_like_maps = BTreeSet::new();
+    // The second pass knows every UUID, so a short ID seen before its full
+    // form (an argument, a lookup query) is normalised too.
+    for _ in 0..2 {
+        steps.clear();
+        for step in &scenario.steps {
+            let mut recorded = Vec::new();
+            for entry in exchanges.get(step.name.as_str()).into_iter().flatten() {
+                recorded.push(exchange(entry, scenario, &mut map));
+            }
+            let read = |ext: &str| {
+                let path = raw.join(format!("{}.{ext}", step.name));
+                std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))
+            };
+            // The CLI's own address (the proxy's) shows in hints; a replay puts
+            // its own address in its place.
+            let own = |text: String| {
+                if step.address_override {
+                    text
+                } else {
+                    text.replace(address, CLI_ADDR)
+                }
+            };
+            let (stdout, stderr) = (own(read("stdout")?), own(read("stderr")?));
+            // A failed log write leaves no exchange, only the CLI's output.
+            if stdout.contains(PROXY_ERROR) || stderr.contains(PROXY_ERROR) {
+                bail!("step {:?}: the proxy failed, not the agent", step.name);
+            }
+            let bodies = recorded.iter().flat_map(|e| {
+                ["body", "request_body"]
+                    .map(|k| e.get(k).and_then(Value::as_str).unwrap_or_default())
+            });
+            for text in bodies.chain([stdout.as_str()]) {
+                looks_like_maps.extend(unlisted_maps(text, &scenario.map_keys));
+            }
+            let stdout =
+                canonical_json(&stdout, &scenario.map_keys, &scenario.measured_keys, false);
+            let stdout = normalize_cli(&stdout, &mut map);
+            let stderr = normalize_cli(&stderr, &mut map);
+            let exit: i64 = read("exit")?
+                .trim()
+                .parse()
+                .with_context(|| format!("exit code of step {:?}", step.name))?;
+            let mut env = Map::new();
+            for (k, v) in &step.env {
+                env.insert(k.clone(), Value::String(v.clone()));
+            }
+            // Resolved arguments hold the agent's IDs: normalised like output.
+            let args = match resolved.get(&step.name) {
+                Some(args) => args.iter().map(|a| normalize_cli(a, &mut map)).collect(),
+                None => step.args.clone(),
+            };
+            steps.push(json!({
+                "name": step.name,
+                "args": args,
+                "env": env,
+                "usage": step.usage,
+                "exchanges": recorded,
+                "stdout": stdout,
+                "stderr": stderr,
+                "exit": exit,
+            }));
+        }
+    }
+    warn_unlisted_maps(&scenario.name, looks_like_maps);
+    Ok(json!({ "name": scenario.name, "steps": steps }))
+}
+
+type StepExchanges<'a> = BTreeMap<&'a str, Vec<Value>>;
+
+/// The log's exchanges per scenario step, and the resolved arguments of
+/// the steps logged with them.
+fn split_log<'a>(
+    scenario: &'a CliScenario,
+    log: &str,
+) -> Result<(StepExchanges<'a>, HashMap<String, Vec<String>>)> {
     let mut exchanges: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let mut current: Option<String> = None;
     let mut by_step: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut resolved: HashMap<String, Vec<String>> = HashMap::new();
     for (i, line) in log
         .lines()
         .enumerate()
@@ -885,6 +1166,9 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
         let entry: Value =
             serde_json::from_str(line).with_context(|| format!("log line {}", i + 1))?;
         if let Some(step) = entry.get("step").and_then(Value::as_str) {
+            if let Some(args) = entry.get("args") {
+                resolved.insert(step.to_owned(), serde_json::from_value(args.clone())?);
+            }
             current = Some(step.to_owned());
             by_step.entry(step.to_owned()).or_default();
             continue;
@@ -915,62 +1199,7 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
             .with_context(|| format!("the log never started step {:?}", step.name))?;
         exchanges.insert(step.name.as_str(), list);
     }
-
-    let mut map = IdMap::default();
-    let mut steps = Vec::new();
-    let mut looks_like_maps = BTreeSet::new();
-    for step in &scenario.steps {
-        let mut recorded = Vec::new();
-        for entry in exchanges.remove(step.name.as_str()).unwrap_or_default() {
-            recorded.push(exchange(&entry, scenario, &mut map));
-        }
-        let read = |ext: &str| {
-            let path = raw.join(format!("{}.{ext}", step.name));
-            std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
-        };
-        // The CLI's own address (the proxy's) shows in hints; a replay puts
-        // its own address in its place.
-        let own = |text: String| {
-            if step.address_override {
-                text
-            } else {
-                text.replace(address, CLI_ADDR)
-            }
-        };
-        let (stdout, stderr) = (own(read("stdout")?), own(read("stderr")?));
-        // A failed log write leaves no exchange, only the CLI's output.
-        if stdout.contains(PROXY_ERROR) || stderr.contains(PROXY_ERROR) {
-            bail!("step {:?}: the proxy failed, not the agent", step.name);
-        }
-        let bodies = recorded.iter().flat_map(|e| {
-            ["body", "request_body"].map(|k| e.get(k).and_then(Value::as_str).unwrap_or_default())
-        });
-        for text in bodies.chain([stdout.as_str()]) {
-            looks_like_maps.extend(unlisted_maps(text, &scenario.map_keys));
-        }
-        let stdout = normalize_cli(&sort_json(&stdout, &scenario.map_keys), &mut map);
-        let stderr = normalize_cli(&stderr, &mut map);
-        let exit: i64 = read("exit")?
-            .trim()
-            .parse()
-            .with_context(|| format!("exit code of step {:?}", step.name))?;
-        let mut env = Map::new();
-        for (k, v) in &step.env {
-            env.insert(k.clone(), Value::String(v.clone()));
-        }
-        steps.push(json!({
-            "name": step.name,
-            "args": step.args,
-            "env": env,
-            "usage": step.usage,
-            "exchanges": recorded,
-            "stdout": stdout,
-            "stderr": stderr,
-            "exit": exit,
-        }));
-    }
-    warn_unlisted_maps(&scenario.name, looks_like_maps);
-    Ok(json!({ "name": scenario.name, "steps": steps }))
+    Ok((exchanges, resolved))
 }
 
 /// Warns on stderr about each key of [`unlisted_maps`]: a missed Go map
@@ -987,6 +1216,7 @@ fn warn_unlisted_maps(scenario: &str, keys: BTreeSet<String>) {
 /// One logged exchange as recorded.
 fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap) -> Value {
     let (rules, maps) = (&scenario.normalize, scenario.map_keys.as_slice());
+    let measured = scenario.measured_keys.as_slice();
     let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
     let mut norm = |s: &str| normalize_cli(s, map);
     let path = norm(text("path"));
@@ -1013,7 +1243,12 @@ fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap) -> Value {
         };
     let request_headers = kept("request_headers", &KEEP_REQUEST_HEADERS, &mut norm);
     let headers = kept("headers", &KEEP_HEADERS, &mut norm);
-    let body = norm(&sort_json(&normalize_body(text("body"), rules), maps));
+    let body = norm(&canonical_json(
+        &normalize_body(text("body"), rules),
+        maps,
+        measured,
+        true,
+    ));
     let mut out = Map::new();
     out.insert("method".into(), text("method").into());
     out.insert("path".into(), path.into());
@@ -1060,6 +1295,18 @@ mod tests {
     fn ago_and_time_are_normalised() {
         let mut map = IdMap::default();
         assert_eq!(normalize_cli("Created 15s ago", &mut map), "Created <ago>");
+        // Padding next to relative times is cut, in their block only.
+        assert_eq!(
+            normalize_cli("A    B\n9s ago    x\n\nC    D", &mut map),
+            "A  B\n<ago>  x\n\nC    D"
+        );
+        assert_eq!(
+            normalize_cli(
+                "Allocation Time     = 96.625µs\n0/50 MHz  1.4 MiB/32 MiB  300 MiB",
+                &mut map
+            ),
+            "Allocation Time     = <measured>\n0/50 MHz  <measured>/32 MiB  300 MiB"
+        );
         assert_eq!(normalize_cli("1m5s ago|2h3m ago", &mut map), "<ago>|<ago>");
         // Times keep their width, fraction length and offset.
         assert_eq!(
@@ -1162,6 +1409,37 @@ mod tests {
     }
 
     #[test]
+    fn canonical_json_fixes_random_parts() {
+        let a = "70d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d";
+        let b = "10d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d";
+        let body = format!(
+            r#"[{{"ID":"{a}","CreateIndex":9,"AllocationTime":5}},{{"ID":"{b}","CreateIndex":3,"AllocationTime":"x"}}]"#
+        );
+        let measured = vec!["AllocationTime".to_owned()];
+        // Bodies: sorted by CreateIndex, measured numbers zeroed.
+        assert_eq!(
+            canonical_json(&body, &[], &measured, true),
+            format!(
+                r#"[{{"ID":"{b}","CreateIndex":3,"AllocationTime":"x"}},{{"ID":"{a}","CreateIndex":9,"AllocationTime":0}}]"#
+            )
+        );
+        // Stdout keeps the CLI's order; IDs that are no UUIDs keep it too.
+        assert!(canonical_json(&body, &[], &[], false).starts_with(&format!(r#"[{{"ID":"{a}""#)));
+        let jobs = r#"[{"ID":"web","CreateIndex":9},{"ID":"a","CreateIndex":3}]"#;
+        assert_eq!(canonical_json(jobs, &[], &[], true), jobs);
+        for other in [r#"[1,{"ID":"x"}]"#, r#"[{"ID":{"a":1},"CreateIndex":1}]"#] {
+            assert_eq!(canonical_json(other, &[], &[], true), other);
+        }
+        // A JSON block inside text output.
+        let maps = vec!["Config".to_owned()];
+        let text = "Full = JSON Job:\n{\n    \"Config\": {\n        \"b\": 1,\n        \"a\": 2\n    }\n}\n\nVersion = 0\n{\nnot json\n}\n{";
+        assert_eq!(
+            sort_json(text, &maps),
+            "Full = JSON Job:\n{\n    \"Config\": {\n        \"a\": 2,\n        \"b\": 1\n    }\n}\n\nVersion = 0\n{\nnot json\n}\n{"
+        );
+    }
+
+    #[test]
     fn go_maps_outside_map_keys_are_found() {
         let maps = ["Drivers".to_owned()];
         let text = r#"{"Meta":{"b":"1","a":"2"},"Drivers":{"x":1,"y":2},"Job":{"ID":"a","Name":"b"},"One":{"k":1},"List":[{"env":{"A":"1","b":"2"}}]}"#;
@@ -1188,6 +1466,9 @@ env = { NOMAD_CLI_SHOW_HINTS = "0" }
 name = "b"
 address_override = true
 args = ["status", "-address=http://127.0.0.1:1"]
+[[step]]
+name = "c"
+args = ["alloc", "status", "${id:8}"]
 "#,
         )
         .unwrap();
@@ -1197,8 +1478,40 @@ args = ["status", "-address=http://127.0.0.1:1"]
             "mark 'a'\n\
              if podman exec -e 'NOMAD_ADDR=http://proxy:4747' -e 'NOMAD_CLI_SHOW_HINTS=0' \"$CONTAINER\" nomad 'eval' 'list' '-t' '{{range .}}{{.ID}} {{end}}' 'it'\\''s' >\"$RAW/a.stdout\" 2>\"$RAW/a.stderr\"; then echo 0; else echo $?; fi >\"$RAW/a.exit\"\n\
              mark 'b'\n\
-             if podman exec \"$CONTAINER\" nomad 'status' '-address=http://127.0.0.1:1' >\"$RAW/b.stdout\" 2>\"$RAW/b.stderr\"; then echo 0; else echo $?; fi >\"$RAW/b.exit\"\n"
+             if podman exec \"$CONTAINER\" nomad 'status' '-address=http://127.0.0.1:1' >\"$RAW/b.stdout\" 2>\"$RAW/b.stderr\"; then echo 0; else echo $?; fi >\"$RAW/b.exit\"\n\
+             mark 'c'\n\
+             if (set -f; IFS='\n'; exec podman exec -e 'NOMAD_ADDR=http://proxy:4747' \"$CONTAINER\" nomad $(cat \"$RAW/c.args\")) >\"$RAW/c.stdout\" 2>\"$RAW/c.stderr\"; then echo 0; else echo $?; fi >\"$RAW/c.exit\"\n"
         );
+    }
+
+    #[test]
+    fn resolve_fills_captured_values() {
+        let vars = BTreeMap::from([("id".to_owned(), "70d5e321-aaaa".to_owned())]);
+        assert_eq!(resolve("${id}", &vars).unwrap(), "70d5e321-aaaa");
+        assert_eq!(resolve("-x=${id:8}!", &vars).unwrap(), "-x=70d5e321!");
+        assert_eq!(resolve("${id:99}", &vars).unwrap(), "70d5e321-aaaa");
+        assert_eq!(resolve("$id {id}", &vars).unwrap(), "$id {id}");
+        assert!(
+            resolve("${nope}", &vars)
+                .unwrap_err()
+                .to_string()
+                .contains("nope")
+        );
+        assert!(has_vars(&["a".into(), "${id}".into()]));
+        assert!(!has_vars(&["a".into(), "$id".into()]));
+    }
+
+    #[test]
+    fn load_checks_the_scenario_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.toml");
+        for bad in ["../x", "a/b", "a b", ".", "..", ""] {
+            std::fs::write(&path, format!("name = {bad:?}\n[[step]]\nname = \"a\"\n")).unwrap();
+            let err = CliScenario::load(&path).unwrap_err().to_string();
+            assert!(err.contains("scenario name"), "{bad:?}: {err}");
+        }
+        std::fs::write(&path, "name = \"cli-x.1_y\"\n[[step]]\nname = \"a\"\n").unwrap();
+        assert!(CliScenario::load(&path).is_ok());
     }
 
     #[test]
@@ -1273,7 +1586,7 @@ usage = true
                 "request_body": "",
                 "headers": {"content-type": "application/json", "x-nomad-index": "7", "date": "now"},
                 "body": format!(r#"[{{"ID":"{UUID_A}"}}]"#)}),
-            json!({"step": "second"}),
+            json!({"step": "second", "args": ["status", &UUID_A[..8], "x"]}),
             json!({"method": "GET", "path": "/v1/jobs", "query": "prefix=web", "status": 200,
                 "request_headers": {}, "request_body": "{}", "headers": {}, "body": "[]"}),
             json!({"method": "GET", "path": "/v1/agent/self", "query": "", "status": 200,
@@ -1292,7 +1605,7 @@ usage = true
                     "headers": {"content-type": "application/json", "x-nomad-index": "7"},
                     "body": r#"[{"ID":"<uuid:1>"}]"#}],
                  "stdout": "ID\n<id8:1>\n", "stderr": "http://p:1", "exit": 0},
-                {"name": "second", "args": ["status"], "env": {}, "usage": true,
+                {"name": "second", "args": ["status", "<id8:1>", "x"], "env": {}, "usage": true,
                  "exchanges": [
                     {"method": "GET", "path": "/v1/jobs", "query": "prefix=web", "request_headers": {},
                      "request_body": "{}", "status": 200, "headers": {}, "body": "[]"},
@@ -1382,6 +1695,8 @@ usage = true
                         flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
                     gz.write_all(b"[\"gz\"]").unwrap();
                     gz.finish().unwrap()
+                } else if request.target.starts_with("/v1/job/x") {
+                    br#"{"ID":"abc123456"}"#.to_vec()
                 } else {
                     b"[]".to_vec()
                 };
@@ -1425,6 +1740,7 @@ usage = true
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one proxy, every kind of request
     fn proxy_forwards_logs_and_marks_steps() {
         let (up, seen) = upstream();
         let dir = tempfile::tempdir().unwrap();
@@ -1446,6 +1762,16 @@ name = "two"
 name = "read"
 path = "/v1/jobs"
 expect_status = 404
+[[step]]
+name = "three"
+args = ["alloc", "${id:3}", "${id}"]
+[[step.setup]]
+name = "read"
+path = "/v1/job/x"
+capture = { id = "/ID" }
+[[step]]
+name = "four"
+args = ["${nope}"]
 "#,
         )
         .unwrap();
@@ -1489,6 +1815,17 @@ expect_status = 404
         assert!(failed.contains("setup of step"), "{failed}");
         let _ = seen.recv().unwrap();
 
+        // Captured values fill in the arguments, which the mark answers.
+        let three = send(&addr, "PUT /__step/three HTTP/1.1\r\n\r\n");
+        assert!(
+            three.ends_with("\r\n\r\nalloc\nabc\nabc123456\n"),
+            "{three}"
+        );
+        let _ = seen.recv().unwrap();
+        let four = send(&addr, "PUT /__step/four HTTP/1.1\r\n\r\n");
+        assert!(four.starts_with("HTTP/1.1 500 "), "{four}");
+        assert!(four.contains("nope"), "{four}");
+
         // A body that does not decode as its encoding says is logged as sent.
         let bad = send(&addr, "GET /v1/bad HTTP/1.1\r\n\r\n");
         assert!(bad.starts_with("HTTP/1.1 200 "), "{bad}");
@@ -1503,8 +1840,12 @@ expect_status = 404
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 4, "{text}");
+        assert_eq!(lines.len(), 5, "{text}");
         assert_eq!(lines[0], json!({"step": "one"}));
+        assert_eq!(
+            lines[3],
+            json!({"step": "three", "args": ["alloc", "abc", "abc123456"]})
+        );
         assert_eq!(lines[1]["path"], "/v1/nodes");
         assert_eq!(lines[1]["query"], "prefix=a");
         assert_eq!(lines[1]["body"], "[\"gz\"]");
@@ -1516,7 +1857,7 @@ expect_status = 404
         );
         assert_eq!(lines[2]["request_body"], "abcde");
         assert_eq!(lines[2]["body"], "[]");
-        assert_eq!(lines[3]["body"], "[]");
+        assert_eq!(lines[4]["body"], "[]");
     }
 
     #[test]

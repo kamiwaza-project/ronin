@@ -107,7 +107,11 @@ PUBLISH=4747:4747 ./dev cargo xtask fixtures cli-proxy --listen 0.0.0.0:4747 \
 
 The proxy forwards every request unchanged and logs each exchange as a JSON line. `PUT
 /__step/<name>` runs the step's setup calls against the agent (not through the proxy, not
-recorded) and then starts the step in the log; `GET /__ping` answers once it listens, and `PUT
+recorded), keeps the values the calls capture, and then starts the step in the log. It answers the
+step's arguments with those values filled in, one per line, which `record.sh` saves as
+`<raw>/<step>.args` for the step's command. A step whose arguments hold a captured value is logged
+with them, and the recording keeps them normalised like stdout (`<uuid:N>`, `<id8:N>`); a replay
+restores them. `GET /__ping` answers once it listens, and `PUT
 /__stop` ends it. The commands `cargo xtask fixtures cli-plan <scenario.toml>` prints run each step
 as `podman exec` in the reference container with `NOMAD_ADDR` pointing at the proxy, saving
 `<raw>/<step>.stdout`, `.stderr` and `.exit`. `cargo xtask fixtures cli-assemble <scenario.toml>
@@ -120,13 +124,17 @@ raw files stay in `target/cli-record/<scenario>/`.
 ```toml
 name = "cli-lists"                      # output file name; the same as the file's
 map_keys = ["Drivers"]                  # keys whose values are Go maps: their members are sorted
+measured_keys = ["RSS"]                 # numbers that differ between runs: become 0 in bodies and
+                                        # -json stdout (the text derived from them: <measured>)
 [normalize]
 volatile_keys = ["stats"]               # JSON body keys whose values become "<volatile>"
                                         # (also time_keys, index_keys; UUIDs and addresses
                                         # are always normalised as text)
 [[step]]
 name = "eval-list-json"                 # [A-Za-z0-9_.-]+
-args = ["eval", "list", "-json"]        # after `nomad`
+args = ["eval", "list", "-json"]        # after `nomad`; "${alloc}" / "${alloc:8}" is a value
+                                        # (its first 8 characters) captured by a setup call
+                                        # of this or an earlier step
 env = { NOMAD_CLI_SHOW_HINTS = "0" }    # extra environment
 usage = false                           # true: stdout is help text, outside compatibility (CR-6)
 address_override = false                # true: no NOMAD_ADDR; the step brings its own address
@@ -161,6 +169,11 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | An IPv4 address outside 127.0.0.0/8, with or without port | every digit `0` (`00.00.0.0:0000`) |
 | `15s ago`, `1m5s ago`, … | `<ago>` |
 | The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
+| A number under a key in `measured_keys`, in a body or `-json` stdout | `0` |
+| An `Allocation Time` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`) | `<measured>` |
+| Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` | two spaces |
+| In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex` |
+| A JSON block in text output (a line `{` to the next line `}`) | its Go maps sorted like `-json` output |
 
 A replay serves the bodies with each `<uuid:N>` restored to a fixed UUID (their 8-character
 prefixes must differ, or every `<id8:N>` collapses to the lowest N; so a recording whose UUIDs

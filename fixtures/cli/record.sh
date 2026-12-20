@@ -25,9 +25,10 @@ stop_proxy() {
 trap stop_proxy EXIT
 trap 'stop_proxy; exit 1' INT TERM
 
-# Announces a step to the proxy, which runs the step's setup calls first.
+# Announces a step to the proxy, which runs the step's setup calls first
+# and answers the step's arguments with captured values filled in.
 mark() {
-    curl -fsS -X PUT "$PROXY/__step/$1" >/dev/null || {
+    curl -fsS -X PUT "$PROXY/__step/$1" >"$RAW/$1.args" || {
         echo "step $1: setup failed" >&2
         exit 1
     }
@@ -38,7 +39,7 @@ for scenario in "$@"; do
     name=$(basename "$file" .toml)
     raw="target/cli-record/$name"
     RAW="$ROOT/$raw"
-    rm -f "$RAW"/*.stdout "$RAW"/*.stderr "$RAW"/*.exit "$RAW"/log.jsonl "$RAW"/plan.sh
+    rm -f "$RAW"/*.args "$RAW"/*.stdout "$RAW"/*.stderr "$RAW"/*.exit "$RAW"/log.jsonl "$RAW"/plan.sh
     mkdir -p "$RAW"
     "$ROOT/dev" cargo xtask fixtures cli-plan "$file" >"$RAW/plan.sh"
 

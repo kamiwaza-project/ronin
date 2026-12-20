@@ -257,6 +257,8 @@ mod tests {
         assert!(out.ends_with(RONIN_HELP), "ronin's commands named: {out}");
         let (_, out, _) = run_args(&["xtask", "help"]);
         assert!(out.ends_with(RONIN_HELP));
+        let (_, out, _) = run_args(&["xtask", "-h"]);
+        assert!(out.ends_with(RONIN_HELP));
         let (_, out, _) = run_args(&["xtask", "layers", "--help"]);
         assert!(
             !out.contains("gotemplate-golden"),

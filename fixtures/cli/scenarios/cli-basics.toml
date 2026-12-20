@@ -4,6 +4,9 @@
 name = "cli-basics"
 description = "no command, group without subcommand, unknown command and flag, bad addresses, hints, flags after a positional argument"
 
+# Go maps in the /v1/agent/self bodies: their keys come in random order.
+map_keys = ["Options", "Tags"]
+
 [normalize]
 volatile_keys = ["stats"]
 

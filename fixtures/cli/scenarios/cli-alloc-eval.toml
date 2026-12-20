@@ -1,0 +1,204 @@
+# alloc status and eval status of the reference CLI (CLI core plan C2,
+# Task 6). The setup of the first step registers the service job `web` and
+# waits for its deployment, then the batch job `other` (a second
+# allocation, created later, for the ambiguous prefix). The setup of
+# `eval-status-blocked` registers the batch job `big`, which asks for more
+# CPU than the node has: its evaluation fails to place and leaves a blocked
+# evaluation (whose ClassEligibility key differs between runs, so the
+# ambiguous evaluation prefix runs before). Allocation and evaluation IDs come from
+# the setup's captures (`${alloc}`, `${eval}`, `${big}`). The last step
+# stops the job `stopme`'s allocation and reads it. See docs/protocol/cli.md.
+name = "cli-alloc-eval"
+description = "alloc status (prefix, full ID, -verbose, -short, -json, -t, missing, ambiguous, stopped), eval status (prefix, -verbose, -json, -t, missing, ambiguous, blocked)"
+
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "QueuedAllocations", "DesiredTGUpdates", "Options", "Tags", "Meta", "TaskGroups", "TaskStates", "Config", "Details", "FailedTGAllocs", "ClassFiltered", "ConstraintFiltered", "DimensionExhausted", "ClassExhausted", "Scores", "ResourcesExhausted", "Tasks", "Pids"]
+
+# Measured and different in every run: the placement time and the task's
+# memory; `Pids` is keyed by process ID.
+measured_keys = ["AllocationTime", "RSS"]
+
+[normalize]
+volatile_keys = ["stats", "Pids"]
+
+[[step]]
+name = "alloc-status"
+args = ['alloc', 'status', '${alloc:8}']
+
+[[step.setup]]
+name = "register-web"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"],
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+capture = { eval = "/EvalID" }
+
+[[step.setup]]
+name = "deployed-web"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "allocations-web"
+path = "/v1/job/web/allocations"
+expect_status = 200
+capture = { alloc = "/0/ID" }
+
+[[step.setup]]
+name = "register-other"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "other", "Name": "other", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-other"
+path = "/v1/job/other/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "evaluated-other"
+path = "/v1/job/other/evaluations"
+expect_status = 200
+wait = { pointer = "/0/Status", equals = "complete" }
+
+[[step]]
+name = "alloc-status-full-id"
+args = ['alloc', 'status', '${alloc}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "alloc-status-verbose"
+args = ['alloc', 'status', '-verbose', '${alloc:8}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "alloc-status-short"
+args = ['alloc', 'status', '-short', '${alloc:8}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "alloc-status-json"
+args = ['alloc', 'status', '-json', '${alloc:8}']
+
+[[step]]
+name = "alloc-status-template"
+args = ['alloc', 'status', '-t', '{{.ID}}', '${alloc:8}']
+
+[[step]]
+name = "alloc-status-missing"
+args = ['alloc', 'status', 'nope']
+
+# A hex prefix that matches nothing (`nope` is no hex: the agent refuses it).
+[[step]]
+name = "alloc-status-no-match"
+args = ['alloc', 'status', '0000']
+
+[[step]]
+name = "alloc-status-one-char"
+args = ['alloc', 'status', 'e']
+
+# The empty prefix matches the allocations of `web` and `other`.
+[[step]]
+name = "alloc-status-ambiguous"
+args = ['alloc', 'status', '']
+
+[[step]]
+name = "eval-status"
+args = ['eval', 'status', '${eval:8}']
+
+[[step]]
+name = "eval-status-verbose"
+args = ['eval', 'status', '-verbose', '${eval:8}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step]]
+name = "eval-status-json"
+args = ['eval', 'status', '-json', '${eval:8}']
+
+[[step]]
+name = "eval-status-template"
+args = ['eval', 'status', '-t', '{{.ID}}', '${eval:8}']
+
+[[step]]
+name = "eval-status-missing"
+args = ['eval', 'status', 'nope']
+
+[[step]]
+name = "eval-status-no-match"
+args = ['eval', 'status', '0000']
+
+# The empty prefix matches every evaluation (Q13 asks for an ambiguous one).
+[[step]]
+name = "eval-status-ambiguous"
+args = ['eval', 'status', '']
+
+[[step]]
+name = "eval-status-blocked"
+args = ['eval', 'status', '${big:8}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step.setup]]
+name = "register-big"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "big", "Name": "big", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 100000, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+capture = { big = "/EvalID" }
+
+[[step.setup]]
+name = "evaluated-big"
+path = "/v1/evaluation/${big}"
+expect_status = 200
+wait = { pointer = "/Status", equals = "complete" }
+
+[[step]]
+name = "alloc-status-stopped"
+args = ['alloc', 'status', '${stopped:8}']
+env = { NOMAD_CLI_SHOW_HINTS = "0" }
+
+[[step.setup]]
+name = "register-stopme"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "stopme", "Name": "stopme", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-stopme"
+path = "/v1/job/stopme/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+capture = { stopped = "/0/ID" }
+
+[[step.setup]]
+name = "stop"
+method = "DELETE"
+path = "/v1/job/stopme"
+expect_status = 200
+
+[[step.setup]]
+name = "stopped"
+path = "/v1/allocation/${stopped}"
+expect_status = 200
+wait = { pointer = "/ClientStatus", equals = "complete" }

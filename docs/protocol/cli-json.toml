@@ -12,7 +12,7 @@
 # indented by four spaces.
 
 [types.Evaluation]
-evidence = "cli-lists/eval-list-json (two evaluations, both complete, triggered by job-register)"
+evidence = "cli-lists/eval-list-json (two evaluations, both complete, triggered by job-register); cli-alloc-eval/eval-status-json; cli-job-reads/job-status-json (JobModifyIndex, which deployment-watcher evaluations leave out)"
 drop = []
 
 [types.Evaluation.fill]
@@ -22,6 +22,7 @@ ClassEligibility = "null"
 DeploymentID = '""'
 EscapedComputedClass = "false"
 FailedTGAllocs = "null"
+JobModifyIndex = "0"
 MissingNonNodeResources = "null"
 NextEval = '""'
 NodeID = '""'
@@ -37,3 +38,81 @@ WaitUntil = "null"
 evidence = "cli-lists/node-status-json (one node; its HostVolumes was {}, so whether a non-empty one prints is open)"
 fill = {}
 drop = ["HostVolumes"]
+
+# C2 (job reads). Nested types are listed by their own Go type: the rules
+# apply wherever the type is printed.
+
+[types.AllocListStub]
+evidence = "cli-job-reads/job-allocs-json, job-status-json (two allocations)"
+fill = {}
+drop = ["DesiredTransition"]
+
+[types.Allocation]
+evidence = "cli-alloc-eval/alloc-status-json (a running service allocation)"
+drop = ["SharedResources", "SigningKeyID"]
+
+[types.Allocation.fill]
+DesiredDescription = '""'
+DesiredTransition = '{"ForceReschedule":null,"Migrate":null,"MigrateDisablePlacement":null,"NoShutdownDelay":null,"Reschedule":null}'
+FollowupEvalID = '""'
+NextAllocation = '""'
+PreemptedAllocations = "null"
+PreemptedByAllocation = '""'
+PreviousAllocation = '""'
+RescheduleTracker = "null"
+Services = "null"
+
+[types.AllocatedResources]
+evidence = "cli-alloc-eval/alloc-status-json"
+fill = {}
+drop = ["TaskLifecycles"]
+
+[types.AllocatedCpuResources]
+evidence = "cli-alloc-eval/alloc-status-json (ReservedCores was null)"
+fill = {}
+drop = ["ReservedCores"]
+
+[types.TaskState]
+evidence = "cli-job-reads/job-allocs-json; cli-alloc-eval/alloc-status-json"
+fill = {}
+drop = ["Paused"]
+
+[types.TaskEvent]
+evidence = "cli-job-reads/job-allocs-json; cli-alloc-eval/alloc-status-json"
+fill = { DiskSize = "0" }
+drop = []
+
+[types.Deployment]
+evidence = "cli-job-reads/job-deployments-json, job-status-json (LatestDeployment)"
+fill = {}
+drop = ["EvalPriority"]
+
+[types.DeploymentState]
+evidence = "cli-job-reads/job-deployments-json, job-status-json"
+fill = {}
+drop = ["AutoPromote"]
+
+[types.Job]
+evidence = "cli-job-reads/job-inspect, job-inspect-version, job-history-json; cli-alloc-eval/alloc-status-json (Job)"
+fill = { Migrate = "null", Reschedule = "null" }
+drop = []
+
+[types.TaskGroup]
+evidence = "cli-job-reads/job-inspect, job-history-json"
+fill = {}
+drop = ["HasPerAllocVolumes"]
+
+[types.Task]
+evidence = "cli-job-reads/job-inspect, job-history-json (CSIPluginConfig was null)"
+fill = {}
+drop = ["CSIPluginConfig"]
+
+[types.LogConfig]
+evidence = "cli-job-reads/job-inspect, job-history-json"
+fill = { Enabled = "null" }
+drop = []
+
+[types.JobSummary]
+evidence = "cli-job-reads/job-status-json (Summary)"
+fill = {}
+drop = []

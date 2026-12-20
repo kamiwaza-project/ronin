@@ -106,7 +106,7 @@ fn replay(step: &Value, own_address: bool, uuids: usize) -> Vec<String> {
             .as_array()
             .unwrap()
             .iter()
-            .map(|a| a.as_str().unwrap().to_owned()),
+            .map(|a| restore(a.as_str().unwrap())),
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let outcome = ronin_cli::run(args, &|k| env.get(k).cloned(), &mut out, &mut err);
