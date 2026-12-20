@@ -11,7 +11,7 @@ use std::time::Duration;
 use reqwest::{Certificate, Identity, Method, Url};
 use serde_json::Value;
 
-use crate::{ApiError, Config, TlsConfig, blocking_timeout};
+use crate::{ApiError, BLOCKING_WAIT, Config, TlsConfig, blocking_timeout};
 
 /// Transport text for a request that ran past [`Config::timeout`].
 ///
@@ -103,10 +103,10 @@ impl Client {
 
     /// A blocking read: [`Client::get`] with `index=<index>` added and no
     /// `wait=`, as the monitor sends it (`docs/protocol/cli.md`, "The
-    /// monitor"). `wait` is how long the agent holds it ([`crate::BLOCKING_WAIT`]
-    /// without `wait=`); the request's timeout is
-    /// [`blocking_timeout`](crate::blocking_timeout)`(wait)` in place of the
-    /// client's (Q16).
+    /// monitor"), so the agent holds it for [`crate::BLOCKING_WAIT`]; the
+    /// request's timeout is
+    /// [`blocking_timeout`](crate::blocking_timeout)`(BLOCKING_WAIT)` in
+    /// place of the client's (Q16).
     ///
     /// # Errors
     ///
@@ -116,11 +116,10 @@ impl Client {
         path: &str,
         query: &[(&str, String)],
         index: u64,
-        wait: Duration,
     ) -> Result<Response, ApiError> {
         let mut query = query.to_vec();
         query.push(("index", index.to_string()));
-        let timeout = blocking_timeout(wait);
+        let timeout = blocking_timeout(BLOCKING_WAIT);
         self.send(Method::GET, path, &query, None, Some(timeout))
             .await
     }
@@ -137,20 +136,6 @@ impl Client {
         body: Option<&Value>,
     ) -> Result<Response, ApiError> {
         self.send(Method::PUT, path, query, body, None).await
-    }
-
-    /// Sends `POST`, like [`Client::put`]. No recorded CLI request uses it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::get`].
-    pub async fn post(
-        &self,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<&Value>,
-    ) -> Result<Response, ApiError> {
-        self.send(Method::POST, path, query, body, None).await
     }
 
     /// Sends `DELETE` without a body.
@@ -280,7 +265,6 @@ impl Client {
 fn go_method(method: &Method) -> &'static str {
     match *method {
         Method::PUT => "PUT",
-        Method::POST => "POST",
         Method::DELETE => "DELETE",
         _ => "GET",
     }

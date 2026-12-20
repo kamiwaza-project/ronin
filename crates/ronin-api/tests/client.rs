@@ -20,7 +20,7 @@ use ronin_api::{
     ApiError, BLOCKING_MARGIN, BLOCKING_WAIT, CERT_KEY_PAIR_TEXT, Client, Config,
     NO_CERTIFICATE_TEXT, REQUEST_TIMEOUT, STATUS_TEXT, TIMEOUT_TEXT, TlsConfig, blocking_timeout,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// A request as the server saw it.
 struct Seen {
@@ -666,20 +666,6 @@ async fn put_without_body_sends_none() {
     assert_eq!(seen.body, b"");
 }
 
-// req: CLI-002 (POST like PUT; no recorded CLI request uses it)
-#[tokio::test]
-async fn post_sends_body() {
-    let (addr, rx) = serve_once(ok_response("", b"{}"));
-    let client = Client::new(config(&addr)).unwrap();
-    client
-        .post("/v1/x", &[], Some(&json!({"a": [1]})))
-        .await
-        .unwrap();
-    let seen = rx.recv().unwrap();
-    assert_eq!(seen.request_line, "POST /v1/x HTTP/1.1");
-    assert_eq!(seen.body, b"{\"a\":[1]}\n");
-}
-
 // req: CLI-002 (job stop's DELETE, query and escaped path as recorded,
 // cli-job-writes/stop-detach)
 #[tokio::test]
@@ -719,8 +705,6 @@ async fn write_transport_errors_name_the_method() {
     );
     let err = client.put("/v1/jobs", &[], None).await.unwrap_err();
     assert!(err.to_string().starts_with(r#"Put ""#), "{err}");
-    let err = client.post("/v1/jobs", &[], None).await.unwrap_err();
-    assert!(err.to_string().starts_with(r#"Post ""#), "{err}");
 }
 
 // req: CLI-004 (the monitor's blocking read, `index=<n>&stale=` without
@@ -745,12 +729,7 @@ async fn blocking_read_waits_past_client_timeout() {
     };
     let client = Client::new(cfg).unwrap();
     let resp = client
-        .get_blocking(
-            "/v1/deployment/d",
-            &[("stale", String::new())],
-            3,
-            Duration::from_millis(300),
-        )
+        .get_blocking("/v1/deployment/d", &[("stale", String::new())], 3)
         .await
         .unwrap();
     assert_eq!(resp.index, Some(6));

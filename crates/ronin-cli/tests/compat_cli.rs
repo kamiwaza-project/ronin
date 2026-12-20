@@ -84,6 +84,8 @@ fn body(text: &str) -> Value {
 
 /// The body ronin sent, normalised as the recorder normalises request
 /// bodies: values under `volatile` keys masked, then the text rules.
+// shortcut: a scenario's `time_keys` are not masked here, as no CLI scenario sets them;
+// mask them like `volatile` once one does and ronin sends a time under such a key.
 fn sent_body(text: &str, volatile: &[String], map: &mut IdMap) -> Value {
     fn mask(v: &mut Value, keys: &[String]) {
         match v {
