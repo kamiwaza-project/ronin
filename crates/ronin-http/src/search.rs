@@ -33,10 +33,11 @@
 //!   (`prefix-t-all-late`, `prefix-x-all-late`, `prefix-g-all-late`).
 //! - The UUID contexts (allocations, nodes, evaluations, deployments) read
 //!   the prefix as hex digits, hyphens aside. An even number of them that
-//!   are not all hex drops the context from both maps (`zz`:
-//!   `prefix-zz-deployment`, `prefix-zz-all`). An odd number scans as
-//!   under `all`, also in a single context (`g`: `prefix-g-evals-late`;
-//!   for a prefix of hex digits this is provisional).
+//!   are not all hex drops the context from both maps (recorded for `zz`:
+//!   `prefix-zz-deployment`, `prefix-zz-all`; other such prefixes
+//!   provisional). An odd number scans as under `all`, also in a single
+//!   context (`g`: `prefix-g-evals-late`; for a prefix of hex digits this
+//!   is provisional).
 //!
 //! Fuzzy search ([`fuzzy`], Q140) needs a `Text` of at least [`MIN_TERM`]
 //! characters, checked before the context: a shorter one, a `null` body's
@@ -47,10 +48,11 @@
 //! - Each context scans its first [`LIMIT`] objects in ID order, as prefix
 //!   search under `all` does; evaluations and deployments are looked up
 //!   by an ID prefix instead. The jobs context also answers the keys
-//!   `groups`, `tasks`, `services`, `commands` and `images`. A key is truncated when
-//!   the next object would have matched under it (`fuzzy-t1`, `fuzzy-t0`,
-//!   `fuzzy-true`). `Truncations` holds every searched context, and a
-//!   derived key only when it is `true` (`fuzzy-grp`).
+//!   `groups`, `tasks`, `services`, `commands` and `images`. A key is
+//!   truncated when the next object would have matched under it
+//!   (`fuzzy-t1`, `fuzzy-t0`, `fuzzy-true`). `Truncations` holds every
+//!   searched context, and a derived key only when it is `true`
+//!   (`fuzzy-grp`).
 //! - A key's matches come by position, then length, both in characters,
 //!   then by ID; equal ranks keep the scan's order (`fuzzy-ab`,
 //!   `fuzzy-sleep`). How positions past the start rank is provisional.

@@ -4142,7 +4142,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - then the shorter ID (`ab`, `abz`, `abxxx`). **Corrected by the recording:** a match at the start comes before a shorter one further in (`ab`, `abz`, `abxxx`, `xab`: `fuzzy-ab`);
   - then by ID (`alpaca` before `alpine` at the same length);
   - across namespaces, `alpha`, `alpaca`, `alpine`.
-- `Matches` holds only the keys with matches (`{}` when none), with one exception: under `all`, `evals`, `deployment`, `volumes`, `scaling_policy` and `host_volumes`, which fuzzy search does not match, are present as `[]`.
+- `Matches` holds only the keys with matches (`{}` when none), with one exception: under `all`, `evals`, `deployment`, `volumes`, `scaling_policy` and `host_volumes`, which fuzzy search does not match, are present as `[]`. **Corrected by the probe:** fuzzy search matches evaluations and deployments by ID prefix (Q140).
 - `Truncations`:
   - for a single context, it holds that context;
   - for `jobs`, also each derived key that was truncated (`"commands": true`);
@@ -4176,7 +4176,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - at most 20 per context, with `true` past that;
     - `null` when none match;
     - single-context maps hold one context, `all` maps hold twelve;
-    - the namespace rules; observed on the 2.0.7 reference, 2026-12-20 (`docs/protocol/http-api.md` "Search", Namespaces): the query's `namespace` wins over the body's `Namespace`, and under `*` an ID in two namespaces is listed twice (`["alpaca", "alpaca"]`);
+    - the namespace rules, except the order under `*` (below); observed on the 2.0.7 reference, 2026-12-20 (`docs/protocol/http-api.md` "Search", Namespaces): the query's `namespace` wins over the body's `Namespace`, and under `*` an ID in two namespaces is listed twice (`["alpaca", "alpaca"]`);
     - UUID contexts match by string prefix: recorded for whole captured IDs only (`prefix-eval-id`, `prefix-deployment-id`); the scenario format cannot cut a shorter prefix from a capture, so shorter hex prefixes rest on Observed.
     - the one-character non-hex prefix `g` is `null` in every UUID context (`prefix-g-all`); the two-character `zz` drops `deployment` from both maps, answering `{}` and `{}` (`prefix-zz-deployment`), and under `all` leaves the eight non-UUID contexts (`prefix-zz-all`).
     - `.*` and `[` match literally: `null`, no 500 (`prefix-dot-star`, `prefix-bracket`).
@@ -4186,7 +4186,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - a UUID-context prefix with a non-hex character other than the recorded `g` is `null`, truncated as above;
     - an even-length one with a non-hex character drops the UUID contexts from both maps, beyond the recorded `zz`;
     - whether a hex prefix of odd length in a single UUID context is also limited to the first 20 objects (Observed had fewer than 20). ronin's choice (Task 109): it scans the first 20, as `g` does, and is truncated when the context holds more; pinned by `uuid_prefixes` (`abc0001` over 21 evaluations finds four, with `true`) so that it can be flipped deliberately;
-    - under `all` with `?namespace=*`, whether the 20 objects span the namespaces.
+    - under `all` with `?namespace=*`, whether the 20 objects span the namespaces;
+    - under `?namespace=*`, IDs are sorted by ID across namespaces, and the limit takes the first 20 of that order. `prefix-al-any` (`alpaca`, `alpha`, `alpine`) cannot tell this from namespace-then-ID order, as `alpaca` is in `apps`, which sorts before `default`.
 - **Q140 (fuzzy search, recorded where observed; settled 2026-12-20 by the replay, Task 111, for every recorded rule):**
   - The 2-character minimum and its text.
   - Case-insensitive substring matching.
@@ -4211,10 +4212,20 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - The 21st-object truncation check is per job, not per derived item: the 21st job's names are all checked, and none of its matches is answered.
     - Node and allocation matches (the name; Scope `[node ID]` and `[namespace, allocation ID]`) follow the public search API docs; no recording shows them.
 - **Q141 (the empty contexts; settled 2026-12-20 by the replay, Task 111, for the recorded rule):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`). Provisional: `volumes`, `scaling_policy` and `host_volumes` searched alone in fuzzy search answer `{"<ctx>": []}`, as under `all` (only `plugins` alone is recorded, as `{}`).
-- **Q142 (the registration warning, Task 111):** found by the replay of `search` (step `runner`, the only recorded registration of a job with services in any scenario).
-  - Recorded: a task with services and no `ShutdownDelay` registers with `Warnings` `1 warning:\n\n* task "t" in group "g" defines services, but has no shutdown_delay set`. ronin builds the item in `ronin_jobspec::validate::warnings`, one per such task in job order, and the frame in `ronin_http::writes::warnings_text`.
-  - Observed, not recorded (2026-12-20): a job with a task service and a group service answered `2 warnings:\n\n* task "tk" in group …`; the probe kept only the start, so the second warning's wording is unknown.
-  - Provisional (ronin's choices): group services do not warn, and a group's `ShutdownDelay` does not silence a task's warning; more than one warning is `N warnings:\n\n` followed by one `* <item>` per warning, joined by `\n`; the job's warnings come before the oversized-source warning (Q124), which joins the same list; only registration warns (`job plan` and `/v1/validate/job` answer `Warnings: ""`); the warning does not depend on the job type or the service provider.
+- **Q142 (the registration warning, Task 111; settled 2026-12-20 by the probe for the observed rules):** found by the replay of `search` (step `runner`, the only recorded registration of a job with services in any scenario).
+  - Recorded: a task with services and no `ShutdownDelay` registers with `Warnings` `1 warning:\n\n* task "t" in group "g" defines services, but has no shutdown_delay set`. ronin builds the items in `ronin_jobspec::validate::warnings` and the frame in `ronin_http::writes::warnings_text`.
+  - Observed on the 2.0.7 reference, 2026-12-20 (`docs/protocol/http-api.md` "Search", Registration warning; not recorded):
+    - a group with services and an unset or zero group `ShutdownDelay` warns `group "<g>" defines services, but neither the group nor any of its tasks have shutdown_delay set`;
+    - with a task item and a group item, the answer is `2 warnings:\n\n* <task item>\n* <group item>`: the task items first, the plural `warnings`, the separator `\n* `;
+    - a group `ShutdownDelay` above 0 silences the group item (observed with 1 s);
+    - an explicit task `ShutdownDelay: 0` warns, as an unset one does.
+  - Known gap: a negative task `ShutdownDelay` (`-1`) is 500 `1 error occurred:\n\t* Task group grp validation failed: 1 error occurred:\n\t* Task tk validation failed: 1 error occurred:\n\t* ShutdownDelay must be a positive value\n\n\n\n\n\n` on the reference. ronin's job validation has no nested group and task error frames for any problem yet, so it accepts the job; a negative delay counts as set, so that task gives no warning item.
+  - Provisional (ronin's choices):
+    - a task's `ShutdownDelay` above 0 silences its group's item (read from the item's wording; not probed);
+    - across several groups, each group's task items come before its own item, in job order;
+    - the job's warnings come before the oversized-source warning (Q124), which joins the same list;
+    - only registration warns, not revert, plan or validate (`job plan`, `/v1/validate/job` and a revert answer `Warnings: ""`);
+    - the warning does not depend on the job type or the service provider.
 
 ### H22 Interfaces
 

@@ -228,8 +228,32 @@ async fn a_task_service_without_a_shutdown_delay_warns() {
     assert_eq!(register(&api, &body).await["Warnings"], "");
 }
 
-// req: API-002 (two warnings, the oversized source's last: the plural, the
-// separator and the order are provisional, plan Q142)
+// req: API-002 (a task service and a group service, neither with a
+// shutdown_delay: two warnings, the task's first, joined by `\n* `;
+// observed on the 2.0.7 reference, docs/protocol/http-api.md "Search")
+#[tokio::test]
+async fn a_group_service_warns_after_its_tasks() {
+    let (api, _log) = backlog_api().await;
+    let mut body = search_request("runner");
+    body["Job"]["TaskGroups"][0]["Services"] = json!([{"Name": "gsvc", "Provider": "nomad"}]);
+    assert_eq!(
+        register(&api, &body).await["Warnings"],
+        "2 warnings:\n\n\
+         * task \"t\" in group \"g\" defines services, but has no shutdown_delay set\n\
+         * group \"g\" defines services, but neither the group nor any of its tasks have \
+         shutdown_delay set"
+    );
+    // A group shutdown delay silences the group's item only.
+    body["Job"]["TaskGroups"][0]["ShutdownDelay"] = json!(1_000_000_000_i64);
+    assert_eq!(
+        register(&api, &body).await["Warnings"],
+        "1 warning:\n\n* task \"t\" in group \"g\" defines services, but has no shutdown_delay set"
+    );
+}
+
+// req: API-002 (three warnings, the oversized source's last: the plural
+// and the separator are observed, the order against the source is
+// provisional, plan Q142)
 #[tokio::test]
 async fn warnings_are_listed_together() {
     let (api, _log) = backlog_api().await;

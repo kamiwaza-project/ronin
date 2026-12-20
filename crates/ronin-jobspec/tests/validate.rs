@@ -80,8 +80,75 @@ fn a_task_service_without_a_shutdown_delay_warns() {
     assert!(warned(&raw).is_empty());
 }
 
-// req: JS-004 (no services, an empty list of them, or group services only:
-// no warning; the group case is provisional)
+// req: JS-004 (an explicit task `ShutdownDelay` of 0 counts as unset:
+// observed on the 2.0.7 reference, docs/protocol/http-api.md "Search")
+#[test]
+fn a_zero_task_shutdown_delay_warns() {
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Tasks"][0]["Services"] = json!([{"Name": "svc", "Provider": "nomad"}]);
+    raw["TaskGroups"][0]["Tasks"][0]["ShutdownDelay"] = json!(0);
+    assert_eq!(
+        warned(&raw),
+        ["task \"t\" in group \"g\" defines services, but has no shutdown_delay set"]
+    );
+}
+
+const GROUP_ITEM: &str = "group \"g\" defines services, but neither the group nor any of its tasks have shutdown_delay set";
+
+fn group_service() -> Value {
+    let mut raw = valid();
+    raw["TaskGroups"][0]["Services"] = json!([{"Name": "svc", "Provider": "nomad"}]);
+    raw
+}
+
+// req: JS-004 (a group with services and an unset or zero group
+// `ShutdownDelay` warns: observed on the 2.0.7 reference,
+// docs/protocol/http-api.md "Search")
+#[test]
+fn a_group_service_without_a_shutdown_delay_warns() {
+    let mut raw = group_service();
+    assert_eq!(warned(&raw), [GROUP_ITEM]);
+    raw["TaskGroups"][0]["ShutdownDelay"] = json!(0);
+    assert_eq!(warned(&raw), [GROUP_ITEM]);
+}
+
+// req: JS-004 (a group `ShutdownDelay` above 0 silences the group item:
+// observed with 1s on the 2.0.7 reference)
+#[test]
+fn a_group_shutdown_delay_silences_the_group_item() {
+    let mut raw = group_service();
+    raw["TaskGroups"][0]["ShutdownDelay"] = json!(1_000_000_000_i64);
+    assert!(warned(&raw).is_empty());
+}
+
+// req: JS-004 (a task's `ShutdownDelay` silences the group item:
+// provisional, plan Q142, read from the item's wording)
+#[test]
+fn a_task_shutdown_delay_silences_the_group_item() {
+    let mut raw = group_service();
+    raw["TaskGroups"][0]["Tasks"] = json!([
+        {"Name": "t"},
+        {"Name": "u", "ShutdownDelay": 1_000_000_000_i64},
+    ]);
+    assert!(warned(&raw).is_empty());
+}
+
+// req: JS-004 (task and group services: the task items first, then the
+// group item; observed on the 2.0.7 reference)
+#[test]
+fn the_task_items_come_before_the_group_item() {
+    let mut raw = group_service();
+    raw["TaskGroups"][0]["Tasks"][0]["Services"] = json!([{"Name": "ts", "Provider": "nomad"}]);
+    assert_eq!(
+        warned(&raw),
+        [
+            "task \"t\" in group \"g\" defines services, but has no shutdown_delay set",
+            GROUP_ITEM,
+        ]
+    );
+}
+
+// req: JS-004 (no services or an empty list of them: no warning)
 #[test]
 fn other_jobs_get_no_warning() {
     assert!(warned(&valid()).is_empty());
@@ -89,7 +156,7 @@ fn other_jobs_get_no_warning() {
     raw["TaskGroups"][0]["Tasks"][0]["Services"] = json!([]);
     assert!(warned(&raw).is_empty());
     let mut raw = valid();
-    raw["TaskGroups"][0]["Services"] = json!([{"Name": "svc", "Provider": "nomad"}]);
+    raw["TaskGroups"][0]["Services"] = json!([]);
     assert!(warned(&raw).is_empty());
     assert!(warned(&json!({"ID": "x"})).is_empty());
 }

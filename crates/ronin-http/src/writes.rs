@@ -52,9 +52,9 @@ pub fn source_warning(size: usize) -> String {
 }
 
 /// The register answer's `Warnings`: empty without any, else
-/// `1 warning:\n\n* …` (recorded: `search` step `runner`; plan Q142).
-/// Provisional (plan Q142): `N warnings:` for more than one, one `* ` line
-/// each, joined by a newline.
+/// `1 warning:\n\n* …` (recorded: `search` step `runner`; plan Q142), or
+/// `N warnings:\n\n* …` with the items joined by `\n* ` (observed on the
+/// 2.0.7 reference with two: docs/protocol/http-api.md "Search").
 #[must_use]
 pub fn warnings_text(items: &[String]) -> String {
     match items {
@@ -98,7 +98,8 @@ pub async fn register(
     if !problems.is_empty() {
         return Err(ApiError::Invalid(problems));
     }
-    // The job's warnings first, the discarded source's last (plan Q142).
+    // The job's warnings first, the discarded source's last (provisional,
+    // plan Q142).
     let mut items = warnings_of(&job);
     items.extend(discarded);
     let warnings = warnings_text(&items);
