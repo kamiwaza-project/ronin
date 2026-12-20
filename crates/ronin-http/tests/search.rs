@@ -199,7 +199,11 @@ async fn as_recorded(r: Response, name: &str) {
             .map(|i| index_of(i).to_string()),
         "{name}: index"
     );
-    for h in ["x-nomad-knownleader", "x-nomad-lastcontact"] {
+    for h in [
+        "x-nomad-knownleader",
+        "x-nomad-lastcontact",
+        "x-nomad-protocol",
+    ] {
         assert_eq!(
             header(&r, h).as_deref(),
             headers[h].as_str(),
@@ -361,11 +365,33 @@ async fn search_errors_as_recorded() {
         json_of(r).await["Matches"],
         json!({"jobs": ["ab", "abxxx", "abz", "alpha", "alpine", "beta", "runner", "xab"]})
     );
-    // Values of the wrong type are Go's type errors (provisional types).
+    // A `Text` is no field of a prefix search: ignored, of any type
+    // (observed on the 2.0.7 reference, 2026-12-20).
+    let r = send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/search",
+        br#"{"Prefix":"al","Context":"jobs","Text":1}"#,
+    )
+    .await;
+    assert_eq!(
+        json_of(r).await["Matches"],
+        json!({"jobs": ["alpha", "alpine"]})
+    );
+    // Values of the wrong type are Go's type errors (observed on the 2.0.7
+    // reference, 2026-12-20).
     for (body, want) in [
         (
             "[]",
             "json: cannot unmarshal array into Go value of type structs.SearchRequest",
+        ),
+        (
+            "1",
+            "json: cannot unmarshal number into Go value of type structs.SearchRequest",
+        ),
+        (
+            r#"{"Context":["jobs"]}"#,
+            "json: cannot unmarshal array into Go struct field .Context of type structs.Context",
         ),
         (
             r#"{"Prefix":1,"Context":"jobs"}"#,
@@ -513,6 +539,15 @@ async fn uuid_prefixes() {
     assert_eq!(truncations, json!({"evals": true}));
     let (matches, truncations) = found(&api, "", "abc0", "evals").await;
     assert_eq!(matches["evals"].as_array().unwrap().len(), 20);
+    assert_eq!(truncations, json!({"evals": true}));
+    // An odd number of hex digits scans the first 20 alone too
+    // (provisional, Q139): `abc0001` finds `abc00010`–`abc00013`, not the
+    // 21st, `abc00014`.
+    let (matches, truncations) = found(&api, "", "abc0001", "evals").await;
+    let scanned: Vec<String> = (0x10..0x14)
+        .map(|i| format!("abc{i:05x}-0000-0000-0000-000000000000"))
+        .collect();
+    assert_eq!(matches, json!({ "evals": scanned }));
     assert_eq!(truncations, json!({"evals": true}));
     let (matches, truncations) = found(&api, "", "abc00014", "evals").await;
     assert_eq!(
@@ -699,6 +734,45 @@ async fn search_reads_one_snapshot() {
     let body = json_of(r).await;
     assert_eq!(body["Index"], json!(72));
     assert_eq!(body["Matches"]["vars"], json!(["app/db"]));
+
+    // Writes land while searches run: each write at index k replaces the
+    // one job by `j<k>`, so an answer whose index and match disagree read
+    // two states.
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut k = 1_u64;
+            while !done.load(Ordering::SeqCst) {
+                at(&mut store, k, |t| {
+                    t.delete_job("default", &format!("j{:06}", k - 1));
+                    t.upsert_job(job("default", &format!("j{k:06}")));
+                });
+                k += 1;
+            }
+        })
+    };
+    let api = Api {
+        log: Arc::new(Counting {
+            reader,
+            readers: AtomicUsize::new(0),
+        }),
+        ..api_of(&StateStore::new())
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..300 {
+        let (_, body) = search(&api, "", &json!({"Prefix": "j", "Context": "jobs"})).await;
+        let index = body["Index"].as_u64().unwrap();
+        if index > 0 {
+            assert_eq!(body["Matches"]["jobs"], json!([format!("j{index:06}")]));
+            seen.insert(index);
+        }
+    }
+    done.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    assert!(seen.len() > 1, "the writes landed between the searches");
 }
 
 // req: API-002 (a prefix with pattern characters matches literally, never
@@ -734,4 +808,106 @@ async fn special_characters_match_literally() {
     assert_eq!(matches, json!({"vars": ["app/db", "app/x/y"]}));
     let (matches, _) = found(&api, "", "app", "vars").await;
     assert_eq!(matches, json!({"vars": ["app/db", "app/x/y", "apple"]}));
+}
+
+// req: API-003 (both search bodies decode as Go decodes them: the fuzzy
+// one also reads `Prefix`, the prefix one ignores `Text`; observed on the
+// 2.0.7 reference, 2026-12-20)
+#[test]
+fn both_request_shapes_decode() {
+    use ronin_http::search::{Kind, Request, request};
+    let body = br#"{"prefix":"p","Text":"t","Context":"jobs","Namespace":"apps"}"#;
+    assert_eq!(
+        request(body, Kind::Prefix).unwrap(),
+        Request {
+            prefix: "p".into(),
+            text: String::new(),
+            context: "jobs".into(),
+            namespace: "apps".into(),
+        }
+    );
+    assert_eq!(
+        request(body, Kind::Fuzzy).unwrap(),
+        Request {
+            prefix: "p".into(),
+            text: "t".into(),
+            context: "jobs".into(),
+            namespace: "apps".into(),
+        }
+    );
+    assert_eq!(
+        request(br#"{"Text":1}"#, Kind::Prefix).unwrap(),
+        Request::default()
+    );
+    assert_eq!(request(b"null", Kind::Fuzzy).unwrap(), Request::default());
+    for (body, kind, want) in [
+        (
+            &br#"{"Text":1}"#[..],
+            Kind::Fuzzy,
+            "json: cannot unmarshal number into Go struct field .Text of type string",
+        ),
+        (
+            br#"{"Prefix":1}"#,
+            Kind::Fuzzy,
+            "json: cannot unmarshal number into Go struct field .Prefix of type string",
+        ),
+        (
+            br#"{"Context":1}"#,
+            Kind::Fuzzy,
+            "json: cannot unmarshal number into Go struct field .Context of type structs.Context",
+        ),
+        (
+            br#"{"Namespace":1}"#,
+            Kind::Fuzzy,
+            "json: cannot unmarshal number into Go struct field .Namespace of type string",
+        ),
+        (
+            b"[]",
+            Kind::Fuzzy,
+            "json: cannot unmarshal array into Go value of type structs.FuzzySearchRequest",
+        ),
+        (
+            br#""x""#,
+            Kind::Prefix,
+            "json: cannot unmarshal string into Go value of type structs.SearchRequest",
+        ),
+        (b"", Kind::Fuzzy, "Request body is empty"),
+        (b"{", Kind::Prefix, "unexpected EOF"),
+    ] {
+        assert_eq!(request(body, kind).unwrap_err(), want, "{body:?}");
+    }
+}
+
+// req: API-002 (the query's namespace wins over the body's; under `*` an
+// ID in two namespaces is listed twice; observed on the 2.0.7 reference,
+// 2026-12-20)
+#[tokio::test]
+async fn namespaces_of_the_query_and_the_body() {
+    let mut store = StateStore::new();
+    at(&mut store, 5, |t| {
+        t.upsert_job(job("default", "alpaca"));
+        t.upsert_job(job("apps", "alpaca"));
+        t.upsert_job(job("apps", "bonly"));
+        t.upsert_eval(eval("default", &uuid(1), "alpaca"));
+        t.upsert_eval(eval("apps", &uuid(2), "alpaca"));
+    });
+    let api = api(&store);
+    for (query, namespace, prefix, want) in [
+        ("?namespace=default", "apps", "b", Value::Null),
+        ("?namespace=apps", "default", "b", json!(["bonly"])),
+        ("", "apps", "b", json!(["bonly"])),
+        ("?namespace=*", "", "al", json!(["alpaca", "alpaca"])),
+    ] {
+        let body = json!({"Prefix": prefix, "Context": "jobs", "Namespace": namespace});
+        let (_, body) = search(&api, query, &body).await;
+        assert_eq!(body["Matches"]["jobs"], want, "{query} {namespace}");
+    }
+    // The duplicates count towards the limit, as do the namespaces' order.
+    let (matches, _) = found(&api, "?namespace=*", "", "all").await;
+    assert_eq!(matches["jobs"], json!(["alpaca", "alpaca", "bonly"]));
+    assert_eq!(matches["evals"], json!([uuid(1), uuid(2)]));
+    let (matches, _) = found(&api, "?namespace=*", "000", "evals").await;
+    assert_eq!(matches["evals"], json!([uuid(1), uuid(2)]));
+    let (matches, _) = found(&api, "?namespace=apps", "000", "evals").await;
+    assert_eq!(matches["evals"], json!([uuid(2)]));
 }

@@ -12,9 +12,10 @@
 //!
 //! The namespace is the query's `namespace`, else the body's `Namespace`,
 //! else `default`; `*` searches every namespace (`prefix-al-apps`,
-//! `prefix-al-body-apps`, `prefix-al-any`). Which wins when both are given
-//! is provisional: the query, as for other routes. Nodes, node pools and
-//! namespaces belong to no namespace.
+//! `prefix-al-body-apps`, `prefix-al-any`). The query wins when both are
+//! given, and under `*` an ID in two namespaces is listed twice (observed
+//! on the 2.0.7 reference, 2026-12-20, `docs/protocol/http-api.md`
+//! "Search"). Nodes, node pools and namespaces belong to no namespace.
 //!
 //! The answer's `Index` is the searched context's table index, for `all`
 //! the highest of them; a context ronin does not store answers 0 (Q138).
@@ -62,11 +63,16 @@ pub const LIMIT: usize = 20;
 pub const MIN_TERM: usize = 2;
 
 /// The Go type a prefix search body decodes into, named in the error for a
-/// body that is no object (provisional).
+/// body that is no object (observed on the 2.0.7 reference, 2026-12-20,
+/// `docs/protocol/http-api.md` "Search").
 pub const GO_SEARCH_REQUEST: &str = "structs.SearchRequest";
 
-/// The Go type of a body's `Context`, named in its type error
-/// (provisional).
+/// The Go type a fuzzy search body decodes into (observed as
+/// [`GO_SEARCH_REQUEST`]).
+pub const GO_FUZZY_SEARCH_REQUEST: &str = "structs.FuzzySearchRequest";
+
+/// The Go type of a body's `Context`, named in its type error (observed as
+/// [`GO_SEARCH_REQUEST`]).
 pub const GO_CONTEXT: &str = "structs.Context";
 
 /// What a search looks in (recorded, Q138).
@@ -250,35 +256,60 @@ impl Scope {
     }
 }
 
-/// A search request's body: its term (`Prefix` or `Text`), `Context` and
+/// The two search requests, as Go decodes them (observed on the 2.0.7
+/// reference, 2026-12-20, `docs/protocol/http-api.md` "Search").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// `/v1/search`: `Prefix`, `Context`, `Namespace`; a `Text` is ignored.
+    Prefix,
+    /// `/v1/search/fuzzy`: `Text`, and also `Prefix`, `Context`,
+    /// `Namespace`.
+    Fuzzy,
+}
+
+impl Kind {
+    /// The Go type the body decodes into.
+    #[must_use]
+    pub const fn go_type(self) -> &'static str {
+        match self {
+            Self::Prefix => GO_SEARCH_REQUEST,
+            Self::Fuzzy => GO_FUZZY_SEARCH_REQUEST,
+        }
+    }
+}
+
+/// A search request's body: `Prefix`, `Text` (fuzzy only), `Context` and
 /// `Namespace`; empty means not given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Request {
-    /// The prefix or the text.
-    pub term: String,
+    /// The prefix.
+    pub prefix: String,
+    /// The fuzzy search text.
+    pub text: String,
     /// The context's name.
     pub context: String,
     /// The namespace.
     pub namespace: String,
 }
 
-/// Reads a search body as Go's decoder reads it into `go_type`, whose term
-/// is the field `term`: field names without case, a later duplicate
-/// replacing an earlier one, `null` an empty value, other fields ignored.
+/// Reads a search body of `kind` as Go's decoder reads it: field names
+/// without case, a later duplicate replacing an earlier one, `null` an
+/// empty value, other fields ignored (observed, [`Kind`]).
 ///
 /// # Errors
-/// Go's text for a body it cannot decode, or a field of the wrong type
-/// (the types' names provisional).
-pub fn request(raw: &[u8], go_type: &str, term: &str) -> Result<Request, String> {
+/// Go's text for a body it cannot decode, or a field of the wrong type.
+pub fn request(raw: &[u8], kind: Kind) -> Result<Request, String> {
     let members = match gojson::decode(raw)? {
         Node::Null => return Ok(Request::default()),
         Node::Object(members) => members,
-        other => return Err(value_unmarshal(other.kind(), go_type)),
+        other => return Err(value_unmarshal(other.kind(), kind.go_type())),
     };
     let mut request = Request::default();
     for (key, node) in members {
-        let (field, go_type, slot) = if fold_eq(&key, term) {
-            (term, "string", &mut request.term)
+        let (field, go_type, slot) = if fold_eq(&key, "Prefix") {
+            ("Prefix", "string", &mut request.prefix)
+        } else if kind == Kind::Fuzzy && fold_eq(&key, "Text") {
+            ("Text", "string", &mut request.text)
         } else if fold_eq(&key, "Context") {
             ("Context", GO_CONTEXT, &mut request.context)
         } else if fold_eq(&key, "Namespace") {
@@ -306,43 +337,71 @@ pub struct SearchAnswer {
     pub truncations: BTreeMap<&'static str, bool>,
 }
 
-/// The IDs of `context` in `scope`, sorted.
-fn ids(state: &ronin_state::State, scope: &Scope, context: Context) -> Vec<String> {
-    let mut ids: Vec<String> = match context {
-        Context::Allocs => state
-            .allocs()
-            .filter(|a| scope.covers(&a.namespace))
-            .map(|a| a.id.clone())
-            .collect(),
-        Context::Jobs => state
-            .jobs()
-            .filter(|j| scope.covers(&j.namespace))
-            .map(|j| j.id.clone())
-            .collect(),
-        Context::Nodes => state.nodes().map(|n| n.id.clone()).collect(),
-        Context::NodePools => state.node_pools().map(|p| p.name.clone()).collect(),
-        Context::Evals => state
-            .evals()
-            .filter(|e| scope.covers(&e.namespace))
-            .map(|e| e.id.clone())
-            .collect(),
-        Context::Deployment => state
-            .deployments()
-            .filter(|d| scope.covers(&d.namespace))
-            .map(|d| d.id.clone())
-            .collect(),
-        Context::Vars => state
-            .variables(None, "")
-            .filter(|v| scope.covers(&v.namespace))
-            .map(|v| v.path.clone())
-            .collect(),
-        Context::Namespaces => state.namespaces().map(|n| n.name.clone()).collect(),
-        Context::Plugins | Context::Volumes | Context::ScalingPolicy | Context::HostVolumes => {
-            Vec::new()
-        }
+/// The first `bound` IDs of `context` in `scope` that start with
+/// `prefix`, in ID order. Each table is read in its own order; only the
+/// IDs of several namespaces are merged and sorted (by ID, a duplicate in
+/// namespace order).
+fn ordered(
+    state: &ronin_state::State,
+    scope: &Scope,
+    context: Context,
+    prefix: &str,
+    bound: usize,
+) -> Vec<String> {
+    let first = |ids: &mut dyn Iterator<Item = String>| ids.take(bound).collect();
+    let merged = |ids: &mut dyn Iterator<Item = String>| {
+        let mut ids: Vec<String> = ids.collect();
+        ids.sort();
+        ids.truncate(bound);
+        ids
     };
-    ids.sort_unstable();
-    ids
+    let named = |name: &String| name.starts_with(prefix);
+    match (context, scope) {
+        (Context::Jobs, Scope::Namespace(ns)) => {
+            first(&mut state.jobs_by_prefix(ns, prefix).map(|j| j.id.clone()))
+        }
+        (Context::Jobs, Scope::Any) => merged(
+            &mut state
+                .jobs()
+                .filter(|j| j.id.starts_with(prefix))
+                .map(|j| j.id.clone()),
+        ),
+        (Context::Vars, Scope::Namespace(ns)) => {
+            first(&mut state.variables(Some(ns), prefix).map(|v| v.path.clone()))
+        }
+        (Context::Vars, Scope::Any) => {
+            merged(&mut state.variables(None, prefix).map(|v| v.path.clone()))
+        }
+        (Context::Allocs, _) => first(
+            &mut state
+                .allocs_by_prefix(prefix)
+                .filter(|a| scope.covers(&a.namespace))
+                .map(|a| a.id.clone()),
+        ),
+        (Context::Evals, _) => first(
+            &mut state
+                .evals_by_prefix(prefix)
+                .filter(|e| scope.covers(&e.namespace))
+                .map(|e| e.id.clone()),
+        ),
+        (Context::Deployment, _) => first(
+            &mut state
+                .deployments_by_prefix(prefix)
+                .filter(|d| scope.covers(&d.namespace))
+                .map(|d| d.id.clone()),
+        ),
+        (Context::Nodes, _) => first(&mut state.nodes_by_prefix(prefix).map(|n| n.id.clone())),
+        (Context::NodePools, _) => {
+            first(&mut state.node_pools().map(|p| p.name.clone()).filter(named))
+        }
+        (Context::Namespaces, _) => {
+            first(&mut state.namespaces().map(|n| n.name.clone()).filter(named))
+        }
+        (
+            Context::Plugins | Context::Volumes | Context::ScalingPolicy | Context::HostVolumes,
+            _,
+        ) => Vec::new(),
+    }
 }
 
 /// How a context searches a prefix (module docs).
@@ -384,18 +443,25 @@ pub fn prefix(
         ..SearchAnswer::default()
     };
     for context in contexts.list() {
-        let all = ids(state, scope, context);
-        let (looked_at, truncated) = match way(context, prefix, contexts == Contexts::All) {
+        // One more than the limit tells whether there are more.
+        let (mut found, truncated) = match way(context, prefix, contexts == Contexts::All) {
             Way::Dropped => continue,
-            Way::Scan => (all.len().min(LIMIT), all.len() > LIMIT),
-            Way::Lookup => (all.len(), false),
+            Way::Scan => {
+                let first = ordered(state, scope, context, "", LIMIT + 1);
+                let truncated = first.len() > LIMIT;
+                let found = first
+                    .into_iter()
+                    .take(LIMIT)
+                    .filter(|id| id.starts_with(prefix))
+                    .collect();
+                (found, truncated)
+            }
+            Way::Lookup => {
+                let found = ordered(state, scope, context, prefix, LIMIT + 1);
+                let truncated = found.len() > LIMIT;
+                (found, truncated)
+            }
         };
-        let mut found: Vec<String> = all
-            .into_iter()
-            .take(looked_at)
-            .filter(|id| id.starts_with(prefix))
-            .collect();
-        let truncated = truncated || found.len() > LIMIT;
         found.truncate(LIMIT);
         answer
             .matches
@@ -454,11 +520,11 @@ pub async fn prefix_search(
     Query(given): Query<GivenNamespace>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let request = request(&body, GO_SEARCH_REQUEST, "Prefix").map_err(ApiError::BadRequest)?;
+    let request = request(&body, Kind::Prefix).map_err(ApiError::BadRequest)?;
     let contexts = Contexts::parse(&request.context)?;
     let scope = Scope::of(given.namespace.as_deref(), &request.namespace);
     let state = api.reader().snapshot();
-    let answer = prefix(&state, &scope, &request.term, contexts);
+    let answer = prefix(&state, &scope, &request.prefix, contexts);
     Ok(reply(
         &api,
         answer.index,

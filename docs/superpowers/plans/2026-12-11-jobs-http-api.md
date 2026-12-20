@@ -4168,6 +4168,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - The methods, the errors and the answer headers are as in Observed.
   - The context list and its 500 text are verbatim.
   - Errors carry no index headers, `Content-Type: text/plain; charset=utf-8` (recorded, Task 108).
+  - The bodies' Go types and type errors (observed on the 2.0.7 reference, 2026-12-20, `docs/protocol/http-api.md` "Search", Bodies): `structs.SearchRequest`, `structs.FuzzySearchRequest`, `.Context` of type `structs.Context`, `.Prefix`/`.Text`/`.Namespace` of type `string`. The fuzzy body also decodes `Prefix`; the prefix body ignores `Text`. A `null` body is an empty request (prefix: the context 500 with `got ""`; fuzzy: `got 0`).
   - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest of the tables: the variables' right after the variable write (`prefix-g-all`), the evaluations' after the last evaluation, above the jobs' (`prefix-g-all-late`). In both cases that highest table index was also the latest index overall, so "the highest of the contexts' tables, rather than the latest index overall" is provisional. `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
 - **Q139 (prefix search):**
   - Recorded:
@@ -4175,7 +4176,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - at most 20 per context, with `true` past that;
     - `null` when none match;
     - single-context maps hold one context, `all` maps hold twelve;
-    - the namespace rules;
+    - the namespace rules; observed on the 2.0.7 reference, 2026-12-20 (`docs/protocol/http-api.md` "Search", Namespaces): the query's `namespace` wins over the body's `Namespace`, and under `*` an ID in two namespaces is listed twice (`["alpaca", "alpaca"]`);
     - UUID contexts match by string prefix: recorded for whole captured IDs only (`prefix-eval-id`, `prefix-deployment-id`); the scenario format cannot cut a shorter prefix from a capture, so shorter hex prefixes rest on Observed.
     - the one-character non-hex prefix `g` is `null` in every UUID context (`prefix-g-all`); the two-character `zz` drops `deployment` from both maps, answering `{}` and `{}` (`prefix-zz-deployment`), and under `all` leaves the eight non-UUID contexts (`prefix-zz-all`).
     - `.*` and `[` match literally: `null`, no 500 (`prefix-dot-star`, `prefix-bracket`).
@@ -4184,7 +4185,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - Provisional:
     - a UUID-context prefix with a non-hex character other than the recorded `g` is `null`, truncated as above;
     - an even-length one with a non-hex character drops the UUID contexts from both maps, beyond the recorded `zz`;
-    - whether a hex prefix of odd length in a single UUID context is also limited to the first 20 objects (Observed had fewer than 20);
+    - whether a hex prefix of odd length in a single UUID context is also limited to the first 20 objects (Observed had fewer than 20). ronin's choice (Task 109): it scans the first 20, as `g` does, and is truncated when the context holds more; pinned by `uuid_prefixes` (`abc0001` over 21 evaluations finds four, with `true`) so that it can be flipped deliberately;
     - under `all` with `?namespace=*`, whether the 20 objects span the namespaces.
 - **Q140 (fuzzy search, recorded where observed):**
   - The 2-character minimum and its text.
