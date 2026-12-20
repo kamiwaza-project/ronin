@@ -111,7 +111,10 @@ recorded) and then starts the step in the log; `GET /__ping` answers once it lis
 /__stop` ends it. The commands `cargo xtask fixtures cli-plan <scenario.toml>` prints run each step
 as `podman exec` in the reference container with `NOMAD_ADDR` pointing at the proxy, saving
 `<raw>/<step>.stdout`, `.stderr` and `.exit`. `cargo xtask fixtures cli-assemble <scenario.toml>
-<raw> <out.json>` joins them and normalises (`normalize_cli` in `xtask/src/cli_fixtures.rs`). The
+<raw> <out.json>` joins them and normalises (`normalize_cli` in `xtask/src/cli_fixtures.rs`). It stops when the
+proxy's own call to the agent failed (a logged 502 whose body starts with `cli-proxy: `, or that
+text in a step's output), and it warns about each key outside `map_keys` whose object looks like a
+Go map (two or more members, one not starting with a capital letter). The
 raw files stay in `target/cli-record/<scenario>/`.
 
 ```toml
@@ -160,7 +163,8 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
 
 A replay serves the bodies with each `<uuid:N>` restored to a fixed UUID (their 8-character
-prefixes must differ, or every `<id8:N>` collapses to the lowest N), puts its own address in place
+prefixes must differ, or every `<id8:N>` collapses to the lowest N; so a recording whose UUIDs
+share their first 8 characters cannot replay), puts its own address in place
 of `<cli-addr>`, and
 normalises ronin's output with the text rules of `normalize_cli` (not `sort_json`; see below). Kept
 response headers: `content-type`, `x-nomad-index`, `x-nomad-knownleader`, `x-nomad-lastcontact`,

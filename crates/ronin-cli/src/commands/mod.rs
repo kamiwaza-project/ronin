@@ -426,7 +426,7 @@ mod tests {
         );
     }
 
-    // req: CLI-001 (the eval list flags become the query; a failed list
+    // req: CLI-002 (the eval list flags become the query; a failed list
     // request names what it lists)
     #[test]
     fn list_requests_and_their_errors() {

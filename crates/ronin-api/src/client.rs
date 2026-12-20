@@ -35,7 +35,7 @@ pub const NO_CERTIFICATE_TEXT: &str = "no certificate found";
 pub const CERT_KEY_PAIR_TEXT: &str = "a client certificate and a client key must be given together";
 
 /// The User-Agent ronin sends. Not compared: a replay matches method, path
-/// and query only.
+/// and query only. Provisional: the recorded one is `Go-http-client/1.1`.
 const USER_AGENT: &str = concat!("ronin/", env!("CARGO_PKG_VERSION"));
 
 /// An answer with a 2xx status.
@@ -145,7 +145,10 @@ impl Client {
     }
 
     /// The request URL: the address without a trailing `/` (provisional: no
-    /// recording uses such an address), the path, and
+    /// recording uses such an address), the path with each `/`-separated
+    /// segment escaped like a query value but a space as `%20` (provisional:
+    /// no CLI recording has an ID in a path; `/` stays, as the recorded
+    /// `pj/dispatch-…` requests send it), and
     /// the query with the region and namespace added, sorted by key and
     /// escaped as Go does (the recordings show `per_page=20&prefix=web` and
     /// `namespace=%2A`).
@@ -158,7 +161,17 @@ impl Client {
             pairs.push(("region", region));
         }
         pairs.sort_by_key(|&(k, _)| k);
-        let mut url = format!("{}{path}", self.cfg.address.trim_end_matches('/'));
+        // `+` only comes from a space: a literal `+` is `%2B` already.
+        let path: Vec<String> = path
+            .split('/')
+            .map(|seg| query_escape(seg).replace('+', "%20"))
+            .collect();
+        // shortcut: an ID of `.` or `..` is resolved away by the URL parser; escape dots if such IDs turn up.
+        let mut url = format!(
+            "{}{}",
+            self.cfg.address.trim_end_matches('/'),
+            path.join("/")
+        );
         for (i, (k, v)) in pairs.iter().enumerate() {
             url.push(if i == 0 { '?' } else { '&' });
             url.push_str(&query_escape(k));
@@ -189,7 +202,8 @@ fn query_escape(s: &str) -> String {
 
 /// The transport text for a failed request. A refused connection reads as
 /// recorded (`dial tcp <host>:<port>: connect: connection refused`, with the
-/// URL's host and port); a timeout is [`TIMEOUT_TEXT`]; anything else is
+/// URL's host and port; provisional for a host name or a defaulted port, as
+/// only an IP literal with a port is recorded); a timeout is [`TIMEOUT_TEXT`]; anything else is
 /// [`other_transport_text`].
 fn transport_text(err: &reqwest::Error, url: &Url) -> String {
     if err.is_timeout() {

@@ -25,7 +25,7 @@
 //! wait = { pointer = "/0/Status", equals = "complete" }
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -332,6 +332,34 @@ impl RawJson<'_> {
         }
     }
 
+    /// Adds to `out` every key outside `map_keys` whose object looks like a
+    /// Go map: two or more members, one of them not named like an exported
+    /// Go field (an ASCII capital first). Struct members are exported names.
+    fn unlisted_maps(&self, map_keys: &[String], key: Option<&str>, out: &mut BTreeSet<String>) {
+        match self {
+            Self::Scalar(_) => {}
+            Self::Array(items) => {
+                for item in items {
+                    item.unlisted_maps(map_keys, key, out);
+                }
+            }
+            Self::Object(members) => {
+                let decoded = |k: &str| serde_json::from_str::<String>(k).unwrap_or_default();
+                if let Some(key) = key.filter(|k| !map_keys.iter().any(|m| m == k))
+                    && members.len() > 1
+                    && members
+                        .iter()
+                        .any(|(k, _)| !decoded(k).starts_with(|c: char| c.is_ascii_uppercase()))
+                {
+                    out.insert(key.to_owned());
+                }
+                for (k, v) in members {
+                    v.unlisted_maps(map_keys, Some(&decoded(k)), out);
+                }
+            }
+        }
+    }
+
     /// Writes the value compact (`indent` = `None`) or as Go's
     /// `MarshalIndent` with `indent` does.
     fn emit(&self, indent: Option<&str>, depth: usize, out: &mut String) {
@@ -397,6 +425,18 @@ pub fn sort_json(text: &str, map_keys: &[String]) -> String {
         }
     }
     text.to_owned()
+}
+
+/// The keys outside `map_keys` whose objects in a JSON text look like Go
+/// maps (see [`RawJson::unlisted_maps`]); none for text that is no JSON.
+#[must_use]
+pub fn unlisted_maps(text: &str, map_keys: &[String]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut parser = RawParser { text, at: 0 };
+    if let Some(value) = parser.value() {
+        value.unlisted_maps(map_keys, None, &mut out);
+    }
+    out
 }
 
 /// Applies the scenario's JSON rules to a body that parses as JSON; any
@@ -505,6 +545,9 @@ impl Response {
     }
 }
 
+/// How the proxy's own failures start; `assemble` refuses them.
+const PROXY_ERROR: &str = "cli-proxy: ";
+
 /// Request and response headers a proxy does not pass on.
 const HOP_BY_HOP: [&str; 7] = [
     "host",
@@ -611,7 +654,10 @@ impl Proxy {
             .collect();
         let response = match self.send(request) {
             Ok(r) => r,
-            Err(e) => Response::text(502, &format!("cli-proxy: {e:#}")),
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "{PROXY_ERROR}{e:#}");
+                Response::text(502, &format!("{PROXY_ERROR}{e:#}"))
+            }
         };
         let mut headers = BTreeMap::new();
         for (k, v) in &response.headers {
@@ -640,7 +686,7 @@ impl Proxy {
         });
         match self.append(&line) {
             Ok(()) => response,
-            Err(e) => Response::text(502, &format!("cli-proxy: {e:#}")),
+            Err(e) => Response::text(502, &format!("{PROXY_ERROR}{e:#}")),
         }
     }
 
@@ -836,6 +882,16 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
         let step = current
             .as_ref()
             .with_context(|| format!("log line {}: an exchange before any step", i + 1))?;
+        if let Some(body) = entry
+            .get("body")
+            .and_then(Value::as_str)
+            .filter(|b| b.starts_with(PROXY_ERROR))
+        {
+            bail!(
+                "log line {}: the proxy failed, not the agent: {body}",
+                i + 1
+            );
+        }
         by_step.entry(step.clone()).or_default().push(entry);
     }
     for name in by_step.keys() {
@@ -852,6 +908,7 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
 
     let mut map = IdMap::default();
     let mut steps = Vec::new();
+    let mut looks_like_maps = BTreeSet::new();
     for step in &scenario.steps {
         let mut recorded = Vec::new();
         for entry in exchanges.remove(step.name.as_str()).unwrap_or_default() {
@@ -870,9 +927,19 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
                 text.replace(address, CLI_ADDR)
             }
         };
-        let stdout = own(read("stdout")?);
+        let (stdout, stderr) = (own(read("stdout")?), own(read("stderr")?));
+        // A failed log write leaves no exchange, only the CLI's output.
+        if stdout.contains(PROXY_ERROR) || stderr.contains(PROXY_ERROR) {
+            bail!("step {:?}: the proxy failed, not the agent", step.name);
+        }
+        let bodies = recorded.iter().flat_map(|e| {
+            ["body", "request_body"].map(|k| e.get(k).and_then(Value::as_str).unwrap_or_default())
+        });
+        for text in bodies.chain([stdout.as_str()]) {
+            looks_like_maps.extend(unlisted_maps(text, &scenario.map_keys));
+        }
         let stdout = normalize_cli(&sort_json(&stdout, &scenario.map_keys), &mut map);
-        let stderr = normalize_cli(&own(read("stderr")?), &mut map);
+        let stderr = normalize_cli(&stderr, &mut map);
         let exit: i64 = read("exit")?
             .trim()
             .parse()
@@ -892,7 +959,19 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
             "exit": exit,
         }));
     }
+    warn_unlisted_maps(&scenario.name, looks_like_maps);
     Ok(json!({ "name": scenario.name, "steps": steps }))
+}
+
+/// Warns on stderr about each key of [`unlisted_maps`]: a missed Go map
+/// shows otherwise only as a diff between two recordings.
+fn warn_unlisted_maps(scenario: &str, keys: BTreeSet<String>) {
+    for key in keys {
+        let _ = writeln!(
+            std::io::stderr(),
+            "warning: {scenario:?}: the object under {key:?} looks like a Go map; add it to map_keys if it is one"
+        );
+    }
 }
 
 /// One logged exchange as recorded.
@@ -1073,6 +1152,20 @@ mod tests {
     }
 
     #[test]
+    fn go_maps_outside_map_keys_are_found() {
+        let maps = ["Drivers".to_owned()];
+        let text = r#"{"Meta":{"b":"1","a":"2"},"Drivers":{"x":1,"y":2},"Job":{"ID":"a","Name":"b"},"One":{"k":1},"List":[{"env":{"A":"1","b":"2"}}]}"#;
+        assert_eq!(
+            unlisted_maps(text, &maps).into_iter().collect::<Vec<_>>(),
+            ["Meta", "env"]
+        );
+        assert!(unlisted_maps(r#"{"a":1,"b":2}"#, &maps).is_empty());
+        assert!(unlisted_maps("No running jobs\n", &maps).is_empty());
+        // Writes the warning lines to stderr.
+        warn_unlisted_maps("s", unlisted_maps(text, &maps));
+    }
+
+    #[test]
     fn plan_quotes_args_and_env() {
         let scenario: CliScenario = toml::from_str(
             r#"
@@ -1219,6 +1312,47 @@ usage = true
         assert!(err(both).contains("first.stdout"));
         write_outputs(dir.path(), "first", "", "", "x");
         assert!(err(both).contains("exit code"));
+    }
+
+    #[test]
+    fn assemble_fails_on_proxy_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let scenario = two_steps();
+        write_outputs(dir.path(), "first", "", "", "0");
+        write_outputs(dir.path(), "second", "", "", "0");
+        let failed = json!({"method": "GET", "path": "/v1/jobs", "query": "", "status": 502,
+            "request_headers": {}, "request_body": "", "headers": {},
+            "body": "cli-proxy: GET http://up/v1/jobs: refused"});
+        let log = format!(
+            "{}\n{failed}\n{}\n",
+            json!({"step": "first"}),
+            json!({"step": "second"})
+        );
+        let err = format!(
+            "{:#}",
+            assemble(&scenario, &log, dir.path(), "x").unwrap_err()
+        );
+        assert!(err.contains("log line 2: the proxy failed"), "{err}");
+        // A failed log write leaves no exchange, only the CLI's output.
+        write_outputs(
+            dir.path(),
+            "second",
+            "",
+            "Error: 502 (cli-proxy: disk full)",
+            "1",
+        );
+        let log = "{\"step\":\"first\"}\n{\"step\":\"second\"}\n";
+        let err = format!(
+            "{:#}",
+            assemble(&scenario, log, dir.path(), "http://p:1").unwrap_err()
+        );
+        assert!(err.contains("step \"second\": the proxy failed"), "{err}");
+        write_outputs(dir.path(), "second", "cli-proxy: x", "", "1");
+        let err = format!(
+            "{:#}",
+            assemble(&scenario, log, dir.path(), "http://p:1").unwrap_err()
+        );
+        assert!(err.contains("the proxy failed"), "{err}");
     }
 
     // ------------------------------------------------------------ proxy

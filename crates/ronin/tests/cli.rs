@@ -33,7 +33,7 @@ fn unknown_command_fails_with_exit_code_127() {
         .stderr("");
 }
 
-// req: CLI-001 (NOMAD_ADDR reaches the client through the process
+// req: CLI-002 (NOMAD_ADDR reaches the client through the process
 // environment)
 #[test]
 fn nomad_addr_comes_from_the_environment() {

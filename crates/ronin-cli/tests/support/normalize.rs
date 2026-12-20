@@ -116,8 +116,9 @@ pub fn uuid(n: usize) -> String {
 const RESTORED_TIME: &str = "2026-12-20T15:18:10";
 /// The fraction served for a masked fraction.
 const RESTORED_FRACTION: &str = ".123456789";
-/// The Unix nanoseconds served for masked ones.
-const RESTORED_NANOS: &str = "1766243890123456789";
+/// The Unix nanoseconds served for masked ones: the same instant as
+/// [`RESTORED_TIME`] and [`RESTORED_FRACTION`] in UTC.
+const RESTORED_NANOS: &str = "1797779890123456789";
 
 static MASKED_ID: LazyLock<Regex> = LazyLock::new(|| compile(r"<(uuid|id8):(\d+)>"));
 static MASKED_RFC3339: LazyLock<Regex> =

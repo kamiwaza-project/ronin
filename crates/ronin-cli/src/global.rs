@@ -16,32 +16,32 @@ use crate::flags::go_bool;
 pub struct Global {
     /// The agent's HTTP address [env: NOMAD_ADDR; default:
     /// http://127.0.0.1:4646].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub address: Option<String>,
     /// The region to send requests to [env: NOMAD_REGION].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub region: Option<String>,
     /// The namespace to use [env: NOMAD_NAMESPACE].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub namespace: Option<String>,
     /// The ACL token to send [env: NOMAD_TOKEN].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub token: Option<String>,
     /// PEM file of CA certificates to trust [env: NOMAD_CACERT].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub ca_cert: Option<String>,
     /// Directory of PEM CA certificates to trust [env: NOMAD_CAPATH].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub ca_path: Option<String>,
     /// PEM client certificate [env: NOMAD_CLIENT_CERT].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub client_cert: Option<String>,
     /// PEM client key [env: NOMAD_CLIENT_KEY].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub client_key: Option<String>,
     /// Server name to expect in the agent's certificate (read, not applied
     /// yet) [env: NOMAD_TLS_SERVER_NAME].
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long)]
     pub tls_server_name: Option<String>,
     /// Accept any server certificate [env: NOMAD_SKIP_VERIFY].
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true",
@@ -123,7 +123,7 @@ mod tests {
         ("NOMAD_SKIP_VERIFY", "true"),
     ];
 
-    // req: CLI-001 (flag over env over default for every global option)
+    // req: CLI-002 (flag over env over default for every global option)
     #[test]
     fn flags_override_env() {
         let g = parse(&[
@@ -178,6 +178,44 @@ mod tests {
         assert_eq!(cfg.namespace, None);
         assert_eq!(cfg.token, None);
         assert_eq!(cfg.tls, TlsConfig::default());
+    }
+
+    // req: CLI-005 (`go_flags` always writes `--name=value`, so clap takes a
+    // value that starts with `-` without `allow_hyphen_values`)
+    #[test]
+    fn hyphen_values_after_equals_are_values() {
+        let names = [
+            "address",
+            "region",
+            "namespace",
+            "token",
+            "ca-path",
+            "ca-cert",
+            "client-cert",
+            "client-key",
+            "tls-server-name",
+        ];
+        let args: Vec<String> = names.iter().map(|n| format!("-{n}")).collect();
+        let args: Vec<std::ffi::OsString> =
+            args.iter().flat_map(|a| [a.into(), "-v".into()]).collect();
+        let args = crate::flags::go_flags(args, &names);
+        let g = Probe::try_parse_from(std::iter::once("probe".into()).chain(args))
+            .unwrap()
+            .global;
+        let tls = g.config(&|_| None).tls;
+        assert_eq!(g.address.as_deref(), Some("-v"));
+        assert_eq!(g.region.as_deref(), Some("-v"));
+        assert_eq!(g.namespace.as_deref(), Some("-v"));
+        assert_eq!(g.token.as_deref(), Some("-v"));
+        for v in [
+            tls.ca_path,
+            tls.ca_cert,
+            tls.client_cert,
+            tls.client_key,
+            tls.server_name,
+        ] {
+            assert_eq!(v.as_deref(), Some("-v"));
+        }
     }
 
     #[test]

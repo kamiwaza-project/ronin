@@ -159,6 +159,23 @@ async fn query_is_sorted_and_go_escaped() {
     );
 }
 
+// req: CLI-002 (IDs in paths are escaped per segment; provisional, CLI plan Q3)
+#[tokio::test]
+async fn path_segments_are_escaped() {
+    let (addr, rx) = serve_once(ok_response("", b"{}"));
+    let client = Client::new(config(&addr)).unwrap();
+    client
+        .get("/v1/job/a&b<c d?#é+/x.y~_-", &[("q", "1".to_owned())])
+        .await
+        .unwrap();
+    let seen = rx.recv().unwrap();
+    // `/` stays, as the recorded `pj/dispatch-…` requests send it.
+    assert_eq!(
+        seen.request_line,
+        "GET /v1/job/a%26b%3Cc%20d%3F%23%C3%A9%2B/x.y~_-?q=1 HTTP/1.1"
+    );
+}
+
 // req: CLI-003 (X-Nomad-Index and X-Nomad-NextToken feed pagination)
 #[tokio::test]
 async fn index_and_next_token_are_read() {
