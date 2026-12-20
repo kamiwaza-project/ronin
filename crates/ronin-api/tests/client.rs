@@ -16,7 +16,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use ronin_api::{ApiError, Client, Config, REQUEST_TIMEOUT, TIMEOUT_TEXT, TlsConfig};
+use ronin_api::{
+    ApiError, CERT_KEY_PAIR_TEXT, Client, Config, NO_CERTIFICATE_TEXT, REQUEST_TIMEOUT,
+    STATUS_TEXT, TIMEOUT_TEXT, TlsConfig,
+};
 
 /// A request as the server saw it.
 struct Seen {
@@ -219,7 +222,7 @@ async fn error_status_carries_code_and_body() {
             body: "job not found".to_owned()
         }
     );
-    assert_eq!(err.to_string(), "server answered 404: job not found");
+    assert_eq!(err.to_string(), format!("{STATUS_TEXT} 404: job not found"));
 }
 
 // req: CLI-002 (recorded `cli-basics/refused-address`)
@@ -274,7 +277,7 @@ async fn unparsable_address_is_a_transport_error() {
     };
     assert_eq!(method, "GET");
     assert_eq!(url, "127.0.0.1:4646/v1/jobs");
-    assert_ne!(text, "");
+    assert_eq!(text, "relative URL without a base");
 }
 
 // req: CLI-002 (env var names from cli.md; default address)
@@ -393,7 +396,7 @@ async fn closed_connection_is_a_transport_error() {
     let ApiError::Transport { text, .. } = &err else {
         panic!("not a transport error: {err:?}");
     };
-    assert_ne!(text, "");
+    assert_eq!(text, "connection closed before message completed");
     assert_ne!(text, TIMEOUT_TEXT);
     assert!(!text.contains("connection refused"), "{text}");
 }
@@ -510,4 +513,50 @@ fn broken_identity_names_files_and_cause() {
     };
     let cause = msg.strip_prefix(&format!("{cert}, {cert}: ")).unwrap();
     assert!(cause.contains("key"), "{msg}");
+}
+
+// req: CLI-002 (the provisional configuration texts come from their constants)
+#[test]
+fn config_texts_come_from_their_constants() {
+    let new = |tls: TlsConfig| {
+        let cfg = Config {
+            tls,
+            ..config("https://127.0.0.1:4646")
+        };
+        match Client::new(cfg) {
+            Err(ApiError::Config(msg)) => msg,
+            other => panic!("not a config error: {other:?}"),
+        }
+    };
+    let bare = tls_file("../client.rs");
+    assert_eq!(
+        new(TlsConfig {
+            ca_cert: Some(bare.clone()),
+            ..TlsConfig::default()
+        }),
+        format!("{bare}: {NO_CERTIFICATE_TEXT}")
+    );
+    let dir = tls_file("../");
+    assert_eq!(
+        new(TlsConfig {
+            ca_path: Some(dir.clone()),
+            ..TlsConfig::default()
+        }),
+        format!("{dir}: {NO_CERTIFICATE_TEXT}")
+    );
+    assert_eq!(
+        new(TlsConfig {
+            client_key: Some(tls_file("client-key.pem")),
+            ..TlsConfig::default()
+        }),
+        CERT_KEY_PAIR_TEXT
+    );
+    let missing = tls_file("missing.pem");
+    assert!(
+        new(TlsConfig {
+            ca_cert: Some(missing.clone()),
+            ..TlsConfig::default()
+        })
+        .starts_with(&format!("{missing}: ")),
+    );
 }

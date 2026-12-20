@@ -64,6 +64,10 @@ No request is sent for any of these.
 
 The client sends `User-Agent: Go-http-client/1.1` and `Accept-Encoding: gzip` (every exchange's `request_headers`).
 
+Unrecorded, from the public API docs (https://developer.hashicorp.com/nomad/api-docs): the region goes on a request as the `region` query parameter, a namespace as the `namespace` query parameter, and an ACL token in the `X-Nomad-Token` header. No recorded step sets `-region` or `-token`. The query encoding (keys sorted, Go's query escaping) follows the recorded `namespace=%2A` and `per_page=20&prefix=web` and the public docs; other characters are unrecorded.
+
+Known gap (ronin, C1): `-tls-server-name` / `NOMAD_TLS_SERVER_NAME` is read but not applied. ronin verifies the server certificate against the address's host. No recording uses TLS.
+
 | Command | Requests | Step |
 |---|---|---|
 | `status` | `GET /v1/jobs`, then `GET /v1/agent/self` when a hint is printed | `cli-lists/status` |

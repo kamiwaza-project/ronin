@@ -9,6 +9,9 @@ mod client;
 mod config;
 mod error;
 
-pub use client::{Client, Response, TIMEOUT_TEXT};
+pub use client::{
+    CERT_KEY_PAIR_TEXT, CONNECTION_REFUSED_TEXT, Client, NO_CERTIFICATE_TEXT, Response,
+    TIMEOUT_TEXT, UNSUPPORTED_SCHEME_TEXT,
+};
 pub use config::{Config, DEFAULT_ADDRESS, REQUEST_TIMEOUT, TlsConfig};
-pub use error::ApiError;
+pub use error::{ApiError, STATUS_TEXT};

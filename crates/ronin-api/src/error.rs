@@ -21,7 +21,7 @@ pub enum ApiError {
     ///
     /// The display text is provisional: no recording shows how the
     /// reference words it.
-    #[error("server answered {code}: {body}")]
+    #[error("{STATUS_TEXT} {code}: {body}")]
     Status {
         /// The status code.
         code: u16,
@@ -33,6 +33,11 @@ pub enum ApiError {
     #[error("{0}")]
     Config(String),
 }
+
+/// Text before `<code>: <body>` in an [`ApiError::Status`].
+///
+/// Provisional: no recording shows how the reference words a non-2xx answer.
+pub const STATUS_TEXT: &str = "server answered";
 
 /// Go spells the method in transport errors with only its first letter in
 /// upper case (`Get`), as recorded.

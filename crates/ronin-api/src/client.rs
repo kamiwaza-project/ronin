@@ -15,6 +15,25 @@ use crate::{ApiError, Config, TlsConfig};
 /// Provisional: no recording shows the reference's wording.
 pub const TIMEOUT_TEXT: &str = "request timed out";
 
+/// Recorded Go text for a scheme other than `http`/`https`, followed by the
+/// quoted scheme (`cli-basics/unsupported-scheme`).
+pub const UNSUPPORTED_SCHEME_TEXT: &str = "unsupported protocol scheme";
+
+/// Recorded Go text after `dial tcp <host>:<port>: ` for a refused
+/// connection (`cli-basics/refused-address`).
+pub const CONNECTION_REFUSED_TEXT: &str = "connect: connection refused";
+
+/// Configuration text for a CA file or directory without any certificate.
+///
+/// Provisional: no recording uses TLS.
+pub const NO_CERTIFICATE_TEXT: &str = "no certificate found";
+
+/// Configuration text for a client certificate without a key, or the
+/// reverse.
+///
+/// Provisional: no recording uses TLS.
+pub const CERT_KEY_PAIR_TEXT: &str = "a client certificate and a client key must be given together";
+
 /// The User-Agent ronin sends. Not compared: a replay matches method, path
 /// and query only.
 const USER_AGENT: &str = concat!("ronin/", env!("CARGO_PKG_VERSION"));
@@ -52,6 +71,7 @@ impl Client {
         let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .gzip(true)
+            // Provisional: proxy variables are ignored; no recording sets one.
             .no_proxy()
             .timeout(cfg.timeout);
         let builder = apply_tls(builder, &cfg.tls)?;
@@ -75,10 +95,10 @@ impl Client {
             url: raw.clone(),
             text,
         };
-        let url = Url::parse(&raw).map_err(|e| fail(e.to_string()))?;
+        let url = Url::parse(&raw).map_err(|e| fail(url_parse_text(&e)))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(fail(format!(
-                "unsupported protocol scheme {:?}",
+                "{UNSUPPORTED_SCHEME_TEXT} {:?}",
                 url.scheme()
             )));
         }
@@ -118,7 +138,8 @@ impl Client {
         })
     }
 
-    /// The request URL: the address without a trailing `/`, the path, and
+    /// The request URL: the address without a trailing `/` (provisional: no
+    /// recording uses such an address), the path, and
     /// the query with the region and namespace added, sorted by key and
     /// escaped as Go does (the recordings show `per_page=20&prefix=web` and
     /// `namespace=%2A`).
@@ -162,8 +183,8 @@ fn query_escape(s: &str) -> String {
 
 /// The transport text for a failed request. A refused connection reads as
 /// recorded (`dial tcp <host>:<port>: connect: connection refused`, with the
-/// URL's host and port); a timeout is [`TIMEOUT_TEXT`]; anything else is the
-/// innermost cause's text (provisional, Q3 of the CLI plan).
+/// URL's host and port); a timeout is [`TIMEOUT_TEXT`]; anything else is
+/// [`other_transport_text`].
 fn transport_text(err: &reqwest::Error, url: &Url) -> String {
     if err.is_timeout() {
         return TIMEOUT_TEXT.to_owned();
@@ -176,12 +197,38 @@ fn transport_text(err: &reqwest::Error, url: &Url) -> String {
         {
             let host = url.host_str().unwrap_or_default();
             let port = url.port_or_known_default().unwrap_or_default();
-            return format!("dial tcp {host}:{port}: connect: connection refused");
+            return format!("dial tcp {host}:{port}: {CONNECTION_REFUSED_TEXT}");
         }
         innermost = Some(cause);
         source = cause.source();
     }
+    other_transport_text(err, innermost)
+}
+
+/// The transport text for any failure without a recorded Go text: the
+/// innermost cause's text, or the error's own when it has no cause.
+///
+/// Provisional (Q3 of the CLI plan): no recording shows these failures.
+fn other_transport_text(
+    err: &reqwest::Error,
+    innermost: Option<&(dyn std::error::Error + 'static)>,
+) -> String {
     innermost.map_or_else(|| err.to_string(), ToString::to_string)
+}
+
+/// The transport text for an address that does not parse as a URL: the URL
+/// parser's own text.
+///
+/// Provisional: no recording uses such an address.
+fn url_parse_text(err: &dyn std::fmt::Display) -> String {
+    err.to_string()
+}
+
+/// A configuration error about `what` (a path or paths): `<what>: <cause>`.
+///
+/// Provisional: no recording uses TLS.
+fn config_error(what: &str, cause: &dyn std::fmt::Display) -> ApiError {
+    ApiError::Config(format!("{what}: {cause}"))
 }
 
 /// `err` and its causes, joined by `: `.
@@ -203,15 +250,17 @@ fn apply_tls(
     if let Some(file) = &tls.ca_cert {
         let certs = read_certs(Path::new(file))?;
         if certs.is_empty() {
-            return Err(ApiError::Config(format!("{file}: no certificate found")));
+            return Err(config_error(file, &NO_CERTIFICATE_TEXT));
         }
         for cert in certs {
             builder = builder.add_root_certificate(cert);
         }
     }
+    // Provisional CA directory rules (no recording uses TLS): every regular
+    // file's PEM certificates are trusted, files without any are skipped,
+    // and the directory must yield at least one.
     if let Some(dir) = &tls.ca_path {
-        let entries =
-            std::fs::read_dir(dir).map_err(|e| ApiError::Config(format!("{dir}: {e}")))?;
+        let entries = std::fs::read_dir(dir).map_err(|e| config_error(dir, &e))?;
         let mut found = 0_usize;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -224,7 +273,7 @@ fn apply_tls(
             }
         }
         if found == 0 {
-            return Err(ApiError::Config(format!("{dir}: no certificate found")));
+            return Err(config_error(dir, &NO_CERTIFICATE_TEXT));
         }
     }
     match (&tls.client_cert, &tls.client_key) {
@@ -233,13 +282,11 @@ fn apply_tls(
             pem.push(b'\n');
             pem.extend(read(Path::new(key))?);
             let identity = Identity::from_pem(&pem)
-                .map_err(|e| ApiError::Config(format!("{cert}, {key}: {}", error_chain(&e))))?;
+                .map_err(|e| config_error(&format!("{cert}, {key}"), &error_chain(&e)))?;
             builder = builder.identity(identity);
         }
         (Some(_), None) | (None, Some(_)) => {
-            return Err(ApiError::Config(
-                "a client certificate and a client key must be given together".to_owned(),
-            ));
+            return Err(ApiError::Config(CERT_KEY_PAIR_TEXT.to_owned()));
         }
         (None, None) => {}
     }
@@ -248,12 +295,12 @@ fn apply_tls(
 
 /// Reads a file, with its path in the error.
 fn read(path: &Path) -> Result<Vec<u8>, ApiError> {
-    std::fs::read(path).map_err(|e| ApiError::Config(format!("{}: {e}", path.display())))
+    std::fs::read(path).map_err(|e| config_error(&path.display().to_string(), &e))
 }
 
 /// The certificates of a PEM file; a file without any yields none.
 fn read_certs(path: &Path) -> Result<Vec<Certificate>, ApiError> {
     let pem = read(path)?;
     Certificate::from_pem_bundle(&pem)
-        .map_err(|e| ApiError::Config(format!("{}: {}", path.display(), error_chain(&e))))
+        .map_err(|e| config_error(&path.display().to_string(), &error_chain(&e)))
 }
