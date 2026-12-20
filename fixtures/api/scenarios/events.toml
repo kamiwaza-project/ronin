@@ -184,6 +184,14 @@ method = "POST"
 path = "/v1/job/p/periodic/force"
 expect_status = 200
 
+# The forced child's evaluation is blocked and then completes in writes of
+# their own; wait for the completion so the next write comes after both.
+[[step]]
+name = "force-settled"
+path = "/v1/evaluations/count?filter=TriggeredBy%20%3D%3D%20%22periodic-job%22%20and%20Status%20%3D%3D%20%22complete%22"
+expect_status = 200
+wait = { pointer = "/Count", equals = 1, attempts = 40, interval_ms = 250 }
+
 [[step]]
 name = "register-parameterized"
 method = "PUT"
@@ -275,6 +283,14 @@ method = "DELETE"
 path = "/v1/job/cf"
 expect_status = 200
 capture = { stop = "/JobModifyIndex" }
+
+# The stop's evaluation completes (and cancels the blocked one) in writes of
+# its own; wait for it so that `purge` comes after them.
+[[step]]
+name = "stop-settled"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22cf%22%20and%20TriggeredBy%20%3D%3D%20%22job-deregister%22%20and%20Status%20%3D%3D%20%22complete%22"
+expect_status = 200
+wait = { pointer = "/Count", equals = 1, attempts = 40, interval_ms = 250 }
 
 [[step]]
 name = "purge"

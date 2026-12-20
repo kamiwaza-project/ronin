@@ -373,6 +373,7 @@
 "events/from-evaluate" = "-" # recorder wrapper {stream}
 "events/register-periodic" = "JobRegisterResponse"
 "events/force" = "-" # periodic force reply: type not extracted yet
+"events/force-settled" = "EvalCountResponse"
 "events/register-parameterized" = "JobRegisterResponse"
 "events/dispatch" = "-" # dispatch reply: type not extracted yet
 "events/from-parents" = "-" # recorder wrapper {stream}
@@ -385,6 +386,7 @@
 "events/scheduler" = "-" # operator reply: type not extracted yet
 "events/from-pause" = "-" # recorder wrapper {stream}
 "events/stop" = "JobDeregisterResponse"
+"events/stop-settled" = "EvalCountResponse"
 "events/purge" = "JobDeregisterResponse"
 "events/from-stop" = "-" # recorder wrapper {stream}
 "events/index-not-a-number-gzip" = "-" # recorder wrapper {body, encoding} around an error text

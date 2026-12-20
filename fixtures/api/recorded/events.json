@@ -3957,6 +3957,30 @@
       }
     },
     {
+      "name": "force-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations/count?filter=TriggeredBy%20%3D%3D%20%22periodic-job%22%20and%20Status%20%3D%3D%20%22complete%22"
+      },
+      "response": {
+        "body": {
+          "Count": 1,
+          "Index": "<index:15>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:15>",
+          "x-nomad-knownleader": "true"
+        },
+        "status": 200
+      }
+    },
+    {
       "name": "register-parameterized",
       "request": {
         "body": {
@@ -5662,6 +5686,30 @@
           "content-type": "application/json",
           "vary": "Accept-Encoding",
           "x-nomad-index": "<index:28>"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "stop-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22cf%22%20and%20TriggeredBy%20%3D%3D%20%22job-deregister%22%20and%20Status%20%3D%3D%20%22complete%22"
+      },
+      "response": {
+        "body": {
+          "Count": 1,
+          "Index": "<index:30>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "vary": "Accept-Encoding",
+          "x-nomad-index": "<index:30>",
+          "x-nomad-knownleader": "true"
         },
         "status": 200
       }
