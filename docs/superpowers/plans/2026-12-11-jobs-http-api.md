@@ -4197,9 +4197,20 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - `Truncations` of the `jobs` context always holds `jobs`. A derived key (`groups`, `tasks`, `services`, `commands`) appears only when it is truncated (`fuzzy-true`). An untruncated derived key is left out, even when it has matches: `{"jobs": false}` for `fuzzy-grp`.
   - The scan limit: 20 jobs in ID order; a key's truncation is `true` when the 21st job would have matched under that key. With the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` before `t01`–`t25` (and `xab` after them), the scan ends at `t13`: `t1` gives `t10`–`t13` with `true` (`fuzzy-t1`), `t0` gives `t01`–`t09` with `false` (`fuzzy-t0`), `t2` nothing (`fuzzy-t2`). `true` gives the 17 `/bin/true` commands of the scanned jobs with `{"commands": true, "jobs": false}`, as `t14`'s command would have matched and its ID would not (`fuzzy-true`).
   - Literal matching: `.*` and `a[` match nothing, with no 500 (`fuzzy-dot-star`, `fuzzy-bracket-a`); `[` alone is the 2-character 500 (`fuzzy-bracket`).
-  - Provisional:
-    - `limit_results` (100) is never reached first in the dev agent.
-- **Q141 (the empty contexts):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`).
+  - Observed on the 2.0.7 reference, 2026-12-20 (`docs/protocol/http-api.md` "Search", not recorded):
+    - evaluations and deployments match by an ID prefix, alone and under `all` (`b6ac` over `evals` and `all`, `994d` under `all`), as `{"ID": "<uuid>"}` without a `Scope`;
+    - group services are searched under `services`, with Scope `[namespace, job, group]`; by the order key, `svc` gives `tasksvc` (position 4) before `groupsvc` (position 5);
+    - a docker task's `Config.image` is searched under the derived key `images`, with Scope `[namespace, job, group, task]`; a raw_exec task's is not.
+  - Open: `classes` (a task's device or driver class, named by the public search API docs) is not implemented; nothing observed shows it.
+  - Provisional (ronin's choices, Task 110):
+    - `limit_results` (100) is never reached first in the dev agent; ronin caps each key at 100 and marks that key truncated.
+    - Evaluations and deployments match by a plain, case-folded string prefix of the ID, looked up past the first 20 objects, at most 20 with `true` past that; prefix search's hex rule is not applied (only hex texts were probed; a non-hex text gives `[]` either way).
+    - Images are read for the `docker` driver only; other drivers than docker and raw_exec are not probed.
+    - Under `?namespace=*`, the 20-object scan uses the merged order of prefix search (by ID across the namespaces, a duplicate in namespace order).
+    - Case folding uses Rust's `to_lowercase`, which can differ from Go's for rare characters; positions and lengths count characters of the folded name.
+    - The 21st-object truncation check is per job, not per derived item: the 21st job's names are all checked, and none of its matches is answered.
+    - Node and allocation matches (the name; Scope `[node ID]` and `[namespace, allocation ID]`) follow the public search API docs; no recording shows them.
+- **Q141 (the empty contexts):** `plugins`, `volumes`, `scaling_policy` and `host_volumes` always match nothing (recorded: the reference had none either; `prefix-g-all`, `fuzzy-zzzz-all`, `fuzzy-alp-plugins`). Provisional: `volumes`, `scaling_policy` and `host_volumes` searched alone in fuzzy search answer `{"<ctx>": []}`, as under `all` (only `plugins` alone is recorded, as `{}`).
 
 ### H22 Interfaces
 

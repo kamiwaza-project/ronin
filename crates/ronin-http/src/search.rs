@@ -45,18 +45,19 @@
 //! pattern (`fuzzy-ALP`, `fuzzy-lph`, `fuzzy-dot-star`):
 //!
 //! - Each context scans its first [`LIMIT`] objects in ID order, as prefix
-//!   search under `all` does; the jobs context also answers the keys
-//!   `groups`, `tasks`, `services` and `commands`. A key is truncated when
+//!   search under `all` does; evaluations and deployments are looked up
+//!   by an ID prefix instead. The jobs context also answers the keys
+//!   `groups`, `tasks`, `services`, `commands` and `images`. A key is truncated when
 //!   the next object would have matched under it (`fuzzy-t1`, `fuzzy-t0`,
 //!   `fuzzy-true`). `Truncations` holds every searched context, and a
 //!   derived key only when it is `true` (`fuzzy-grp`).
 //! - A key's matches come by position, then length, both in characters,
 //!   then by ID; equal ranks keep the scan's order (`fuzzy-ab`,
 //!   `fuzzy-sleep`). How positions past the start rank is provisional.
-//! - `Matches` holds the keys with matches, and as `[]` the contexts fuzzy
-//!   search never matches: evaluations, deployments, volumes, scaling
-//!   policies and host volumes (`fuzzy-zzzz-all`, `fuzzy-alp-evals`;
-//!   the last three alone are provisional). `plugins` is never there
+//! - `Matches` holds the keys with matches, and always those of
+//!   evaluations, deployments, volumes, scaling policies and host volumes,
+//!   `[]` when nothing matches (`fuzzy-zzzz-all`, `fuzzy-alp-evals`; the
+//!   last three alone are provisional). `plugins` is never there
 //!   (`fuzzy-alp-plugins`).
 
 use std::collections::BTreeMap;
@@ -573,7 +574,7 @@ pub struct FuzzySearchAnswer {
     /// The answer's index (Q138).
     pub index: u64,
     /// The matches by key: a context, or one of the keys the jobs context
-    /// derives (`groups`, `tasks`, `services`, `commands`).
+    /// derives (`groups`, `tasks`, `services`, `commands`, `images`).
     pub matches: BTreeMap<&'static str, Vec<FuzzyMatch>>,
     /// Whether a key's matches were cut short: every searched context, and
     /// a derived key when it is `true`.
@@ -584,11 +585,23 @@ pub struct FuzzySearchAnswer {
 /// match's `Scope`.
 type Name = (&'static str, String, Option<Vec<String>>);
 
-/// The names of `object` that fuzzy search matches (recorded, Q140): a
-/// job's ID, its groups, tasks, task services and task commands
-/// (`Config.command`); a node's and an allocation's name; a node pool's
-/// and a namespace's name; a variable's path. Evaluations and deployments
-/// offer none.
+/// The names of `object` that fuzzy search matches:
+///
+/// - a job's ID, its groups, tasks, group and task services, task commands
+///   (`Config.command`) and docker images (`Config.image`); recorded
+///   (`fuzzy-alp`, `fuzzy-grp`, `fuzzy-task`, `fuzzy-svc-run`,
+///   `fuzzy-sleep`) and observed on the 2.0.7 reference, 2026-12-20
+///   (group services, images; `docs/protocol/http-api.md` "Search");
+/// - a node pool's and a namespace's name, a variable's path (recorded
+///   `fuzzy-emp-node-pools`, `fuzzy-app-namespaces`, `fuzzy-app-vars`);
+/// - an evaluation's and a deployment's ID, with no `Scope` (observed, as
+///   above); [`fuzzy`] looks these up by prefix;
+/// - a node's and an allocation's name, Scope `[node ID]` and
+///   `[namespace, allocation ID]` (public search API docs
+///   <https://developer.hashicorp.com/nomad/api-docs/search>; provisional,
+///   no recording shows them).
+///
+/// Task drivers' classes are not searched (open, Q140).
 fn names(object: Object<'_>) -> Vec<Name> {
     let owned = |parts: &[&str]| Some(parts.iter().map(|&p| p.to_owned()).collect());
     match object {
@@ -599,19 +612,28 @@ fn names(object: Object<'_>) -> Vec<Name> {
             for group in job.task_groups.iter().flatten() {
                 let g = group.name.as_str();
                 names.push(("groups", group.name.clone(), owned(&[ns, id])));
+                for service in group.services.iter().flatten() {
+                    names.push(("services", service.name.clone(), owned(&[ns, id, g])));
+                }
                 for task in group.tasks.iter().flatten() {
                     let t = task.name.as_str();
                     names.push(("tasks", task.name.clone(), owned(&[ns, id, g])));
                     for service in task.services.iter().flatten() {
                         names.push(("services", service.name.clone(), owned(&[ns, id, g, t])));
                     }
-                    let command = task
-                        .config
-                        .as_ref()
-                        .and_then(|c| c.get("command"))
-                        .and_then(ronin_structs::go::Opaque::as_str);
-                    if let Some(command) = command {
+                    let config = |key: &str| {
+                        task.config
+                            .as_ref()
+                            .and_then(|c| c.get(key))
+                            .and_then(ronin_structs::go::Opaque::as_str)
+                    };
+                    if let Some(command) = config("command") {
                         names.push(("commands", command.to_owned(), owned(&[ns, id, g, t])));
+                    }
+                    if task.driver == DOCKER
+                        && let Some(image) = config("image")
+                    {
+                        names.push(("images", image.to_owned(), owned(&[ns, id, g, t])));
                     }
                 }
             }
@@ -622,23 +644,32 @@ fn names(object: Object<'_>) -> Vec<Name> {
         Object::Node(n) => vec![("nodes", n.name.clone(), owned(&[&n.id]))],
         Object::NodePool(p) => vec![("node_pools", p.name.clone(), owned(&[&p.name]))],
         Object::Namespace(n) => vec![("namespaces", n.name.clone(), None)],
-        Object::Eval(_) | Object::Deployment(_) => Vec::new(),
+        Object::Eval(e) => vec![("evals", e.id.clone(), None)],
+        Object::Deployment(d) => vec![("deployment", d.id.clone(), None)],
     }
 }
 
-/// Where the case-folded `text` occurs in `name`, in characters, if it
-/// does: matched literally, never as a pattern (Q140).
-fn position(name: &str, text: &str) -> Option<usize> {
+/// The only driver whose `Config.image` fuzzy search reads (observed on
+/// the 2.0.7 reference, 2026-12-20: docker's is searched, `raw_exec`'s is
+/// not; other drivers provisional).
+const DOCKER: &str = "docker";
+
+/// Where the case-folded `text` occurs in `name` and how long `name` is,
+/// both in characters of the folded name, if it occurs: matched
+/// literally, never as a pattern (Q140).
+fn rank(name: &str, text: &str) -> Option<(usize, usize)> {
     let folded = name.to_lowercase();
-    folded
+    let at = folded
         .char_indices()
-        .position(|(i, _)| folded.get(i..).is_some_and(|rest| rest.starts_with(text)))
+        .position(|(i, _)| folded.get(i..).is_some_and(|rest| rest.starts_with(text)))?;
+    Some((at, folded.chars().count()))
 }
 
-/// The contexts fuzzy search answers `[]` for, matched or not (recorded
-/// `fuzzy-zzzz-all`, `fuzzy-alp-evals`, `fuzzy-alp-deployment`; for
-/// volumes, scaling policies and host volumes alone provisional, Q141).
-const ALWAYS_EMPTY: [Context; 5] = [
+/// The contexts whose key `Matches` always holds, `[]` when nothing
+/// matches (recorded `fuzzy-zzzz-all`, `fuzzy-alp-evals`,
+/// `fuzzy-alp-deployment`; for volumes, scaling policies and host volumes
+/// alone provisional, Q141).
+const ALWAYS_LISTED: [Context; 5] = [
     Context::Evals,
     Context::Deployment,
     Context::Volumes,
@@ -664,20 +695,29 @@ pub fn fuzzy(
     let mut found: BTreeMap<&'static str, Vec<(usize, usize, FuzzyMatch)>> = BTreeMap::new();
     for context in contexts.list() {
         answer.truncations.insert(context.key(), false);
-        if ALWAYS_EMPTY.contains(&context) {
+        if ALWAYS_LISTED.contains(&context) {
             found.entry(context.key()).or_default();
         }
-        // One more than the scan tells which keys it cut short.
-        let scanned = objects(state, scope, context, "", LIMIT + 1);
+        // Evaluations and deployments are looked up by an ID prefix
+        // (observed; that a plain string prefix decides, not prefix
+        // search's hex rule, is provisional, Q140); the others scan.
+        let lookup = if matches!(context, Context::Evals | Context::Deployment) {
+            text.as_str()
+        } else {
+            ""
+        };
+        // One more than the scan tells which keys it cut short. The 21st
+        // object counts as a whole: a key is truncated when any of its
+        // names matches (provisional, Q140).
+        let scanned = objects(state, scope, context, lookup, LIMIT + 1);
         for (n, object) in scanned.into_iter().enumerate() {
             for (key, id, place) in names(object) {
-                let Some(at) = position(&id, &text) else {
+                let Some((at, length)) = rank(&id, &text) else {
                     continue;
                 };
                 if n == LIMIT {
                     answer.truncations.insert(key, true);
                 } else {
-                    let length = id.chars().count();
                     let m = FuzzyMatch { id, scope: place };
                     found.entry(key).or_default().push((at, length, m));
                 }

@@ -340,6 +340,10 @@ Recorded 2026-12-20 (plan H22, Task 108, Q138–Q141), against the dev reference
     - `t0` matches `t01`–`t09` with `false` (`fuzzy-t0`);
     - `t2` matches nothing (`fuzzy-t2`);
     - `true` matches the 17 `/bin/true` commands of the scanned jobs, with `{"commands": true, "jobs": false}`: `t14`'s command would have matched, its ID would not (`fuzzy-true`).
+  - **Observed on the 2.0.7 reference, 2026-12-20** (black-box with `curl`, not recorded), with a service job `gs`: group `grp` with the group service `groupsvc`, task `tk` with driver `docker`, `Config` `{image: "redis:7", command: "redis-server"}` and the task service `tasksvc`, its evaluation `b6ac7817-…` and deployment `994d8db8-…`:
+    - Evaluations and deployments match by an ID prefix, under `all` and alone. Each match is `{"ID": "<uuid>"}`, with no `Scope`. Under `all`, `b6ac` (and `b6ac7817`) answers `"evals": [{"ID": "b6ac7817-…"}]` beside `"deployment": []`, `"volumes": []`, `"scaling_policy": []`, `"host_volumes": []`, all twelve truncations `false`. `994d` answers `"deployment": [{"ID": "994d8db8-…"}]` with `"evals": []`. `b6ac` over `evals` alone answers `{"evals": [{"ID": "b6ac7817-…"}]}` with `{"evals": false}`. Only hex texts were probed; a non-hex text answers `[]` (`fuzzy-alp-evals`, `fuzzy-zzzz-all`).
+    - Group services are searched, with Scope `[namespace, job, group]`: `groupsvc` answers `{"services": [{"ID": "groupsvc", "Scope": ["default", "gs", "grp"]}]}`. `svc` answers `tasksvc` (Scope `[namespace, job, group, task]`, match position 4) before `groupsvc` (position 5).
+    - A docker task's `Config.image` is searched under the key `images`, with Scope `[namespace, job, group, task]`: `redis` answers `{"images": [{"ID": "redis:7", "Scope": ["default", "gs", "grp", "tk"]}]}`. A raw_exec task's `Config.image` is not searched (`redis` matched nothing there).
 
 ## Covered routes
 

@@ -786,6 +786,21 @@ async fn search_reads_one_snapshot() {
     let body = json_of(r).await;
     assert_eq!(body["Index"], json!(72));
     assert_eq!(body["Matches"]["vars"], json!(["app/db"]));
+    // The fuzzy route reads one state too.
+    let r = router(Api {
+        log: log.clone(),
+        ..api_of(&store)
+    })
+    .oneshot(
+        Request::put("/v1/search/fuzzy")
+            .body(Body::from(r#"{"Text":"app","Context":"all"}"#))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(log.readers.load(Ordering::SeqCst), 2);
+    assert_eq!(json_of(r).await["Index"], json!(72));
 
     // Writes land while searches run: each write at index k replaces the
     // one job by `j<k>`, so an answer whose index and match disagree read
@@ -815,11 +830,15 @@ async fn search_reads_one_snapshot() {
     };
     // At least 300 searches, and on until two different states were seen,
     // so that the check does not depend on how often the writer gets to
-    // run; the cap only turns a stuck writer into a failure.
+    // run; the deadline only turns a stuck writer into a failure.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut seen = std::collections::BTreeSet::new();
     let mut searches = 0_u32;
     while searches < 300 || seen.len() < 2 {
-        assert!(searches < 1_000_000, "the writer made no progress");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the writer made no progress"
+        );
         searches += 1;
         let (_, body) = search(&api, "", &json!({"Prefix": "j", "Context": "jobs"})).await;
         let index = body["Index"].as_u64().unwrap();
@@ -1288,7 +1307,9 @@ async fn fuzzy_scans_twenty_objects() {
 
 // req: API-002 (the Scope of every kind of fuzzy match; Q140, recorded
 // `fuzzy-alp`, `fuzzy-grp`, `fuzzy-task`, `fuzzy-svc-run`, `fuzzy-sleep`,
-// `fuzzy-emp-node-pools`, `fuzzy-app-vars`, `fuzzy-app-namespaces`)
+// `fuzzy-emp-node-pools`, `fuzzy-app-vars`, `fuzzy-app-namespaces`; the
+// node and allocation names and Scopes from the public search API docs
+// <https://developer.hashicorp.com/nomad/api-docs/search>, provisional)
 #[tokio::test]
 async fn fuzzy_scopes() {
     let mut store = StateStore::new();
@@ -1463,4 +1484,158 @@ async fn fuzzy_counts_characters() {
     let store = jobs_store(&ids);
     let (matches, _) = fuzzy_found(&api_of(&store), "", "pf", "jobs").await;
     assert_eq!(ids_of(&matches, "jobs"), ["äpf", "xpfy", "ääpf", "xypfzzz"]);
+}
+
+// req: API-002 (fuzzy search looks evaluations and deployments up by an ID
+// prefix, alone and under `all`, as `{"ID"}` without a Scope; observed on
+// the 2.0.7 reference, 2026-12-20, `docs/protocol/http-api.md` "Search";
+// the plain string prefix is provisional, Q140)
+#[tokio::test]
+async fn fuzzy_finds_evaluations_and_deployments_by_prefix() {
+    let eval_id = "b6ac7817-74dd-dbbf-8b26-8cec4f20aab3";
+    let deployment_id = "994d8db8-1fe1-ad34-6e0c-975f12fc75cc";
+    let mut store = StateStore::new();
+    at(&mut store, 5, |t| {
+        t.upsert_eval(eval("default", eval_id, "gs"));
+        t.upsert_eval(eval("apps", "b6ac0000-0000-0000-0000-000000000000", "x"));
+        t.upsert_deployment(deployment("default", deployment_id));
+    });
+    let api = api(&store);
+    let (matches, truncations) = fuzzy_found(&api, "", "b6ac", "all").await;
+    assert_eq!(
+        matches,
+        json!({
+            "deployment": [],
+            "evals": [{"ID": eval_id}],
+            "host_volumes": [],
+            "scaling_policy": [],
+            "volumes": []
+        })
+    );
+    assert!(
+        truncations
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|t| t == false)
+    );
+    for text in ["b6ac7817", "B6AC"] {
+        let (matches, truncations) = fuzzy_found(&api, "", text, "evals").await;
+        assert_eq!(matches, json!({"evals": [{"ID": eval_id}]}), "{text}");
+        assert_eq!(truncations, json!({"evals": false}));
+    }
+    let (matches, _) = fuzzy_found(&api, "", "994d", "all").await;
+    assert_eq!(matches["deployment"], json!([{"ID": deployment_id}]));
+    assert_eq!(matches["evals"], json!([]));
+    let (matches, _) = fuzzy_found(&api, "", "994d", "deployment").await;
+    assert_eq!(matches, json!({"deployment": [{"ID": deployment_id}]}));
+    // A prefix, not a substring; a non-hex text matches nothing
+    // (`fuzzy-alp-evals`).
+    for text in ["ac78", "alp"] {
+        let (matches, _) = fuzzy_found(&api, "", text, "evals").await;
+        assert_eq!(matches, json!({"evals": []}), "{text}");
+    }
+    // The namespace applies; under `*` both, in ID order.
+    let (matches, _) = fuzzy_found(&api, "?namespace=*", "b6ac", "evals").await;
+    assert_eq!(
+        ids_of(&matches, "evals"),
+        ["b6ac0000-0000-0000-0000-000000000000", eval_id]
+    );
+    // At most 20, `true` past that (provisional).
+    let store = uuid_store(21);
+    let (matches, truncations) = fuzzy_found(&api_of(&store), "", "abc", "evals").await;
+    assert_eq!(ids_of(&matches, "evals").len(), 20);
+    assert_eq!(truncations, json!({"evals": true}));
+    let store = uuid_store(20);
+    let (matches, truncations) = fuzzy_found(&api_of(&store), "", "abc", "deployment").await;
+    assert_eq!(ids_of(&matches, "deployment").len(), 20);
+    assert_eq!(truncations, json!({"deployment": false}));
+}
+
+// req: API-002 (group services and docker images are searched, observed on
+// the 2.0.7 reference, 2026-12-20, `docs/protocol/http-api.md` "Search";
+// Q140)
+#[tokio::test]
+async fn fuzzy_finds_group_services_and_docker_images() {
+    let mut gs = task_job("default", "gs", "grp", "tk", "redis-server", &["tasksvc"]);
+    {
+        let group = &mut gs.task_groups.as_mut().unwrap()[0];
+        group.services = Some(vec![Service {
+            name: "groupsvc".into(),
+            ..Default::default()
+        }]);
+        let task = &mut group.tasks.as_mut().unwrap()[0];
+        task.driver = "docker".into();
+        task.config
+            .as_mut()
+            .unwrap()
+            .insert("image".into(), Opaque::str("redis:7"));
+    }
+    // A raw_exec task's image is not searched.
+    let mut raw = task_job("default", "raw", "g", "t", "/bin/true", &[]);
+    {
+        let task = &mut raw.task_groups.as_mut().unwrap()[0].tasks.as_mut().unwrap()[0];
+        task.driver = "raw_exec".into();
+        task.config
+            .as_mut()
+            .unwrap()
+            .insert("image".into(), Opaque::str("redis:8"));
+    }
+    // A docker task without an image offers its other names.
+    let mut noimage = task_job("default", "noimage", "g", "redis-task", "/bin/true", &[]);
+    noimage.task_groups.as_mut().unwrap()[0]
+        .tasks
+        .as_mut()
+        .unwrap()[0]
+        .driver = "docker".into();
+    let mut store = StateStore::new();
+    at(&mut store, 5, |t| {
+        t.upsert_job(gs);
+        t.upsert_job(raw);
+        t.upsert_job(noimage);
+    });
+    let api = api(&store);
+    let task = json!(["default", "gs", "grp", "tk"]);
+    let (matches, truncations) = fuzzy_found(&api, "", "groupsvc", "jobs").await;
+    assert_eq!(
+        matches,
+        json!({"services": [{"ID": "groupsvc", "Scope": ["default", "gs", "grp"]}]})
+    );
+    assert_eq!(truncations, json!({"jobs": false}));
+    let (matches, _) = fuzzy_found(&api, "", "svc", "jobs").await;
+    assert_eq!(
+        matches,
+        json!({"services": [
+            {"ID": "tasksvc", "Scope": task},
+            {"ID": "groupsvc", "Scope": ["default", "gs", "grp"]}
+        ]})
+    );
+    let (matches, _) = fuzzy_found(&api, "", "redis", "jobs").await;
+    assert_eq!(
+        matches,
+        json!({
+            "commands": [{"ID": "redis-server", "Scope": task}],
+            "images": [{"ID": "redis:7", "Scope": task}],
+            "tasks": [{"ID": "redis-task", "Scope": ["default", "noimage", "g"]}]
+        })
+    );
+}
+
+// req: API-003 (a fuzzy body that is no object is Go's type error naming
+// `structs.FuzzySearchRequest`; observed on the 2.0.7 reference,
+// 2026-12-20)
+#[tokio::test]
+async fn fuzzy_body_must_be_an_object() {
+    let store = early_store();
+    let api = api(&store);
+    for (body, kind) in [("[]", "array"), ("1", "number"), (r#""x""#, "string")] {
+        let r = send_raw(api.clone(), "POST", "/v1/search/fuzzy", body.as_bytes()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            text(r).await,
+            format!(
+                "json: cannot unmarshal {kind} into Go value of type structs.FuzzySearchRequest"
+            )
+        );
+    }
 }
