@@ -4168,7 +4168,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - The methods, the errors and the answer headers are as in Observed.
   - The context list and its 500 text are verbatim.
   - Errors carry no index headers, `Content-Type: text/plain; charset=utf-8` (recorded, Task 108).
-  - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest of the tables: the variables' right after the variable write (`prefix-g-all`), the evaluations' after the last evaluation, above the jobs' (`prefix-g-all-late`). `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
+  - `Index` is the context's table index, also for a context that `zz` drops from the answer (`prefix-zz-deployment`). For `all` it is the highest of the tables: the variables' right after the variable write (`prefix-g-all`), the evaluations' after the last evaluation, above the jobs' (`prefix-g-all-late`). In both cases that highest table index was also the latest index overall, so "the highest of the contexts' tables, rather than the latest index overall" is provisional. `plugins` answers 0 on the reference (`fuzzy-alp-plugins`); for volumes, scaling policies and host volumes, which ronin does not store, it is 0 (provisional).
 - **Q139 (prefix search):**
   - Recorded:
     - IDs are sorted;
@@ -4193,7 +4193,7 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
   - The order: exact first, then a match at the start before one further in (`xab` after `abxxx`: `fuzzy-ab`), then the shorter ID, then by ID. How matches at positions past the start rank among themselves is provisional.
   - The empty-key rules of `Matches`.
   - Matches across namespaces under `*` follow the same order (`fuzzy-alp-any`); equal IDs keep the jobs' order (`fuzzy-sleep`).
-  - `Truncations` of the `jobs` context is `{"jobs": false}` when only derived keys matched (`fuzzy-grp`).
+  - `Truncations` of the `jobs` context always holds `jobs`. A derived key (`groups`, `tasks`, `services`, `commands`) appears only when it is truncated (`fuzzy-true`). An untruncated derived key is left out, even when it has matches: `{"jobs": false}` for `fuzzy-grp`.
   - The scan limit: 20 jobs in ID order; a key's truncation is `true` when the 21st job would have matched under that key. With the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` before `t01`–`t25` (and `xab` after them), the scan ends at `t13`: `t1` gives `t10`–`t13` with `true` (`fuzzy-t1`), `t0` gives `t01`–`t09` with `false` (`fuzzy-t0`), `t2` nothing (`fuzzy-t2`). `true` gives the 17 `/bin/true` commands of the scanned jobs with `{"commands": true, "jobs": false}`, as `t14`'s command would have matched and its ID would not (`fuzzy-true`).
   - Literal matching: `.*` and `a[` match nothing, with no 500 (`fuzzy-dot-star`, `fuzzy-bracket-a`); `[` alone is the 2-character 500 (`fuzzy-bracket`).
   - Provisional:
@@ -4207,8 +4207,10 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
     - `Context::ALL: [Context; 12]`, in the error text's order;
     - `Context::key(self) -> &'static str`.
   - `pub const LIMIT: usize = 20;` and `pub const MIN_TERM: usize = 2;`.
-  - `fn prefix(state: &State, scope: Scope, prefix: &str, contexts: &[Context]) -> SearchAnswer`.
-  - `fn fuzzy(state: &State, scope: Scope, text: &str, contexts: &[Context]) -> FuzzySearchAnswer`.
+  - `enum Contexts { All, One(Context) }`: the request's `Context`, `all` or a single one.
+  - `fn prefix(state: &State, scope: Scope, prefix: &str, contexts: Contexts) -> SearchAnswer`.
+  - `fn fuzzy(state: &State, scope: Scope, text: &str, contexts: Contexts) -> FuzzySearchAnswer`.
+  - Under `Contexts::All`, prefix search scans the first 20 objects of each context in ID order and then filters them by the prefix, `true` when the context holds more than 20. A single non-UUID context looks up by prefix and returns up to 20 matches. A non-hex prefix in a single UUID context scans and truncates as under `all` (Q139).
   - Routes `PUT|POST /v1/search` and `PUT|POST /v1/search/fuzzy`.
 - **Answers:** the schema has no search types (checked 2026-12-20). Build the answers in `search.rs` as small `Serialize` structs, with `Matches` and `Truncations` as `BTreeMap<&'static str, …>`. Map the samples in `samples.toml` as `"-"`, with the reason "no schema type".
 
@@ -4274,8 +4276,8 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - Create the test `crates/ronin-http/tests/search.rs`.
 
 - [ ] **Step 1: tests (RED):**
-  - `prefix_matches_as_recorded`: step 2 of the scenario, compared with the recording (`as_recorded` as in `eval_delete.rs`).
-  - `search_errors_as_recorded`: step 3.
+  - `prefix_matches_as_recorded`: every 200 step on `/v1/search`, compared with the recording (`as_recorded` as in `eval_delete.rs`). These are the 24 steps named `prefix-*`: `prefix-g-all`, `prefix-zz-all` (section 1); `prefix-al`, `prefix-al-apps`, `prefix-al-any`, `prefix-al-nope`, `prefix-al-body-apps`, `prefix-ab`, `prefix-empty-namespaces`, `prefix-empty-node-pools`, `prefix-empty-vars`, `prefix-app-vars`, `prefix-zz-deployment`, `prefix-post`, `prefix-eval-id`, `prefix-deployment-id` (section 2); `prefix-dot-star`, `prefix-bracket` (section 3); `prefix-g-all-late`, `prefix-g-jobs-late`, `prefix-g-evals-late`, `prefix-x-all-late`, `prefix-t-all-late`, `prefix-t` (section 5).
+  - `search_errors_as_recorded`: the six non-200 steps on `/v1/search`: `context-bogus`, `context-variables`, `context-missing`, `prefix-get`, `prefix-no-body`, `prefix-broken-body`.
   - `prefix_truncates_at_twenty`: 25 jobs, prefix `t`, giving `t01`–`t20` and `"jobs": true`.
   - `uuid_prefixes`: on evals and deployments:
     - a hex prefix of odd length matches;
@@ -4299,9 +4301,9 @@ Probed 2026-12-20 against `hashicorp/nomad:2.0.7` (`-dev`), with jobs in pool `e
 - `crates/ronin-http/tests/search.rs`.
 
 - [ ] **Step 1: tests (RED):**
-  - `fuzzy_matches_as_recorded`: steps 4 and 5, compared with the recording.
+  - `fuzzy_matches_as_recorded`: every step on `/v1/search/fuzzy`, compared with the recording. The 23 answers: `fuzzy-zzzz-all` (section 1); `fuzzy-alp`, `fuzzy-alp-any`, `fuzzy-ALP`, `fuzzy-lph`, `fuzzy-ab`, `fuzzy-grp`, `fuzzy-task`, `fuzzy-sleep`, `fuzzy-svc-run`, `fuzzy-emp-node-pools`, `fuzzy-app-vars`, `fuzzy-app-namespaces`, `fuzzy-alp-evals`, `fuzzy-alp-deployment`, `fuzzy-alp-plugins`, `fuzzy-post`, `fuzzy-dot-star`, `fuzzy-bracket-a` (section 4); `fuzzy-t1`, `fuzzy-t2`, `fuzzy-t0`, `fuzzy-true` (section 5). The six errors: `fuzzy-short`, `fuzzy-context-bogus`, `fuzzy-get`, `fuzzy-no-body`, `fuzzy-broken-body`, `fuzzy-bracket` (section 4).
   - `fuzzy_orders_exact_then_position_then_length_then_id`: `ab`, `abz`, `abxxx`, `xab`, plus two same-length IDs.
-  - `fuzzy_scans_twenty_objects`: the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` (the last three with `/bin/sleep`, the others `/bin/true`), then 25 jobs `t01`–`t25` (`/bin/true`), then `xab`.
+  - `fuzzy_scans_twenty_objects`: the seven jobs `ab`, `abxxx`, `abz`, `alpha`, `alpine`, `beta`, `runner` (`alpha`, `alpine` and `runner` with `/bin/sleep`, `ab`, `abxxx`, `abz` and `beta` with `/bin/true`: `fuzzy-sleep`, `fuzzy-true`), then 25 jobs `t01`–`t25` (`/bin/true`), then `xab`.
     - `t2` matches nothing.
     - `t1` matches `t10`–`t13` with `true`.
     - `t0` matches `t01`–`t09` with `false`.
