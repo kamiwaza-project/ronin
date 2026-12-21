@@ -510,6 +510,20 @@ fn admits_ignores_readiness() {
     }
 }
 
+// req: SCH-002 (a node outside the job's datacenters no longer takes its allocation)
+#[test]
+fn admits_rejects_a_node_outside_the_datacenters() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![]), group());
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    let eu = Node {
+        datacenter: "eu1".into(),
+        ..node("n1")
+    };
+    assert!(!f.admits(&eu));
+    assert!(f.admits(&node("n1")));
+}
+
 // req: SCH-002 (a running allocation's node still takes the job, plan Q28)
 #[test]
 fn admits_rejects_a_failed_constraint() {
