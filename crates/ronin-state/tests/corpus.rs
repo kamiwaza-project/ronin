@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use ronin_state::{StateStore, Table};
+use ronin_state::{StateExt, StateStore, Table};
 
 fn captured_state_bin() -> Vec<u8> {
     let path = kiyome_testkit::wire::corpus_dir().join("nomad-2.0.7/snapshot.snap");

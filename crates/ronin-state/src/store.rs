@@ -1,10 +1,9 @@
-//! The store, its readers and write transactions (STS-1, STS-3).
+//! The store and its write transactions (STS-1, STS-3), on kiyome-state's
+//! engine.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Deref;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
@@ -14,39 +13,10 @@ use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 
 use crate::snapshot::{Record, Records, SnapshotError};
-use crate::state::{Index, NsKey, State};
+use crate::state::{Data, Index, NsKey};
 use crate::table::Table;
-use crate::watch::{Hub, Slot, Watch, WatchKey, WatchSet};
-
-/// A state store error.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
-    /// A transaction must move the store forward: Raft applies each index once
-    /// and in order.
-    #[error("transaction index {index} is not after the store index {current}")]
-    IndexNotAfter {
-        /// The index the transaction was opened at.
-        index: u64,
-        /// The store's index.
-        current: u64,
-    },
-}
-
-/// A consistent, immutable view of the state at one Raft index.
-///
-/// Taking a snapshot is a single atomic load; it never blocks the writer or
-/// other readers, and later writes never change it. Read through
-/// [`State`]'s methods.
-#[derive(Debug, Clone)]
-pub struct Snapshot(Arc<State>);
-
-impl Deref for Snapshot {
-    type Target = State;
-
-    fn deref(&self) -> &State {
-        &self.0
-    }
-}
+use crate::watch::WatchKey;
+use crate::{Error, Snapshot, State, StateReader};
 
 /// An object of a table the event stream reports (H18, plan Q112).
 #[derive(Debug, Clone, PartialEq)]
@@ -119,23 +89,6 @@ impl Journal {
     }
 }
 
-/// What the store and its readers share.
-#[derive(Debug, Default)]
-struct Shared {
-    root: ArcSwap<State>,
-    hub: Hub,
-}
-
-impl Shared {
-    fn snapshot(&self) -> Snapshot {
-        Snapshot(self.root.load_full())
-    }
-
-    fn watch(&self, set: &WatchSet, index: u64) -> Watch {
-        Watch::new(&self.hub, set, &self.root, index)
-    }
-}
-
 /// The index a decoded snapshot's tables carry until
 /// [`StateStore::install`] gives them the real one.
 const UNINSTALLED: u64 = u64::MAX;
@@ -152,39 +105,7 @@ pub struct Decoded(State);
 /// and publishes it on [`Txn::commit`]. The store is not `Clone`, and
 /// [`txn`](Self::txn) takes `&mut self`, so there is exactly one writer.
 #[derive(Debug, Default)]
-pub struct StateStore {
-    shared: Arc<Shared>,
-}
-
-/// A cloneable read handle on a [`StateStore`].
-#[derive(Debug, Clone)]
-pub struct StateReader {
-    shared: Arc<Shared>,
-}
-
-impl StateReader {
-    /// The latest committed state.
-    #[must_use]
-    pub fn snapshot(&self) -> Snapshot {
-        self.shared.snapshot()
-    }
-
-    /// Waits until a table or key in `set` changes after Raft index `index`
-    /// (normally the index of the snapshot the query ran on). Completes at
-    /// once if that already happened. May complete spuriously; re-run the
-    /// query and compare its index.
-    pub fn watch(&self, set: &WatchSet, index: u64) -> Watch {
-        self.shared.watch(set, index)
-    }
-
-    /// Registrations of pending watches, one per watched table or key
-    /// bucket, for metrics. Watches dropped without a change (timed-out
-    /// queries) count until their slot is swept or changes.
-    #[must_use]
-    pub fn watch_registrations(&self) -> usize {
-        self.shared.hub.registered()
-    }
-}
+pub struct StateStore(kiyome_state::Store<Data, Table>);
 
 impl StateStore {
     /// An empty store at index 0.
@@ -196,15 +117,13 @@ impl StateStore {
     /// The latest committed state.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
-        self.shared.snapshot()
+        self.0.snapshot()
     }
 
     /// A read handle that sees every later commit.
     #[must_use]
     pub fn reader(&self) -> StateReader {
-        StateReader {
-            shared: Arc::clone(&self.shared),
-        }
+        self.0.reader()
     }
 
     /// Replaces the whole state with the `state.bin` of a snapshot taken at
@@ -222,37 +141,35 @@ impl StateStore {
     /// Decodes the `state.bin` of a snapshot without a store, so that a
     /// caller can do it off its locks (H16 review minor). Record types the
     /// store does not model are kept and written back by
-    /// [`State::write_snapshot`]. Table indexes come from the snapshot's
-    /// index records; a table with data but no index record takes the index
-    /// [`StateStore::install`] is given.
+    /// [`StateExt::write_snapshot`](crate::StateExt::write_snapshot). Table
+    /// indexes come from the snapshot's index records; a table with data but
+    /// no index record takes the index [`StateStore::install`] is given.
     ///
     /// # Errors
     /// [`SnapshotError::Header`] or [`SnapshotError::Record`] for malformed
     /// input.
     pub fn decode_snapshot(state_bin: &[u8]) -> Result<Decoded, SnapshotError> {
         let mut scratch = StateStore::new();
-        let mut txn = Txn {
-            store: &mut scratch,
-            state: State::default(),
-            index: UNINSTALLED,
-            touched: BTreeSet::new(),
-            journal: Journal::default(),
-        };
+        let mut txn = scratch.next_txn();
         let mut table_index = Vec::new();
         for rec in Records::new(state_bin)? {
             txn.apply(rec?, &mut table_index);
         }
+        // The tables written so far have data; their index records, if any,
+        // follow.
+        let written: Vec<Table> = txn.state().table_indexes().map(|(t, _)| t).collect();
+        for t in written {
+            txn.set_table_index(t, UNINSTALLED);
+        }
         for e in table_index {
             match Table::from_name(&e.key) {
-                Some(t) => {
-                    txn.state.table_index.insert(t, e.value);
-                }
+                Some(t) => txn.set_table_index(t, e.value),
                 None => {
-                    txn.state.other_table_index.insert(e.key, e.value);
+                    txn.data().other_table_index.insert(e.key, e.value);
                 }
             }
         }
-        Ok(Decoded(txn.state))
+        Ok(Decoded(txn.state().clone()))
     }
 
     /// Replaces the whole state with `decoded` at Raft index `index`, and
@@ -261,27 +178,14 @@ impl StateStore {
     /// # Errors
     /// [`SnapshotError::ZeroIndex`] for index 0; the store is then unchanged.
     pub fn install(&mut self, index: u64, decoded: Decoded) -> Result<Snapshot, SnapshotError> {
-        if index == 0 {
-            return Err(SnapshotError::ZeroIndex);
-        }
-        let mut state = decoded.0;
-        let installed = |v: &u64| if *v == UNINSTALLED { index } else { *v };
-        state.table_index = state
-            .table_index
-            .iter()
-            .map(|(k, v)| (*k, installed(v)))
-            .collect();
-        state.bucket_index = state
-            .bucket_index
-            .iter()
-            .map(|(k, v)| (*k, installed(v)))
-            .collect();
-        state.index = index;
-        state.restored_at = index;
-        let state = Arc::new(state);
-        self.shared.root.store(Arc::clone(&state));
-        self.shared.hub.fire_all();
-        Ok(Snapshot(state))
+        let state = decoded.0;
+        let table_index = state
+            .table_indexes()
+            .map(|(t, v)| (t, if v == UNINSTALLED { index } else { v }));
+        // kiyome-state's install fails only at index 0.
+        self.0
+            .install(index, Data::clone(&state), table_index)
+            .map_err(|_| SnapshotError::ZeroIndex)
     }
 
     /// Opens a write transaction for the Raft entry at `index`.
@@ -293,18 +197,8 @@ impl StateStore {
     /// [`Error::IndexNotAfter`] if `index` is not greater than the store's
     /// current index.
     pub fn txn(&mut self, index: u64) -> Result<Txn<'_>, Error> {
-        let state = State::clone(&self.shared.root.load());
-        if index <= state.index {
-            return Err(Error::IndexNotAfter {
-                index,
-                current: state.index,
-            });
-        }
         Ok(Txn {
-            store: self,
-            state,
-            index,
-            touched: BTreeSet::new(),
+            inner: self.0.txn(index)?,
             journal: Journal::default(),
         })
     }
@@ -312,13 +206,8 @@ impl StateStore {
     /// Opens a write transaction at the store's current index + 1: the
     /// next entry of a log that only this store's owner writes.
     pub fn next_txn(&mut self) -> Txn<'_> {
-        let state = State::clone(&self.shared.root.load());
-        let index = state.index + 1;
         Txn {
-            store: self,
-            state,
-            index,
-            touched: BTreeSet::new(),
+            inner: self.0.next_txn(),
             journal: Journal::default(),
         }
     }
@@ -335,10 +224,7 @@ impl StateStore {
 /// snapshot is not.
 #[derive(Debug)]
 pub struct Txn<'a> {
-    store: &'a mut StateStore,
-    state: State,
-    index: u64,
-    touched: BTreeSet<Slot>,
+    inner: kiyome_state::Txn<'a, Data, Table>,
     journal: Journal,
 }
 
@@ -358,13 +244,17 @@ impl Txn<'_> {
     /// The Raft index this transaction writes at.
     #[must_use]
     pub fn index(&self) -> u64 {
-        self.index
+        self.inner.index()
     }
 
     /// The state including this transaction's writes so far.
     #[must_use]
     pub fn state(&self) -> &State {
-        &self.state
+        self.inner.state()
+    }
+
+    fn data(&mut self) -> &mut Data {
+        self.inner.data_mut()
     }
 
     /// The objects of the journaled tables this transaction upserted or
@@ -382,20 +272,13 @@ impl Txn<'_> {
         clippy::must_use_candidate,
         reason = "the FSM commits for the side effect; the snapshot is a convenience"
     )]
-    pub fn commit(mut self) -> Snapshot {
-        self.state.index = self.index;
-        let state = Arc::new(self.state);
-        let shared = &self.store.shared;
-        // Publish first: a woken query must find the change (STS-3).
-        shared.root.store(Arc::clone(&state));
-        shared.hub.fire(&self.touched);
-        Snapshot(state)
+    pub fn commit(self) -> Snapshot {
+        self.inner.commit()
     }
 
     /// Sets a table's index directly, for restoring a snapshot's index records.
     pub fn set_table_index(&mut self, table: Table, index: u64) {
-        self.state.table_index.insert(table, index);
-        self.touched.insert(Slot::Table(table));
+        self.inner.set_table_index(table, index);
     }
 
     /// Moves `table`'s index to the transaction's index without writing an
@@ -420,18 +303,15 @@ impl Txn<'_> {
             Record::NodePool(v) => self.upsert_node_pool_arc(Arc::new(v)),
             Record::Namespace(v) => self.upsert_namespace(v),
             Record::SchedulerConfig(v) => self.set_scheduler_config(v),
-            Record::Opaque(kind, raw) => self.state.opaque.push_back((kind, raw)),
+            Record::Opaque(kind, raw) => self.data().opaque.push_back((kind, raw)),
             Record::Index(e) => table_index.push(e),
         }
     }
 
     fn touch(&mut self, table: Table, keys: &[WatchKey]) {
-        self.state.table_index.insert(table, self.index);
-        self.touched.insert(Slot::Table(table));
+        self.inner.touch(table);
         for key in keys {
-            let b = key.bucket();
-            self.state.bucket_index.insert(b, self.index);
-            self.touched.insert(Slot::Bucket(b));
+            self.inner.touch_key(key);
         }
     }
 
@@ -449,16 +329,16 @@ impl Txn<'_> {
             WatchKey::Node(node.id.clone()),
             WatchKey::NodesByPool(node.node_pool.clone()),
         ];
-        if let Some(old) = self.state.nodes.insert(node.id.clone(), Arc::clone(node)) {
+        if let Some(old) = self.data().nodes.insert(node.id.clone(), Arc::clone(node)) {
             unfile(
-                &mut self.state.nodes_by_pool,
+                &mut self.data().nodes_by_pool,
                 old.node_pool.clone(),
                 &old.id,
             );
             keys.push(WatchKey::NodesByPool(old.node_pool.clone()));
         }
         file(
-            &mut self.state.nodes_by_pool,
+            &mut self.data().nodes_by_pool,
             node.node_pool.clone(),
             &node.id,
         );
@@ -467,9 +347,9 @@ impl Txn<'_> {
 
     /// Removes a node and returns it.
     pub fn delete_node(&mut self, id: &str) -> Option<Arc<Node>> {
-        let old = self.state.nodes.remove(id)?;
+        let old = self.data().nodes.remove(id)?;
         unfile(
-            &mut self.state.nodes_by_pool,
+            &mut self.data().nodes_by_pool,
             old.node_pool.clone(),
             &old.id,
         );
@@ -497,13 +377,17 @@ impl Txn<'_> {
         let key = WatchKey::Job(job.namespace.clone(), job.id.clone());
         if !job.parent_id.is_empty() {
             file(
-                &mut self.state.jobs_by_parent,
+                &mut self.data().jobs_by_parent,
                 ns_key(&job.namespace, &job.parent_id),
                 &job.id,
             );
         }
         let parent = job.parent_id.clone();
-        if let Some(old) = self.state.jobs.insert(ns_key(&job.namespace, &job.id), job) {
+        if let Some(old) = self
+            .data()
+            .jobs
+            .insert(ns_key(&job.namespace, &job.id), job)
+        {
             self.unfile_child(&old, &parent);
         }
         self.touch(Table::Jobs, &[key]);
@@ -512,7 +396,7 @@ impl Txn<'_> {
     /// Removes the current version of a job and returns it. Stored versions
     /// and the summary stay until deleted separately.
     pub fn delete_job(&mut self, namespace: &str, id: &str) -> Option<Arc<Job>> {
-        let old = self.state.jobs.remove(&ns_key(namespace, id))?;
+        let old = self.data().jobs.remove(&ns_key(namespace, id))?;
         self.unfile_child(&old, "");
         self.touch(
             Table::Jobs,
@@ -527,7 +411,7 @@ impl Txn<'_> {
     fn unfile_child(&mut self, old: &Job, kept: &str) {
         if !old.parent_id.is_empty() && old.parent_id != kept {
             unfile(
-                &mut self.state.jobs_by_parent,
+                &mut self.data().jobs_by_parent,
                 ns_key(&old.namespace, &old.parent_id),
                 &old.id,
             );
@@ -542,7 +426,7 @@ impl Txn<'_> {
 
     fn upsert_job_version_arc(&mut self, job: Arc<Job>) {
         let key = WatchKey::JobVersions(job.namespace.clone(), job.id.clone());
-        self.state
+        self.data()
             .job_versions
             .insert((job.namespace.clone(), job.id.clone(), job.version), job);
         self.touch(Table::JobVersion, &[key]);
@@ -556,7 +440,7 @@ impl Txn<'_> {
         version: u64,
     ) -> Option<Arc<Job>> {
         let old =
-            self.state
+            self.data()
                 .job_versions
                 .remove(&(namespace.to_owned(), id.to_owned(), version))?;
         self.touch(
@@ -570,7 +454,7 @@ impl Txn<'_> {
     /// `Namespace`, `JobID` and `Version`; plan Q124).
     pub fn upsert_job_submission(&mut self, submission: impl Into<Arc<JobSubmission>>) {
         let s: Arc<JobSubmission> = submission.into();
-        self.state
+        self.data()
             .job_submissions
             .insert((s.namespace.clone(), s.job_id.clone(), s.version), s);
         self.touch(Table::JobSubmission, &[]);
@@ -584,7 +468,7 @@ impl Txn<'_> {
         version: u64,
     ) -> Option<Arc<JobSubmission>> {
         let old =
-            self.state
+            self.data()
                 .job_submissions
                 .remove(&(namespace.to_owned(), id.to_owned(), version))?;
         self.touch(Table::JobSubmission, &[]);
@@ -598,7 +482,7 @@ impl Txn<'_> {
 
     fn upsert_job_summary_arc(&mut self, summary: Arc<JobSummary>) {
         let key = WatchKey::JobSummary(summary.namespace.clone(), summary.job_id.clone());
-        self.state
+        self.data()
             .job_summaries
             .insert(ns_key(&summary.namespace, &summary.job_id), summary);
         self.touch(Table::JobSummary, &[key]);
@@ -607,7 +491,7 @@ impl Txn<'_> {
     /// Removes a job summary and returns it.
     pub fn delete_job_summary(&mut self, namespace: &str, job_id: &str) -> Option<Arc<JobSummary>> {
         let old = self
-            .state
+            .data()
             .job_summaries
             .remove(&ns_key(namespace, job_id))?;
         self.touch(
@@ -634,9 +518,9 @@ impl Txn<'_> {
             WatchKey::Eval(eval.id.clone()),
             WatchKey::EvalsByJob(eval.namespace.clone(), eval.job_id.clone()),
         ];
-        if let Some(old) = self.state.evals.insert(eval.id.clone(), Arc::clone(eval)) {
+        if let Some(old) = self.data().evals.insert(eval.id.clone(), Arc::clone(eval)) {
             unfile(
-                &mut self.state.evals_by_job,
+                &mut self.data().evals_by_job,
                 ns_key(&old.namespace, &old.job_id),
                 &old.id,
             );
@@ -646,7 +530,7 @@ impl Txn<'_> {
             ));
         }
         file(
-            &mut self.state.evals_by_job,
+            &mut self.data().evals_by_job,
             ns_key(&eval.namespace, &eval.job_id),
             &eval.id,
         );
@@ -672,9 +556,9 @@ impl Txn<'_> {
     /// 2026-12-19 — `docs/protocol/http-api.md` (`DELETE
     /// /v1/evaluations`); jobs HTTP API plan Q128).
     pub fn delete_eval_unindexed(&mut self, id: &str) -> Option<Arc<Evaluation>> {
-        let old = self.state.evals.remove(id)?;
+        let old = self.data().evals.remove(id)?;
         unfile(
-            &mut self.state.evals_by_job,
+            &mut self.data().evals_by_job,
             ns_key(&old.namespace, &old.job_id),
             &old.id,
         );
@@ -694,7 +578,7 @@ impl Txn<'_> {
     }
 
     fn unfile_alloc(&mut self, a: &Allocation) {
-        let s = &mut self.state;
+        let s = self.data();
         unfile(&mut s.allocs_by_node, a.node_id.clone(), &a.id);
         unfile(&mut s.allocs_by_job, ns_key(&a.namespace, &a.job_id), &a.id);
         unfile(&mut s.allocs_by_eval, a.eval_id.clone(), &a.id);
@@ -711,11 +595,11 @@ impl Txn<'_> {
     fn upsert_alloc_arc(&mut self, a: &Arc<Allocation>) {
         let mut keys = vec![WatchKey::Alloc(a.id.clone())];
         Self::alloc_keys(a, &mut keys);
-        if let Some(old) = self.state.allocs.insert(a.id.clone(), Arc::clone(a)) {
+        if let Some(old) = self.data().allocs.insert(a.id.clone(), Arc::clone(a)) {
             self.unfile_alloc(&old);
             Self::alloc_keys(&old, &mut keys);
         }
-        let s = &mut self.state;
+        let s = self.data();
         file(&mut s.allocs_by_node, a.node_id.clone(), &a.id);
         file(&mut s.allocs_by_job, ns_key(&a.namespace, &a.job_id), &a.id);
         file(&mut s.allocs_by_eval, a.eval_id.clone(), &a.id);
@@ -725,7 +609,7 @@ impl Txn<'_> {
 
     /// Removes an allocation and returns it.
     pub fn delete_alloc(&mut self, id: &str) -> Option<Arc<Allocation>> {
-        let old = self.state.allocs.remove(id)?;
+        let old = self.data().allocs.remove(id)?;
         self.unfile_alloc(&old);
         let mut keys = vec![WatchKey::Alloc(old.id.clone())];
         Self::alloc_keys(&old, &mut keys);
@@ -748,9 +632,9 @@ impl Txn<'_> {
             WatchKey::Deployment(d.id.clone()),
             WatchKey::DeploymentsByJob(d.namespace.clone(), d.job_id.clone()),
         ];
-        if let Some(old) = self.state.deployments.insert(d.id.clone(), Arc::clone(d)) {
+        if let Some(old) = self.data().deployments.insert(d.id.clone(), Arc::clone(d)) {
             unfile(
-                &mut self.state.deployments_by_job,
+                &mut self.data().deployments_by_job,
                 ns_key(&old.namespace, &old.job_id),
                 &old.id,
             );
@@ -760,7 +644,7 @@ impl Txn<'_> {
             ));
         }
         file(
-            &mut self.state.deployments_by_job,
+            &mut self.data().deployments_by_job,
             ns_key(&d.namespace, &d.job_id),
             &d.id,
         );
@@ -769,9 +653,9 @@ impl Txn<'_> {
 
     /// Removes a deployment and returns it.
     pub fn delete_deployment(&mut self, id: &str) -> Option<Arc<Deployment>> {
-        let old = self.state.deployments.remove(id)?;
+        let old = self.data().deployments.remove(id)?;
         unfile(
-            &mut self.state.deployments_by_job,
+            &mut self.data().deployments_by_job,
             ns_key(&old.namespace, &old.job_id),
             &old.id,
         );
@@ -796,13 +680,13 @@ impl Txn<'_> {
 
     fn upsert_namespace_arc(&mut self, ns: Arc<Namespace>) {
         let key = WatchKey::Namespace(ns.name.clone());
-        self.state.namespaces.insert(ns.name.clone(), ns);
+        self.data().namespaces.insert(ns.name.clone(), ns);
         self.touch(Table::Namespaces, &[key]);
     }
 
     /// Removes a namespace and returns it.
     pub fn delete_namespace(&mut self, name: &str) -> Option<Arc<Namespace>> {
-        let old = self.state.namespaces.remove(name)?;
+        let old = self.data().namespaces.remove(name)?;
         self.touch(Table::Namespaces, &[WatchKey::Namespace(name.to_owned())]);
         Some(old)
     }
@@ -816,13 +700,13 @@ impl Txn<'_> {
 
     fn upsert_node_pool_arc(&mut self, pool: Arc<NodePool>) {
         let key = WatchKey::NodePool(pool.name.clone());
-        self.state.node_pools.insert(pool.name.clone(), pool);
+        self.data().node_pools.insert(pool.name.clone(), pool);
         self.touch(Table::NodePools, &[key]);
     }
 
     /// Removes a node pool and returns it.
     pub fn delete_node_pool(&mut self, name: &str) -> Option<Arc<NodePool>> {
-        let old = self.state.node_pools.remove(name)?;
+        let old = self.data().node_pools.remove(name)?;
         self.touch(Table::NodePools, &[WatchKey::NodePool(name.to_owned())]);
         self.journal
             .record(Object::NodePool(Arc::clone(&old)), true);
@@ -833,7 +717,7 @@ impl Txn<'_> {
 
     /// Writes the scheduler configuration, replacing the stored one.
     pub fn set_scheduler_config(&mut self, config: impl Into<Arc<SchedulerConfiguration>>) {
-        self.state.scheduler_config = Some(config.into());
+        self.data().scheduler_config = Some(config.into());
         self.touch(Table::SchedulerConfig, &[]);
     }
 
@@ -843,7 +727,7 @@ impl Txn<'_> {
     /// no table, so no table index moves and no blocking query wakes (its
     /// read does not block; plan Q104).
     pub fn set_autopilot_config(&mut self, config: impl Into<Arc<AutopilotConfig>>) {
-        self.state.autopilot_config = Some(config.into());
+        self.data().autopilot_config = Some(config.into());
     }
 
     // --- variables ---
@@ -852,7 +736,7 @@ impl Txn<'_> {
     pub fn upsert_variable(&mut self, variable: impl Into<Arc<Variable>>) {
         let v: Arc<Variable> = variable.into();
         let key = WatchKey::Variable(v.namespace.clone(), v.path.clone());
-        self.state
+        self.data()
             .variables
             .insert(ns_key(&v.namespace, &v.path), Arc::clone(&v));
         self.touch(Table::Variables, &[key]);
@@ -862,7 +746,7 @@ impl Txn<'_> {
     /// Removes a variable and returns it. Removing a missing one still
     /// counts as a write of the table (a delete answers a new index).
     pub fn delete_variable(&mut self, namespace: &str, path: &str) -> Option<Arc<Variable>> {
-        let old = self.state.variables.remove(&ns_key(namespace, path));
+        let old = self.data().variables.remove(&ns_key(namespace, path));
         self.touch(
             Table::Variables,
             &[WatchKey::Variable(namespace.to_owned(), path.to_owned())],

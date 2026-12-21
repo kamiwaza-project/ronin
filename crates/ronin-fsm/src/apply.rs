@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use kiyome_codec::Value;
+use ronin_state::StateExt;
 use ronin_state::{Snapshot, SnapshotError, StateReader, StateStore, Txn};
 use serde::de::DeserializeOwned;
 

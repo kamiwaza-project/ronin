@@ -1379,6 +1379,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiyome-state"
+version = "0.3.1"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.3.1#30ade5c46c2238a8c36d3ad805a81ee4ed6e54da"
+dependencies = [
+ "arc-swap",
+ "imbl",
+ "thiserror",
+]
+
+[[package]]
 name = "kiyome-testkit"
 version = "0.3.1"
 source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.3.1#30ade5c46c2238a8c36d3ad805a81ee4ed6e54da"
@@ -2052,9 +2062,9 @@ dependencies = [
 name = "ronin-state"
 version = "0.1.0"
 dependencies = [
- "arc-swap",
  "imbl",
  "kiyome-codec",
+ "kiyome-state",
  "kiyome-testkit",
  "proptest",
  "ronin-structs",

@@ -21,7 +21,8 @@ use ronin_structs::{
 };
 use serde::Serialize;
 
-use crate::state::State;
+use crate::State;
+use crate::state::Data;
 use crate::table::Table;
 
 /// Record type numbers (docs/protocol/snapshot.md §2).
@@ -187,54 +188,52 @@ fn records<'a, W: Write, T: Serialize + 'a>(
     values.into_iter().try_for_each(|v| record(out, kind, &**v))
 }
 
-impl State {
-    /// Writes this state as `state.bin` (SNAP-002).
-    ///
-    /// # Errors
-    /// [`SnapshotError::Io`] if writing fails, [`SnapshotError::Encode`] if an
-    /// object has no msgpack form.
-    pub fn write_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError> {
-        out.write_all(&[HEADER])?;
+/// Writes `state` as `state.bin` (SNAP-002), for
+/// [`StateExt::write_snapshot`](crate::StateExt::write_snapshot).
+pub(crate) fn write<W: Write>(state: &State, out: &mut W) -> Result<(), SnapshotError> {
+    out.write_all(&[HEADER])?;
 
-        let mut index: Vec<SnapshotIndexEntry> = Table::ALL
-            .iter()
-            .map(|&t| (t, self.table_index(t)))
-            .filter(|&(_, i)| i > 0)
-            .map(|(t, value)| SnapshotIndexEntry {
-                key: t.name().to_owned(),
-                value,
-            })
-            .chain(
-                self.other_table_index
-                    .iter()
-                    .map(|(key, &value)| SnapshotIndexEntry {
-                        key: key.clone(),
-                        value,
-                    }),
-            )
-            .collect();
-        index.sort_by(|a, b| a.key.cmp(&b.key));
-        index.iter().try_for_each(|e| record(out, kind::INDEX, e))?;
+    let mut index: Vec<SnapshotIndexEntry> = Table::ALL
+        .iter()
+        .map(|&t| (t, state.table_index(t)))
+        .filter(|&(_, i)| i > 0)
+        .map(|(t, value)| SnapshotIndexEntry {
+            key: t.name().to_owned(),
+            value,
+        })
+        .chain(
+            state
+                .other_table_index
+                .iter()
+                .map(|(key, &value)| SnapshotIndexEntry {
+                    key: key.clone(),
+                    value,
+                }),
+        )
+        .collect();
+    index.sort_by(|a, b| a.key.cmp(&b.key));
+    index.iter().try_for_each(|e| record(out, kind::INDEX, e))?;
 
-        records(out, kind::NODE, self.nodes.values())?;
-        records(out, kind::NODE_POOL, self.node_pools.values())?;
-        records(out, kind::JOB, self.jobs.values())?;
-        records(out, kind::EVAL, self.evals.values())?;
-        records(out, kind::ALLOC, self.allocs.values())?;
-        records(out, kind::JOB_SUMMARY, self.job_summaries.values())?;
-        records(out, kind::JOB_VERSION, self.job_versions.values())?;
-        records(out, kind::DEPLOYMENT, self.deployments.values())?;
-        records(out, kind::NAMESPACE, self.namespaces.values())?;
-        records(out, kind::SCHEDULER_CONFIG, self.scheduler_config.iter())?;
-        for (kind, raw) in &self.opaque {
-            out.write_all(&[*kind])?;
-            out.write_all(raw)?;
-        }
-        // Last, as in the 2.0.7 capture (after record 30).
-        records(out, kind::JOB_SUBMISSION, self.job_submissions.values())?;
-        Ok(())
+    records(out, kind::NODE, state.nodes.values())?;
+    records(out, kind::NODE_POOL, state.node_pools.values())?;
+    records(out, kind::JOB, state.jobs.values())?;
+    records(out, kind::EVAL, state.evals.values())?;
+    records(out, kind::ALLOC, state.allocs.values())?;
+    records(out, kind::JOB_SUMMARY, state.job_summaries.values())?;
+    records(out, kind::JOB_VERSION, state.job_versions.values())?;
+    records(out, kind::DEPLOYMENT, state.deployments.values())?;
+    records(out, kind::NAMESPACE, state.namespaces.values())?;
+    records(out, kind::SCHEDULER_CONFIG, state.scheduler_config.iter())?;
+    for (kind, raw) in &state.opaque {
+        out.write_all(&[*kind])?;
+        out.write_all(raw)?;
     }
+    // Last, as in the 2.0.7 capture (after record 30).
+    records(out, kind::JOB_SUBMISSION, state.job_submissions.values())?;
+    Ok(())
+}
 
+impl Data {
     /// Records kept as-is because the store does not model their type, in
     /// the order they were restored: `(record type, msgpack bytes)`.
     pub fn opaque_records(&self) -> impl Iterator<Item = (u8, &[u8])> {

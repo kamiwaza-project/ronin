@@ -1,5 +1,6 @@
 //! One immutable version of the state and its read API (STS-1, STS-2).
 
+use std::io::Write;
 use std::sync::Arc;
 
 use imbl::{OrdMap, OrdSet};
@@ -10,8 +11,9 @@ use ronin_structs::{
     SchedulerConfiguration,
 };
 
+use crate::State;
+use crate::snapshot::{self, SnapshotError};
 use crate::table::Table;
-use crate::watch::WatchKey;
 
 /// A `(namespace, id)` key.
 pub(crate) type NsKey = (String, String);
@@ -19,23 +21,16 @@ pub(crate) type NsKey = (String, String);
 /// A secondary index: `(group, primary id)` pairs, ordered by group then id.
 pub(crate) type Index<G> = OrdSet<(G, String)>;
 
-/// The state at one Raft index.
+/// The product data of a [`State`]: its tables and secondary indexes.
 ///
-/// Every table is a persistent map, so cloning a `State` is cheap and the
-/// clone shares structure with the original. Stored objects are `Arc`s and
-/// are never changed in place; a write replaces the whole object.
+/// Every table is a persistent map, so cloning is cheap and the clone
+/// shares structure with the original. Stored objects are `Arc`s and are
+/// never changed in place; a write replaces the whole object.
 ///
 /// Read through a [`Snapshot`](crate::Snapshot) or, inside a write, through
-/// [`Txn::state`](crate::Txn::state).
+/// [`Txn::state`](crate::Txn::state); both deref to `Data`.
 #[derive(Debug, Clone, Default)]
-pub struct State {
-    pub(crate) index: u64,
-    pub(crate) table_index: OrdMap<Table, u64>,
-    /// Raft index of the last change per watch-key bucket (STS-3).
-    pub(crate) bucket_index: OrdMap<u16, u64>,
-    /// Index of the snapshot restore this state descends from: everything
-    /// may have changed at it, so watches treat it as a floor.
-    pub(crate) restored_at: u64,
+pub struct Data {
     /// Snapshot index records of tables the store does not model.
     pub(crate) other_table_index: OrdMap<String, u64>,
     /// Snapshot records of types the store does not model.
@@ -110,24 +105,24 @@ fn ns_key(namespace: &str, id: &str) -> NsKey {
     (namespace.to_owned(), id.to_owned())
 }
 
-impl State {
-    /// The Raft index of the last write applied to this state.
+/// What ronin adds to [`State`], which is kiyome-state's type and cannot
+/// take inherent methods.
+pub trait StateExt {
+    /// The highest table index of `tables` (0 if none was ever written).
+    /// This is the index a blocking query over these tables reports.
     #[must_use]
-    pub fn index(&self) -> u64 {
-        self.index
-    }
+    fn max_index(&self, tables: &[Table]) -> u64;
 
-    /// The Raft index of the last change to `table` (0 if never written).
-    #[must_use]
-    pub fn table_index(&self, table: Table) -> u64 {
-        self.table_index.get(&table).copied().unwrap_or(0)
-    }
+    /// Writes this state as `state.bin` (SNAP-002).
+    ///
+    /// # Errors
+    /// [`SnapshotError::Io`] if writing fails, [`SnapshotError::Encode`] if an
+    /// object has no msgpack form.
+    fn write_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError>;
+}
 
-    /// The highest [`table_index`](Self::table_index) of `tables` (0 if none
-    /// was ever written). This is the index a blocking query over these
-    /// tables reports.
-    #[must_use]
-    pub fn max_index(&self, tables: &[Table]) -> u64 {
+impl StateExt for State {
+    fn max_index(&self, tables: &[Table]) -> u64 {
         tables
             .iter()
             .map(|&t| self.table_index(t))
@@ -135,18 +130,12 @@ impl State {
             .unwrap_or(0)
     }
 
-    /// The Raft index of the last change to `key`, or to another key that
-    /// shares its bucket (0 if none). Never lower than the key's real last
-    /// change.
-    #[must_use]
-    pub fn key_index(&self, key: &WatchKey) -> u64 {
-        self.bucket_index(key.bucket())
+    fn write_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError> {
+        snapshot::write(self, out)
     }
+}
 
-    pub(crate) fn bucket_index(&self, bucket: u16) -> u64 {
-        self.bucket_index.get(&bucket).copied().unwrap_or(0)
-    }
-
+impl Data {
     // --- nodes ---
 
     /// The node with this id.
@@ -399,14 +388,6 @@ impl State {
     #[must_use]
     pub fn scheduler_config(&self) -> Option<&Arc<SchedulerConfiguration>> {
         self.scheduler_config.as_ref()
-    }
-
-    /// The index of the snapshot restore this state descends from, 0 if
-    /// none: a blocking read that saw an earlier index answers after it,
-    /// whatever its tables' indexes (final review of H16).
-    #[must_use]
-    pub fn restored_at(&self) -> u64 {
-        self.restored_at
     }
 
     /// The autopilot configuration, once one is written (plan Q104).

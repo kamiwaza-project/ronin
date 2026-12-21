@@ -68,6 +68,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderValue;
 use axum::response::Response;
+use ronin_state::StateExt;
 use ronin_state::Table;
 use ronin_structs::variable::Variable;
 use ronin_structs::{Allocation, Deployment, Evaluation, Job, Namespace, Node, NodePool};

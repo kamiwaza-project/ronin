@@ -91,7 +91,7 @@ fn a_commit_wakes_watchers_of_what_changed() {
     assert!(poll(&mut w, &waker));
     // A woken query finds the change.
     assert!(ws.changed_after(&reader.snapshot(), snap.index()));
-    assert!(reader.snapshot().key_index(&job_key("web")) >= 1);
+    assert!(set(&[job_key("web")], &[]).changed_after(&reader.snapshot(), 0));
 }
 
 // req: STS-3
@@ -300,6 +300,54 @@ fn a_commit_between_load_and_register_wakes_the_watch() {
     });
 }
 
+// req: STS-3, SNAP-001 (a query that saw index 100 and waits after a
+// restore to 50 must re-run: what it saw is gone)
+#[test]
+fn a_watch_from_before_a_backwards_restore_is_ready() {
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    for i in 1..=100 {
+        let mut txn = store.txn(i).unwrap();
+        txn.touch_table(Table::Jobs);
+        let _ = txn.commit();
+    }
+    let _ = store.restore(50, &[0x80]).unwrap();
+    let mut w = reader.watch(&set(&[], &[Table::Jobs]), 100);
+    assert!(ready(&mut w));
+}
+
+// req: STS-3, BQ-1 (no waiter is woken without a change)
+#[test]
+fn a_woken_watch_sees_the_change() {
+    const COMMITS: u64 = 20_000;
+    const WAITERS: usize = 4;
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    let jobs = set(&[], &[Table::Jobs]);
+    std::thread::scope(|scope| {
+        for _ in 0..WAITERS {
+            scope.spawn(|| {
+                loop {
+                    let seen = reader.snapshot().index();
+                    if seen == COMMITS {
+                        break;
+                    }
+                    block_on(reader.watch(&jobs, seen));
+                    assert!(
+                        jobs.changed_after(&reader.snapshot(), seen),
+                        "woken at {seen} without a change"
+                    );
+                }
+            });
+        }
+        for i in 1..=COMMITS {
+            let mut txn = store.txn(i).unwrap();
+            txn.touch_table(Table::Jobs);
+            let _ = txn.commit();
+        }
+    });
+}
+
 // --- no lost wakeups, by property ---
 
 const IDS: [&str; 3] = ["a", "b", "c"];
@@ -401,7 +449,7 @@ proptest! {
             for (k, w) in keys.iter().zip(watches.iter_mut()) {
                 if query(&before, k) != query(&after, k) {
                     prop_assert!(ready(w), "change to {:?} did not wake its watcher", k);
-                    prop_assert!(after.key_index(k) > before.index());
+                    prop_assert!(set(std::slice::from_ref(k), &[]).changed_after(&after, before.index()));
                 }
             }
         }

@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )] // test-only
 
-use ronin_state::{Error, StateStore, Table};
+use ronin_state::{Error, StateExt, StateStore, Table};
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSummary, Namespace, Node, NodePool,
 };

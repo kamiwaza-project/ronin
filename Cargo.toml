@@ -20,6 +20,7 @@ kiyome-codec = { git = "https://github.com/kiyome-project/kiyome-crates", tag = 
 kiyome-testkit = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
 kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
 kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
+kiyome-state = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
 kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
 
 # workspace crates
@@ -35,7 +36,6 @@ ronin-http = { path = "crates/ronin-http" }
 
 # runtime
 anyhow = "1.0.104"
-arc-swap = "1.9.2"
 base64 = "0.22.1"
 croner = { version = "4.0.1", default-features = false, features = ["jiff"] }
 clap = { version = "4.6.7", features = ["derive"] }

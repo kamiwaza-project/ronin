@@ -22,6 +22,7 @@ use ronin_server::commit::{
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
 use ronin_server::{Leader, LeaderConfig, Outbox};
+use ronin_state::StateExt;
 use ronin_state::StateStore;
 use ronin_structs::{Allocation, Deployment, DesiredTransition, Evaluation, Job};
 

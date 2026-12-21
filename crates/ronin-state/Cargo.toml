@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-arc-swap.workspace = true
 imbl.workspace = true
 kiyome-codec.workspace = true
+kiyome-state.workspace = true
 ronin-structs.workspace = true
 serde.workspace = true
 thiserror.workspace = true

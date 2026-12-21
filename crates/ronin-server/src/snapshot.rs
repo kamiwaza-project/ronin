@@ -9,6 +9,7 @@ use ronin_fsm::ArchiveStateError;
 use crate::log::LogError;
 use ronin_fsm::archive::{SnapshotMeta, write_archive};
 use ronin_state::Snapshot;
+use ronin_state::StateExt;
 
 /// The snapshot archive of `state` with `meta` (its `Size` set) and tar
 /// entry time `mtime` (unix seconds). Record kinds ronin does not model are

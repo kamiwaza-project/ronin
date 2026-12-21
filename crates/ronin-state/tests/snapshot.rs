@@ -12,7 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Waker};
 
-use ronin_state::{SnapshotError, StateStore, Table, Watch, WatchKey, WatchSet};
+use ronin_state::{SnapshotError, StateExt, StateStore, Table, Watch, WatchKey, WatchSet};
 use ronin_structs::{Job, Node, SnapshotIndexEntry};
 
 fn ready(w: &mut Watch) -> bool {
