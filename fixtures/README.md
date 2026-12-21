@@ -120,13 +120,13 @@ the host's search domains. Every reference profile with more than one agent
   `target/cli-record/<scenario>/egress-probe.txt`.
   The step (`fixtures/cli/egress-probe-step.sh`) also aborts when the
   profile has no agent to probe, `up -d` would start one it did not
-  probe, a probe exits 0 without its last line `egress probe: no way out`
-  (an empty or broken probe), or `egress-targets.local` is there but
+  probe, a probe exits 0 without its exact success line
+  `egress probe: no way out` (an empty or broken probe), or `egress-targets.local` is there but
   cannot be read. `fixtures/cli/egress-probe-test.sh` (on the host, no
   agent) shows the probe aborting on a normal network and without its
   tools, passing with the agents' settings, and the step aborting for a
   profile without agents, and, against a stub `dev`, for a probe without
-  its last line and an unreadable targets file;
+  its exact success line and an unreadable targets file;
 - start the profile only through `record.sh`, never with a bare
   `compose up`;
 - keep the forwarding container off the agents' route: it publishes on

@@ -28,7 +28,7 @@ egress_abort() {
 
 # Runs egress-probe.sh in place of each agent of profile $1, with the
 # agent's own compose settings (network, DNS); every one must prove there
-# is no way out: exit 0 and print the probe's last line. Then checks that
+# is no way out: exit 0 and print the probe's success line. Then checks that
 # the probed agents are exactly those `up -d` starts. Anything else aborts.
 egress_probe() {
     probe=$(cat "$ROOT/fixtures/cli/egress-probe.sh") || egress_abort "no egress-probe.sh"
@@ -41,8 +41,9 @@ egress_probe() {
             -e EGRESS_TARGETS="$targets" --entrypoint /bin/sh "$service" -c "$probe" 2>&1) ||
             { echo "$out" >>"$RAW/egress-probe.txt"; egress_abort "$service would reach outside the host"; }
         echo "$out" >>"$RAW/egress-probe.txt"
-        # An empty or broken probe exits 0 too; only its last line proves it ran through.
-        echo "$out" | grep -q '^egress probe: no way out' ||
+        # An empty or broken probe exits 0 too; only the exact success line
+        # proves it ran through (a tty's CR stripped).
+        printf '%s\n' "$out" | tr -d '\r' | grep -qx 'egress probe: no way out' ||
             egress_abort "$service: the probe did not print its success line"
         probed="$probed$service
 "

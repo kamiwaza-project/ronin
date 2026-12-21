@@ -31,6 +31,12 @@ pub const CONNECTION_REFUSED_TEXT: &str = "connect: connection refused";
 /// Provisional: no recording uses TLS.
 pub const NO_CERTIFICATE_TEXT: &str = "no certificate found";
 
+/// Configuration text for an `https` address with a `-tls-server-name`
+/// that is no host name (an IP literal or an invalid name), after the name.
+///
+/// Provisional: no recording uses TLS.
+pub const SERVER_NAME_TEXT: &str = "the TLS server name must be a host name";
+
 /// Configuration text for a client certificate without a key, or the
 /// reverse.
 ///
@@ -80,8 +86,13 @@ impl Client {
         let mut builder = apply_tls(builder, &cfg.tls)?;
         // R4: the server name's connections go to the address's sockets.
         if let Ok(url) = Url::parse(&cfg.address)
-            && let Some(named) = server_name_url(&url, cfg.tls.server_name.as_deref())
+            && url.scheme() == "https"
+            && let Some(name) = cfg.tls.server_name.as_deref()
         {
+            // A name that cannot be pinned is refused, never ignored.
+            let named = server_name_url(&url, Some(name))
+                .ok_or_else(|| config_error(name, &SERVER_NAME_TEXT))?;
+            // shortcut: a blocking system lookup, bounded by the resolver's timeouts and not by `timeout` (Q3); move it into the request if that matters.
             let addrs = url
                 .socket_addrs(|| None)
                 .map_err(|e| config_error(&cfg.address, &e))?;
@@ -280,8 +291,8 @@ impl Client {
 /// `url` with its host replaced by `-tls-server-name`, so the certificate
 /// is verified against that name; [`Client::new`] pins the name to the
 /// address's sockets (R4, `docs/protocol/cli.md`, "Rulings (C6)"). Only
-/// for `https` and a name that is a domain.
-// shortcut: an IP literal or invalid name is not applied, so the address's host is verified (fails closed); pin IPs with a custom verifier if one is needed.
+/// for `https` and a name that is a domain; [`Client::new`] refuses any
+/// other name, as `resolve` pins domains only.
 fn server_name_url(url: &Url, name: Option<&str>) -> Option<Url> {
     let mut named = url.clone();
     (url.scheme() == "https" && named.set_host(name).is_ok() && named.domain().is_some())

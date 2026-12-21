@@ -4,9 +4,9 @@
 # and without the host's search domains) and without its tools, and pass
 # with each agent's own `reference-cluster` settings; the step must abort
 # for a profile without agents, for a probe that exits 0 without its
-# success line, and for a targets file it cannot read (these three against
-# a stub `dev` in a scratch root). Only the relay container runs (busybox
-# tcpsvd, no agent). Runs on the host; needs podman.
+# exact success line, and for a targets file it cannot read (these
+# against a stub `dev` in a scratch root). Only the relay container runs
+# (busybox tcpsvd, no agent). Runs on the host; needs podman.
 #   fixtures/cli/egress-probe-test.sh
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -58,6 +58,10 @@ expect pass "probe step, stub probe with its success line" fake_step
 expect abort "probe step, empty probe that exits 0" fake_step
 echo 'echo "egress probe: no way"; exit 0' >"$FAKE/fixtures/cli/egress-probe.sh"
 expect abort "probe step, broken probe that exits 0" fake_step
+echo 'echo "egress probe: no way out, or is there"' >"$FAKE/fixtures/cli/egress-probe.sh"
+expect abort "probe step, a success line with more after it" fake_step
+printf '%s\n' 'printf "egress probe: no way out\r\n"' >"$FAKE/fixtures/cli/egress-probe.sh"
+expect pass "probe step, the success line from a tty (CRLF)" fake_step
 echo 'echo "egress probe: no way out"' >"$FAKE/fixtures/cli/egress-probe.sh"
 mkdir "$FAKE/fixtures/cli/egress-targets.local"
 expect abort "probe step, a targets path that is a directory" fake_step

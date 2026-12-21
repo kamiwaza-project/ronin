@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use ronin_api::{
     ApiError, BLOCKING_MARGIN, BLOCKING_WAIT, CERT_KEY_PAIR_TEXT, Client, Config,
-    NO_CERTIFICATE_TEXT, REQUEST_TIMEOUT, STATUS_TEXT, TIMEOUT_TEXT, TlsConfig, blocking_timeout,
+    NO_CERTIFICATE_TEXT, REQUEST_TIMEOUT, SERVER_NAME_TEXT, STATUS_TEXT, TIMEOUT_TEXT, TlsConfig,
+    blocking_timeout,
 };
 use serde_json::Value;
 
@@ -820,8 +821,7 @@ async fn tls_server_name_verifies_the_name_at_the_address() {
 // req: CLI-002 (-tls-server-name: a name the certificate does not hold fails; without the name the address's IP is verified; never unverified)
 #[tokio::test]
 async fn wrong_or_missing_tls_server_name_fails() {
-    // An IP literal is not applied: 127.0.0.2 would be refused, not verified.
-    for name in [Some("wrong.test"), Some("127.0.0.2"), None] {
+    for name in [Some("wrong.test"), None] {
         let (addr, rx) = serve_tls_once(ok_response("", b"[]"));
         let client = tls_client(&addr, name);
         let err = client.get("/v1/jobs", &[]).await.unwrap_err();
@@ -875,4 +875,24 @@ async fn tls_server_name_errors_name_the_address() {
         err.to_string(),
         "Get \"https://127.0.0.1/v1/jobs\": dial tcp 127.0.0.1:443: connect: connection refused"
     );
+}
+
+// req: CLI-002 (-tls-server-name: a name that cannot be verified as a host name is refused before any connection, never ignored; provisional text)
+#[test]
+fn tls_server_name_must_be_a_host_name() {
+    for name in ["127.0.0.1", "[::1]", "no name", ""] {
+        let cfg = Config {
+            tls: TlsConfig {
+                server_name: Some(name.to_owned()),
+                ..TlsConfig::default()
+            },
+            ..config("https://127.0.0.1:4646")
+        };
+        match Client::new(cfg) {
+            Err(ApiError::Config(text)) => {
+                assert_eq!(text, format!("{name}: {SERVER_NAME_TEXT}"));
+            }
+            other => panic!("{name:?}: {other:?}"),
+        }
+    }
 }
