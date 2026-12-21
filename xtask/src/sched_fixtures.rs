@@ -481,14 +481,21 @@ fn symbol(text: &str, map: &mut IdMap) -> String {
     .into_owned()
 }
 
-/// Records a scenario and writes `<dir>/<name>.json`; nothing when the
-/// recording fails.
+/// Records a scenario and writes `<dir>/<name>.json`, pretty when
+/// deterministic and compact when random; nothing when the recording fails.
 ///
 /// # Errors
 /// As [`record`], or when the file cannot be written.
 pub fn record_to(scenario: &Scenario, client: &Client<'_>, dir: &Path) -> Result<PathBuf> {
     let recording = assemble(record(scenario, client)?);
     let file = dir.join(format!("{}.json", scenario.name));
-    fixtures::write(&file, &recording)?;
+    if scenario.deterministic {
+        fixtures::write(&file, &recording)?;
+    } else {
+        // 200 runs of one step: compact keeps fixtures/sched/recorded under its 5 MB budget.
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&file, format!("{recording}\n"))
+            .with_context(|| format!("writing {}", file.display()))?;
+    }
     Ok(file)
 }

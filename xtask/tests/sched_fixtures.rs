@@ -556,6 +556,34 @@ fn a_run_that_does_not_restore_aborts_without_output() {
     let rec: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let id = &rec["steps"][0]["runs"][0]["allocations"][0]["ID"];
     assert!(id.as_str().unwrap().starts_with("<uuid:"), "{id}");
+    assert!(std::fs::read_to_string(&file).unwrap().lines().count() > 1);
+}
+
+// req: SCH-004 (random recordings are compact: fixtures/sched/recorded stays under 5 MB)
+#[test]
+fn a_random_recording_is_written_compact() {
+    let mut scenario = Scenario::load(&data("scenarios/binpack.toml")).unwrap();
+    scenario.deterministic = false;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("new");
+    let agent = Agent::default();
+    let file = record_to(&scenario, &Client::new("http://agent", &agent), &out).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.ends_with("}\n"));
+    let rec: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(rec["deterministic"], false);
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    let err = record_to(
+        &scenario,
+        &Client::new("http://agent", &agent),
+        &dir.path().join("file"),
+    );
+    assert!(err.is_err());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(out.join("binpack.json/x")).unwrap();
+    let err = record_to(&scenario, &Client::new("http://agent", &agent), &out).unwrap_err();
+    assert!(format!("{err:#}").contains("writing"), "{err:#}");
 }
 
 // req: SCH-004 (a failed call, an error answer or a body that is not JSON aborts with the call)

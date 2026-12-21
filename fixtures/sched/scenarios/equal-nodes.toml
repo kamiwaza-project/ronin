@@ -1,0 +1,10 @@
+# One allocation on the two equal default-pool nodes: either may take it.
+# Random, judged as a χ² distribution over the runs.
+name = "equal-nodes"
+deterministic = false
+runs = 200
+source = "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-scheduling-works"
+
+[[step]]
+name = "register"
+job = "equal-nodes-web.json"

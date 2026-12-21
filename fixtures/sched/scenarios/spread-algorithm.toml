@@ -1,0 +1,14 @@
+# Count 3 on the two equal default-pool nodes with the cluster's algorithm
+# set to spread: two on one node, one on the other. Random, judged as a χ²
+# distribution over the runs.
+name = "spread-algorithm"
+deterministic = false
+runs = 200
+source = "https://developer.hashicorp.com/nomad/api-docs/operator/scheduler"
+
+[scheduler_configuration]
+SchedulerAlgorithm = "spread"
+
+[[step]]
+name = "register"
+job = "spread-algorithm-web.json"

@@ -416,6 +416,16 @@ fn sparse_bins_are_merged() {
     assert!(homogeneity(&hist(&[("x", 10)]), &hist(&[])) < f64::EPSILON);
 }
 
+// req: SCH-004 (χ² at N = 200: a 70/30 split is caught, sampling noise is not)
+#[test]
+fn two_hundred_runs_tell_a_shifted_split() {
+    let even = hist(&[("n1", 100), ("n2", 100)]);
+    let shifted = homogeneity(&even, &hist(&[("n1", 140), ("n2", 60)]));
+    assert!(shifted < 0.01, "{shifted}");
+    let noise = homogeneity(&even, &hist(&[("n1", 115), ("n2", 85)]));
+    assert!(noise > 0.01, "{noise}");
+}
+
 fn fields(diffs: &[compat::compare::Difference]) -> Vec<&str> {
     diffs.iter().map(|d| d.field.as_str()).collect()
 }
@@ -512,13 +522,15 @@ fn corpus() -> PathBuf {
 }
 
 /// The scenarios `fixtures/sched/recorded` must hold.
-const SCENARIOS: [&str; 8] = [
+const SCENARIOS: [&str; 10] = [
     "binpack",
     "constraints",
     "destructive-update",
     "distinct-hosts",
+    "equal-nodes",
     "full-cluster",
     "pools-and-datacenters",
+    "spread-algorithm",
     "sysbatch",
     "system-mixed",
 ];
