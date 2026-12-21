@@ -108,6 +108,10 @@ expect abort "created check, a second network" fake_check 'ronin_cluster ronin_d
 expect abort "created check, the host's search domains" fake_check 'ronin_cluster |[]|map[]'
 expect abort "created check, a published port" fake_check 'ronin_cluster |[.]|map[4646/tcp:[{ 4646}]]'
 
+# An injected regex aborts on the validation, before any check.
+# shellcheck disable=SC2016 # expanded by the inner shell
+expect pass "EGRESS_SUBNETS, an injected regex aborts with its message" \
+    sh -c '! out=$(podman run --rm --network none -e EGRESS_SUBNETS=".*" --entrypoint /bin/sh "$1" -c "$2" 2>&1) && echo "$out" | grep -q "EGRESS_SUBNETS must be"' sh "$image" "$PROBE"
 expect abort "normal network" \
     podman run --rm --network ronin_default -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh "$image" -c "$PROBE"
 expect abort "normal network, no search domains" \

@@ -13,9 +13,14 @@ fail() {
     echo "EGRESS PROBE FAILED: $*"
     exit 1
 }
-for tool in cat grep ip nslookup nc; do
+for tool in cat grep ip nslookup nc sed; do
     command -v "$tool" >/dev/null || fail "no $tool"
 done
+subnets=${EGRESS_SUBNETS:-5,240}
+# Numbers 0-255 only, comma or space separated, before any check runs.
+printf '%s\n' "$subnets" | grep -Eqx '(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])([, ]+(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9]))*' ||
+    fail "EGRESS_SUBNETS must be third octets 0-255, comma or space separated: $subnets"
+subnets=$(printf '%s' "$subnets" | sed 's/[, ][, ]*/\\|/g')
 
 resolv=$(cat /etc/resolv.conf) || fail "no /etc/resolv.conf"
 echo "$resolv"
@@ -24,12 +29,11 @@ case $resolv in
 esac
 
 # Only an internal network's own subnet (`reference` or `cluster`; the
-# spike scripts name theirs in EGRESS_SUBNETS, third octets as a grep
-# `\|` alternation); IPv6 may hold link-local routes alone.
+# spike scripts name theirs in EGRESS_SUBNETS, third octets, comma or space
+# separated); IPv6 may hold link-local routes alone.
 routes=$(ip -4 route) || fail "ip -4 route failed"
 echo "$routes"
 [ -n "$routes" ] || fail "no IPv4 route at all"
-subnets=${EGRESS_SUBNETS:-'5\|240'}
 # grep: 1 is no match, 2 or more an error.
 other=$(echo "$routes" | grep -v "^10\.89\.\($subnets\)\.0/24 dev [^ ]* .*scope link")
 [ $? -le 1 ] || fail "grep failed on the IPv4 routes"

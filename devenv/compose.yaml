@@ -1,8 +1,7 @@
 # Multi-service environments for compatibility and system tests (DEV-006).
 # Usage: start the reference profiles only through the record scripts
 # (egress_start, fixtures/README.md "Network isolation"); a bare
-# `./dev compose --profile <profile> up -d` is safe only because every agent
-# below sits on an internal network and publishes nothing beyond 127.0.0.1.
+# `./dev compose --profile <profile> up -d` is not the supported path.
 #
 # Images are black-box references only (docs/spec/02-clean-room.md, CR-2):
 # they are run to observe behaviour and record fixtures; their source is never consulted.
@@ -11,7 +10,6 @@
 #   reference   Nomad 2.0.7 dev agent (server + client), API on 127.0.0.1:4646
 #   reference-server  Nomad 2.0.7 server without -dev, API on 127.0.0.1:4646 (snapshots)
 #   reference-cluster Nomad 2.0.7: three servers (nomad-server1 on :4646) and two raw_exec clients
-#   consul      Consul dev agent, API on 127.0.0.1:8500 (through consul-cli)
 #   vault       Vault dev server on 127.0.0.1:8200 (root token "root")
 #   mixed       Go servers + ronin clients and vice versa      (Phase 2; needs `ronin agent`)
 #   federation  Go region <-> ronin region                     (Phase 4; needs `ronin agent`)
@@ -200,33 +198,6 @@ services:
         ipv4_address: 10.89.5.5
       default: {}
 
-  # Isolated like the Nomad agents (RULE above): an internal network alone,
-  # no search domain, no port; the API through consul-cli.
-  consul:
-    profiles: ["consul"]
-    image: docker.io/hashicorp/consul:2.0.4@sha256:8cd2d9759b25a90e2416e80b46e196a04f3ce11e8c4f6f9b90f843c7e6e4e975
-    command: ["agent", "-dev", "-client=0.0.0.0"]
-    dns_search: ["."]
-    networks:
-      consul:
-        ipv4_address: 10.89.7.2
-
-  # Consul's relay, like nomad-reference-cli: no agent (busybox tcpsvd and
-  # nc), 127.0.0.1:8500 only, no forwarding.
-  consul-cli:
-    profiles: ["consul"]
-    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
-    entrypoint: ["tcpsvd", "0.0.0.0", "8500", "nc", "10.89.7.2", "8500"]
-    ports:
-      - "127.0.0.1:8500:8500"
-    sysctls:
-      net.ipv4.ip_forward: 0
-    dns_search: ["."]
-    networks:
-      consul:
-        ipv4_address: 10.89.7.5
-      default: {}
-
   vault:
     profiles: ["vault"]
     image: docker.io/hashicorp/vault:2.1.2@sha256:7d8aca849b113b416a5b90b73659c46190c3720463f0b53da22440c2ada3b36e
@@ -250,12 +221,6 @@ networks:
     ipam:
       config:
         - subnet: 10.89.5.0/24
-  # The consul agent's network: internal, no route out (as `cluster`).
-  consul:
-    internal: true
-    ipam:
-      config:
-        - subnet: 10.89.7.0/24
   # `reference-cluster`'s own network: internal, no route out (above).
   cluster:
     internal: true
