@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use compat::chi2::{chi2_sf, homogeneity};
 use compat::compare::{
-    Deviation, Report, compare, histogram, load_deviations, orphaned, suite, unjudged,
+    Deviation, Report, compare, histogram, load_deviations, orphaned, seeded_nodes, suite, unjudged,
 };
 use compat::observe::{GroupCounts, Metrics, Observed, observe_reference, observe_ronin};
 use compat::recording::{Before, Run, Step, load};
@@ -432,6 +432,27 @@ fn two_hundred_runs_tell_a_shifted_split() {
     assert!(near < 0.01, "{near}");
     let below = homogeneity(&even, &hist(&[("n1", 120), ("n2", 80)]));
     assert!(below > 0.01, "{below}");
+}
+
+// req: SCH-004 (a ronin seed that errs fails the distribution: a dropped
+// seed would skew χ²)
+#[test]
+fn a_ronin_seed_that_errs_is_not_dropped() {
+    let at = |seed: u64| Observed {
+        nodes: vec![format!("n{seed}")],
+        ..Observed::default()
+    };
+    let all = seeded_nodes(3, |seed| Ok(at(seed))).unwrap();
+    assert_eq!(all, [["n1"], ["n2"], ["n3"]]);
+    let err = seeded_nodes(3, |seed| {
+        if seed == 2 {
+            Err("boom".into())
+        } else {
+            Ok(at(seed))
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err, "seed 2: boom");
 }
 
 fn fields(diffs: &[compat::compare::Difference]) -> Vec<&str> {

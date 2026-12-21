@@ -196,9 +196,13 @@ fn judge(rec: &Recording, step: &Step) -> Option<Vec<(String, String, String)>> 
         }
     } else {
         let reference = histogram(runs.iter().map(|o| o.nodes.as_slice()));
-        let seeds: Vec<Vec<String>> = (1..=runs.len() as u64)
-            .filter_map(|seed| observe_ronin(step, seed).ok().map(|o| o.nodes))
-            .collect();
+        let seeds = match seeded_nodes(runs.len(), |seed| observe_ronin(step, seed)) {
+            Ok(seeds) => seeds,
+            Err(e) => {
+                diffs.push(("error".into(), String::new(), e));
+                return Some(diffs);
+            }
+        };
         let ronin = histogram(seeds.iter().map(Vec::as_slice));
         let p = homogeneity(&reference, &ronin);
         if p < ALPHA {
@@ -210,6 +214,21 @@ fn judge(rec: &Recording, step: &Step) -> Option<Vec<(String, String, String)>> 
         }
     }
     Some(diffs)
+}
+
+/// ronin's node lists for seeds 1…`n`. The first seed that errs fails the
+/// lot: dropping it would skew the χ² test.
+pub fn seeded_nodes(
+    n: usize,
+    observe: impl Fn(u64) -> Result<Observed, String>,
+) -> Result<Vec<Vec<String>>, String> {
+    (1..=n as u64)
+        .map(|seed| {
+            observe(seed)
+                .map(|o| o.nodes)
+                .map_err(|e| format!("seed {seed}: {e}"))
+        })
+        .collect()
 }
 
 /// How often each outcome occurred: one observation per run, the run's
