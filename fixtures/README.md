@@ -11,7 +11,7 @@ Nomad source code.
 | `cli/scenarios/*.toml` | CLI invocations of the reference `nomad` binary, with setup calls |
 | `cli/recorded/*.json` | Normalised CLI recordings: each step's HTTP exchanges, stdout, stderr and exit code (`docs/protocol/cli.md`) |
 | `cli/pending.toml` | Recorded CLI steps `compat-cli` waits on, each with the milestone that builds it; the list only shrinks |
-| `cli/jobs/*.json` | JSON job files the CLI steps name as `/jobs/<file>`; `cli/record.sh` copies them into the reference container |
+| `cli/jobs/*` | JSON job files (and `payload.txt`, a dispatch payload) the CLI steps name as `/jobs/<file>`; `cli/record.sh` copies them into the reference container |
 | `sched/recorded/*.json` | Recorded scheduler scenarios for `compat-sched` (`sched/README.md`) |
 | `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
 | `wire/rpc/nomad-2.0.7/` | Raw client↔server RPC recording (`conns/NNN.c2s`, `.s2c`), a snapshot and the workload log (`docs/protocol/rpc.md`, `snapshot.md`); recorded with `spikes/codec-msgpack/capture/capture.sh` |
@@ -172,14 +172,14 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | `15s ago`, `1m5s ago`, … | `<ago>` |
 | The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
 | A number under a key in `measured_keys`, in a body or `-json` stdout | `0` |
-| An `Allocation Time` or `Uptime` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`), except in a block that starts with `Allocated Resources` (sums); the CPU use under `Host Resource Utilization` (`379/4000 MHz`) | `<measured>` |
+| An `Allocation Time` or `Uptime` line's value, and `node status -stats`'s `User`, `System`, `Idle`, `Available`, `Used` and `Free` lines' values; a memory amount before `/` (`1.4 MiB/32 MiB`), except in a block that starts with `Allocated Resources` (sums); the CPU use under `Host Resource Utilization` (`379/4000 MHz`) | `<measured>` |
 | A comma list of signals (`SIGTSTP,SIGABRT,…`: the node attribute `os.signals`, a Go set) | sorted |
 | `node drain`'s `<time>: Drain complete for node <id>` line, which races the allocation lines right after it | moved after those lines |
 | `status`'s `Multiple matches found for id …` answer: its context blocks (`Jobs:` and its IDs, …), printed in Go map order | sorted |
 | In a step's exchanges, a blocking node read (`GET /v1/node/<id>?index=…`), which races the allocation reads of `node drain`'s monitor | moved to the end of the step (recorder only: the replay compares ronin's requests in the order sent) |
 | Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` or a `<measured>` | two spaces |
 | In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name` |
-| With `index_keys`: a raft index in a response body member under those keys, the `x-nomad-index` header, an `index=` query value, `job plan`'s `Job Modify Index: <n>` and `-check-index <n>` | its ascending rank among the recording's indexes, a number (0 stays 0; request bodies are left alone) |
+| With `index_keys`: a raft index in a response body member under those keys (and in `-json` stdout), the `x-nomad-index` header, an `index=` query value, `job plan`'s `Job Modify Index: <n>` and `-check-index <n>`, and the `conflicting job modify index: <n>` of a mismatched `-check-index` (body and stderr) | its ascending rank among the recording's indexes, a number (0 stays 0; request bodies are left alone) |
 | A periodic or dispatched child job's launch time and random suffix (`periodic-1797800109`, `dispatch-1797800109-f4a2a04a`) | `periodic-1000000000`, `dispatch-1000000000-00000000` |
 | A JSON block in text output (a line `{` to the next line `}`) | its Go maps sorted like `-json` output |
 

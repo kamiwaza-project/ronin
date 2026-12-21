@@ -762,3 +762,5 @@
 # Operator raft and status (C5).
 "GET /v1/operator/raft/configuration" = "-" # operator reply: type not extracted yet
 "PUT /v1/search" = "-" # no schema type
+# Phase 1 flags (C6).
+"GET /v1/namespaces" = "[]Namespace"

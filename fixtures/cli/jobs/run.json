@@ -1,0 +1,3 @@
+{"ID": "run", "Name": "run", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}

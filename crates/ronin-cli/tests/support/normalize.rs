@@ -30,10 +30,13 @@ static IPV4: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
 /// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
-/// `Allocation Time`, `node status`'s `Uptime`, the memory used before
-/// `/<limit>` in `Task Resources`, and the host's CPU use in `node status`.
-static ALLOC_TIME: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?m)^((?:Allocation Time|Uptime) +=) .*$"));
+/// `Allocation Time`, `node status`'s `Uptime` and its `-stats` lines (a
+/// CPU's `User`, `System`, `Idle`; memory `Available`, `Used`, `Free`), the
+/// memory used before `/<limit>` in `Task Resources`, and the host's CPU
+/// use in `node status`.
+static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?m)^((?:Allocation Time|Uptime|User|System|Idle|Available|Used|Free) +=) .*$")
+});
 static HOST_CPU: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
 /// The node attribute `os.signals`: a Go set, joined in random order.
@@ -303,6 +306,16 @@ mod tests {
              Allocated Resources\nCPU          Memory\n50/4000 MHz  32 MiB/12 GiB\n\n\
              Allocation Resource Utilization\nCPU  Memory\n0/4000 MHz  <measured>/12 GiB\n\n\
              os.signals = SIGABRT,SIGTSTP\n"
+        );
+        // node status -stats (cli-phase1-flags/node-status-stats).
+        let text = "CPU    = cpu0\nUser   = 1.03%\nSystem = 3.09%\nIdle   = 89.69%\n\n\
+                    Memory Stats\nTotal     = 12 GiB\nAvailable = 10 GiB\n\
+                    Used      = 970 MiB\nFree      = 2.2 GiB\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "CPU  = cpu0\nUser  = <measured>\nSystem = <measured>\nIdle  = <measured>\n\n\
+             Memory Stats\nTotal  = 12 GiB\nAvailable = <measured>\n\
+             Used  = <measured>\nFree  = <measured>\n"
         );
         let text = "t: Drain complete for node n\nt: Alloc \"a\" status running -> complete\n";
         assert_eq!(

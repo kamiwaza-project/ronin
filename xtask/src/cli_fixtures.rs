@@ -172,10 +172,13 @@ static IPV4: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
 /// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
-/// `Allocation Time`, `node status`'s `Uptime`, the memory used before
-/// `/<limit>` in `Task Resources`, and the host's CPU use in `node status`.
-static ALLOC_TIME: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?m)^((?:Allocation Time|Uptime) +=) .*$"));
+/// `Allocation Time`, `node status`'s `Uptime` and its `-stats` lines (a
+/// CPU's `User`, `System`, `Idle`; memory `Available`, `Used`, `Free`), the
+/// memory used before `/<limit>` in `Task Resources`, and the host's CPU
+/// use in `node status`.
+static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?m)^((?:Allocation Time|Uptime|User|System|Idle|Available|Used|Free) +=) .*$")
+});
 static HOST_CPU: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
 /// The node attribute `os.signals`: a Go set, joined in random order.
@@ -202,9 +205,11 @@ static CHILD_JOB: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(periodic|dispatch)-1\d{9}(-[0-9a-f]{8})?\b"));
 /// A blocking query's index (Q15).
 static QUERY_INDEX: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|&)index=(\d+)"));
-/// The indexes `job plan` prints.
-static PLAN_INDEX: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?:Job Modify Index: |-check-index )(\d+)"));
+/// The indexes `job plan` prints, and the job's index in the agent's answer
+/// to a `-check-index` that does not match (text body and stderr).
+static PLAN_INDEX: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?:Job Modify Index: |-check-index |conflicting job modify index: )(\d+)")
+});
 
 /// The date and time a masked RFC 3339 time shows.
 pub const MASKED_TIME: &str = "2000-01-01T00:00:00";
@@ -1164,6 +1169,8 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
             };
             let (stdout, stderr) = (own(read("stdout")?), own(read("stderr")?));
             let stdout = ranks.rank(Some(&PLAN_INDEX), &stdout);
+            let stdout = ranks.rank(ranks.member.as_ref(), &stdout);
+            let stderr = ranks.rank(Some(&PLAN_INDEX), &stderr);
             // A failed log write leaves no exchange, only the CLI's output.
             if stdout.contains(PROXY_ERROR) || stderr.contains(PROXY_ERROR) {
                 bail!("step {:?}: the proxy failed, not the agent", step.name);
@@ -1291,8 +1298,9 @@ fn warn_unlisted_maps(scenario: &str, keys: BTreeSet<String>) {
 /// its ascending rank among the recording's indexes, a number still, so
 /// that a replay serves it and the CLI sends it back (`index=`) as recorded.
 /// Ranked are the response body members under `index_keys`, the
-/// `x-nomad-index` header, `index=` in queries, and the indexes
-/// `job plan` prints; 0 stays 0. Request bodies keep the user's numbers
+/// `x-nomad-index` header, `index=` in queries, the same members in `-json`
+/// stdout, the indexes `job plan` prints and an index conflict's index
+/// (body and stderr); 0 stays 0. Request bodies keep the user's numbers
 /// (`-check-index 5`).
 #[derive(Debug, Default)]
 struct IndexRanks {
@@ -1306,7 +1314,8 @@ impl IndexRanks {
             return Self::default();
         }
         let names: Vec<String> = keys.iter().map(|k| regex::escape(k)).collect();
-        let member = compile(&format!(r#""(?:{})":(\d+)"#, names.join("|")));
+        // `": "` as well: `-json` stdout is indented (`"CreateIndex": 9`).
+        let member = compile(&format!(r#""(?:{})": ?(\d+)"#, names.join("|")));
         let mut seen = BTreeSet::new();
         for entry in entries {
             let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -1382,7 +1391,13 @@ fn exchange(entry: &Value, scenario: &CliScenario, map: &mut IdMap, ranks: &Inde
         *index = rank.to_string();
     }
     let body = norm(&canonical_json(
-        &normalize_body(&ranks.rank(ranks.member.as_ref(), text("body")), rules),
+        &normalize_body(
+            &ranks.rank(
+                Some(&PLAN_INDEX),
+                &ranks.rank(ranks.member.as_ref(), text("body")),
+            ),
+            rules,
+        ),
         maps,
         measured,
         true,
@@ -1639,6 +1654,22 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
             ),
             "Job Modify Index: 2\nnomad job run -check-index 2 x\nJob Modify Index: 0 7"
         );
+        // cli-phase1-flags/job-inspect-json: indented -json stdout.
+        assert_eq!(
+            ranks.rank(
+                ranks.member.as_ref(),
+                "{\n    \"ModifyIndex\": 73,\n    \"Other\": 73\n}"
+            ),
+            "{\n    \"ModifyIndex\": 3,\n    \"Other\": 73\n}"
+        );
+        // cli-phase1-flags/scale-check-index: the agent names the job's index.
+        assert_eq!(
+            ranks.rank(
+                Some(&PLAN_INDEX),
+                "index 1: job exists with conflicting job modify index: 73"
+            ),
+            "index 1: job exists with conflicting job modify index: 3"
+        );
         // Without index_keys nothing is ranked.
         let none = IndexRanks::new(&[], entries.iter());
         assert_eq!(none.rank(Some(&QUERY_INDEX), "index=73"), "index=73");
@@ -1671,6 +1702,17 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
              Allocated Resources\nCPU          Memory         Disk\n\
              50/4000 MHz  32 MiB/12 GiB  300 MiB/92 GiB\n\n\
              Host Resource Utilization\nCPU  Memory  Disk\n<measured>/4000 MHz  <measured>/12 GiB  (overlay)\n"
+        );
+        // cli-phase1-flags/node-status-stats: per CPU and memory, measured;
+        // the CPU's name and the total stay.
+        let text = "CPU    = cpu0\nUser   = 1.03%\nSystem = 3.09%\nIdle   = 89.69%\n\n\
+                    Memory Stats\nTotal     = 12 GiB\nAvailable = 10 GiB\n\
+                    Used      = 970 MiB\nFree      = 2.2 GiB\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "CPU  = cpu0\nUser  = <measured>\nSystem = <measured>\nIdle  = <measured>\n\n\
+             Memory Stats\nTotal  = 12 GiB\nAvailable = <measured>\n\
+             Used  = <measured>\nFree  = <measured>\n"
         );
     }
 
