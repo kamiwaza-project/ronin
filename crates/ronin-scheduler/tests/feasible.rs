@@ -357,6 +357,28 @@ fn a_missing_driver_is_counted_as_a_constraint() {
     );
 }
 
+// req: SCH-004 (distinct_hosts counts as a constraint and per class: fixtures/sched/recorded/distinct-hosts.json)
+#[test]
+fn distinct_hosts_is_counted_as_a_constraint_and_per_class() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![c("", "distinct_hosts", "true")]), group());
+    let proposed = [Proposed {
+        node_id: "n1",
+        task_group: "web",
+    }];
+    let mut f = Feasibility::new(&v, &j, &g, &proposed);
+    assert_eq!(f.check(&node("n1")), Err(Filtered::DistinctHosts));
+    let m = f.metric();
+    assert_eq!(
+        m.class_filtered,
+        Some(IndexMap::from([("large".to_string(), 1)]))
+    );
+    assert_eq!(
+        m.constraint_filtered,
+        Some(IndexMap::from([("distinct_hosts".to_string(), 1)]))
+    );
+}
+
 // req: SCH-002 (node class caching)
 #[test]
 fn driver_health_is_checked_per_node() {
