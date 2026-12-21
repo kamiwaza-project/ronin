@@ -125,3 +125,17 @@ fn items_debug_hides_values() {
     assert!(!printed.contains("hunter2"), "{printed}");
     assert_eq!(printed, r#"Items(["pass", "user"])"#);
 }
+
+// req: FSM-1 (a lock in a log entry reads back what it writes)
+#[test]
+fn a_lock_reads_back_its_form() {
+    let lock = secret().lock.unwrap();
+    let text = serde_json::to_string(&lock).unwrap();
+    assert_eq!(serde_json::from_str::<VariableLock>(&text).unwrap(), lock);
+    let bad = r#"{"ID":"l","TTL":"10x","LockDelay":"0s"}"#;
+    let err = serde_json::from_str::<VariableLock>(bad).unwrap_err();
+    assert!(
+        err.to_string().starts_with(r#"invalid duration "10x""#),
+        "{err}"
+    );
+}
