@@ -1,9 +1,9 @@
 # Snapshot restore hardening Implementation Plan
 
-**Status: complete for the record budget and the streamed body; decoded memory is not fully bounded (see Residual).**
+**Status: complete for the record budget and the streamed body. Since kiyome-crates v0.5.0, nested collections are bounded too (see Residual).**
 
 **Residual:**
-- The R2 budget stops top-level record floods only. Nested expansion (empty maps inside one record, such as `TaskGroups: [{},{},…]`) and 16-byte records with distinct IDs still decode into default-filled objects. The planned fix is a real decode-size bound: an element budget in the msgpack decoder, in kiyome-codec (shared with unsu). Tracked as a follow-up in `docs/protocol/http-api.md`.
+- The R2 budget stops top-level record floods. Since kiyome-crates v0.5.0, the header and every record also decode under kiyome-codec's element budget, `max_elements` = 2·len of the bytes being decoded, so nested collections (such as `TaskGroups: [{},{},…]`) are bounded linearly in the input. Each counted map can still fill a default struct, so decoded memory is a per-type constant factor above the input. No record type, down its nested structs, uses serde `flatten`, `transparent` or `from`, which the budget cannot see through, so none stays unbounded. What remains is a stalled upload holding the restore lock (a follow-up in `docs/protocol/http-api.md`).
 - `restores_are_serialised` catches a missing lock only when the timing allows: its 100 `yield_now` calls may end before the second reader starts. It cannot fail falsely.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

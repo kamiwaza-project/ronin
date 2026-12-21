@@ -143,6 +143,27 @@ fn empty_record_bomb_is_refused() {
     ));
 }
 
+// req: SNAP-001 (restore hardening: a record that declares a huge nested
+// collection in a few bytes fails without allocating for it)
+#[test]
+fn nested_array_bomb_fails_fast() {
+    // A job whose TaskGroups claims 2^32 - 1 elements (array32) and has none.
+    let mut bin = vec![0x80, 1, 0x81, 0xaa];
+    bin.extend(b"TaskGroups");
+    bin.extend([0xdd, 0xff, 0xff, 0xff, 0xff]);
+    // Pre-allocating for the claim would abort, not return an error. The
+    // budget (two units per byte) never fires before the input runs out.
+    match StateStore::decode_snapshot(&bin).unwrap_err() {
+        SnapshotError::Record {
+            record: 0,
+            kind: 1,
+            offset: 1,
+            source: kiyome_codec::Error::Truncated,
+        } => {}
+        e => panic!("{e}"),
+    }
+}
+
 // req: SNAP-001
 #[test]
 fn malformed_input_fails_and_leaves_the_store_unchanged() {
