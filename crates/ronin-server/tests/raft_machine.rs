@@ -748,33 +748,57 @@ async fn an_installed_server_matches_one_that_applied() {
     assert_eq!(state_bytes(&first), state_bytes(&second));
 }
 
-// req: FSM-2 (a halted machine builds no snapshot; an install brings it back)
+// req: FSM-2 (a halted machine snapshots its frozen state once and hands
+// that pair back; an install brings it back)
 #[tokio::test]
-async fn a_halted_machine_builds_nothing_until_an_install() {
+async fn a_halted_machine_snapshots_its_frozen_state() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(dir.path());
     f.machine
-        .apply([at(1, unknown(200, false, None))])
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
         .await
         .unwrap();
-    assert!(f.machine.halted().is_some());
-    let built = f
-        .machine
-        .get_snapshot_builder()
+    let before = snapshot_of(&mut f.machine).await;
+    // A restore moves base without a new entry: the pair at the same last
+    // applied ID is no longer the state.
+    let decoded = {
+        let mut bin = Vec::new();
+        f.machine
+            .reader()
+            .snapshot()
+            .write_snapshot(&mut bin)
+            .unwrap();
+        StateStore::decode_snapshot(&bin).unwrap()
+    };
+    f.machine.install_restore(decoded, 5).unwrap();
+    f.machine
+        .apply([at(2, unknown(200, false, None))])
         .await
-        .build_snapshot()
-        .await;
-    assert!(built.is_err());
-    assert!(f.machine.get_current_snapshot().await.unwrap().is_none());
+        .unwrap();
+    let reason = f.machine.halted().unwrap();
+    let bytes = state_bytes(&f.machine);
 
-    let (meta, data) = sent_snapshot(3, 2, "1-2-1");
+    let frozen = snapshot_of(&mut f.machine).await;
+    assert_ne!(frozen.meta.snapshot_id, before.meta.snapshot_id);
+    assert_eq!(frozen.meta.last_log_id, Some(log_id(1)));
+    let again = snapshot_of(&mut f.machine).await;
+    assert_eq!(again.meta, frozen.meta);
+    assert_eq!(again.snapshot.get_ref(), frozen.snapshot.get_ref());
+    assert_eq!(dir_files(dir.path()).len(), 4);
+    assert_eq!((state_bytes(&f.machine), state_index(&f)), (bytes, 6));
+    assert_eq!(f.machine.halted(), Some(reason.clone()));
+
+    // The install clears the halt and keeps its reason.
+    assert_eq!(f.machine.cleared_halt(), None);
+    let (meta, data) = sent_snapshot(7, 3, "4-2-1");
     f.machine.install_snapshot(&meta, data).await.unwrap();
     assert_eq!(f.machine.halted(), None);
+    assert_eq!(f.machine.cleared_halt(), Some(reason));
     f.machine
-        .apply([write_at(3, &eval_write("e3"), 0, None)])
+        .apply([write_at(4, &eval_write("e4"), 0, None)])
         .await
         .unwrap();
-    assert_eq!(state_index(&f), 4);
+    assert_eq!(state_index(&f), 8);
 }
 
 fn dir_files(dir: &Path) -> Vec<String> {
@@ -810,6 +834,10 @@ async fn open_falls_back_to_the_older_pair() {
         reopened.applied_state().await.unwrap().0,
         older.meta.last_log_id
     );
+    // It serves the pair it loaded, and the unread one is gone.
+    let current = reopened.get_current_snapshot().await.unwrap().unwrap();
+    assert_eq!(current.meta, older.meta);
+    assert!(!dir.path().join(&files[2]).exists());
 
     // No pair reads: the machine does not open.
     std::fs::write(dir.path().join(&files[0]), b"{").unwrap();
@@ -845,7 +873,49 @@ async fn open_removes_leftovers() {
     ] {
         std::fs::write(dir.path().join(stray), b"x").unwrap();
     }
+    // A file that is not the machine's stays.
+    std::fs::write(dir.path().join("notes"), b"x").unwrap();
     let reopened = open(dir.path()).machine;
+    let mut kept = kept;
+    kept.push("notes".into());
     assert_eq!(dir_files(dir.path()), kept);
     assert_eq!(reopened.reader().snapshot().index(), 1);
+}
+
+// req: FSM-2 (a halted machine builds a pair of its frozen state when none
+// on disk is it)
+#[tokio::test]
+async fn a_halted_machine_builds_when_no_pair_is_its_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    f.machine
+        .apply([at(1, unknown(200, false, None))])
+        .await
+        .unwrap();
+    // No pair at all.
+    let first = snapshot_of(&mut f.machine).await;
+    assert_eq!(first.meta.last_log_id, None);
+
+    let other = tempfile::tempdir().unwrap();
+    let mut g = open(other.path());
+    g.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    let older = snapshot_of(&mut g.machine).await;
+    g.machine
+        .apply([at(2, EntryPayload::Blank), at(3, unknown(200, false, None))])
+        .await
+        .unwrap();
+    // A pair of an older applied ID.
+    let frozen = snapshot_of(&mut g.machine).await;
+    assert_ne!(frozen.meta.snapshot_id, older.meta.snapshot_id);
+    assert_eq!(frozen.meta.last_log_id, Some(log_id(2)));
+    // A pair whose metadata does not read.
+    let files = dir_files(other.path());
+    let newest_meta = &files[files.len() - 2];
+    std::fs::write(other.path().join(newest_meta), b"{").unwrap();
+    let rebuilt = snapshot_of(&mut g.machine).await;
+    assert_ne!(rebuilt.meta.snapshot_id, frozen.meta.snapshot_id);
+    assert_eq!(rebuilt.meta.last_log_id, Some(log_id(2)));
 }

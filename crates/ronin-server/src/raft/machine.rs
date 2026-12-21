@@ -21,9 +21,11 @@
 //! - **Halts (FSM-2).** An entry that does not decode, or that names an
 //!   unknown kind without `ignore_unknown`, halts the machine: it applies
 //!   nothing more, answers each later write of this server with the reason,
-//!   builds no snapshot, and keeps its last applied ID, so a restart halts
-//!   again. Only a snapshot install brings it back: it replaces the whole
-//!   state with the leader's, past the entry that halted it.
+//!   and keeps its last applied ID, so a restart halts again. It still
+//!   snapshots its frozen state, since openraft stops on a failed build:
+//!   once, then it hands back that pair. A snapshot install brings it back,
+//!   replacing the whole state with the leader's past the entry that halted
+//!   it; the reason it clears stays readable ([`Machine::cleared_halt`]).
 //! - **Snapshots.** A snapshot is the Nomad archive of
 //!   [`snapshot::save`](crate::snapshot::save), kept in the snapshot
 //!   directory as `<n>.snap` with openraft's metadata in `<n>.json`; `n`
@@ -148,9 +150,6 @@ pub enum MachineError {
         /// The base in its ID.
         base: u64,
     },
-    /// The machine halted: it builds no snapshot.
-    #[error("the state machine halted: {0}")]
-    Halted(String),
 }
 
 #[derive(Debug)]
@@ -160,6 +159,8 @@ struct Inner {
     last_membership: StoredMembership<u64, BasicNode>,
     base: u64,
     halt: Option<String>,
+    /// The halt the last snapshot install cleared.
+    cleared: Option<String>,
     /// The number of the next snapshot pair.
     next_snapshot: u64,
 }
@@ -205,6 +206,7 @@ impl Machine {
                 last_membership: StoredMembership::default(),
                 base: 0,
                 halt: None,
+                cleared: None,
                 next_snapshot: 0,
             })),
             files: Arc::new(Mutex::new(snapshot_dir)),
@@ -215,10 +217,15 @@ impl Machine {
             events,
         };
         let mut loaded = Ok(());
-        for &n in pairs.iter().rev() {
+        for (newer, &n) in pairs.iter().rev().enumerate() {
             let pair = read_pair(&lock(&machine.files), n);
             loaded = pair.and_then(|(meta, data)| machine.install(&meta, &data).map(drop));
             if loaded.is_ok() {
+                // The pairs that did not read go, so openraft is served the
+                // loaded one; the next open tidies their archives.
+                for &gone in pairs.iter().rev().take(newer) {
+                    fs::remove_file(path(&lock(&machine.files), gone, "json"))?;
+                }
                 break;
             }
         }
@@ -244,6 +251,13 @@ impl Machine {
     #[must_use]
     pub fn base(&self) -> u64 {
         lock(&self.inner).base
+    }
+
+    /// The reason of the last halt a snapshot install cleared, for the
+    /// leader to report.
+    #[must_use]
+    pub fn cleared_halt(&self) -> Option<String> {
+        lock(&self.inner).cleared.clone()
     }
 
     /// Replaces the state with a restored one, `decoded` from an archive at
@@ -346,7 +360,7 @@ impl Machine {
             archive.meta.index,
             meta.last_log_id.map_or(0, |id| id.index),
         );
-        if index > log + base {
+        if index > log.saturating_add(base) {
             return Err(MachineError::Ahead {
                 archive: index,
                 log,
@@ -364,7 +378,9 @@ impl Machine {
         inner.last_applied = meta.last_log_id;
         inner.last_membership = meta.last_membership.clone();
         inner.base = base;
-        inner.halt = None;
+        if let Some(reason) = inner.halt.take() {
+            inner.cleared = Some(reason);
+        }
         Ok(next_snapshot(&mut inner))
     }
 
@@ -481,11 +497,27 @@ fn read_error(e: &MachineError) -> StorageError<u64> {
 
 impl RaftSnapshotBuilder<TypeConfig> for Machine {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
+        let halted_at = {
+            let inner = lock(&self.inner);
+            inner
+                .halt
+                .is_some()
+                .then_some((inner.last_applied, inner.base))
+        };
+        // Halted, the state is frozen: a pair of it is handed back, not
+        // built again on every commit (module docs).
+        if let Some((last, base)) = halted_at
+            && let Ok(Some((meta, data))) = self.newest()
+            && meta.last_log_id == last
+            && base_of(&meta.snapshot_id) == Some(base)
+        {
+            return Ok(Snapshot {
+                meta,
+                snapshot: Box::new(Cursor::new(data)),
+            });
+        }
         let (state, meta, n) = {
             let mut inner = lock(&self.inner);
-            if let Some(reason) = &inner.halt {
-                return Err(write_error(&MachineError::Halted(reason.clone())));
-            }
             let n = next_snapshot(&mut inner);
             let meta = SnapshotMeta {
                 last_log_id: inner.last_applied,
