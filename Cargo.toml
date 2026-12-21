@@ -15,12 +15,12 @@ publish = false
 # Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
 [workspace.dependencies]
 # shared crates (ADR-0016); local work against a checkout uses a [patch] in .cargo/config.toml, never committed
-kiyome-core = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.4" }
-kiyome-codec = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.4" }
-kiyome-testkit = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.4" }
-kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.4" }
-kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.4" }
-kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.1.4" }
+kiyome-core = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
+kiyome-codec = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
+kiyome-testkit = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
+kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
+kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
+kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.3.1" }
 
 # workspace crates
 ronin-cli = { path = "crates/ronin-cli" }
