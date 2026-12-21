@@ -8,6 +8,7 @@ use ronin_structs::{DriverInfo, Job, Node, TaskGroup};
 const NODE_READY: &str = "ready";
 const NODE_ELIGIBLE: &str = "eligible";
 const DEFAULT_POOL: &str = "default";
+const ALL_POOL: &str = "all";
 const VOLUME_HOST: &str = "host";
 
 /// Whether the node takes new work: ready, eligible and not draining.
@@ -28,10 +29,13 @@ pub fn job_pool(job: &Job) -> &str {
     }
 }
 
-/// Whether the node is in the job's node pool ([`job_pool`]).
+/// Whether the node is in the job's node pool ([`job_pool`]). The
+/// built-in pool `all` takes every node (recorded: `fixtures/sched`,
+/// `pools-and-datacenters` step `all-dc2` and `system-mixed`).
 #[must_use]
 pub fn in_pool(job: &Job, node: &Node) -> bool {
-    node.node_pool == job_pool(job)
+    let pool = job_pool(job);
+    pool == ALL_POOL || node.node_pool == pool
 }
 
 /// Whether `datacenter` matches one of the job's `patterns`, where `*`

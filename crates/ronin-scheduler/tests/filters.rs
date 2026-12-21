@@ -69,6 +69,21 @@ fn jobs_default_to_the_default_pool() {
     assert!(!in_pool(&job("prod"), &node()));
 }
 
+// req: SCH-004 (the built-in pool all takes every node: fixtures/sched/recorded/pools-and-datacenters.json, step all-dc2; system-mixed.json)
+#[test]
+fn the_all_pool_takes_every_node() {
+    let all = Job {
+        node_pool: "all".into(),
+        ..Default::default()
+    };
+    let in_prod = Node {
+        node_pool: "prod".into(),
+        ..node()
+    };
+    assert!(in_pool(&all, &node()));
+    assert!(in_pool(&all, &in_prod));
+}
+
 // req: SCH-002 (feasibility: datacenters, glob)
 #[test]
 fn datacenter_globs() {
