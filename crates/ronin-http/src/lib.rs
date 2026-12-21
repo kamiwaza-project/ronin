@@ -306,9 +306,7 @@ fn operator_and_agent_routes() -> Router<Api> {
             "/v1/operator/snapshot",
             get(snapshot::save)
                 .put(snapshot::restore)
-                .post(snapshot::restore)
-                // A snapshot is as big as the state (plan Q101).
-                .layer(axum::extract::DefaultBodyLimit::disable()),
+                .post(snapshot::restore),
         )
         .route(
             "/v1/operator/raft/configuration",
