@@ -22,7 +22,6 @@ use ronin_server::commit::{
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
 use ronin_server::{Leader, LeaderConfig, Outbox};
-use ronin_state::StateExt;
 use ronin_state::StateStore;
 use ronin_structs::{Allocation, Deployment, DesiredTransition, Evaluation, Job};
 
@@ -3641,7 +3640,7 @@ mod system_writes {
         at(&mut store, 5, Write::ReconcileSummaries);
         let s = store.reader().snapshot();
         assert_eq!(s.table_index(Table::JobSummary), 5);
-        assert_eq!(s.max_index(&[Table::Jobs, Table::JobSummary]), 5);
+        assert_eq!(s.max_index([Table::Jobs, Table::JobSummary]), 5);
     }
 }
 

@@ -37,6 +37,10 @@ pub enum Table {
     JobSubmission,
 }
 
+impl kiyome_state::Tables for Table {
+    type Key = crate::WatchKey;
+}
+
 impl Table {
     /// Every table, in declaration order.
     pub const ALL: [Self; 9] = [

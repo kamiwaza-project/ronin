@@ -10,7 +10,6 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use ronin_scheduler::diff::job_diff;
 use ronin_server::dispatch::snappy_decode;
-use ronin_state::StateExt;
 use ronin_state::Table;
 use ronin_structs::go::Bytes;
 use std::sync::Arc;

@@ -13,7 +13,6 @@ use ronin_structs::{
 
 use crate::State;
 use crate::snapshot::{self, SnapshotError};
-use crate::table::Table;
 
 /// A `(namespace, id)` key.
 pub(crate) type NsKey = (String, String);
@@ -108,11 +107,6 @@ fn ns_key(namespace: &str, id: &str) -> NsKey {
 /// What ronin adds to [`State`], which is kiyome-state's type and cannot
 /// take inherent methods.
 pub trait StateExt {
-    /// The highest table index of `tables` (0 if none was ever written).
-    /// This is the index a blocking query over these tables reports.
-    #[must_use]
-    fn max_index(&self, tables: &[Table]) -> u64;
-
     /// Writes this state as `state.bin` (SNAP-002).
     ///
     /// # Errors
@@ -122,14 +116,6 @@ pub trait StateExt {
 }
 
 impl StateExt for State {
-    fn max_index(&self, tables: &[Table]) -> u64 {
-        tables
-            .iter()
-            .map(|&t| self.table_index(t))
-            .max()
-            .unwrap_or(0)
-    }
-
     fn write_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError> {
         snapshot::write(self, out)
     }

@@ -155,9 +155,9 @@ fn writes_set_table_indexes() {
     assert_eq!(snap.table_index(Table::Jobs), 7);
     assert_eq!(snap.table_index(Table::Allocs), 9);
     assert_eq!(snap.table_index(Table::Nodes), 0);
-    assert_eq!(snap.max_index(&[Table::Jobs, Table::Allocs]), 9);
-    assert_eq!(snap.max_index(&[Table::Nodes]), 0);
-    assert_eq!(snap.max_index(&[]), 0);
+    assert_eq!(snap.max_index([Table::Jobs, Table::Allocs]), 9);
+    assert_eq!(snap.max_index([Table::Nodes]), 0);
+    assert_eq!(snap.max_index([Table::Nodes; 0]), 0);
 }
 
 // req: SNAP-001
