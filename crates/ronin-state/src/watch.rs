@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
+use arc_swap::ArcSwap;
+
 use crate::state::State;
 use crate::table::Table;
 
@@ -210,12 +212,14 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Registers `set` with `hub`, then checks `latest` for changes after
-    /// `index` that happened before registration.
-    pub(crate) fn new(hub: &Hub, set: &WatchSet, latest: &State, index: u64) -> Self {
+    /// Registers `set` with `hub`, then checks the state in `root` for
+    /// changes after `index` that happened before registration. Loading
+    /// after registering means a commit either shows in the load or fires
+    /// this waiter.
+    pub(crate) fn new(hub: &Hub, set: &WatchSet, root: &ArcSwap<State>, index: u64) -> Self {
         let waiter = Arc::new(Waiter::default());
         hub.register(&set.slots, &waiter);
-        if set.changed_after(latest, index) {
+        if set.changed_after(&root.load(), index) {
             waiter.fire();
         }
         Self { waiter }

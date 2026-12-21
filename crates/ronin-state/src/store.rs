@@ -132,7 +132,7 @@ impl Shared {
     }
 
     fn watch(&self, set: &WatchSet, index: u64) -> Watch {
-        Watch::new(&self.hub, set, &self.root.load(), index)
+        Watch::new(&self.hub, set, &self.root, index)
     }
 }
 

@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Wake, Waker};
 
 use proptest::prelude::*;
@@ -261,6 +261,43 @@ fn a_blocking_query_on_another_thread_wakes_on_commit() {
     txn.upsert_job(job("web"));
     let _ = txn.commit();
     assert_eq!(query.join().unwrap(), (21, "web".to_owned()));
+}
+
+// req: STS-3, BQ-1
+#[test]
+fn a_commit_between_load_and_register_wakes_the_watch() {
+    const COMMITS: u64 = 100_000;
+    const READERS: usize = 4;
+    let mut store = StateStore::new();
+    let reader = store.reader();
+    let jobs = set(&[], &[Table::Jobs]);
+    // The last index whose commit has returned (published and fired).
+    let done = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..READERS {
+            scope.spawn(|| {
+                loop {
+                    let s = reader.snapshot();
+                    if s.index() == COMMITS {
+                        break;
+                    }
+                    let mut w = reader.watch(&jobs, s.index());
+                    while done.load(Ordering::SeqCst) <= s.index() {
+                        std::hint::spin_loop();
+                    }
+                    // Either the watch read the next commit's state or that
+                    // commit's fire found it registered.
+                    assert!(ready(&mut w), "lost the wakeup after {}", s.index());
+                }
+            });
+        }
+        for i in 1..=COMMITS {
+            let mut txn = store.txn(i).unwrap();
+            txn.touch_table(Table::Jobs);
+            let _ = txn.commit();
+            done.store(i, Ordering::SeqCst);
+        }
+    });
 }
 
 // --- no lost wakeups, by property ---
