@@ -474,6 +474,7 @@ Recorded in `cli-cluster`, on three servers and two clients (Recording procedure
 | `node drain` cancelled by a second CLI call | as in `cli-nodes`; one blocking allocation read, which answered when the allocation ended, and one blocking node read from the drain answer's `Index` | `cli-cluster/drain-cancelled` |
 | `operator raft transfer-leadership -peer-id=<id>`, `-peer-address=<ip:port>` | `PUT /v1/operator/raft/transfer-leadership?id=<id>` (`address=<ip>%3A<port>`), no body | `cli-cluster/transfer-leadership-id`, `transfer-leadership-address` |
 | `transfer-leadership` with both flags; `remove-peer -peer-address` | none | `cli-cluster/transfer-leadership-both`, `remove-peer-address` |
+| `operator raft remove-peer -peer-id=<id>` of a follower | `DELETE /v1/operator/raft/peer?id=<id>`, answered 200 with an empty body | `cli-cluster/remove-peer-id` |
 
 #### Outputs
 
@@ -490,8 +491,9 @@ Recorded in `cli-cluster`, on three servers and two clients (Recording procedure
 | `transfer-leadership-id`, `transfer-leadership-address` | `Transferred leadership to peer with id "<id>"`, `… with address "<ip:port>"` | | 0 |
 | `transfer-leadership-both` | | `Error transferring leadership to peer: cannot give both an address and id` | 1 |
 | `remove-peer-address` (`usage`) | the command's usage: `remove-peer` has no `-peer-address` in 2.0.7 (the `operator raft` group usage names it) | `flag provided but not defined: -peer-address`, `Failed to parse args: flag provided but not defined: -peer-address` (not the `Error parsing arguments:` line of other commands) | 1 |
+| `remove-peer-id` | `Removed peer with id "<id>"` | | 0 |
 
-- A successful `remove-peer -peer-id=<id>` printed `Removed peer with id "<id>"`, exit 0, after `DELETE /v1/operator/raft/peer?id=<id>`, which the agent answered 200 with an empty body; the server stayed out of the configuration (30 s watched). Seen in two recording runs of 2026-12-21 and a probe, not kept: schema-check (kiyome-xtask) takes no empty 200 body yet (Open).
+- After a successful `remove-peer -peer-id=<id>` (`cli-cluster/remove-peer-id`) the server stayed out of the configuration (30 s watched; probe).
 - A `transfer-leadership` to the leader itself printed the same success text (probe; the answer's `Noop` is `true`).
 
 ## Built in ronin
@@ -567,7 +569,7 @@ The Phase 1 commands (spec 11) at the end of C6. Steps count the recorded steps 
 | `node eligibility` | nodes 4, phase1-flags 2, cluster 1 | `-enable`, `-disable`, `-self` | `-yes` | Q21, Q24 | R7 |
 | `node drain` | nodes 7, phase1-flags 7, cluster 3 | `-enable`, `-disable`, `-yes`, `-detach`, `-deadline`, `-self`, `-force`, `-no-deadline`, `-ignore-system`, `-keep-ineligible`, `-m`, `-meta`, `-monitor` | | Q21, Q24 | R5 (prompt) |
 | `operator raft list-peers` | operator-status 2, cluster 1 | `-stale` | | Q23 | R6 |
-| `operator raft remove-peer` | operator-status 2, cluster 1 | `-peer-id` | | Q23 (success not kept, Open) | R6 |
+| `operator raft remove-peer` | operator-status 2, cluster 2 | `-peer-id` | | Q23 | R6 |
 | `operator raft transfer-leadership` | operator-status 2, cluster 3 | `-peer-id`, `-peer-address` | | Q23 | R6 |
 | not in Phase 1: `job action`, `init`, `promote`, `restart`, `scaling-events`, `tag`; `node config`, `identity`, `intro`, `meta`, `pool …`; `eval delete`; `operator raft info`, `logs`, `migrate-backend`, `state` | | | | | R8 |
 
@@ -577,7 +579,7 @@ Every command: the transport and frame texts (Q3, Q10), tables (Q4), `-json` zer
 
 - Which key the CLI sorts lists by: `CreateIndex`, `ModifyIndex` and `CreateTime` rise together in every recording; ronin uses `CreateIndex`.
 - `status <identifier>` (C5), seen in probes and runs that were not kept, not recorded: a one-character hex identifier that matched one allocation, evaluation or node (`f`, `8`, `6`) printed `Identifier must contain at least two characters.`, the text recorded for `alloc status` as `cli-alloc-eval/alloc-status-one-char` (ronin's `lookup::ERR_SHORT_ID`, which `status` prints here with exit 1); its exit code and any requests after it are unrecorded; one that matched a job (`w`) printed the job. The random IDs make which character matches what differ between runs, so no step can record them. A run where `1` matched two evaluations printed `Multiple matches found for id "1"`, a blank line, `Evals:` and the two IDs on one line joined by `, `. The empty identifier matched the namespace `default` alone (`Namespaces:`, `default`). Unrecorded: an error answer to the search (ronin prints the provisional `Error searching for the identifier:` and the error, exit 1); the search body with `-region` or a token (ronin sends the recorded body, Q22); a match in deployments, plugins, volumes, quotas, node pools or variables alone; truncated matches. A namespace match and more than one ID in a context are recorded since C6 (`cli-phase1-flags/status-namespace`, `status-many-ids`).
-- `operator raft` (Q23): a successful `remove-peer` is not kept in a recording (Cluster (C6)): ronin prints `Removed peer with id "<id>"` (`PEER_REMOVED`) as two recording runs and a probe showed; the step comes back once kiyome-xtask's schema-check accepts an empty 200 body. Unrecorded: a failed `list-peers` (`ERR_LISTING_PEERS`); whether `list-peers` and `transfer-leadership` frame flag errors like `remove-peer` (ronin frames only `remove-peer` so).
+- `operator raft` (Q23), unrecorded: a failed `list-peers` (`ERR_LISTING_PEERS`); whether `list-peers` and `transfer-leadership` frame flag errors like `remove-peer` (ronin frames only `remove-peer` so).
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded). Provisional for good (R5).
 - Colour: `-force-color` and `NOMAD_CLI_FORCE_COLOR` make the reference print colour without a tty, so colour is recordable; ronin accepts both and prints none (Q7). Not recorded yet; deferred to a later CLI milestone (R7).

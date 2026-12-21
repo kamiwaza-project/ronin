@@ -818,6 +818,34 @@
       "stderr": "flag provided but not defined: -peer-address\nFailed to parse args: flag provided but not defined: -peer-address\n",
       "stdout": "Usage: nomad operator raft remove-peer [options]\n\n  Remove the Nomad server with given -peer-id from the Raft configuration.\n\n  There are rare cases where a peer may be left behind in the Raft quorum even\n  though the server is no longer present and known to the cluster. This command\n  can be used to remove the failed server so that it is no longer affects the\n  Raft quorum. If the server still shows in the output of the \"nomad\n  server-members\" command, it is preferable to clean up by simply running \"nomad\n  server-force-leave\" instead of this command.\n\n  If ACLs are enabled, this command requires a management token.\n\nGeneral Options:\n\n  -address=<addr>\n    The address of the Nomad server.\n    Overrides the NOMAD_ADDR environment variable if set.\n    Default = http://127.0.0.1:4646\n\n  -region=<region>\n    The region of the Nomad servers to forward commands to.\n    Overrides the NOMAD_REGION environment variable if set.\n    Defaults to the Agent's local region.\n\n  -no-color\n    Disables colored command output. Alternatively, NOMAD_CLI_NO_COLOR may be\n    set. This option takes precedence over -force-color.\n\n  -force-color\n    Forces colored command output. This can be used in cases where the usual\n    terminal detection fails. Alternatively, NOMAD_CLI_FORCE_COLOR may be set.\n    This option has no effect if -no-color is also used.\n\n  -ca-cert=<path>\n    Path to a PEM encoded CA cert file to use to verify the\n    Nomad server SSL certificate. Overrides the NOMAD_CACERT\n    environment variable if set.\n\n  -ca-path=<path>\n    Path to a directory of PEM encoded CA cert files to verify\n    the Nomad server SSL certificate. If both -ca-cert and\n    -ca-path are specified, -ca-cert is used. Overrides the\n    NOMAD_CAPATH environment variable if set.\n\n  -client-cert=<path>\n    Path to a PEM encoded client certificate for TLS authentication\n    to the Nomad server. Must also specify -client-key. Overrides\n    the NOMAD_CLIENT_CERT environment variable if set.\n\n  -client-key=<path>\n    Path to an unencrypted PEM encoded private key matching the\n    client certificate from -client-cert. Overrides the\n    NOMAD_CLIENT_KEY environment variable if set.\n\n  -tls-server-name=<value>\n    The server name to use as the SNI host when connecting via\n    TLS. Overrides the NOMAD_TLS_SERVER_NAME environment variable if set.\n\n  -tls-skip-verify\n    Do not verify TLS certificate. This is highly not recommended. Verification\n    will also be skipped if NOMAD_SKIP_VERIFY is set.\n\n  -token\n    The SecretID of an ACL token to use to authenticate API requests with.\n    Overrides the NOMAD_TOKEN environment variable if set.\n\nRemove Peer Options:\n\n  -peer-id=\"id\"\n\tRemove a Nomad server with the given ID from the Raft configuration.\n",
       "usage": true
+    },
+    {
+      "args": [
+        "operator",
+        "raft",
+        "remove-peer",
+        "-peer-id=<uuid:14>"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "",
+          "headers": {},
+          "method": "DELETE",
+          "path": "/v1/operator/raft/peer",
+          "query": "id=<uuid:14>",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "remove-peer-id",
+      "stderr": "",
+      "stdout": "Removed peer with id \"<uuid:14>\"\n",
+      "usage": false
     }
   ]
 }

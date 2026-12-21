@@ -18,12 +18,11 @@
 # cc000001 while a batch allocation runs there (a drain stops batch
 # allocations at its deadline only, here an hour), and a second CLI call
 # (`alongside`, past the proxy) cancels the drain 5 s in; the allocation
-# ends on its own 30 s after its start. The raft steps come last.
-# A successful `remove-peer` is left out: the agent answers it with an empty
-# 200 body, which schema-check cannot take yet (docs/protocol/cli.md, Open).
+# ends on its own 30 s after its start. The raft steps come last; the
+# successful `remove-peer` is the very last, as it shrinks the cluster.
 # See docs/protocol/cli.md.
 name = "cli-cluster"
-description = "node status with two nodes (list, -quiet, -json, ambiguous and one-character prefixes, each client), ambiguous node drain and eligibility, node drain migrating to the other client, a drain cancelled by a second CLI call; operator raft list-peers with followers, transfer-leadership (-peer-id, -peer-address, both), remove-peer -peer-address"
+description = "node status with two nodes (list, -quiet, -json, ambiguous and one-character prefixes, each client), ambiguous node drain and eligibility, node drain migrating to the other client, a drain cancelled by a second CLI call; operator raft list-peers with followers, transfer-leadership (-peer-id, -peer-address, both), remove-peer -peer-address, remove-peer -peer-id"
 profile = "reference-cluster"
 
 # Go maps: their keys come in random order, so the recording sorts them.
@@ -264,3 +263,8 @@ wait = { pointer = "", equals = "10.89.240.12:4647" }
 name = "remove-peer-address"
 args = ['operator', 'raft', 'remove-peer', '-peer-address=10.89.240.11:4647']
 usage = true
+
+# nomad-server3, a follower: the agent answers 200 with an empty body.
+[[step]]
+name = "remove-peer-id"
+args = ['operator', 'raft', 'remove-peer', '-peer-id=5e000002-0000-4000-8000-000000000002']

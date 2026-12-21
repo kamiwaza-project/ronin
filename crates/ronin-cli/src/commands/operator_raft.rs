@@ -35,11 +35,8 @@ pub const ERR_LISTING_PEERS: &str = "Error querying Raft configuration:";
 /// any request (`cli-cluster/transfer-leadership-both`).
 pub const BOTH_PEERS: &str = "cannot give both an address and id";
 
-/// What a successful `remove-peer` prints before the quoted ID.
-///
-/// Provisional (Q23): seen in two recording runs of `cli-cluster` and a
-/// probe (`docs/protocol/cli.md`, "Cluster (C6)"); the step is not kept
-/// while schema-check takes no empty 200 body.
+/// What a successful `remove-peer` prints before the quoted ID
+/// (`cli-cluster/remove-peer-id`).
 pub const PEER_REMOVED: &str = "Removed peer with id";
 
 /// What a successful `transfer-leadership` prints before `id` or `address`
