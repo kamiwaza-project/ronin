@@ -219,7 +219,8 @@ fn many_waiters_on_one_key_all_wake() {
     assert!(watches.iter_mut().all(ready));
 }
 
-/// Runs a future to completion on this thread.
+/// Runs a future to completion on this thread; a wait past 30 s fails the
+/// test instead of hanging it.
 fn block_on(mut f: Watch) {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
@@ -228,8 +229,10 @@ fn block_on(mut f: Watch) {
         }
     }
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !poll(&mut f, &waker) {
-        std::thread::park();
+        assert!(std::time::Instant::now() < deadline, "watch never woke");
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
     }
 }
 
