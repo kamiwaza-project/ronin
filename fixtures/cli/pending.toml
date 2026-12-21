@@ -2,16 +2,3 @@
 # skips until the named milestone of the CLI core plan builds what they need.
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
-
-[cli-nodes]
-eligibility-disable = "C4 Task 17"
-eligibility-enable = "C4 Task 17"
-eligibility-both = "C4 Task 17"
-eligibility-neither = "C4 Task 17"
-drain-detach = "C4 Task 17"
-drain-disable = "C4 Task 17"
-drain-no-yes = "C4 Task 17"
-drain-both = "C4 Task 17"
-drain-neither = "C4 Task 17"
-drain-monitor-empty = "C4 Task 17"
-drain-monitor-alloc = "C4 Task 17"

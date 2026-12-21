@@ -11,6 +11,7 @@ fn main() -> ExitCode {
     let outcome = ronin_cli::run(
         std::env::args_os(),
         &|k| std::env::var(k).ok(),
+        &mut std::io::stdin().lock(),
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
     );

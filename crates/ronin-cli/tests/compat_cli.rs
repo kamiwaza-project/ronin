@@ -179,7 +179,8 @@ fn replay(step: &Value, own_address: bool, uuids: usize, volatile: &[String]) ->
             .map(|a| job_file(&restore(a.as_str().unwrap()))),
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let outcome = ronin_cli::run(args, &|k| env.get(k).cloned(), &mut out, &mut err);
+    let get = |k: &str| env.get(k).cloned();
+    let outcome = ronin_cli::run(args, &get, &mut std::io::empty(), &mut out, &mut err);
 
     let mut map = IdMap::seeded(uuids);
     let mut norm = |bytes: Vec<u8>| {
@@ -687,18 +688,21 @@ fn monitor_read_errors() {
     }
 }
 
+/// A stdout whose writes fail.
+struct Broken;
+
+impl Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("closed"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 // req: CLI-002 (stdout that cannot be written ends the monitor with exit 1)
 #[test]
 fn monitor_write_error() {
-    struct Broken;
-    impl Write for Broken {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("closed"))
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let client = client("http://127.0.0.1:1".into());
     let mut err = Vec::new();
     let exit = runtime().block_on(monitor(&client, "e", false, &mut Broken, &mut err, &utc));
@@ -741,7 +745,7 @@ fn without_agent(args: &[&str]) -> (ronin_cli::Outcome, String, String, usize) {
     let env = |k: &str| (k == "NOMAD_ADDR").then(|| server.url());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let words = std::iter::once("ronin".to_owned()).chain(args.iter().map(|a| job_file(a)));
-    let outcome = ronin_cli::run(words, &env, &mut out, &mut err);
+    let outcome = ronin_cli::run(words, &env, &mut std::io::empty(), &mut out, &mut err);
     (
         outcome,
         String::from_utf8(out).unwrap(),
@@ -1012,4 +1016,119 @@ fn stop_and_eval_flags_join_the_request() {
     body["EvalOptions"]["ForceReschedule"] = true.into();
     e["request_body"] = body.to_string().into();
     assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+}
+
+// req: CLI-004 (the drain monitor blocks on the node until its
+// DrainStrategy is gone, then prints `Drain complete` last and reads
+// nothing more; cli-nodes/drain-monitor-alloc, Q21)
+#[test]
+fn drain_monitor_stops_on_complete() {
+    let (step, uuids) = recorded_step("cli-nodes", "drain-monitor-alloc");
+    assert_eq!(replay(&step, false, uuids, &[]), Vec::<String>::new());
+
+    // The first node read still drains; the next, from its index, does not.
+    let mut waiting = step.clone();
+    let exchanges = waiting["exchanges"].as_array_mut().unwrap();
+    let mut done = exchanges.last().unwrap().clone();
+    let last = exchanges.last_mut().unwrap();
+    assert!(text(last, "query").starts_with("index="), "{last}");
+    let mut node: Value = serde_json::from_str(text(last, "body")).unwrap();
+    node["DrainStrategy"] = serde_json::json!({"Deadline": 5_000_000_000_i64});
+    last["body"] = node.to_string().into();
+    done["query"] = format!("index={}&stale=", text(&last["headers"], "x-nomad-index")).into();
+    exchanges.push(done);
+    assert_eq!(replay(&waiting, false, uuids, &[]), Vec::<String>::new());
+}
+
+/// `step` ending after `keep` exchanges and `lines` lines of stdout, with
+/// exit 1 and `stderr`: a drain monitor that failed there.
+fn drain_failed(step: &Value, keep: usize, lines: usize, stderr: &str) -> Value {
+    let mut step = step.clone();
+    let stdout: String = text(&step, "stdout")
+        .split_inclusive('\n')
+        .take(lines)
+        .collect();
+    step["stdout"] = stdout.into();
+    step["stderr"] = format!("{} {stderr}\n", ronin_cli::commands::ERR_QUERYING_NODES).into();
+    step["exit"] = 1.into();
+    step["exchanges"].as_array_mut().unwrap().truncate(keep);
+    step
+}
+
+// req: CLI-004 (an answer without an index to block on ends the drain
+// monitor with an error rather than a blocking read at index 0; Q21)
+#[test]
+fn drain_monitor_refuses_to_block_without_an_index() {
+    let no_index_text = ronin_cli::monitor::ERR_NO_INDEX;
+    // The allocations answer without X-Nomad-Index.
+    let (step, uuids) = recorded_step("cli-nodes", "drain-monitor-alloc");
+    let broken = no_index(&step, |e| e["query"] == "stale=");
+    let broken = drain_failed(&broken, 4, 2, no_index_text);
+    assert_eq!(replay(&broken, false, uuids, &[]), Vec::<String>::new());
+
+    // The drain answer without `Index`: no node read to block on.
+    let (mut step, uuids) = recorded_step("cli-nodes", "drain-monitor-empty");
+    step["exchanges"][2]["body"] = r#"{"EvalIDs":null}"#.into();
+    let broken = drain_failed(&step, 4, 3, no_index_text);
+    assert_eq!(replay(&broken, false, uuids, &[]), Vec::<String>::new());
+}
+
+// req: CLI-004 (a failed read or write ends the drain monitor with exit 1:
+// ERR_QUERYING_NODES and the error, or the write error; Q21)
+#[test]
+fn drain_monitor_reports_failures() {
+    let refused = |step: &Value, at: usize| {
+        let mut step = step.clone();
+        step["exchanges"][at]["status"] = 500.into();
+        step["exchanges"][at]["body"] = "no".into();
+        step
+    };
+    let text500 = "Unexpected response code: 500 (no)";
+    // The first allocation read, a blocking one, then the node read.
+    let (step, uuids) = recorded_step("cli-nodes", "drain-monitor-alloc");
+    for (at, lines) in [(3, 2), (4, 2)] {
+        let broken = drain_failed(&refused(&step, at), at + 1, lines, text500);
+        assert_eq!(
+            replay(&broken, false, uuids, &[]),
+            Vec::<String>::new(),
+            "{at}"
+        );
+    }
+    let (step, uuids) = recorded_step("cli-nodes", "drain-monitor-empty");
+    let broken = drain_failed(&refused(&step, 4), 5, 3, text500);
+    assert_eq!(replay(&broken, false, uuids, &[]), Vec::<String>::new());
+
+    let client = client("http://127.0.0.1:1".into());
+    let mut err = Vec::new();
+    let mut out = Broken;
+    let monitor = ronin_cli::drain::drain_monitor(&client, "n", 1, &mut out, &mut err, &utc);
+    let exit = runtime().block_on(monitor);
+    assert_eq!(
+        (exit, String::from_utf8(err).unwrap()),
+        (1, "closed\n".to_owned())
+    );
+}
+
+// req: CLI-002 (node eligibility and node drain take one node; provisional
+// text, Q21, nothing sent)
+#[test]
+fn node_writes_take_one_node() {
+    for cmd in ["eligibility", "drain"] {
+        let want = format!("{} <node>\n", ronin_cli::commands::ERR_ONE_ARG);
+        for args in [
+            &["node", cmd, "-enable", "-yes"][..],
+            &["node", cmd, "-enable", "a", "b"],
+        ] {
+            let args: Vec<&str> = args
+                .iter()
+                .copied()
+                .filter(|a| cmd == "drain" || *a != "-yes")
+                .collect();
+            assert_eq!(
+                without_agent(&args),
+                (ronin_cli::Outcome::Exit(1), String::new(), want.clone(), 0),
+                "{args:?}"
+            );
+        }
+    }
 }

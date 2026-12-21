@@ -1892,6 +1892,7 @@ dependencies = [
  "regex",
  "ronin-api",
  "ronin-gotemplate",
+ "ronin-structs",
  "serde_json",
  "tokio",
  "toml",

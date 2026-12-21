@@ -209,7 +209,7 @@ fn one(
 ///
 /// Provisional (CLI core plan Q20): only running allocations are recorded;
 /// pending ones count, stopped ones (`complete`, `failed`, `lost`) do not.
-fn live(alloc: &Value) -> bool {
+pub(crate) fn live(alloc: &Value) -> bool {
     !matches!(
         cell(alloc, "ClientStatus").as_str(),
         "complete" | "failed" | "lost"

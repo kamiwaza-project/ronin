@@ -205,7 +205,7 @@ fn placements(eval: &Value, now: &str, verbose: bool) -> String {
 
 /// The index to block on: an answer without one (0) is an error,
 /// [`ERR_NO_INDEX`] after `what`.
-fn wait_on(index: u64, what: &str) -> Result<u64, String> {
+pub(crate) fn wait_on(index: u64, what: &str) -> Result<u64, String> {
     if index == 0 {
         return Err(format!("{what} {ERR_NO_INDEX}"));
     }
@@ -214,7 +214,7 @@ fn wait_on(index: u64, what: &str) -> Result<u64, String> {
 
 /// A read's body as JSON and its index (0 without one); the error is
 /// `what` and the error.
-fn read(resp: Result<Response, ApiError>, what: &str) -> Result<(Value, u64), String> {
+pub(crate) fn read(resp: Result<Response, ApiError>, what: &str) -> Result<(Value, u64), String> {
     let resp = resp.map_err(|e| format!("{what} {e}"))?;
     let body = serde_json::from_slice(&resp.body).map_err(|e| format!("{what} {e}"))?;
     Ok((body, resp.index.unwrap_or_default()))

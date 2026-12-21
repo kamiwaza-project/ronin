@@ -10,11 +10,12 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{BufRead, Write};
 
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 
 pub mod commands;
+pub mod drain;
 pub mod flags;
 pub mod global;
 pub mod lookup;
@@ -98,6 +99,8 @@ enum Leaf {
     EvalList,
     EvalStatus,
     NodeStatus,
+    NodeEligibility,
+    NodeDrain,
 }
 
 /// The commands without a group: name, command, summary (ronin's words).
@@ -180,13 +183,22 @@ const GROUPS: &[Group] = &[
     (
         "node",
         "Work with client nodes",
-        &[("status", Leaf::NodeStatus, "List the nodes or show one")],
+        &[
+            ("drain", Leaf::NodeDrain, "Drain a node or stop draining it"),
+            (
+                "eligibility",
+                Leaf::NodeEligibility,
+                "Let the scheduler use a node or not",
+            ),
+            ("status", Leaf::NodeStatus, "List the nodes or show one"),
+        ],
     ),
 ];
 
 /// Runs the CLI: runs a command and says how to exit, or says to run an
 /// agent. `env` reads environment variables (`main` passes the process
-/// environment; tests pass their own).
+/// environment; tests pass their own); `input` is what a confirmation
+/// reads (`main` passes stdin).
 ///
 /// No command and an unknown command print the usage and exit with 127; a
 /// group without a known subcommand prints the group's usage and exits with
@@ -195,6 +207,7 @@ const GROUPS: &[Group] = &[
 pub fn run<I, T>(
     args: I,
     env: &dyn Fn(&str) -> Option<String>,
+    input: &mut dyn BufRead,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Outcome
@@ -202,7 +215,13 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    run_os(args.into_iter().map(Into::into).collect(), env, out, err)
+    run_os(
+        args.into_iter().map(Into::into).collect(),
+        env,
+        input,
+        out,
+        err,
+    )
 }
 
 /// [`run`] on the arguments as collected: one copy of the logic, whatever
@@ -210,6 +229,7 @@ where
 fn run_os(
     args: Vec<OsString>,
     env: &dyn Fn(&str) -> Option<String>,
+    input: &mut dyn BufRead,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Outcome {
@@ -222,7 +242,7 @@ fn run_os(
         return Outcome::Exit(usage(out, err, &top_usage(), 0));
     }
     if let Some((name, leaf, about)) = TOP.iter().find(|(n, _, _)| *n == first) {
-        return dispatch(*leaf, name, about, words.collect(), env, out, err);
+        return dispatch(*leaf, name, about, words.collect(), env, input, out, err);
     }
     if let Some((group, summary, subs)) = GROUPS.iter().find(|(n, _, _)| *n == first) {
         let mut second = words
@@ -240,7 +260,7 @@ fn run_os(
         }
         if let Some((sub, leaf, about)) = subs.iter().find(|(n, _, _)| *n == second) {
             let name = format!("{group} {sub}");
-            return dispatch(*leaf, &name, about, words.collect(), env, out, err);
+            return dispatch(*leaf, &name, about, words.collect(), env, input, out, err);
         }
         // `job periodic -h` asks for help too.
         let code = u8::from(!second.split(' ').any(is_help));
@@ -254,12 +274,14 @@ fn is_help(word: &str) -> bool {
 }
 
 /// Parses a command's flags and runs it.
+#[allow(clippy::too_many_arguments)] // the command line, its environment and its three streams
 fn dispatch(
     leaf: Leaf,
     name: &str,
     about: &str,
     args: Vec<OsString>,
     env: &dyn Fn(&str) -> Option<String>,
+    input: &mut dyn BufRead,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Outcome {
@@ -351,6 +373,14 @@ fn dispatch(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::node_status(&a, env, out, err)),
         ),
+        Leaf::NodeEligibility => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::node_eligibility(&a, env, out, err)),
+        ),
+        Leaf::NodeDrain => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::node_drain(&a, env, input, out, err)),
+        ),
     }
 }
 
@@ -440,7 +470,7 @@ mod tests {
     fn run_args(args: &[&str]) -> (Outcome, String, String) {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = run(args, &|_| None, &mut out, &mut err);
+        let code = run(args, &|_| None, &mut std::io::empty(), &mut out, &mut err);
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -528,6 +558,18 @@ mod tests {
         );
     }
 
+    // req: CLI-002 (the node writes are commands: a usage error, no request,
+    // cli-nodes/eligibility-neither, drain-neither)
+    #[test]
+    fn node_writes_are_dispatched() {
+        let (code, _, err) = run_args(&["ronin", "node", "eligibility", "n1"]);
+        assert_eq!(code, Outcome::Exit(1));
+        assert!(err.starts_with(commands::ERR_ELIGIBILITY_FLAGS), "{err}");
+        let (code, _, err) = run_args(&["ronin", "node", "drain", "-yes", "n1"]);
+        assert_eq!(code, Outcome::Exit(1));
+        assert!(err.starts_with(commands::ERR_DRAIN_FLAGS), "{err}");
+    }
+
     #[test]
     fn unbuilt_commands_say_so() {
         let (code, out, err) = run_args(&["ronin", "status", "web"]);
@@ -574,7 +616,13 @@ mod tests {
     }
 
     fn run_outcome(args: &[&str], out: &mut Vec<u8>, err: &mut Vec<u8>) -> Outcome {
-        run(args.iter().copied(), &|_| None, out, err)
+        run(
+            args.iter().copied(),
+            &|_| None,
+            &mut std::io::empty(),
+            out,
+            err,
+        )
     }
 
     // req: ARC-1 (the agent command line, single-dash flags as Nomad's)
@@ -672,12 +720,24 @@ mod tests {
     fn write_failures_exit_non_zero() {
         let mut err = Vec::new();
         assert_eq!(
-            run(["ronin", "version"], &|_| None, &mut Broken, &mut err),
+            run(
+                ["ronin", "version"],
+                &|_| None,
+                &mut std::io::empty(),
+                &mut Broken,
+                &mut err
+            ),
             Outcome::Exit(1)
         );
         assert_eq!(String::from_utf8(err).unwrap(), "closed\n");
         assert_eq!(
-            run(["ronin", "--help"], &|_| None, &mut Broken, &mut Vec::new()),
+            run(
+                ["ronin", "--help"],
+                &|_| None,
+                &mut std::io::empty(),
+                &mut Broken,
+                &mut Vec::new()
+            ),
             Outcome::Exit(1)
         );
         Broken.flush().unwrap();

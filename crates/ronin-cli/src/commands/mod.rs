@@ -24,12 +24,15 @@ mod job_status;
 mod job_stop;
 mod job_validate;
 mod jobspec;
+mod node_drain;
+mod node_eligibility;
 mod node_status;
 pub(crate) mod status;
 
 use std::io::Write;
 
 use ronin_api::{ApiError, Client, Response};
+use ronin_structs::duration::parse_go_signed;
 use serde_json::Value;
 use tokio::runtime::Runtime;
 
@@ -62,10 +65,17 @@ pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
 pub use job_stop::{ERR_STOPPING, job_stop};
 pub use job_validate::{ERR_VALIDATING, VALIDATION_ERRORS, VALIDATION_OK, job_validate};
 pub use jobspec::{ERR_JOB_STRUCT, ERR_PARSE_JSON, UNEXPECTED_EOF};
-pub(crate) use node_status::node_table;
+pub use node_drain::{
+    DRAIN_NOT_CONFIRMED, ERR_DRAIN_FLAGS, ERR_DRAINING, ERR_PARSE_ANSWER, HELP_HINT_DRAIN,
+    node_drain,
+};
+pub use node_eligibility::{
+    ERR_ELIGIBILITY, ERR_ELIGIBILITY_FLAGS, HELP_HINT_ELIGIBILITY, node_eligibility,
+};
 pub use node_status::{
     ERR_NO_CLIENT, ERR_NODE_ARGS, ERR_QUERYING_NODES, HINT_NODE, HINT_NODES, NO_ALLOCS, node_status,
 };
+pub(crate) use node_status::{live, node_table};
 pub use status::status;
 pub(crate) use status::{date, job_table};
 
@@ -528,6 +538,56 @@ pub struct NodeStatusArgs {
     pub args: Vec<String>,
 }
 
+/// `node eligibility [options] <node>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct NodeEligibilityArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Let the scheduler place allocations on the node.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub enable: Option<bool>,
+    /// Keep the scheduler from placing new allocations on the node.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub disable: Option<bool>,
+    /// The node, by ID or prefix.
+    #[arg(value_name = "node")]
+    pub args: Vec<String>,
+}
+
+/// `node drain [options] <node>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct NodeDrainArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Start draining the node.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub enable: Option<bool>,
+    /// Stop draining the node.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub disable: Option<bool>,
+    /// Do not ask for confirmation.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub yes: Option<bool>,
+    /// Return once the drain is set instead of following it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub detach: Option<bool>,
+    /// How long the allocations may take to move before they are stopped
+    /// (a Go duration; one hour when not given).
+    #[arg(long, value_name = "duration", value_parser = parse_go_signed)]
+    pub deadline: Option<i64>,
+    /// The node, by ID or prefix.
+    #[arg(value_name = "node")]
+    pub args: Vec<String>,
+}
+
 /// The environment a command reads its variables from.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -654,6 +714,22 @@ fn job_lookup(
         .0
         .block_on(lookup::job_id(&conn.1, prefix, filter, ns.as_deref(), &tz))?;
     Ok((conn, id, ns))
+}
+
+/// Connects, looks the node `prefix` up ([`lookup::node_id`]) and reads it,
+/// as `node eligibility` and `node drain` do before they write
+/// (`cli-nodes/eligibility-enable`, `drain-detach`): the connection and
+/// the node's ID.
+fn node_lookup(
+    global: &Global,
+    prefix: &str,
+    env: Env<'_>,
+) -> Result<((Runtime, Client), String), CliError> {
+    let conn = connect(global, env).map_err(CliError::Failed)?;
+    let id = conn.0.block_on(lookup::node_id(&conn.1, prefix))?;
+    let path = format!("/v1/node/{id}");
+    get_value(&conn.0, &conn.1, &path, &[], ERR_QUERYING_NODES).map_err(CliError::Failed)?;
+    Ok((conn, id))
 }
 
 /// Prints `text` on stdout, then, with hints on, the hint `hint` names:
@@ -835,7 +911,7 @@ pub(crate) mod tests {
     fn ronin_env(args: &[&str], env: Env<'_>) -> (Outcome, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let words = std::iter::once("ronin").chain(args.iter().copied());
-        let code = crate::run(words, env, &mut out, &mut err);
+        let code = crate::run(words, env, &mut std::io::empty(), &mut out, &mut err);
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -2098,7 +2174,8 @@ pub(crate) mod tests {
         }
     }
 
-    struct Broken;
+    /// A stdout whose writes fail.
+    pub(crate) struct Broken;
 
     impl Write for Broken {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
