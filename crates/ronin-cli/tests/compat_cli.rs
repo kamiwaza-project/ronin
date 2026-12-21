@@ -1040,6 +1040,42 @@ fn drain_monitor_stops_on_complete() {
     assert_eq!(replay(&waiting, false, uuids, &[]), Vec::<String>::new());
 }
 
+// req: CLI-004 (a blocking allocation read that changed nothing reads the
+// node; a DrainStrategy gone while allocations run ends the drain monitor
+// with DRAIN_UNSET and exit 0; provisional, Q21)
+#[test]
+fn drain_monitor_stops_on_unset_drain() {
+    let (step, uuids) = recorded_step("cli-nodes", "drain-monitor-alloc");
+    let mut unset = step.clone();
+    let exchanges = unset["exchanges"].as_array_mut().unwrap();
+    let node = exchanges.last().unwrap().clone();
+    exchanges.truncate(5);
+    exchanges[4]["body"] = exchanges[3]["body"].clone();
+    exchanges.push(node);
+    exchanges[5]["query"] = "stale=".into();
+    let stdout: String = text(&step, "stdout")
+        .split_inclusive('\n')
+        .take(2)
+        .collect();
+    let id = text(&exchanges[5], "path")
+        .trim_start_matches("/v1/node/")
+        .to_owned();
+    let unset_text = ronin_cli::drain::DRAIN_UNSET;
+    unset["stdout"] = format!("{stdout}2000-01-01T00:00:00Z: Node \"{id}\" {unset_text}\n").into();
+    assert_eq!(replay(&unset, false, uuids, &[]), Vec::<String>::new());
+
+    // Still draining: the monitor goes on as recorded.
+    let mut quiet = step.clone();
+    let mut node = unset["exchanges"][5].clone();
+    let mut body: Value = serde_json::from_str(text(&node, "body")).unwrap();
+    body["DrainStrategy"] = serde_json::json!({"Deadline": 5_000_000_000_i64});
+    node["body"] = body.to_string().into();
+    let exchanges = quiet["exchanges"].as_array_mut().unwrap();
+    exchanges[4]["body"] = exchanges[3]["body"].clone();
+    exchanges.insert(5, node);
+    assert_eq!(replay(&quiet, false, uuids, &[]), Vec::<String>::new());
+}
+
 /// `step` ending after `keep` exchanges and `lines` lines of stdout, with
 /// exit 1 and `stderr`: a drain monitor that failed there.
 fn drain_failed(step: &Value, keep: usize, lines: usize, stderr: &str) -> Value {

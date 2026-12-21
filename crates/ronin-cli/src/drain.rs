@@ -14,6 +14,14 @@ use crate::commands::{ERR_QUERYING_NODES, Env, cell, live};
 use crate::monitor::{read, wait_on};
 use crate::report;
 
+/// After `Node "<id>" `: the node's `DrainStrategy` is gone while its
+/// allocations still run, for example a drain cancelled elsewhere; the
+/// monitor ends with exit 0.
+///
+/// Provisional (CLI core plan Q21): unrecorded; the reference's text is
+/// unknown.
+pub const DRAIN_UNSET: &str = "drain strategy unset while allocations run";
+
 /// Follows the drain of the node `id`, set at the Raft index `index`, and
 /// returns the exit code: 0 once the drain is complete
 /// (`cli-nodes/drain-monitor-alloc`, `drain-monitor-empty`). Each line
@@ -25,7 +33,9 @@ use crate::report;
 /// gone. So `Drain complete` is the last line, as recorded.
 ///
 /// Provisional (Q21), unrecorded: an allocation's first read is its
-/// baseline, so only later changes print; a failed read prints
+/// baseline, so only later changes print; a blocking allocation read that
+/// changed nothing reads the node (`?stale=`), and without a
+/// `DrainStrategy` the monitor ends with [`DRAIN_UNSET`]; a failed read prints
 /// [`ERR_QUERYING_NODES`] and the error, with exit 1, and so does an answer
 /// to block on without an index ([`crate::monitor::ERR_NO_INDEX`]).
 pub async fn drain_monitor(
@@ -58,7 +68,8 @@ async fn follow(
 
     let stale = [("stale", String::new())];
     let what = ERR_QUERYING_NODES;
-    let path = format!("/v1/node/{id}/allocations");
+    let node_path = format!("/v1/node/{id}");
+    let path = format!("{node_path}/allocations");
     let (mut allocs, mut at) = read(client.get(&path, &stale).await, what)?;
     let mut before: HashMap<String, Value> = HashMap::new();
     loop {
@@ -76,23 +87,34 @@ async fn follow(
             break;
         }
         let resp = client.get_blocking(&path, &stale, wait_on(at, what)?).await;
-        (allocs, at) = read(resp, what)?;
+        let (next, next_at) = read(resp, what)?;
+        // Nothing changed while it blocked: the drain may be gone.
+        if next == allocs && !draining(&read(client.get(&node_path, &stale).await, what)?.0) {
+            return emit(format!("Node \"{id}\" {DRAIN_UNSET}"));
+        }
+        (allocs, at) = (next, next_at);
     }
     emit(format!("All allocations on node \"{id}\" have stopped"))?;
 
-    let path = format!("/v1/node/{id}");
     let mut at = index;
     loop {
         let (node, next) = read(
-            client.get_blocking(&path, &stale, wait_on(at, what)?).await,
+            client
+                .get_blocking(&node_path, &stale, wait_on(at, what)?)
+                .await,
             what,
         )?;
-        if node.get("DrainStrategy").is_none_or(Value::is_null) {
+        if !draining(&node) {
             break;
         }
         at = next;
     }
     emit(format!("Drain complete for node {id}"))
+}
+
+/// Whether `node` still has a `DrainStrategy`.
+fn draining(node: &Value) -> bool {
+    node.get("DrainStrategy").is_some_and(|d| !d.is_null())
 }
 
 /// What changed from `old` to `new` of one allocation, in the recorded

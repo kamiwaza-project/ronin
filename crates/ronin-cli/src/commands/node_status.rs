@@ -32,7 +32,8 @@ pub const ERR_QUERYING_NODES: &str = "Error querying nodes:";
 
 /// More than one argument, or `-self` with one.
 ///
-/// Provisional (CLI core plan Q20): unrecorded; it follows `job status`.
+/// Provisional (CLI core plan Q20): unrecorded; after `job status`'s first
+/// line, without its help-hint line.
 pub const ERR_NODE_ARGS: &str = "This command takes either no arguments or one: <node>";
 
 /// `-self` when `GET /v1/agent/self` names no node (`stats.client.node_id`,
@@ -146,6 +147,7 @@ fn one(
             Ok(agent) => match agent
                 .pointer("/stats/client/node_id")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
             {
                 Some(id) => id.to_owned(),
                 None => return report(err, ERR_NO_CLIENT),

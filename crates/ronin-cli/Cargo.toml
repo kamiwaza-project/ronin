@@ -13,7 +13,7 @@ clap.workspace = true
 jiff.workspace = true
 ronin-api = { path = "../ronin-api" }
 ronin-gotemplate = { path = "../ronin-gotemplate" }
-ronin-structs = { path = "../ronin-structs" }
+ronin-structs.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 toml.workspace = true

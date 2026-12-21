@@ -1435,6 +1435,12 @@ pub(crate) mod tests {
         let (code, out, err) = node(&["-self"], vec![r#"{"stats":"<volatile>"}"#]);
         assert_eq!((code, out.as_str()), (Exit(1), ""));
         assert_eq!(err, "Error: the agent runs no client node\n");
+        let empty = r#"{"stats":{"client":{"node_id":""}}}"#;
+        let (code, _, err) = node(&["-self"], vec![empty, NODE_STUB, NODE, "[]"]);
+        assert_eq!(
+            (code, err.as_str()),
+            (Exit(1), "Error: the agent runs no client node\n")
+        );
         let (code, _, err) = node(&["-self"], vec!["HTTP/1.1 500 x\r\ndown"]);
         assert_eq!(code, Exit(1));
         assert!(
