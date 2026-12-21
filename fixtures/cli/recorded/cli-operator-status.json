@@ -1,0 +1,899 @@
+{
+  "name": "cli-operator-status",
+  "steps": [
+    {
+      "args": [
+        "operator",
+        "raft",
+        "list-peers"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":0,\"Servers\":[{\"Address\":\"00.00.0.0:0000\",\"ID\":\"<uuid:1>\",\"Leader\":true,\"Node\":\"nomad-reference.global\",\"RaftProtocol\":\"3\",\"Voter\":true}]}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/operator/raft/configuration",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "list-peers",
+      "stderr": "",
+      "stdout": "Node                    ID                                    Address         State   Voter  RaftProtocol\nnomad-reference.global  <uuid:1>  00.00.0.0:0000  leader  true   3\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "operator",
+        "raft",
+        "list-peers",
+        "-stale"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":0,\"Servers\":[{\"Address\":\"00.00.0.0:0000\",\"ID\":\"<uuid:1>\",\"Leader\":true,\"Node\":\"nomad-reference.global\",\"RaftProtocol\":\"3\",\"Voter\":true}]}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/operator/raft/configuration",
+          "query": "stale=",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "list-peers-stale",
+      "stderr": "",
+      "stdout": "Node                    ID                                    Address         State   Voter  RaftProtocol\nnomad-reference.global  <uuid:1>  00.00.0.0:0000  leader  true   3\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "operator",
+        "raft",
+        "remove-peer",
+        "-peer-id=nope"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "id \"nope\" was not found in the Raft configuration",
+          "headers": {
+            "content-type": "text/plain; charset=utf-8"
+          },
+          "method": "DELETE",
+          "path": "/v1/operator/raft/peer",
+          "query": "id=nope",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 500
+        }
+      ],
+      "exit": 1,
+      "name": "remove-peer-unknown",
+      "stderr": "Error removing peer: Unexpected response code: 500 (id \"nope\" was not found in the Raft configuration)\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "operator",
+        "raft",
+        "remove-peer"
+      ],
+      "env": {},
+      "exchanges": [],
+      "exit": 1,
+      "name": "remove-peer-no-flag",
+      "stderr": "Missing peer id required\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "operator",
+        "raft",
+        "transfer-leadership",
+        "-peer-id=nope"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "id must be a uuid: uuid string is wrong length",
+          "headers": {
+            "content-type": "text/plain; charset=utf-8"
+          },
+          "method": "PUT",
+          "path": "/v1/operator/raft/transfer-leadership",
+          "query": "id=nope",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 400
+        }
+      ],
+      "exit": 1,
+      "name": "transfer-leadership-unknown",
+      "stderr": "Error transferring leadership to peer: Unexpected response code: 400 (id must be a uuid: uuid string is wrong length)\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "operator",
+        "raft",
+        "transfer-leadership"
+      ],
+      "env": {},
+      "exchanges": [],
+      "exit": 1,
+      "name": "transfer-leadership-no-flag",
+      "stderr": "Error transferring leadership to peer: an address or id is required for the destination peer\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "operator",
+        "raft"
+      ],
+      "env": {},
+      "exchanges": [],
+      "exit": 1,
+      "name": "operator-raft",
+      "stderr": "",
+      "stdout": "Usage: nomad operator raft <subcommand> [options]\n\n  This command groups subcommands for interacting with Nomad's Raft subsystem.\n  The command can be used to verify Raft peers or in rare cases to recover\n  quorum by removing invalid peers.\n\n  List Raft peers:\n\n      $ nomad operator raft list-peers\n\n  Remove a Raft peer:\n\n      $ nomad operator raft remove-peer -peer-address \"IP:Port\"\n\n  Display info about the raft logs in the data directory:\n\n      $ nomad operator raft info /var/nomad/data\n\n  Display the log entries persisted in data dir in JSON format.\n\n      $ nomad operator raft logs /var/nomad/data\n\n  Display the server state obtained by replaying raft log entries\n  persisted in data dir in JSON format.\n\n      $ nomad operator raft state /var/nomad/data\n\n  Migrate the raft log store from BoltDB to WAL:\n\n      $ nomad operator raft migrate-backend /var/nomad/data\n\n  Please see the individual subcommand help for detailed usage information.\n\nSubcommands:\n    info                   Display info of the raft log\n    list-peers             Display the current Raft peer configuration\n    logs                   Display raft log content\n    migrate-backend        Migrate raft log store from BoltDB to WAL\n    remove-peer            Remove a Nomad server from the Raft configuration\n    state                  Display raft server state\n    transfer-leadership    Transfer leadership to a specified Nomad server\n",
+      "usage": true
+    },
+    {
+      "args": [
+        "operator"
+      ],
+      "env": {},
+      "exchanges": [],
+      "exit": 1,
+      "name": "operator",
+      "stderr": "",
+      "stdout": "Usage: nomad operator <subcommand> [options]\n\n  Provides cluster-level tools for Nomad operators, such as interacting with\n  the Raft subsystem. NOTE: Use this command with extreme caution, as improper\n  use could lead to a Nomad outage and even loss of data.\n\n  Please see the individual subcommand help for detailed usage information.\n\nSubcommands:\n    api             Query Nomad's HTTP API\n    autopilot       Provides tools for modifying Autopilot configuration\n    client-state    Dump the nomad client state\n    debug           Build a debug archive\n    gossip          Provides access to the Gossip protocol\n    metrics         Retrieve Nomad metrics\n    raft            Provides access to the Raft subsystem\n    root            Provides access to root encryption keys\n    scheduler       Provides access to the scheduler configuration\n    snapshot        Saves and inspects snapshots of Nomad server state\n    utilization     Generate a utilization reporting bundle\n",
+      "usage": true
+    },
+    {
+      "args": [
+        "status",
+        "web"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"host_volumes\":null,\"jobs\":[\"web\"],\"namespaces\":null,\"node_pools\":null,\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"web\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"CreateIndex\":11,\"Datacenters\":[\"*\"],\"ID\":\"web\",\"JobModifyIndex\":11,\"JobSummary\":{\"Children\":{\"Dead\":0,\"Pending\":0,\"Running\":0},\"CreateIndex\":11,\"JobID\":\"web\",\"ModifyIndex\":14,\"Namespace\":\"default\",\"Summary\":{\"g\":{\"Complete\":0,\"Failed\":0,\"Lost\":0,\"Queued\":0,\"Running\":1,\"Starting\":0,\"Unknown\":0}}},\"ModifyIndex\":17,\"Multiregion\":null,\"Name\":\"web\",\"Namespace\":\"default\",\"NodePool\":\"default\",\"ParameterizedJob\":false,\"ParentID\":\"\",\"Periodic\":false,\"Priority\":50,\"Status\":\"running\",\"StatusDescription\":\"\",\"Stop\":false,\"SubmitTime\":1000000000000000000,\"Type\":\"service\"}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/jobs",
+          "query": "per_page=20&prefix=web",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"Affinities\":null,\"AllAtOnce\":false,\"Constraints\":null,\"ConsulNamespace\":\"\",\"CreateIndex\":11,\"Datacenters\":[\"*\"],\"DispatchIdempotencyToken\":\"\",\"Dispatched\":false,\"ID\":\"web\",\"JobModifyIndex\":11,\"Meta\":null,\"ModifyIndex\":17,\"Multiregion\":null,\"Name\":\"web\",\"Namespace\":\"default\",\"NodePool\":\"default\",\"NomadTokenID\":\"\",\"ParameterizedJob\":null,\"ParentID\":\"\",\"Payload\":null,\"Periodic\":null,\"Priority\":50,\"Region\":\"global\",\"Spreads\":null,\"Stable\":true,\"Status\":\"running\",\"StatusDescription\":\"\",\"Stop\":false,\"SubmitTime\":1000000000000000000,\"TaskGroups\":[{\"Affinities\":null,\"Constraints\":null,\"Consul\":null,\"Count\":1,\"Disconnect\":null,\"EphemeralDisk\":{\"Migrate\":false,\"SizeMB\":300,\"Sticky\":false},\"HasPerAllocVolumes\":false,\"MaxClientDisconnect\":null,\"MaxRunDuration\":null,\"Meta\":null,\"Migrate\":{\"HealthCheck\":\"checks\",\"HealthyDeadline\":300000000000,\"MaxParallel\":1,\"MinHealthyTime\":10000000000},\"Name\":\"g\",\"Networks\":null,\"PreventRescheduleOnLost\":false,\"ReschedulePolicy\":{\"Attempts\":0,\"Delay\":30000000000,\"DelayFunction\":\"exponential\",\"Interval\":0,\"MaxDelay\":3600000000000,\"Unlimited\":true},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"Scaling\":null,\"Services\":null,\"ShutdownDelay\":null,\"Spreads\":null,\"StopAfterClientDisconnect\":null,\"Tasks\":[{\"Actions\":null,\"Affinities\":null,\"Artifacts\":null,\"CSIPluginConfig\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Consul\":null,\"DispatchPayload\":null,\"Driver\":\"raw_exec\",\"Env\":null,\"Identities\":null,\"Identity\":{\"Audience\":[\"nomadproject.io\"],\"ChangeMode\":\"\",\"ChangeSignal\":\"\",\"Env\":false,\"ExtraClaims\":null,\"File\":false,\"Filepath\":\"\",\"Name\":\"default\",\"ServiceName\":\"\",\"TTL\":0},\"KillSignal\":\"\",\"KillTimeout\":5000000000,\"Kind\":\"\",\"Leader\":false,\"Lifecycle\":null,\"LogConfig\":{\"Disabled\":false,\"MaxFileSizeMB\":10,\"MaxFiles\":10},\"Meta\":null,\"Name\":\"t\",\"Resources\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"ScalingPolicies\":null,\"Schedule\":null,\"Secrets\":null,\"Services\":null,\"ShutdownDelay\":0,\"Templates\":null,\"User\":\"\",\"Vault\":null,\"VolumeMounts\":null}],\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"task_states\",\"HealthyDeadline\":60000000000,\"MaxParallel\":1,\"MinHealthyTime\":1000000000,\"ProgressDeadline\":120000000000,\"Stagger\":30000000000},\"Volumes\":null}],\"Type\":\"service\",\"UI\":null,\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"\",\"HealthyDeadline\":0,\"MaxParallel\":1,\"MinHealthyTime\":0,\"ProgressDeadline\":0,\"Stagger\":30000000000},\"VaultNamespace\":\"\",\"Version\":0,\"VersionTag\":null}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"ClientDescription\":\"Tasks are running\",\"ClientStatus\":\"running\",\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"DeploymentStatus\":{\"Canary\":false,\"Healthy\":true,\"ModifyIndex\":15,\"Timestamp\":\"2000-01-01T00:00:00.999999999Z\"},\"DesiredDescription\":\"\",\"DesiredStatus\":\"run\",\"DesiredTransition\":{\"ForceReschedule\":null,\"Migrate\":null,\"MigrateDisablePlacement\":null,\"NoShutdownDelay\":null,\"Reschedule\":null},\"EvalID\":\"<uuid:2>\",\"FollowupEvalID\":\"\",\"ID\":\"<uuid:3>\",\"JobID\":\"web\",\"JobType\":\"service\",\"JobVersion\":0,\"ModifyIndex\":15,\"ModifyTime\":1000000000000000000,\"Name\":\"web.g[0]\",\"Namespace\":\"default\",\"NextAllocation\":\"\",\"NodeID\":\"<uuid:4>\",\"NodeName\":\"nomad-reference\",\"PreemptedAllocations\":null,\"PreemptedByAllocation\":\"\",\"RescheduleTracker\":null,\"TaskGroup\":\"g\",\"TaskStates\":{\"t\":{\"Events\":[{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task received by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Received\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{\"message\":\"Building Task Directory\"},\"DiskLimit\":0,\"DisplayMessage\":\"Building Task Directory\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"Building Task Directory\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Task Setup\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task started by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Started\",\"ValidationError\":\"\",\"VaultError\":\"\"}],\"Failed\":false,\"FinishedAt\":null,\"LastRestart\":null,\"Paused\":\"\",\"Restarts\":0,\"StartedAt\":\"2000-01-01T00:00:00.999999999Z\",\"State\":\"running\"}}}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/allocations",
+          "query": "all=false&namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"CreateIndex\":11,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"ID\":\"<uuid:2>\",\"JobID\":\"web\",\"JobModifyIndex\":11,\"ModifyIndex\":13,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PlanAnnotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":0,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":1,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"Priority\":50,\"QueuedAllocations\":{\"g\":0},\"SnapshotIndex\":11,\"Status\":\"complete\",\"TriggeredBy\":\"job-register\",\"Type\":\"service\"},{\"CreateIndex\":16,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"ID\":\"<uuid:6>\",\"JobID\":\"web\",\"ModifyIndex\":18,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PlanAnnotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":0,\"Disconnect\":0,\"Ignore\":1,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"Priority\":50,\"QueuedAllocations\":{\"g\":0},\"SnapshotIndex\":16,\"Status\":\"complete\",\"TriggeredBy\":\"deployment-watcher\",\"Type\":\"service\"}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/evaluations",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"EvalPriority\":50,\"ID\":\"<uuid:5>\",\"IsMultiregion\":false,\"JobCreateIndex\":11,\"JobID\":\"web\",\"JobModifyIndex\":11,\"JobSpecModifyIndex\":11,\"JobVersion\":0,\"ModifyIndex\":17,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"Status\":\"successful\",\"StatusDescription\":\"Deployment completed successfully\",\"TaskGroups\":{\"g\":{\"AutoPromote\":false,\"AutoRevert\":false,\"DesiredCanaries\":0,\"DesiredTotal\":1,\"HealthyAllocs\":1,\"PlacedAllocs\":1,\"PlacedCanaries\":null,\"ProgressDeadline\":120000000000,\"Promoted\":false,\"RequireProgressBy\":\"2000-01-01T00:00:00.999999999Z\",\"UnhealthyAllocs\":0}}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/deployment",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"Children\":{\"Dead\":0,\"Pending\":0,\"Running\":0},\"CreateIndex\":11,\"JobID\":\"web\",\"ModifyIndex\":14,\"Namespace\":\"default\",\"Summary\":{\"g\":{\"Complete\":0,\"Failed\":0,\"Lost\":0,\"Queued\":0,\"Running\":1,\"Starting\":0,\"Unknown\":0}}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "14",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/summary",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":{\"client\":{\"heartbeat_ttl\":\"<volatile>\",\"known_servers\":\"00.00.0.0:0000\",\"last_heartbeat\":\"<volatile>\",\"node_id\":\"<uuid:4>\",\"num_allocations\":\"<volatile>\"},\"nomad\":{\"bootstrap\":\"true\",\"known_regions\":\"1\",\"leader\":\"true\",\"leader_addr\":\"00.00.0.0:0000\",\"server\":\"true\"},\"raft\":{\"applied_index\":\"<volatile>\",\"commit_index\":\"<volatile>\",\"fsm_pending\":\"<volatile>\",\"last_contact\":\"<volatile>\",\"last_log_index\":\"<volatile>\",\"last_log_term\":\"2\",\"last_snapshot_index\":\"<volatile>\",\"last_snapshot_term\":\"0\",\"latest_configuration\":\"[{Suffrage:Voter ID:<uuid:1> Address:00.00.0.0:0000}]\",\"latest_configuration_index\":\"0\",\"logstore_backend\":\"boltdb\",\"num_peers\":\"0\",\"protocol_version\":\"3\",\"protocol_version_max\":\"3\",\"protocol_version_min\":\"0\",\"snapshot_version_max\":\"1\",\"snapshot_version_min\":\"0\",\"state\":\"Leader\",\"term\":\"2\"},\"runtime\":{\"arch\":\"arm64\",\"cpu_count\":\"10\",\"goroutines\":\"<volatile>\",\"kernel.name\":\"linux\",\"max_procs\":\"10\",\"version\":\"go1.27.1\"},\"serf\":{\"coordinate_resets\":\"0\",\"encrypted\":\"false\",\"event_queue\":\"0\",\"event_time\":\"1\",\"failed\":\"0\",\"health_score\":\"0\",\"intent_queue\":\"0\",\"left\":\"0\",\"member_time\":\"1\",\"members\":\"1\",\"query_queue\":\"0\",\"query_time\":\"1\"}}}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "status-job",
+      "stderr": "\n\n==> View job details and metrics in the Web UI: <cli-addr>/ui/jobs/web@default\n",
+      "stdout": "ID            = web\nName          = web\nSubmit Date   = 2000-01-01T00:00:00Z\nType          = service\nPriority      = 50\nDatacenters   = *\nNamespace     = default\nNode Pool     = default\nStatus        = running\nPeriodic      = false\nParameterized = false\n\nSummary\nTask Group  Queued  Starting  Running  Failed  Complete  Lost  Unknown\ng           0       0         1        0       0         0     0\n\nLatest Deployment\nID          = <id8:5>\nStatus      = successful\nDescription = Deployment completed successfully\n\nDeployed\nTask Group  Desired  Placed  Healthy  Unhealthy  Progress Deadline\ng           1        1       1        0          2000-01-01T00:00:00Z\n\nAllocations\nID  Node ID  Task Group  Version  Desired  Status  Created  Modified\n<id8:3>  <id8:4>  g  0  run  running  <ago>  <ago>\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "we"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"host_volumes\":null,\"jobs\":[\"web\"],\"namespaces\":null,\"node_pools\":null,\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"we\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"CreateIndex\":11,\"Datacenters\":[\"*\"],\"ID\":\"web\",\"JobModifyIndex\":11,\"JobSummary\":{\"Children\":{\"Dead\":0,\"Pending\":0,\"Running\":0},\"CreateIndex\":11,\"JobID\":\"web\",\"ModifyIndex\":14,\"Namespace\":\"default\",\"Summary\":{\"g\":{\"Complete\":0,\"Failed\":0,\"Lost\":0,\"Queued\":0,\"Running\":1,\"Starting\":0,\"Unknown\":0}}},\"ModifyIndex\":17,\"Multiregion\":null,\"Name\":\"web\",\"Namespace\":\"default\",\"NodePool\":\"default\",\"ParameterizedJob\":false,\"ParentID\":\"\",\"Periodic\":false,\"Priority\":50,\"Status\":\"running\",\"StatusDescription\":\"\",\"Stop\":false,\"SubmitTime\":1000000000000000000,\"Type\":\"service\"}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/jobs",
+          "query": "per_page=20&prefix=we",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"Affinities\":null,\"AllAtOnce\":false,\"Constraints\":null,\"ConsulNamespace\":\"\",\"CreateIndex\":11,\"Datacenters\":[\"*\"],\"DispatchIdempotencyToken\":\"\",\"Dispatched\":false,\"ID\":\"web\",\"JobModifyIndex\":11,\"Meta\":null,\"ModifyIndex\":17,\"Multiregion\":null,\"Name\":\"web\",\"Namespace\":\"default\",\"NodePool\":\"default\",\"NomadTokenID\":\"\",\"ParameterizedJob\":null,\"ParentID\":\"\",\"Payload\":null,\"Periodic\":null,\"Priority\":50,\"Region\":\"global\",\"Spreads\":null,\"Stable\":true,\"Status\":\"running\",\"StatusDescription\":\"\",\"Stop\":false,\"SubmitTime\":1000000000000000000,\"TaskGroups\":[{\"Affinities\":null,\"Constraints\":null,\"Consul\":null,\"Count\":1,\"Disconnect\":null,\"EphemeralDisk\":{\"Migrate\":false,\"SizeMB\":300,\"Sticky\":false},\"HasPerAllocVolumes\":false,\"MaxClientDisconnect\":null,\"MaxRunDuration\":null,\"Meta\":null,\"Migrate\":{\"HealthCheck\":\"checks\",\"HealthyDeadline\":300000000000,\"MaxParallel\":1,\"MinHealthyTime\":10000000000},\"Name\":\"g\",\"Networks\":null,\"PreventRescheduleOnLost\":false,\"ReschedulePolicy\":{\"Attempts\":0,\"Delay\":30000000000,\"DelayFunction\":\"exponential\",\"Interval\":0,\"MaxDelay\":3600000000000,\"Unlimited\":true},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"Scaling\":null,\"Services\":null,\"ShutdownDelay\":null,\"Spreads\":null,\"StopAfterClientDisconnect\":null,\"Tasks\":[{\"Actions\":null,\"Affinities\":null,\"Artifacts\":null,\"CSIPluginConfig\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Consul\":null,\"DispatchPayload\":null,\"Driver\":\"raw_exec\",\"Env\":null,\"Identities\":null,\"Identity\":{\"Audience\":[\"nomadproject.io\"],\"ChangeMode\":\"\",\"ChangeSignal\":\"\",\"Env\":false,\"ExtraClaims\":null,\"File\":false,\"Filepath\":\"\",\"Name\":\"default\",\"ServiceName\":\"\",\"TTL\":0},\"KillSignal\":\"\",\"KillTimeout\":5000000000,\"Kind\":\"\",\"Leader\":false,\"Lifecycle\":null,\"LogConfig\":{\"Disabled\":false,\"MaxFileSizeMB\":10,\"MaxFiles\":10},\"Meta\":null,\"Name\":\"t\",\"Resources\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"ScalingPolicies\":null,\"Schedule\":null,\"Secrets\":null,\"Services\":null,\"ShutdownDelay\":0,\"Templates\":null,\"User\":\"\",\"Vault\":null,\"VolumeMounts\":null}],\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"task_states\",\"HealthyDeadline\":60000000000,\"MaxParallel\":1,\"MinHealthyTime\":1000000000,\"ProgressDeadline\":120000000000,\"Stagger\":30000000000},\"Volumes\":null}],\"Type\":\"service\",\"UI\":null,\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"\",\"HealthyDeadline\":0,\"MaxParallel\":1,\"MinHealthyTime\":0,\"ProgressDeadline\":0,\"Stagger\":30000000000},\"VaultNamespace\":\"\",\"Version\":0,\"VersionTag\":null}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"ClientDescription\":\"Tasks are running\",\"ClientStatus\":\"running\",\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"DeploymentStatus\":{\"Canary\":false,\"Healthy\":true,\"ModifyIndex\":15,\"Timestamp\":\"2000-01-01T00:00:00.999999999Z\"},\"DesiredDescription\":\"\",\"DesiredStatus\":\"run\",\"DesiredTransition\":{\"ForceReschedule\":null,\"Migrate\":null,\"MigrateDisablePlacement\":null,\"NoShutdownDelay\":null,\"Reschedule\":null},\"EvalID\":\"<uuid:2>\",\"FollowupEvalID\":\"\",\"ID\":\"<uuid:3>\",\"JobID\":\"web\",\"JobType\":\"service\",\"JobVersion\":0,\"ModifyIndex\":15,\"ModifyTime\":1000000000000000000,\"Name\":\"web.g[0]\",\"Namespace\":\"default\",\"NextAllocation\":\"\",\"NodeID\":\"<uuid:4>\",\"NodeName\":\"nomad-reference\",\"PreemptedAllocations\":null,\"PreemptedByAllocation\":\"\",\"RescheduleTracker\":null,\"TaskGroup\":\"g\",\"TaskStates\":{\"t\":{\"Events\":[{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task received by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Received\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{\"message\":\"Building Task Directory\"},\"DiskLimit\":0,\"DisplayMessage\":\"Building Task Directory\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"Building Task Directory\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Task Setup\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task started by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Started\",\"ValidationError\":\"\",\"VaultError\":\"\"}],\"Failed\":false,\"FinishedAt\":null,\"LastRestart\":null,\"Paused\":\"\",\"Restarts\":0,\"StartedAt\":\"2000-01-01T00:00:00.999999999Z\",\"State\":\"running\"}}}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/allocations",
+          "query": "all=false&namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"CreateIndex\":11,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"ID\":\"<uuid:2>\",\"JobID\":\"web\",\"JobModifyIndex\":11,\"ModifyIndex\":13,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PlanAnnotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":0,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":1,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"Priority\":50,\"QueuedAllocations\":{\"g\":0},\"SnapshotIndex\":11,\"Status\":\"complete\",\"TriggeredBy\":\"job-register\",\"Type\":\"service\"},{\"CreateIndex\":16,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"ID\":\"<uuid:6>\",\"JobID\":\"web\",\"ModifyIndex\":18,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PlanAnnotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":0,\"Disconnect\":0,\"Ignore\":1,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":0,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"Priority\":50,\"QueuedAllocations\":{\"g\":0},\"SnapshotIndex\":16,\"Status\":\"complete\",\"TriggeredBy\":\"deployment-watcher\",\"Type\":\"service\"}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/evaluations",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"EvalPriority\":50,\"ID\":\"<uuid:5>\",\"IsMultiregion\":false,\"JobCreateIndex\":11,\"JobID\":\"web\",\"JobModifyIndex\":11,\"JobSpecModifyIndex\":11,\"JobVersion\":0,\"ModifyIndex\":17,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"Status\":\"successful\",\"StatusDescription\":\"Deployment completed successfully\",\"TaskGroups\":{\"g\":{\"AutoPromote\":false,\"AutoRevert\":false,\"DesiredCanaries\":0,\"DesiredTotal\":1,\"HealthyAllocs\":1,\"PlacedAllocs\":1,\"PlacedCanaries\":null,\"ProgressDeadline\":120000000000,\"Promoted\":false,\"RequireProgressBy\":\"2000-01-01T00:00:00.999999999Z\",\"UnhealthyAllocs\":0}}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/deployment",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"Children\":{\"Dead\":0,\"Pending\":0,\"Running\":0},\"CreateIndex\":11,\"JobID\":\"web\",\"ModifyIndex\":14,\"Namespace\":\"default\",\"Summary\":{\"g\":{\"Complete\":0,\"Failed\":0,\"Lost\":0,\"Queued\":0,\"Running\":1,\"Starting\":0,\"Unknown\":0}}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "14",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/job/web/summary",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":{\"client\":{\"heartbeat_ttl\":\"<volatile>\",\"known_servers\":\"00.00.0.0:0000\",\"last_heartbeat\":\"<volatile>\",\"node_id\":\"<uuid:4>\",\"num_allocations\":\"<volatile>\"},\"nomad\":{\"bootstrap\":\"true\",\"known_regions\":\"1\",\"leader\":\"true\",\"leader_addr\":\"00.00.0.0:0000\",\"server\":\"true\"},\"raft\":{\"applied_index\":\"<volatile>\",\"commit_index\":\"<volatile>\",\"fsm_pending\":\"<volatile>\",\"last_contact\":\"<volatile>\",\"last_log_index\":\"<volatile>\",\"last_log_term\":\"2\",\"last_snapshot_index\":\"<volatile>\",\"last_snapshot_term\":\"0\",\"latest_configuration\":\"[{Suffrage:Voter ID:<uuid:1> Address:00.00.0.0:0000}]\",\"latest_configuration_index\":\"0\",\"logstore_backend\":\"boltdb\",\"num_peers\":\"0\",\"protocol_version\":\"3\",\"protocol_version_max\":\"3\",\"protocol_version_min\":\"0\",\"snapshot_version_max\":\"1\",\"snapshot_version_min\":\"0\",\"state\":\"Leader\",\"term\":\"2\"},\"runtime\":{\"arch\":\"arm64\",\"cpu_count\":\"10\",\"goroutines\":\"<volatile>\",\"kernel.name\":\"linux\",\"max_procs\":\"10\",\"version\":\"go1.27.1\"},\"serf\":{\"coordinate_resets\":\"0\",\"encrypted\":\"false\",\"event_queue\":\"0\",\"event_time\":\"1\",\"failed\":\"0\",\"health_score\":\"0\",\"intent_queue\":\"0\",\"left\":\"0\",\"member_time\":\"1\",\"members\":\"1\",\"query_queue\":\"0\",\"query_time\":\"1\"}}}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "status-job-prefix",
+      "stderr": "\n\n==> View job details and metrics in the Web UI: <cli-addr>/ui/jobs/web@default\n",
+      "stdout": "ID            = web\nName          = web\nSubmit Date   = 2000-01-01T00:00:00Z\nType          = service\nPriority      = 50\nDatacenters   = *\nNamespace     = default\nNode Pool     = default\nStatus        = running\nPeriodic      = false\nParameterized = false\n\nSummary\nTask Group  Queued  Starting  Running  Failed  Complete  Lost  Unknown\ng           0       0         1        0       0         0     0\n\nLatest Deployment\nID          = <id8:5>\nStatus      = successful\nDescription = Deployment completed successfully\n\nDeployed\nTask Group  Desired  Placed  Healthy  Unhealthy  Progress Deadline\ng           1        1       1        0          2000-01-01T00:00:00Z\n\nAllocations\nID  Node ID  Task Group  Version  Desired  Status  Created  Modified\n<id8:3>  <id8:4>  g  0  run  running  <ago>  <ago>\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "<id8:4>"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"allocs\":null,\"deployment\":null,\"evals\":null,\"host_volumes\":null,\"jobs\":null,\"namespaces\":null,\"node_pools\":null,\"nodes\":[\"<uuid:4>\"],\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"allocs\":false,\"deployment\":false,\"evals\":false,\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"nodes\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"<id8:4>\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"Address\":\"00.00.0.0\",\"CreateIndex\":8,\"Datacenter\":\"dc1\",\"Drain\":false,\"Drivers\":{\"docker\":{\"Attributes\":{},\"Detected\":false,\"HealthDescription\":\"Failed to connect to docker daemon\",\"Healthy\":false,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"exec\":{\"Attributes\":{\"driver.exec\":\"true\"},\"Detected\":true,\"HealthDescription\":\"Healthy\",\"Healthy\":true,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"java\":{\"Attributes\":{},\"Detected\":false,\"HealthDescription\":\"\",\"Healthy\":false,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"qemu\":{\"Attributes\":{},\"Detected\":false,\"HealthDescription\":\"\",\"Healthy\":false,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"raw_exec\":{\"Attributes\":{\"driver.raw_exec\":\"true\"},\"Detected\":true,\"HealthDescription\":\"Healthy\",\"Healthy\":true,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"}},\"HostVolumes\":{},\"ID\":\"<uuid:4>\",\"LastDrain\":null,\"ModifyIndex\":10,\"Name\":\"nomad-reference\",\"NodeClass\":\"\",\"NodePool\":\"default\",\"SchedulingEligibility\":\"eligible\",\"Status\":\"ready\",\"StatusDescription\":\"\",\"Version\":\"2.0.7\"}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "15",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/nodes",
+          "query": "prefix=<id8:4>",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"Attributes\":{\"cpu.arch\":\"arm64\",\"cpu.numcores\":\"10\",\"cpu.reservablecores\":\"10\",\"cpu.totalcompute\":\"4000\",\"cpu.usablecompute\":\"4000\",\"driver.exec\":\"1\",\"driver.raw_exec\":\"1\",\"kernel.arch\":\"aarch64\",\"kernel.landlock\":\"v8\",\"kernel.name\":\"linux\",\"kernel.version\":\"7.0.12-201.fc44.aarch64\",\"memory.totalbytes\":\"12494864384\",\"nomad.bridge.hairpin_mode\":\"false\",\"nomad.revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"nomad.service_discovery\":\"true\",\"nomad.version\":\"2.0.7\",\"numa.node.count\":\"1\",\"numa.node0.cores\":\"0-9\",\"os.cgroups.version\":\"2\",\"os.signals\":\"SIGABRT,SIGALRM,SIGBUS,SIGCONT,SIGFPE,SIGHUP,SIGILL,SIGINT,SIGIO,SIGIOT,SIGKILL,SIGNULL,SIGPIPE,SIGPROF,SIGQUIT,SIGSEGV,SIGSTOP,SIGSYS,SIGTERM,SIGTRAP,SIGTSTP,SIGTTIN,SIGTTOU,SIGUSR1,SIGUSR2,SIGWINCH,SIGXCPU,SIGXFSZ\",\"plugins.host_volume.mkdir.version\":\"0.0.1\",\"plugins.secrets.nomad.version\":\"1.0.0\",\"plugins.secrets.vault.version\":\"1.0.0\",\"unique.advertise.address\":\"00.00.0.0:0000\",\"unique.host_id\":\"<uuid:7>\",\"unique.hostname\":\"nomad-reference\",\"unique.network.ip-address\":\"127.0.0.1\",\"unique.storage.bytestotal\":\"99162456064\",\"unique.storage.volume\":\"overlay\"},\"CSIControllerPlugins\":{},\"CSINodePlugins\":{},\"CgroupParent\":\"nomad.slice\",\"ComputedClass\":\"<volatile>\",\"CreateIndex\":8,\"Datacenter\":\"dc1\",\"Drain\":false,\"DrainStrategy\":null,\"Drivers\":{\"docker\":{\"Attributes\":{},\"Detected\":false,\"HealthDescription\":\"Failed to connect to docker daemon\",\"Healthy\":false,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"exec\":{\"Attributes\":{\"driver.exec\":\"true\"},\"Detected\":true,\"HealthDescription\":\"Healthy\",\"Healthy\":true,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"java\":{\"Attributes\":{},\"Detected\":false,\"HealthDescription\":\"\",\"Healthy\":false,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"qemu\":{\"Attributes\":{},\"Detected\":false,\"HealthDescription\":\"\",\"Healthy\":false,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"},\"raw_exec\":{\"Attributes\":{\"driver.raw_exec\":\"true\"},\"Detected\":true,\"HealthDescription\":\"Healthy\",\"Healthy\":true,\"UpdateTime\":\"2000-01-01T00:00:00.999999999Z\"}},\"Events\":[{\"CreateIndex\":0,\"Details\":null,\"Message\":\"Node registered\",\"Subsystem\":\"Cluster\",\"Timestamp\":\"2000-01-01T00:00:00Z\"}],\"GCVolumesOnNodeGC\":false,\"HTTPAddr\":\"00.00.0.0:0000\",\"HostNetworks\":null,\"HostVolumes\":{},\"ID\":\"<uuid:4>\",\"IdentitySigningKeyID\":\"<uuid:8>\",\"LastAllocUpdateIndex\":15,\"LastDrain\":null,\"LastMissedHeartbeatIndex\":0,\"Links\":{},\"Meta\":{\"connect.gateway_image\":\"docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}\",\"connect.log_level\":\"info\",\"connect.proxy_concurrency\":\"1\",\"connect.sidecar_image\":\"docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}\",\"connect.transparent_proxy.default_outbound_port\":\"15001\",\"connect.transparent_proxy.default_uid\":\"101\"},\"ModifyIndex\":10,\"Name\":\"nomad-reference\",\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NodeResources\":{\"Cpu\":{\"CpuShares\":4000,\"ReservableCpuCores\":[0,1,2,3,4,5,6,7,8,9],\"TotalCpuCores\":10},\"Devices\":null,\"Disk\":{\"DiskMB\":94568},\"MaxDynamicPort\":32000,\"Memory\":{\"MemoryMB\":11916},\"MinDynamicPort\":20000,\"Networks\":[{\"Mode\":\"bridge\"},{\"CIDR\":\"127.0.0.1/32\",\"Device\":\"lo\",\"IP\":\"127.0.0.1\",\"MBits\":1000,\"Mode\":\"host\"},{\"CIDR\":\"::1/128\",\"Device\":\"lo\",\"IP\":\"::1\",\"MBits\":1000,\"Mode\":\"host\"}],\"NodeNetworks\":[{\"Addresses\":null,\"Device\":\"\",\"MacAddress\":\"\",\"Mode\":\"bridge\",\"Speed\":0},{\"Addresses\":[{\"Address\":\"127.0.0.1\",\"Alias\":\"default\",\"Family\":\"ipv4\",\"Gateway\":\"\",\"ReservedPorts\":\"\"},{\"Address\":\"::1\",\"Alias\":\"default\",\"Family\":\"ipv6\",\"Gateway\":\"\",\"ReservedPorts\":\"\"}],\"Device\":\"lo\",\"MacAddress\":\"\",\"Mode\":\"host\",\"Speed\":1000}],\"Processors\":{\"Topology\":{\"Cores\":[{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":0,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":1,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":2,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":3,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":4,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":5,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":6,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":7,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":8,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0},{\"BaseSpeed\":0,\"Disable\":false,\"Grade\":true,\"GuessSpeed\":0,\"ID\":9,\"MaxSpeed\":0,\"NodeID\":0,\"SocketID\":0}],\"Distances\":null,\"Nodes\":[0],\"OverrideTotalCompute\":4000,\"OverrideWitholdCompute\":0}}},\"ReservedResources\":{\"Cpu\":{\"CpuShares\":0,\"ReservedCpuCores\":null},\"Disk\":{\"DiskMB\":0},\"Memory\":{\"MemoryMB\":0},\"Networks\":{\"ReservedHostPorts\":\"\"}},\"SchedulingEligibility\":\"eligible\",\"SecretID\":\"\",\"Status\":\"ready\",\"StatusDescription\":\"\",\"StatusUpdatedAt\":0,\"TLSEnabled\":false}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "10",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/node/<uuid:4>",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"AllocModifyIndex\":12,\"AllocatedResources\":{\"Shared\":{\"DiskMB\":300,\"Networks\":null,\"Ports\":null},\"TaskLifecycles\":{\"t\":null},\"Tasks\":{\"t\":{\"Cpu\":{\"CpuShares\":50,\"ReservedCores\":null},\"Devices\":null,\"Memory\":{\"MemoryMB\":32,\"MemoryMaxMB\":0},\"Networks\":null}}},\"ClientDescription\":\"Tasks are running\",\"ClientStatus\":\"running\",\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"DeploymentStatus\":{\"Canary\":false,\"Healthy\":true,\"ModifyIndex\":15,\"Timestamp\":\"2000-01-01T00:00:00.999999999Z\"},\"DesiredStatus\":\"run\",\"EvalID\":\"<uuid:2>\",\"ID\":\"<uuid:3>\",\"Job\":{\"Affinities\":null,\"AllAtOnce\":false,\"Constraints\":null,\"ConsulNamespace\":\"\",\"CreateIndex\":11,\"Datacenters\":[\"*\"],\"DispatchIdempotencyToken\":\"\",\"Dispatched\":false,\"ID\":\"web\",\"JobModifyIndex\":11,\"Meta\":null,\"ModifyIndex\":11,\"Multiregion\":null,\"Name\":\"web\",\"Namespace\":\"default\",\"NodePool\":\"default\",\"NomadTokenID\":\"\",\"ParameterizedJob\":null,\"ParentID\":\"\",\"Payload\":null,\"Periodic\":null,\"Priority\":50,\"Region\":\"global\",\"Spreads\":null,\"Stable\":false,\"Status\":\"pending\",\"StatusDescription\":\"\",\"Stop\":false,\"SubmitTime\":1000000000000000000,\"TaskGroups\":[{\"Affinities\":null,\"Constraints\":null,\"Consul\":null,\"Count\":1,\"Disconnect\":null,\"EphemeralDisk\":{\"Migrate\":false,\"SizeMB\":300,\"Sticky\":false},\"HasPerAllocVolumes\":false,\"MaxClientDisconnect\":null,\"MaxRunDuration\":null,\"Meta\":null,\"Migrate\":{\"HealthCheck\":\"checks\",\"HealthyDeadline\":300000000000,\"MaxParallel\":1,\"MinHealthyTime\":10000000000},\"Name\":\"g\",\"Networks\":null,\"PreventRescheduleOnLost\":false,\"ReschedulePolicy\":{\"Attempts\":0,\"Delay\":30000000000,\"DelayFunction\":\"exponential\",\"Interval\":0,\"MaxDelay\":3600000000000,\"Unlimited\":true},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"Scaling\":null,\"Services\":null,\"ShutdownDelay\":null,\"Spreads\":null,\"StopAfterClientDisconnect\":null,\"Tasks\":[{\"Actions\":null,\"Affinities\":null,\"Artifacts\":null,\"CSIPluginConfig\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Consul\":null,\"DispatchPayload\":null,\"Driver\":\"raw_exec\",\"Env\":null,\"Identities\":null,\"Identity\":{\"Audience\":[\"nomadproject.io\"],\"ChangeMode\":\"\",\"ChangeSignal\":\"\",\"Env\":false,\"ExtraClaims\":null,\"File\":false,\"Filepath\":\"\",\"Name\":\"default\",\"ServiceName\":\"\",\"TTL\":0},\"KillSignal\":\"\",\"KillTimeout\":5000000000,\"Kind\":\"\",\"Leader\":false,\"Lifecycle\":null,\"LogConfig\":{\"Disabled\":false,\"MaxFileSizeMB\":10,\"MaxFiles\":10},\"Meta\":null,\"Name\":\"t\",\"Resources\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"ScalingPolicies\":null,\"Schedule\":null,\"Secrets\":null,\"Services\":null,\"ShutdownDelay\":0,\"Templates\":null,\"User\":\"\",\"Vault\":null,\"VolumeMounts\":null}],\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"task_states\",\"HealthyDeadline\":60000000000,\"MaxParallel\":1,\"MinHealthyTime\":1000000000,\"ProgressDeadline\":120000000000,\"Stagger\":30000000000},\"Volumes\":null}],\"Type\":\"service\",\"UI\":null,\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"\",\"HealthyDeadline\":0,\"MaxParallel\":1,\"MinHealthyTime\":0,\"ProgressDeadline\":0,\"Stagger\":30000000000},\"VaultNamespace\":\"\",\"Version\":0,\"VersionTag\":null},\"JobID\":\"web\",\"Metrics\":{\"AllocationTime\":0,\"ClassExhausted\":null,\"ClassFiltered\":null,\"CoalescedFailures\":0,\"ConstraintFiltered\":null,\"DimensionExhausted\":null,\"NodePool\":\"default\",\"NodesAvailable\":{\"dc1\":1},\"NodesEvaluated\":1,\"NodesExhausted\":0,\"NodesFiltered\":0,\"NodesInPool\":1,\"QuotaExhausted\":null,\"ResourcesExhausted\":null,\"ScoreMetaData\":[{\"NodeID\":\"<uuid:4>\",\"NormScore\":0.019186934086239345,\"Scores\":{\"binpack\":0.019186934086239345,\"job-anti-affinity\":0.0,\"node-affinity\":0.0,\"node-reschedule-penalty\":0.0}}],\"Scores\":null},\"ModifyIndex\":15,\"ModifyTime\":1000000000000000000,\"Name\":\"web.g[0]\",\"Namespace\":\"default\",\"NetworkStatus\":{\"Address\":\"\",\"AddressIPv6\":\"\",\"DNS\":null,\"InterfaceName\":\"\"},\"NodeID\":\"<uuid:4>\",\"NodeName\":\"nomad-reference\",\"Resources\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":300,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":32,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"SharedResources\":{\"CPU\":0,\"Cores\":0,\"Devices\":null,\"DiskMB\":300,\"IOPS\":0,\"MemoryMB\":0,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"SigningKeyID\":\"<uuid:8>\",\"TaskGroup\":\"g\",\"TaskResources\":{\"t\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0}},\"TaskStates\":{\"t\":{\"Events\":[{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task received by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Received\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{\"message\":\"Building Task Directory\"},\"DiskLimit\":0,\"DisplayMessage\":\"Building Task Directory\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"Building Task Directory\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Task Setup\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task started by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Started\",\"ValidationError\":\"\",\"VaultError\":\"\"}],\"Failed\":false,\"FinishedAt\":null,\"LastRestart\":null,\"Paused\":\"\",\"Restarts\":0,\"StartedAt\":\"2000-01-01T00:00:00.999999999Z\",\"State\":\"running\"}}}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "15",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/node/<uuid:4>/allocations",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"AllocDirStats\":{\"Available\":0,\"Device\":\"\",\"InodesUsedPercent\":0,\"Mountpoint\":\"\",\"Size\":99162456064,\"Used\":0,\"UsedPercent\":0},\"CPU\":[{\"CPU\":\"cpu0\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu1\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu2\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu3\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu4\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu5\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu6\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu7\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu8\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0},{\"CPU\":\"cpu9\",\"Idle\":0,\"System\":0,\"TotalPercent\":0,\"TotalTicks\":0,\"User\":0}],\"CPUTicksConsumed\":0,\"DeviceStats\":null,\"DiskStats\":null,\"Memory\":{\"Available\":0,\"Free\":0,\"Total\":12494864384,\"Used\":0},\"Timestamp\":1000000000000000000,\"Uptime\":0}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/client/stats",
+          "query": "node_id=<uuid:4>",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"ResourceUsage\":{\"CpuStats\":{\"Measured\":[\"System Mode\",\"User Mode\",\"Percent\"],\"Percent\":0.0,\"SystemMode\":0.0,\"ThrottledPeriods\":0,\"ThrottledTime\":0,\"TotalTicks\":0,\"UserMode\":0.0},\"DeviceStats\":[],\"MemoryStats\":{\"Cache\":0,\"KernelMaxUsage\":0,\"KernelUsage\":0,\"MappedFile\":0,\"MaxUsage\":0,\"Measured\":[\"RSS\",\"Swap\"],\"RSS\":0,\"Swap\":0,\"Usage\":0}},\"Tasks\":{\"t\":{\"Pids\":\"<volatile>\",\"ResourceUsage\":{\"CpuStats\":{\"Measured\":[\"System Mode\",\"User Mode\",\"Percent\"],\"Percent\":0.0,\"SystemMode\":0.0,\"ThrottledPeriods\":0,\"ThrottledTime\":0,\"TotalTicks\":0,\"UserMode\":0.0},\"DeviceStats\":null,\"MemoryStats\":{\"Cache\":0,\"KernelMaxUsage\":0,\"KernelUsage\":0,\"MappedFile\":0,\"MaxUsage\":0,\"Measured\":[\"RSS\",\"Swap\"],\"RSS\":0,\"Swap\":0,\"Usage\":0}},\"Timestamp\":1000000000000000000}},\"Timestamp\":1000000000000000000}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/client/allocation/<uuid:3>/stats",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":{\"client\":{\"heartbeat_ttl\":\"<volatile>\",\"known_servers\":\"00.00.0.0:0000\",\"last_heartbeat\":\"<volatile>\",\"node_id\":\"<uuid:4>\",\"num_allocations\":\"<volatile>\"},\"nomad\":{\"bootstrap\":\"true\",\"known_regions\":\"1\",\"leader\":\"true\",\"leader_addr\":\"00.00.0.0:0000\",\"server\":\"true\"},\"raft\":{\"applied_index\":\"<volatile>\",\"commit_index\":\"<volatile>\",\"fsm_pending\":\"<volatile>\",\"last_contact\":\"<volatile>\",\"last_log_index\":\"<volatile>\",\"last_log_term\":\"2\",\"last_snapshot_index\":\"<volatile>\",\"last_snapshot_term\":\"0\",\"latest_configuration\":\"[{Suffrage:Voter ID:<uuid:1> Address:00.00.0.0:0000}]\",\"latest_configuration_index\":\"0\",\"logstore_backend\":\"boltdb\",\"num_peers\":\"0\",\"protocol_version\":\"3\",\"protocol_version_max\":\"3\",\"protocol_version_min\":\"0\",\"snapshot_version_max\":\"1\",\"snapshot_version_min\":\"0\",\"state\":\"Leader\",\"term\":\"2\"},\"runtime\":{\"arch\":\"arm64\",\"cpu_count\":\"10\",\"goroutines\":\"<volatile>\",\"kernel.name\":\"linux\",\"max_procs\":\"10\",\"version\":\"go1.27.1\"},\"serf\":{\"coordinate_resets\":\"0\",\"encrypted\":\"false\",\"event_queue\":\"0\",\"event_time\":\"1\",\"failed\":\"0\",\"health_score\":\"0\",\"intent_queue\":\"0\",\"left\":\"0\",\"member_time\":\"1\",\"members\":\"1\",\"query_queue\":\"0\",\"query_time\":\"1\"}}}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "status-node",
+      "stderr": "\n\n==> View client details and metrics in the Web UI: <cli-addr>/ui/clients/<uuid:4>\n",
+      "stdout": "ID  = <uuid:4>\nName  = nomad-reference\nNode Pool  = default\nClass  = <none>\nDC  = dc1\nDrain  = false\nEligibility  = eligible\nStatus  = ready\nCSI Controllers = <none>\nCSI Drivers  = <none>\nUptime  = <measured>\nHost Volumes  = <none>\nHost Networks  = <none>\nCSI Volumes  = <none>\nDriver Status  = exec,raw_exec\n\nNode Events\nTime                  Subsystem  Message\n2000-01-01T00:00:00Z  Cluster    Node registered\n\nAllocated Resources\nCPU          Memory         Disk            Alloc Count\n50/4000 MHz  32 MiB/12 GiB  300 MiB/92 GiB  1\n\nAllocation Resource Utilization\nCPU  Memory\n0/4000 MHz  <measured>/12 GiB\n\nHost Resource Utilization\nCPU  Memory  Disk\n<measured>/4000 MHz  <measured>/12 GiB  (overlay)\n\nAllocations\nID  Node ID  Task Group  Version  Desired  Status  Created  Modified\n<id8:3>  <id8:4>  g  0  run  running  <ago>  <ago>\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "<id8:3>"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"allocs\":[\"<uuid:3>\"],\"deployment\":null,\"evals\":null,\"host_volumes\":null,\"jobs\":null,\"namespaces\":null,\"node_pools\":null,\"nodes\":null,\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"allocs\":false,\"deployment\":false,\"evals\":false,\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"nodes\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"<id8:3>\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"ClientDescription\":\"Tasks are running\",\"ClientStatus\":\"running\",\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"DeploymentStatus\":{\"Canary\":false,\"Healthy\":true,\"ModifyIndex\":15,\"Timestamp\":\"2000-01-01T00:00:00.999999999Z\"},\"DesiredDescription\":\"\",\"DesiredStatus\":\"run\",\"DesiredTransition\":{\"ForceReschedule\":null,\"Migrate\":null,\"MigrateDisablePlacement\":null,\"NoShutdownDelay\":null,\"Reschedule\":null},\"EvalID\":\"<uuid:2>\",\"FollowupEvalID\":\"\",\"ID\":\"<uuid:3>\",\"JobID\":\"web\",\"JobType\":\"service\",\"JobVersion\":0,\"ModifyIndex\":15,\"ModifyTime\":1000000000000000000,\"Name\":\"web.g[0]\",\"Namespace\":\"default\",\"NextAllocation\":\"\",\"NodeID\":\"<uuid:4>\",\"NodeName\":\"nomad-reference\",\"PreemptedAllocations\":null,\"PreemptedByAllocation\":\"\",\"RescheduleTracker\":null,\"TaskGroup\":\"g\",\"TaskStates\":{\"t\":{\"Events\":[{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task received by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Received\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{\"message\":\"Building Task Directory\"},\"DiskLimit\":0,\"DisplayMessage\":\"Building Task Directory\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"Building Task Directory\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Task Setup\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task started by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Started\",\"ValidationError\":\"\",\"VaultError\":\"\"}],\"Failed\":false,\"FinishedAt\":null,\"LastRestart\":null,\"Paused\":\"\",\"Restarts\":0,\"StartedAt\":\"2000-01-01T00:00:00.999999999Z\",\"State\":\"running\"}}}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/allocations",
+          "query": "prefix=<id8:3>",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"AllocModifyIndex\":12,\"AllocatedResources\":{\"Shared\":{\"DiskMB\":300,\"Networks\":null,\"Ports\":null},\"TaskLifecycles\":{\"t\":null},\"Tasks\":{\"t\":{\"Cpu\":{\"CpuShares\":50,\"ReservedCores\":null},\"Devices\":null,\"Memory\":{\"MemoryMB\":32,\"MemoryMaxMB\":0},\"Networks\":null}}},\"ClientDescription\":\"Tasks are running\",\"ClientStatus\":\"running\",\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"DeploymentStatus\":{\"Canary\":false,\"Healthy\":true,\"ModifyIndex\":15,\"Timestamp\":\"2000-01-01T00:00:00.999999999Z\"},\"DesiredStatus\":\"run\",\"EvalID\":\"<uuid:2>\",\"ID\":\"<uuid:3>\",\"Job\":{\"Affinities\":null,\"AllAtOnce\":false,\"Constraints\":null,\"ConsulNamespace\":\"\",\"CreateIndex\":11,\"Datacenters\":[\"*\"],\"DispatchIdempotencyToken\":\"\",\"Dispatched\":false,\"ID\":\"web\",\"JobModifyIndex\":11,\"Meta\":null,\"ModifyIndex\":11,\"Multiregion\":null,\"Name\":\"web\",\"Namespace\":\"default\",\"NodePool\":\"default\",\"NomadTokenID\":\"\",\"ParameterizedJob\":null,\"ParentID\":\"\",\"Payload\":null,\"Periodic\":null,\"Priority\":50,\"Region\":\"global\",\"Spreads\":null,\"Stable\":false,\"Status\":\"pending\",\"StatusDescription\":\"\",\"Stop\":false,\"SubmitTime\":1000000000000000000,\"TaskGroups\":[{\"Affinities\":null,\"Constraints\":null,\"Consul\":null,\"Count\":1,\"Disconnect\":null,\"EphemeralDisk\":{\"Migrate\":false,\"SizeMB\":300,\"Sticky\":false},\"HasPerAllocVolumes\":false,\"MaxClientDisconnect\":null,\"MaxRunDuration\":null,\"Meta\":null,\"Migrate\":{\"HealthCheck\":\"checks\",\"HealthyDeadline\":300000000000,\"MaxParallel\":1,\"MinHealthyTime\":10000000000},\"Name\":\"g\",\"Networks\":null,\"PreventRescheduleOnLost\":false,\"ReschedulePolicy\":{\"Attempts\":0,\"Delay\":30000000000,\"DelayFunction\":\"exponential\",\"Interval\":0,\"MaxDelay\":3600000000000,\"Unlimited\":true},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"Scaling\":null,\"Services\":null,\"ShutdownDelay\":null,\"Spreads\":null,\"StopAfterClientDisconnect\":null,\"Tasks\":[{\"Actions\":null,\"Affinities\":null,\"Artifacts\":null,\"CSIPluginConfig\":null,\"Config\":{\"args\":[\"3600\"],\"command\":\"/bin/sleep\"},\"Constraints\":null,\"Consul\":null,\"DispatchPayload\":null,\"Driver\":\"raw_exec\",\"Env\":null,\"Identities\":null,\"Identity\":{\"Audience\":[\"nomadproject.io\"],\"ChangeMode\":\"\",\"ChangeSignal\":\"\",\"Env\":false,\"ExtraClaims\":null,\"File\":false,\"Filepath\":\"\",\"Name\":\"default\",\"ServiceName\":\"\",\"TTL\":0},\"KillSignal\":\"\",\"KillTimeout\":5000000000,\"Kind\":\"\",\"Leader\":false,\"Lifecycle\":null,\"LogConfig\":{\"Disabled\":false,\"MaxFileSizeMB\":10,\"MaxFiles\":10},\"Meta\":null,\"Name\":\"t\",\"Resources\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"RestartPolicy\":{\"Attempts\":2,\"Delay\":15000000000,\"Interval\":1800000000000,\"Mode\":\"fail\",\"RenderTemplates\":false},\"ScalingPolicies\":null,\"Schedule\":null,\"Secrets\":null,\"Services\":null,\"ShutdownDelay\":0,\"Templates\":null,\"User\":\"\",\"Vault\":null,\"VolumeMounts\":null}],\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"task_states\",\"HealthyDeadline\":60000000000,\"MaxParallel\":1,\"MinHealthyTime\":1000000000,\"ProgressDeadline\":120000000000,\"Stagger\":30000000000},\"Volumes\":null}],\"Type\":\"service\",\"UI\":null,\"Update\":{\"AutoPromote\":false,\"AutoRevert\":false,\"Canary\":0,\"HealthCheck\":\"\",\"HealthyDeadline\":0,\"MaxParallel\":1,\"MinHealthyTime\":0,\"ProgressDeadline\":0,\"Stagger\":30000000000},\"VaultNamespace\":\"\",\"Version\":0,\"VersionTag\":null},\"JobID\":\"web\",\"Metrics\":{\"AllocationTime\":0,\"ClassExhausted\":null,\"ClassFiltered\":null,\"CoalescedFailures\":0,\"ConstraintFiltered\":null,\"DimensionExhausted\":null,\"NodePool\":\"default\",\"NodesAvailable\":{\"dc1\":1},\"NodesEvaluated\":1,\"NodesExhausted\":0,\"NodesFiltered\":0,\"NodesInPool\":1,\"QuotaExhausted\":null,\"ResourcesExhausted\":null,\"ScoreMetaData\":[{\"NodeID\":\"<uuid:4>\",\"NormScore\":0.019186934086239345,\"Scores\":{\"binpack\":0.019186934086239345,\"job-anti-affinity\":0.0,\"node-affinity\":0.0,\"node-reschedule-penalty\":0.0}}],\"Scores\":null},\"ModifyIndex\":15,\"ModifyTime\":1000000000000000000,\"Name\":\"web.g[0]\",\"Namespace\":\"default\",\"NetworkStatus\":{\"Address\":\"\",\"AddressIPv6\":\"\",\"DNS\":null,\"InterfaceName\":\"\"},\"NodeID\":\"<uuid:4>\",\"NodeName\":\"nomad-reference\",\"Resources\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":300,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":32,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"SharedResources\":{\"CPU\":0,\"Cores\":0,\"Devices\":null,\"DiskMB\":300,\"IOPS\":0,\"MemoryMB\":0,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0},\"SigningKeyID\":\"<uuid:8>\",\"TaskGroup\":\"g\",\"TaskResources\":{\"t\":{\"CPU\":50,\"Cores\":0,\"Devices\":null,\"DiskMB\":0,\"IOPS\":0,\"MemoryMB\":32,\"MemoryMaxMB\":0,\"NUMA\":null,\"Networks\":null,\"SecretsMB\":0}},\"TaskStates\":{\"t\":{\"Events\":[{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task received by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Received\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{\"message\":\"Building Task Directory\"},\"DiskLimit\":0,\"DisplayMessage\":\"Building Task Directory\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"Building Task Directory\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Task Setup\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task started by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Started\",\"ValidationError\":\"\",\"VaultError\":\"\"}],\"Failed\":false,\"FinishedAt\":null,\"LastRestart\":null,\"Paused\":\"\",\"Restarts\":0,\"StartedAt\":\"2000-01-01T00:00:00.999999999Z\",\"State\":\"running\"}}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "15",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/allocation/<uuid:3>",
+          "query": "namespace=default",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "null",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/client/allocation/<uuid:3>/checks",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"ResourceUsage\":{\"CpuStats\":{\"Measured\":[\"System Mode\",\"User Mode\",\"Percent\"],\"Percent\":0.0,\"SystemMode\":0.0,\"ThrottledPeriods\":0,\"ThrottledTime\":0,\"TotalTicks\":0,\"UserMode\":0.0},\"DeviceStats\":[],\"MemoryStats\":{\"Cache\":0,\"KernelMaxUsage\":0,\"KernelUsage\":0,\"MappedFile\":0,\"MaxUsage\":0,\"Measured\":[\"RSS\",\"Swap\"],\"RSS\":0,\"Swap\":0,\"Usage\":0}},\"Tasks\":{\"t\":{\"Pids\":\"<volatile>\",\"ResourceUsage\":{\"CpuStats\":{\"Measured\":[\"System Mode\",\"User Mode\",\"Percent\"],\"Percent\":0.0,\"SystemMode\":0.0,\"ThrottledPeriods\":0,\"ThrottledTime\":0,\"TotalTicks\":0,\"UserMode\":0.0},\"DeviceStats\":null,\"MemoryStats\":{\"Cache\":0,\"KernelMaxUsage\":0,\"KernelUsage\":0,\"MappedFile\":0,\"MaxUsage\":0,\"Measured\":[\"RSS\",\"Swap\"],\"RSS\":0,\"Swap\":0,\"Usage\":0}},\"Timestamp\":1000000000000000000}},\"Timestamp\":1000000000000000000}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/client/allocation/<uuid:3>/stats",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":{\"client\":{\"heartbeat_ttl\":\"<volatile>\",\"known_servers\":\"00.00.0.0:0000\",\"last_heartbeat\":\"<volatile>\",\"node_id\":\"<uuid:4>\",\"num_allocations\":\"<volatile>\"},\"nomad\":{\"bootstrap\":\"true\",\"known_regions\":\"1\",\"leader\":\"true\",\"leader_addr\":\"00.00.0.0:0000\",\"server\":\"true\"},\"raft\":{\"applied_index\":\"<volatile>\",\"commit_index\":\"<volatile>\",\"fsm_pending\":\"<volatile>\",\"last_contact\":\"<volatile>\",\"last_log_index\":\"<volatile>\",\"last_log_term\":\"2\",\"last_snapshot_index\":\"<volatile>\",\"last_snapshot_term\":\"0\",\"latest_configuration\":\"[{Suffrage:Voter ID:<uuid:1> Address:00.00.0.0:0000}]\",\"latest_configuration_index\":\"0\",\"logstore_backend\":\"boltdb\",\"num_peers\":\"0\",\"protocol_version\":\"3\",\"protocol_version_max\":\"3\",\"protocol_version_min\":\"0\",\"snapshot_version_max\":\"1\",\"snapshot_version_min\":\"0\",\"state\":\"Leader\",\"term\":\"2\"},\"runtime\":{\"arch\":\"arm64\",\"cpu_count\":\"10\",\"goroutines\":\"<volatile>\",\"kernel.name\":\"linux\",\"max_procs\":\"10\",\"version\":\"go1.27.1\"},\"serf\":{\"coordinate_resets\":\"0\",\"encrypted\":\"false\",\"event_queue\":\"0\",\"event_time\":\"1\",\"failed\":\"0\",\"health_score\":\"0\",\"intent_queue\":\"0\",\"left\":\"0\",\"member_time\":\"1\",\"members\":\"1\",\"query_queue\":\"0\",\"query_time\":\"1\"}}}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "status-alloc",
+      "stderr": "\n\n==> View allocation details in the Web UI: <cli-addr>/ui/allocations/<uuid:3>\n",
+      "stdout": "ID  = <uuid:3>\nEval ID  = <id8:2>\nName  = web.g[0]\nNode ID  = <id8:4>\nNode Name  = nomad-reference\nJob ID  = web\nJob Version  = 0\nClient Status  = running\nClient Description  = Tasks are running\nDesired Status  = run\nDesired Description = <none>\nCreated  = <ago>\nModified  = <ago>\nDeployment ID  = <id8:5>\nDeployment Health  = healthy\n\nTask \"t\" is \"running\"\nTask Resources:\nCPU  Memory  Disk  Addresses\n0/50 MHz  <measured>/32 MiB  300 MiB  \n\nTask Events:\nStarted At     = 2000-01-01T00:00:00Z\nFinished At    = N/A\nTotal Restarts = 0\nLast Restart   = N/A\n\nRecent Events:\nTime                  Type        Description\n2000-01-01T00:00:00Z  Started     Task started by client\n2000-01-01T00:00:00Z  Task Setup  Building Task Directory\n2000-01-01T00:00:00Z  Received    Task received by client\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "<id8:2>"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"allocs\":null,\"deployment\":null,\"evals\":[\"<uuid:2>\"],\"host_volumes\":null,\"jobs\":null,\"namespaces\":null,\"node_pools\":null,\"nodes\":null,\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"allocs\":false,\"deployment\":false,\"evals\":false,\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"nodes\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"<id8:2>\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"CreateIndex\":11,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"ID\":\"<uuid:2>\",\"JobID\":\"web\",\"JobModifyIndex\":11,\"ModifyIndex\":13,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PlanAnnotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":0,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":1,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"Priority\":50,\"QueuedAllocations\":{\"g\":0},\"SnapshotIndex\":11,\"Status\":\"complete\",\"TriggeredBy\":\"job-register\",\"Type\":\"service\"}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/evaluations",
+          "query": "prefix=<id8:2>",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"CreateIndex\":11,\"CreateTime\":1000000000000000000,\"DeploymentID\":\"<uuid:5>\",\"ID\":\"<uuid:2>\",\"JobID\":\"web\",\"JobModifyIndex\":11,\"ModifyIndex\":13,\"ModifyTime\":1000000000000000000,\"Namespace\":\"default\",\"PlanAnnotations\":{\"DesiredTGUpdates\":{\"g\":{\"Canary\":0,\"DestructiveUpdate\":0,\"Disconnect\":0,\"Ignore\":0,\"InPlaceUpdate\":0,\"Migrate\":0,\"Place\":1,\"Preemptions\":0,\"Reconnect\":0,\"RescheduleLater\":0,\"RescheduleNow\":0,\"Stop\":0}},\"PreemptedAllocs\":null},\"Priority\":50,\"QueuedAllocations\":{\"g\":0},\"SnapshotIndex\":11,\"Status\":\"complete\",\"TriggeredBy\":\"job-register\",\"Type\":\"service\"}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "13",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/evaluation/<uuid:2>",
+          "query": "related=true",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "[{\"ClientDescription\":\"Tasks are running\",\"ClientStatus\":\"running\",\"CreateIndex\":12,\"CreateTime\":1000000000000000000,\"DeploymentStatus\":{\"Canary\":false,\"Healthy\":true,\"ModifyIndex\":15,\"Timestamp\":\"2000-01-01T00:00:00.999999999Z\"},\"DesiredDescription\":\"\",\"DesiredStatus\":\"run\",\"DesiredTransition\":{\"ForceReschedule\":null,\"Migrate\":null,\"MigrateDisablePlacement\":null,\"NoShutdownDelay\":null,\"Reschedule\":null},\"EvalID\":\"<uuid:2>\",\"FollowupEvalID\":\"\",\"ID\":\"<uuid:3>\",\"JobID\":\"web\",\"JobType\":\"service\",\"JobVersion\":0,\"ModifyIndex\":15,\"ModifyTime\":1000000000000000000,\"Name\":\"web.g[0]\",\"Namespace\":\"default\",\"NextAllocation\":\"\",\"NodeID\":\"<uuid:4>\",\"NodeName\":\"nomad-reference\",\"PreemptedAllocations\":null,\"PreemptedByAllocation\":\"\",\"RescheduleTracker\":null,\"TaskGroup\":\"g\",\"TaskStates\":{\"t\":{\"Events\":[{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task received by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Received\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{\"message\":\"Building Task Directory\"},\"DiskLimit\":0,\"DisplayMessage\":\"Building Task Directory\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"Building Task Directory\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Task Setup\",\"ValidationError\":\"\",\"VaultError\":\"\"},{\"Details\":{},\"DiskLimit\":0,\"DisplayMessage\":\"Task started by client\",\"DownloadError\":\"\",\"DriverError\":\"\",\"DriverMessage\":\"\",\"ExitCode\":0,\"FailedSibling\":\"\",\"FailsTask\":false,\"GenericSource\":\"\",\"KillError\":\"\",\"KillReason\":\"\",\"KillTimeout\":0,\"Message\":\"\",\"RestartReason\":\"\",\"SetupError\":\"\",\"Signal\":0,\"StartDelay\":0,\"TaskSignal\":\"\",\"TaskSignalReason\":\"\",\"Time\":1000000000000000000,\"Type\":\"Started\",\"ValidationError\":\"\",\"VaultError\":\"\"}],\"Failed\":false,\"FinishedAt\":null,\"LastRestart\":null,\"Paused\":\"\",\"Restarts\":0,\"StartedAt\":\"2000-01-01T00:00:00.999999999Z\",\"State\":\"running\"}}}]",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "17",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "GET",
+          "path": "/v1/evaluation/<uuid:2>/allocations",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":{\"client\":{\"heartbeat_ttl\":\"<volatile>\",\"known_servers\":\"00.00.0.0:0000\",\"last_heartbeat\":\"<volatile>\",\"node_id\":\"<uuid:4>\",\"num_allocations\":\"<volatile>\"},\"nomad\":{\"bootstrap\":\"true\",\"known_regions\":\"1\",\"leader\":\"true\",\"leader_addr\":\"00.00.0.0:0000\",\"server\":\"true\"},\"raft\":{\"applied_index\":\"<volatile>\",\"commit_index\":\"<volatile>\",\"fsm_pending\":\"<volatile>\",\"last_contact\":\"<volatile>\",\"last_log_index\":\"<volatile>\",\"last_log_term\":\"2\",\"last_snapshot_index\":\"<volatile>\",\"last_snapshot_term\":\"0\",\"latest_configuration\":\"[{Suffrage:Voter ID:<uuid:1> Address:00.00.0.0:0000}]\",\"latest_configuration_index\":\"0\",\"logstore_backend\":\"boltdb\",\"num_peers\":\"0\",\"protocol_version\":\"3\",\"protocol_version_max\":\"3\",\"protocol_version_min\":\"0\",\"snapshot_version_max\":\"1\",\"snapshot_version_min\":\"0\",\"state\":\"Leader\",\"term\":\"2\"},\"runtime\":{\"arch\":\"arm64\",\"cpu_count\":\"10\",\"goroutines\":\"<volatile>\",\"kernel.name\":\"linux\",\"max_procs\":\"10\",\"version\":\"go1.27.1\"},\"serf\":{\"coordinate_resets\":\"0\",\"encrypted\":\"false\",\"event_queue\":\"0\",\"event_time\":\"1\",\"failed\":\"0\",\"health_score\":\"0\",\"intent_queue\":\"0\",\"left\":\"0\",\"member_time\":\"1\",\"members\":\"1\",\"query_queue\":\"0\",\"query_time\":\"1\"}}}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "status-eval",
+      "stderr": "\n\n==> View evaluation details in the Web UI: <cli-addr>/ui/evaluations?currentEval=<uuid:2>\n",
+      "stdout": "ID  = <id8:2>\nCreate Time  = <ago>\nModify Time  = <ago>\nStatus  = complete\nStatus Description = complete\nType  = service\nTriggeredBy  = job-register\nJob ID  = web\nNamespace  = default\nPriority  = 50\nPlacement Failures = false\nPrevious Eval  = <none>\nNext Eval  = <none>\nBlocked Eval  = <none>\n\nPlan Annotations\nTask Group  Ignore  Place  Stop  InPlace  Destructive\ng           0       1      0     0        0\n\nPlaced Allocations\nID  Node ID  Task Group  Version  Desired  Status  Created  Modified\n<id8:3>  <id8:4>  g  0  run  running  <ago>  <ago>\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "nope"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"host_volumes\":null,\"jobs\":null,\"namespaces\":null,\"node_pools\":null,\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"nope\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "status-no-match",
+      "stderr": "Unable to resolve ID: \"nope\"\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "x"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":18,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"allocs\":null,\"deployment\":null,\"evals\":null,\"host_volumes\":null,\"jobs\":null,\"namespaces\":null,\"node_pools\":null,\"nodes\":null,\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"allocs\":false,\"deployment\":false,\"evals\":false,\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"nodes\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "18",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"x\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "status-one-char",
+      "stderr": "Unable to resolve ID: \"x\"\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "status",
+        "<id8:4>"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Index\":22,\"KnownLeader\":true,\"LastContact\":0,\"Matches\":{\"allocs\":null,\"deployment\":null,\"evals\":null,\"host_volumes\":null,\"jobs\":[\"<uuid:4>\"],\"namespaces\":null,\"node_pools\":null,\"nodes\":[\"<uuid:4>\"],\"plugins\":null,\"scaling_policy\":null,\"vars\":null,\"volumes\":null},\"NextToken\":\"\",\"Truncations\":{\"allocs\":false,\"deployment\":false,\"evals\":false,\"host_volumes\":false,\"jobs\":false,\"namespaces\":false,\"node_pools\":false,\"nodes\":false,\"plugins\":false,\"scaling_policy\":false,\"vars\":false,\"volumes\":false}}",
+          "headers": {
+            "content-type": "application/json",
+            "x-nomad-index": "22",
+            "x-nomad-knownleader": "true",
+            "x-nomad-lastcontact": "0"
+          },
+          "method": "PUT",
+          "path": "/v1/search",
+          "query": "",
+          "request_body": "{\"Prefix\":\"<id8:4>\",\"Context\":\"all\",\"Region\":\"\",\"Namespace\":\"\",\"AllowStale\":false,\"WaitIndex\":0,\"WaitTime\":0,\"Params\":null,\"Headers\":null,\"AuthToken\":\"\",\"Filter\":\"\",\"PerPage\":0,\"NextToken\":\"\",\"Reverse\":false}\n",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "status-two-contexts",
+      "stderr": "Multiple matches found for id \"<id8:4>\"\n\nJobs:\n<uuid:4>\n\nNodes:\n<uuid:4>\n",
+      "stdout": "",
+      "usage": false
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # CLI
 
-Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3, built). The node commands (`node status <id>`, `node eligibility`, `node drain` and its monitor; C4, built). Later commands follow in the same form: scenario, recording, then this document.
+Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3, built). The node commands (`node status <id>`, `node eligibility`, `node drain` and its monitor; C4, built). `operator raft` and `status <identifier>` (C5, recorded). Later commands follow in the same form: scenario, recording, then this document.
 
 ## Sources (CR-1, CR-2)
 
@@ -40,8 +40,10 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
   - The node attribute `os.signals` is a Go set joined with commas, in a different order per run: a comma list of `SIG…` names is sorted, in bodies, `-json` and the `-verbose` attribute block.
   - `node drain`'s monitor runs two watchers side by side, one over the node's allocations and one over the node (below). Their output lines and the proxy's log of their blocking reads race: of four runs on 2026-12-21, three printed `Drain complete for node <id>` before the allocation's `status running -> complete` and `All allocations … have stopped` lines and one after them, and the node read was logged before or after the last allocation read. So the `Drain complete` line moves after the allocation lines (`<time>: Alloc "…`, `<time>: All allocations on node …`) that directly follow it, and nowhere else: printed before `Ctrl-C to stop monitoring` or `drain strategy set`, it stays there and the replay sees it. A blocking node read (`GET /v1/node/<id>?index=…`) moves to the end of its step's exchanges, in the recorder only.
   - **The replay compares ronin's requests in the order sent and does not reorder them** (`crates/ronin-cli/tests/compat_cli.rs`). So ronin's drain monitor must be sequential: it watches the node's allocations until all have stopped and only then makes its blocking node read, from the drain answer's `Index`. Two concurrent watchers, as the reference runs, would replay in a random order.
+  - `status`'s answer to a prefix that matched in several search contexts (`Multiple matches found for id …`) prints one block per context in Go map order: of ten probe runs on 2026-12-21, four printed `Jobs:` first and six `Nodes:`. The blocks after the first line are sorted.
 - `cli-job-writes` runs its steps on one agent, in order; a step after a change waits in its setup until no evaluation is pending and no allocation is pending or stopping (`/v1/evaluations?filter=…`, `/v1/allocations?filter=…`, both `[]`), and `plan-unchanged` also for the successful deployment. Without the allocation wait, the stopped job's status write landed before or after `stop-purge`'s lookup depending on the run.
 - `cli-nodes` runs its steps on one agent, in order; the node ID is captured by each step's setup that needs it. A step after a node change first undoes it in its setup (drain off with `MarkEligible`, eligibility `eligible`), and after a drain first waits for the node's `LastDrain.Status` to be `complete`. Recorded twice on 2026-12-21 after the rules above; both compared equal (two earlier runs, before them, are the source of the race facts). Recorded three more times on 2026-12-21 with the narrower `volatile_keys` above, the last two also with `stats` and its members in `map_keys` (the agent already sends them sorted): all three compared equal, and against the earlier recording only the `stats` objects of the seven `/v1/agent/self` answers changed.
+- `cli-operator-status` runs its steps on one agent, in order. The raft steps run first, on the fresh agent. The setup of `status-job` registers the service job `web`, waits for its deployment and for the cluster to settle, and captures the node, allocation and evaluation IDs for the later prefix steps. The last step registers a batch job whose ID is the node's full ID, so that the node's 8-character prefix matches a job and a node. Recorded three times on 2026-12-21; all three compared equal. An earlier pair of runs had `status 1` in place of `status x`: in one run `1` matched two evaluations, in the other nothing, so the one-character step uses a letter that is no hex digit.
 - Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before. `cli-job-reads` was recorded again twice with the steps `job-status-all-json` and `job-status-all-template` added at its end; both runs compared equal, and every earlier step stayed byte for byte as before (2026-12-20). `cli-job-writes` was recorded three times on 2026-12-20; all three compared equal. `cli-job-plan` was recorded twice on 2026-12-20, after `AllocationTime` became measured and `ClassEligibility` volatile; both compared equal.
 
 ## Observed (nomad 2.0.7)
@@ -347,6 +349,43 @@ No eligibility or drain step prints a hint or reads `/v1/agent/self`.
 - With one node there is nowhere to migrate (Q21): the service allocation stops (`running -> complete`) and its replacement is not placed; the monitor waits for neither placement nor deadline. Lines for a migration to another node are unrecorded.
 - The order of `Drain complete` against the allocation lines races (Recording procedure); the recording shows it last, and ronin's sequential monitor prints it last.
 
+### Operator raft and `status <identifier>` (C5)
+
+Recorded in `cli-operator-status`, on the dev reference's one server and one node, with hints on in every step.
+
+#### Requests
+
+| Command | Requests | Step |
+|---|---|---|
+| `operator raft list-peers` | `GET /v1/operator/raft/configuration`; no hint, no `/v1/agent/self` | `cli-operator-status/list-peers` |
+| `operator raft list-peers -stale` | `GET /v1/operator/raft/configuration?stale=` | `cli-operator-status/list-peers-stale` |
+| `operator raft remove-peer -peer-id=<id>` | `DELETE /v1/operator/raft/peer?id=<id>` | `cli-operator-status/remove-peer-unknown` |
+| `operator raft transfer-leadership -peer-id=<id>` | `PUT /v1/operator/raft/transfer-leadership?id=<id>`, no body | `cli-operator-status/transfer-leadership-unknown` |
+| `status <identifier>` | `PUT /v1/search` with the body `{"Prefix":"<identifier>","Context":"all","Region":"","Namespace":"","AllowStale":false,"WaitIndex":0,"WaitTime":0,"Params":null,"Headers":null,"AuthToken":"","Filter":"","PerPage":0,"NextToken":"","Reverse":false}` and a newline, no query; then, for one match, the requests of the command it dispatches to (below) | `cli-operator-status/status-job`, `status-no-match` |
+
+#### `operator raft`
+
+| Step | stdout | stderr | Exit |
+|---|---|---|---|
+| `list-peers`, `list-peers-stale` | the table `Node  ID  Address  State  Voter  RaftProtocol`, one row per server: `nomad-reference.global  <full id>  <server address>:<port>  leader  true  3` (address and port masked), columns padded to the widest cell plus two | | 0 |
+| `remove-peer-unknown` (`-peer-id=nope`) | | `Error removing peer: Unexpected response code: 500 (id "nope" was not found in the Raft configuration)` | 1 |
+| `remove-peer-no-flag` | | `Missing peer id required`; no request | 1 |
+| `transfer-leadership-unknown` (`-peer-id=nope`) | | `Error transferring leadership to peer: Unexpected response code: 400 (id must be a uuid: uuid string is wrong length)` | 1 |
+| `transfer-leadership-no-flag` | | `Error transferring leadership to peer: an address or id is required for the destination peer`; no request | 1 |
+| `operator-raft`, `operator` (no subcommand; `usage`) | the group's usage | | 1 |
+
+- The two error answers are `text/plain` bodies (500 and 400); the CLI prints them in the recorded `Unexpected response code: <code> (<body>)` form after its own prefix (`cli-operator-status/remove-peer-unknown`, `transfer-leadership-unknown`).
+- The configuration's `RaftProtocol` is the string `"3"` and its `Index` is `0` (`cli-operator-status/list-peers`).
+- The group usage lists, as evidence of names only (CR-6): under `operator raft` the subcommands `info`, `list-peers`, `logs`, `migrate-backend`, `remove-peer`, `state`, `transfer-leadership`; under `operator` the subcommands `api`, `autopilot`, `client-state`, `debug`, `gossip`, `metrics`, `raft`, `root`, `scheduler`, `snapshot`, `utilization` (`cli-operator-status/operator-raft`, `operator`).
+
+#### `status <identifier>`
+
+- One search, `"Context":"all"`, whatever the identifier; the identifier goes out as given in `Prefix` (`cli-operator-status/status-job`, `status-node`).
+- One match dispatches: a job to `job status <job id>` (the exact ID `web` and the prefix `we`, both after the job lookup `GET /v1/jobs?per_page=20&prefix=<identifier>`), a node to `node status <identifier>`, an allocation to `alloc status <identifier>`, an evaluation to `eval status <identifier>`. The requests after the search, the output and the hint are those of the command alone (`cli-job-reads/job-status`, `cli-nodes/node-status-alloc`, `cli-alloc-eval/alloc-status`, `eval-status`), including `node status`'s `GET /v1/client/allocation/<id>/stats` per allocation (`cli-operator-status/status-job`, `status-job-prefix`, `status-node`, `status-alloc`, `status-eval`).
+- No match: stderr `Unable to resolve ID: "<identifier>"`, exit 1, after the search alone. A one-character identifier is searched like any other: `x` matched nothing and got the same answer (`cli-operator-status/status-no-match`, `status-one-char`).
+- Matches in two contexts: stderr `Multiple matches found for id "<identifier>"`, a blank line, then per context its name and a colon (`Jobs:`, `Nodes:`) and the matching IDs on the next line, the context blocks separated by a blank line; exit 1, after the search alone. Nothing is picked. The blocks come in random order (Recording procedure); the recording sorts them (`cli-operator-status/status-two-contexts`).
+- The agent's answer lists the contexts it searched under `Matches` and `Truncations`. For `web`, `we` and `nope` it left out `allocs`, `deployment`, `evals` and `nodes`; for `x` and the 8-character hex prefixes they were there (`cli-operator-status/status-job`, `status-one-char`).
+
 ## Built in ronin
 
 C1 to C4 of the CLI core plan build these, and every recorded step above replays clean against them (`compat-cli`):
@@ -369,6 +408,8 @@ C1 to C4 of the CLI core plan build these, and every recorded step above replays
 ## Open
 
 - Which key the CLI sorts lists by: `CreateIndex`, `ModifyIndex` and `CreateTime` rise together in every recording; ronin uses `CreateIndex`.
+- `status <identifier>` (C5), seen in probes and runs that were not kept, not recorded: a one-character hex identifier that matched one allocation, evaluation or node (`f`, `8`, `6`) printed `Identifier must contain at least two characters.`; one that matched a job (`w`) printed the job. The random IDs make which character matches what differ between runs, so no step can record them. A run where `1` matched two evaluations printed `Multiple matches found for id "1"`, a blank line, `Evals:` and the two IDs on one line joined by `, `. The empty identifier matched the namespace `default` alone (`Namespaces:`, `default`). Unrecorded: an error answer to the search; a match in deployments, plugins, volumes, quotas, namespaces, node pools or variables alone; more than one ID in a context (beyond the run above); truncated matches.
+- `operator raft` (C5, Q23): a successful `remove-peer` or `transfer-leadership` (one server); `-peer-address`, a public-doc flag; `remove-peer` with both flags. Unrecorded.
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded).
 - Colour and terminal width: no recorded step prints them.

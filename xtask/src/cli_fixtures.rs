@@ -188,6 +188,11 @@ static DRAIN_DONE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static NODE_PATH: LazyLock<Regex> = LazyLock::new(|| compile(r"^/v1/node/[^/]+$"));
+/// `status`'s answer to a prefix that matched in several search contexts:
+/// one block per context, in Go map order (random), so the blocks are sorted.
+static CONTEXT_MATCHES: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?m)^(Multiple matches found for id .*\n)((?:\n[A-Za-z ]+:\n(?:.+\n)+)+)")
+});
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
@@ -251,8 +256,9 @@ impl IdMap {
 /// lines) with either, every run of spaces is cut to two. A periodic or
 /// dispatched child job's launch time shows `1000000000` and a dispatched
 /// one's random suffix `00000000`. A comma list of signals (`os.signals`, a
-/// Go set) is sorted, and `node drain`'s `Drain complete` line moves after
-/// the allocation lines right after it.
+/// Go set) is sorted, `node drain`'s `Drain complete` line moves after
+/// the allocation lines right after it, and the context blocks of
+/// `status`'s `Multiple matches found` are sorted.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = CHILD_JOB.replace_all(text, |c: &regex::Captures<'_>| {
         let suffix = if c.get(2).is_some() { "-00000000" } else { "" };
@@ -289,6 +295,11 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         signals.join(",")
     });
     let out = DRAIN_DONE.replace_all(&out, "$2$1");
+    let out = CONTEXT_MATCHES.replace_all(&out, |c: &regex::Captures<'_>| {
+        let mut blocks: Vec<&str> = c[2].trim_matches('\n').split("\n\n").collect();
+        blocks.sort_unstable();
+        format!("{}\n{}\n", &c[1], blocks.join("\n\n"))
+    });
     // A relative time's or measured value's width varies, and with it the
     // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
@@ -1693,6 +1704,19 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
             normalize_cli(early, &mut map),
             "t: Drain complete for node n\nt: Ctrl-C to stop monitoring\nt: Alloc \"a\" draining\n"
         );
+    }
+
+    #[test]
+    fn context_matches_are_sorted() {
+        // cli-operator-status/status-two-contexts: Go map order.
+        let mut map = IdMap::default();
+        let text = "Multiple matches found for id \"ab\"\n\nNodes:\nn1\nn2\n\nJobs:\nj\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "Multiple matches found for id \"ab\"\n\nJobs:\nj\n\nNodes:\nn1\nn2\n"
+        );
+        let other = "Nodes:\nn\n\nJobs:\nj\n";
+        assert_eq!(normalize_cli(other, &mut map), other);
     }
 
     #[test]

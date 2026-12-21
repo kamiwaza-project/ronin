@@ -759,3 +759,6 @@
 "PUT /v1/node/*/eligibility" = "NodeEligibilityUpdateResponse"
 "PUT /v1/node/*/drain" = "-" # node drain reply: type not extracted yet
 "GET /v1/client/stats" = "-" # the client's own stats type: Phase 2
+# Operator raft and status (C5).
+"GET /v1/operator/raft/configuration" = "-" # operator reply: type not extracted yet
+"PUT /v1/search" = "-" # no schema type

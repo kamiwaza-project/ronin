@@ -175,6 +175,7 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | An `Allocation Time` or `Uptime` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`), except in a block that starts with `Allocated Resources` (sums); the CPU use under `Host Resource Utilization` (`379/4000 MHz`) | `<measured>` |
 | A comma list of signals (`SIGTSTP,SIGABRT,…`: the node attribute `os.signals`, a Go set) | sorted |
 | `node drain`'s `<time>: Drain complete for node <id>` line, which races the allocation lines right after it | moved after those lines |
+| `status`'s `Multiple matches found for id …` answer: its context blocks (`Jobs:` and its IDs, …), printed in Go map order | sorted |
 | In a step's exchanges, a blocking node read (`GET /v1/node/<id>?index=…`), which races the allocation reads of `node drain`'s monitor | moved to the end of the step (recorder only: the replay compares ronin's requests in the order sent) |
 | Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` or a `<measured>` | two spaces |
 | In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name` |

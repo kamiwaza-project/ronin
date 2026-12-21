@@ -1,0 +1,170 @@
+# operator raft and `status <identifier>` of the reference CLI (CLI core
+# plan C5, Task 18). The raft steps run on the fresh agent (one server, so
+# only the error paths of remove-peer and transfer-leadership can be
+# recorded, Q23). The setup of `status-job` registers the service job `web`
+# and waits for its deployment and for the cluster to settle; its captures
+# (`${node}`, `${alloc}`, `${eval}`) serve the later prefix steps. The last
+# step registers a batch job whose ID is the node's full ID, so that the
+# node's 8-character prefix matches a job and a node (Q22). See
+# docs/protocol/cli.md.
+name = "cli-operator-status"
+description = "operator raft (list-peers, -stale, remove-peer, transfer-leadership, groups), status <identifier> (job, job prefix, node, alloc, eval, no match, one character, two contexts)"
+
+# Go maps: their keys come in random order, so the recording sorts them
+# (`stats` of `/v1/agent/self` and its members too).
+map_keys = ["Drivers", "Attributes", "Options", "Tags", "Meta", "Links", "HostVolumes", "HostNetworks", "CSIControllerPlugins", "CSINodePlugins", "Details", "TaskStates", "Config", "QueuedAllocations", "DesiredTGUpdates", "Summary", "TaskGroups", "Scores", "Matches", "Truncations", "stats", "client", "nomad", "raft", "runtime", "serf", "FailedTGAllocs", "ClassFiltered", "ConstraintFiltered", "DimensionExhausted", "ClassExhausted", "ResourcesExhausted", "Tasks"]
+
+# Measured and different in every run (Q20), as in cli-nodes.
+measured_keys = ["StatusUpdatedAt", "AllocationTime", "RSS", "Uptime", "CPUTicksConsumed", "Idle", "System", "User", "TotalPercent", "TotalTicks", "Used", "Free", "Available", "UsedPercent", "InodesUsedPercent"]
+
+[normalize]
+# As in cli-nodes: `ComputedClass` hashes the node's attributes, `Pids` is
+# keyed by process ID, the rest are the counters of `/v1/agent/self`.
+volatile_keys = [
+  "ComputedClass", "Pids",
+  "heartbeat_ttl", "last_heartbeat", "applied_index", "commit_index", "last_log_index",
+  "goroutines", "last_contact", "fsm_pending", "last_snapshot_index", "num_allocations",
+]
+
+[[step]]
+name = "list-peers"
+args = ['operator', 'raft', 'list-peers']
+
+[[step]]
+name = "list-peers-stale"
+args = ['operator', 'raft', 'list-peers', '-stale']
+
+[[step]]
+name = "remove-peer-unknown"
+args = ['operator', 'raft', 'remove-peer', '-peer-id=nope']
+
+[[step]]
+name = "remove-peer-no-flag"
+args = ['operator', 'raft', 'remove-peer']
+
+[[step]]
+name = "transfer-leadership-unknown"
+args = ['operator', 'raft', 'transfer-leadership', '-peer-id=nope']
+
+[[step]]
+name = "transfer-leadership-no-flag"
+args = ['operator', 'raft', 'transfer-leadership']
+
+[[step]]
+name = "operator-raft"
+args = ['operator', 'raft']
+usage = true
+
+[[step]]
+name = "operator"
+args = ['operator']
+usage = true
+
+[[step]]
+name = "status-job"
+args = ['status', 'web']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "register-web"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "web", "Name": "web", "Type": "service", "Datacenters": ["*"],
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+capture = { eval = "/EvalID" }
+
+[[step.setup]]
+name = "deployed-web"
+path = "/v1/job/web/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "allocations-web"
+path = "/v1/job/web/allocations"
+expect_status = 200
+capture = { alloc = "/0/ID" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "status-job-prefix"
+args = ['status', 'we']
+
+[[step]]
+name = "status-node"
+args = ['status', '${node:8}']
+
+[[step]]
+name = "status-alloc"
+args = ['status', '${alloc:8}']
+
+[[step]]
+name = "status-eval"
+args = ['status', '${eval:8}']
+
+[[step]]
+name = "status-no-match"
+args = ['status', 'nope']
+
+# Not hex: a one-character hex identifier like `1` matches whichever
+# random IDs start with it, so its answer changes between runs.
+[[step]]
+name = "status-one-char"
+args = ['status', 'x']
+
+# The job's ID is the node's full ID: the node's 8-character prefix
+# matches both.
+[[step]]
+name = "status-two-contexts"
+args = ['status', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "register-node-id"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "${node}", "Name": "${node}", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-node-id"
+path = "/v1/job/${node}/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }

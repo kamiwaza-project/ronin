@@ -45,6 +45,11 @@ static DRAIN_DONE: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?m)^(\S+: Drain complete for node \S+\n)((?:\S+: (?:Alloc "|All allocations on node ).*\n)+)"#,
     )
 });
+/// `status`'s answer to a prefix that matched in several search contexts:
+/// one block per context, in Go map order (random), so the blocks are sorted.
+static CONTEXT_MATCHES: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?m)^(Multiple matches found for id .*\n)((?:\n[A-Za-z ]+:\n(?:.+\n)+)+)")
+});
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
@@ -130,6 +135,11 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         signals.join(",")
     });
     let out = DRAIN_DONE.replace_all(&out, "$2$1");
+    let out = CONTEXT_MATCHES.replace_all(&out, |c: &Captures<'_>| {
+        let mut blocks: Vec<&str> = c[2].trim_matches('\n').split("\n\n").collect();
+        blocks.sort_unstable();
+        format!("{}\n{}\n", &c[1], blocks.join("\n\n"))
+    });
     // A relative time's or measured value's width varies, and with it the
     // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
@@ -301,6 +311,16 @@ mod tests {
         );
         let early = "t: Drain complete for node n\nt: Ctrl-C to stop monitoring\n";
         assert_eq!(normalize_cli(early, &mut map), early);
+    }
+
+    #[test]
+    fn context_matches_follow_the_recorder() {
+        let mut map = IdMap::default();
+        let text = "Multiple matches found for id \"ab\"\n\nNodes:\nn\n\nJobs:\nj\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "Multiple matches found for id \"ab\"\n\nJobs:\nj\n\nNodes:\nn\n"
+        );
     }
 
     #[test]
