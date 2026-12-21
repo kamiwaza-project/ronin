@@ -1,6 +1,6 @@
 # CLI
 
-Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3, built). Later commands follow in the same form: scenario, recording, then this document.
+Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3, built). The node commands (`node status <id>`, `node eligibility`, `node drain` and its monitor; C4, recorded, not built yet). Later commands follow in the same form: scenario, recording, then this document.
 
 ## Sources (CR-1, CR-2)
 
@@ -36,7 +36,11 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
   - A periodic or dispatched child job's ID carries its launch time in Unix seconds and, dispatched, a random suffix of eight hex digits: `cron/periodic-1797800109` and `dispatch/dispatch-1797800109-f4a2a04a` show `periodic-1000000000` and `dispatch-1000000000-00000000`, also in paths and hints (`dispatch%2Fdispatch-…`).
   - The monitor's allocation lines are kept as printed; they do not follow the API body, which lists allocations by ID (random) and is stored oldest first. See "The monitor" below for the recorded order.
   - Body lists sorted by `CreateIndex` break ties by `Name` (Q18: allocations placed by one plan share a `CreateIndex`). No recorded body has such a tie yet.
+  - Node values (C4, Q20): the value of an `Uptime` line (the host's uptime, from `/v1/client/stats`) and the CPU use under `Host Resource Utilization` (`379/4000 MHz` → `<measured>/4000 MHz`) become `<measured>`; in `cli-nodes` the host stats' numbers (`Uptime`, `CPUTicksConsumed`, each CPU's `Idle`, `System`, `User`, `TotalPercent`, `TotalTicks`, and `Used`, `Free`, `Available`, `UsedPercent`, `InodesUsedPercent`), the node's `StatusUpdatedAt` (Unix seconds) and the allocation's `AllocationTime` and `RSS` are `measured_keys`; the totals (`Memory.Total`, `AllocDirStats.Size`) stay. `ComputedClass` (a hash over the node's attributes) and `Pids` are volatile. The memory rule above also masks the allocated memory and disk under `Allocated Resources` (`32 MiB/12 GiB` → `<measured>/12 GiB`), which are not measured: that block is checked for its texts, not its memory and disk figures.
+  - The node attribute `os.signals` is a Go set joined with commas, in a different order per run: a comma list of `SIG…` names is sorted, in bodies, `-json` and the `-verbose` attribute block.
+  - `node drain`'s monitor runs two watchers side by side, one over the node's allocations and one over the node (below). Their output lines and the proxy's log of their blocking reads race: of four runs on 2026-12-21, three printed `Drain complete for node <id>` before the allocation's `status running -> complete` and `All allocations … have stopped` lines and one after them, and the node read was logged before or after the last allocation read. So the `Drain complete` line moves to the end of the output, and a blocking node read (`GET /v1/node/<id>?index=…`) to the end of its step's exchanges.
 - `cli-job-writes` runs its steps on one agent, in order; a step after a change waits in its setup until no evaluation is pending and no allocation is pending or stopping (`/v1/evaluations?filter=…`, `/v1/allocations?filter=…`, both `[]`), and `plan-unchanged` also for the successful deployment. Without the allocation wait, the stopped job's status write landed before or after `stop-purge`'s lookup depending on the run.
+- `cli-nodes` runs its steps on one agent, in order; the node ID is captured by each step's setup that needs it. A step after a node change first undoes it in its setup (drain off with `MarkEligible`, eligibility `eligible`), and after a drain first waits for the node's `LastDrain.Status` to be `complete`. Recorded twice on 2026-12-21 after the rules above; both compared equal (two earlier runs, before them, are the source of the race facts).
 - Each scenario was recorded twice on fresh agents, and the recordings compared equal (`cargo xtask fixtures diff`), on 2026-12-20. `cli-basics` and `cli-lists` were recorded again with `Options` and `Tags` in `map_keys` (Go maps of `/v1/agent/self`), byte for byte as before. `cli-job-reads` was recorded again twice with the steps `job-status-all-json` and `job-status-all-template` added at its end; both runs compared equal, and every earlier step stayed byte for byte as before (2026-12-20). `cli-job-writes` was recorded three times on 2026-12-20; all three compared equal. `cli-job-plan` was recorded twice on 2026-12-20, after `AllocationTime` became measured and `ClassEligibility` volatile; both compared equal.
 
 ## Observed (nomad 2.0.7)
@@ -289,6 +293,58 @@ Lookups as in "Job reads": `GET /v1/jobs?per_page=20&prefix=<id>`; the reads and
   - a CPU ask beyond the node (`web-cpu.json`): the `Resources` object with all its fields aligned, then the dry run `- WARNING: Failed to place all allocations.`, `  Task Group "g" (failed to place 1 allocation):`, `    * Resources exhausted on 1 nodes`, `    * Dimension "cpu" exhausted on 1 nodes`, exit 1 (`plan-placement-failed`): the group block of `eval status`'s `Failed Placements`, indented by two spaces.
 - `-verbose` printed the same as without it for the `Meta` change (`plan-meta-verbose`) and the `Config` change (`cli-job-plan/plan-config-verbose`); `-diff=false` leaves out the tree and starts with `Scheduler dry-run:` (`plan-no-diff`).
 
+### Nodes (C4)
+
+Recorded in `cli-nodes`, on the dev reference's one node (`nomad-reference`, drivers `exec` and `raw_exec` healthy), with hints on in every step; the service job `svc` (one `raw_exec` allocation) runs for `node-status-alloc` and `drain-monitor-alloc`.
+
+#### Requests
+
+No node request carries `namespace`; the lookup sends no `per_page`.
+
+| Command | Requests | Step |
+|---|---|---|
+| `node status <id>` | `GET /v1/nodes?prefix=<id>` (the ID as given; a full ID too), `GET /v1/node/<full id>`, `GET /v1/node/<full id>/allocations`, `GET /v1/client/stats?node_id=<full id>`, then `GET /v1/client/allocation/<alloc id>/stats` for the node's allocation (one running allocation recorded), then `GET /v1/agent/self` for the hint | `cli-nodes/node-status`, `node-status-full-id`, `node-status-alloc` |
+| `node status -verbose <id>` | as `node status <id>` | `cli-nodes/node-status-verbose` |
+| `node status -short <id>` | the lookup, the node, its allocations, `GET /v1/agent/self`; no client route | `cli-nodes/node-status-short` |
+| `node status -json <id>`, `-t` | the lookup and `GET /v1/node/<full id>` only; no hint | `cli-nodes/node-status-json`, `node-status-template` |
+| `node status -self` | `GET /v1/agent/self` first, then the lookup with `prefix=<the agent's node ID>` and the reads of `node status <id>` (six requests) | `cli-nodes/node-status-self` |
+| `node eligibility -enable\|-disable <id>` | the lookup, `GET /v1/node/<full id>`, `PUT /v1/node/<full id>/eligibility` with `{"NodeID": "<full id>", "Eligibility": "eligible"}` (`"ineligible"`) | `cli-nodes/eligibility-enable`, `eligibility-disable` |
+| `node drain -enable -yes -detach <id>` | the lookup, `GET /v1/node/<full id>`, `PUT /v1/node/<full id>/drain` with `{"NodeID": "<full id>", "DrainSpec": {"Deadline": 3600000000000, "IgnoreSystemJobs": false}, "MarkEligible": true, "Meta": {}}` (the default deadline is one hour; `-deadline 5s` sends `5000000000`) | `cli-nodes/drain-detach`, `drain-monitor-empty` |
+| `node drain -disable -yes <id>` | as above, the body `{"NodeID": "<full id>", "DrainSpec": null, "MarkEligible": true, "Meta": {}}` | `cli-nodes/drain-disable` |
+| `node drain -enable -yes <id>` (monitor) | as `-detach`, then `GET /v1/node/<full id>/allocations?stale=` and, side by side, the blocking node read `GET /v1/node/<full id>?index=<n>&stale=`, `<n>` the drain answer's `Index`; while allocations remain, blocking allocation reads `?index=<n>&stale=`, `<n>` the previous answer's `X-Nomad-Index`, one per change (three in `drain-monitor-alloc`); with none, none. No `wait=` | `cli-nodes/drain-monitor-alloc`, `drain-monitor-empty` |
+
+#### `node status <id>`
+
+- A key block: `ID` (full), `Name`, `Node Pool`, `Class` (`<none>`), `DC`, `Drain`, `Eligibility`, `Status`, `CSI Controllers`, `CSI Drivers` (`<none>`), `Uptime` (measured), `Host Volumes`, `Host Networks`, `CSI Volumes` (`<none>`), `Driver Status` (`exec,raw_exec`: the drivers both detected and healthy; which of the two decides is open), keys padded to the longest (`cli-nodes/node-status`).
+- Then, each after a blank line: `Node Events` (`Time  Subsystem  Message`, newest first, RFC 3339 times); `Allocated Resources` (`CPU  Memory  Disk  Alloc Count`, `0/4000 MHz  0 B/12 GiB  0 B/92 GiB  0` empty, `50/4000 MHz  32 MiB/12 GiB  300 MiB/92 GiB  1` with `svc`; raw output); `Allocation Resource Utilization` (`CPU  Memory`, `0/4000 MHz  <memory>/12 GiB`); `Host Resource Utilization` (`CPU  Memory  Disk`, `<used>/4000 MHz  <used>/12 GiB  (overlay)`: the disk column shows only the storage volume in parentheses; `DiskStats` was `null`); `Allocations`: `No allocations placed`, or the table `ID  Node ID  Task Group  Version  Desired  Status  Created  Modified` with `<ago>` times (`cli-nodes/node-status`, `node-status-alloc`).
+- The node's events in `node-status-alloc` (after the eligibility and drain steps), newest first: `Drain  Node drain complete`, `Drain  Node drain strategy set` (twice each), `Cluster  Node marked as eligible for scheduling`, `Cluster  Node marked as ineligible for scheduling`, `Cluster  Node registered`.
+- The allocation CPU under `Allocation Resource Utilization` was `0` in all four runs (Q20): it is not masked, like the CPU of `alloc status`'s `Task Resources`.
+- `-verbose`: the key block ends at `Uptime` (no `Host Volumes`, `Host Networks`, `CSI Volumes`, `Driver Status`); then a `Drivers` table (`Driver  Detected  Healthy  Message  Time`, every driver, detected or not, by name; `Message` `<none>` when empty); `Node Events` gains `Details` (`<none>`); after `Allocations`, an `Attributes` and a `Meta` key block, keys sorted and padded to the longest (`cli-nodes/node-status-verbose`).
+- `-short`: the key block without `Uptime`, with `Drivers` in place of `Driver Status`, then `Allocations`; the hint (`cli-nodes/node-status-short`).
+- `-json`: the node, filled and dropped as `cli-json.toml` says; `-t '{{.Name}}'` prints `nomad-reference` (`cli-nodes/node-status-json`, `node-status-template`).
+- The hint: `View client details and metrics in the Web UI: <cli-addr>/ui/clients/<full id>`, also after `-self` and `-short` (`cli-nodes/node-status`).
+- No match: stderr `No node(s) with prefix "0000" found` (`prefix`, not `prefix or ID`), exit 1, after the lookup alone (`cli-nodes/node-status-no-match`).
+
+#### `node eligibility`, `node drain`
+
+| Step | stdout | stderr | Exit |
+|---|---|---|---|
+| `eligibility-disable` | `Node "<full id>" scheduling eligibility set: ineligible for scheduling` | | 0 |
+| `eligibility-enable` | `Node "<full id>" scheduling eligibility set: eligible for scheduling` | | 0 |
+| `eligibility-both`, `eligibility-neither` | | `Either the '-enable' or '-disable' flag must be set`, `For additional help try 'nomad node eligibility -help'`; no request | 1 |
+| `drain-detach` | `Node "<full id>" drain strategy set` | | 0 |
+| `drain-disable` | `Node "<full id>" drain strategy unset` | | 0 |
+| `drain-no-yes` (`-enable` without `-yes`, no tty, stdin closed) | `Are you sure you want to enable drain mode for node "<full id>"? [y/N] ` (no newline) | `Failed to parse answer: EOF`; after the lookup and the node read, no `PUT` | 1 |
+| `drain-both` (`-enable -disable -yes`), `drain-neither` (`-yes`) | | `Either the '-enable' or '-disable' flag must be set, unless using '-monitor'`, `For additional help try 'nomad node drain -help'`; no request | 1 |
+
+No eligibility or drain step prints a hint or reads `/v1/agent/self`.
+
+#### The drain monitor
+
+- Lines on stdout, each `<time>: ` first (RFC 3339 to the second): `Ctrl-C to stop monitoring: will not cancel the node drain`, `Node "<full id>" drain strategy set`, then per allocation `Alloc "<full alloc id>" marked for migration`, `Alloc "<full alloc id>" draining`, `Alloc "<full alloc id>" status running -> complete`, then `All allocations on node "<full id>" have stopped` and `Drain complete for node <full id>` (unquoted); exit 0 (`cli-nodes/drain-monitor-alloc`). Without allocations: the first two lines, `All allocations …`, `Drain complete …` (`drain-monitor-empty`).
+- With one node there is nowhere to migrate (Q21): the service allocation stops (`running -> complete`) and its replacement is not placed; the monitor waits for neither placement nor deadline. Lines for a migration to another node are unrecorded.
+- The order of `Drain complete` against the allocation lines races (Recording procedure); the recording shows it last.
+
 ## Built in ronin
 
 C1, C2 and C3 of the CLI core plan build these, and every recorded step above replays clean against them (`compat-cli`):
@@ -313,6 +369,7 @@ C1, C2 and C3 of the CLI core plan build these, and every recorded step above re
 - Whether a non-empty `HostVolumes` in a node list is printed by `node status -json`.
 - Relative times (Q11): seconds and minutes appear in the C2 recordings, normalised to `<ago>`; hours and days are unrecorded (no allocation older than an hour was recorded).
 - Colour and terminal width: no recorded step prints them.
+- Nodes (C4): an ambiguous node prefix (the dev reference has one node); a migration to another node and a drain that never completes (`-deadline -1` with an allocation that cannot move); `node drain` with a tty (the prompt's answers), `-monitor`, `-force`, `-no-deadline`, `-ignore-system`, `-keep-ineligible`; what `node status` prints when `/v1/client/stats` or an allocation's stats fail (Q20: the host section is left out, provisional); a non-zero allocation CPU under `Allocation Resource Utilization`; `Host Resource Utilization` with `DiskStats` set; `node status` of a node that is down or draining. Unrecorded.
 - The monitor with an evaluation still pending at its first read, and with several evaluation reads (every recorded evaluation was complete at the first read); a deleted task group or task and an added or deleted object in a plan diff; what `job plan -verbose` adds (nothing for a `Meta` or `Config` change); the rule behind the monitor's order of allocation lines within one read (recorded: `created` before `modified`, which newest `CreateIndex` first fits too; one unkept run printed them the other way round); a `CreateIndex` tie in a body list (Q18).
 - What `alloc status` prints when `/v1/client/allocation/<id>/checks` or `/stats` fails (Q12): the reference agent answered both even for a stopped allocation, after a client GC; not provoked. ronin prints the server-side sections and leaves out `Task Resources` without `/stats` (provisional).
 - The CPU used in `Task Resources` was `0` in every recording; it is not normalised.

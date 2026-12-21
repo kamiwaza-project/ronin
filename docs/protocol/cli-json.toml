@@ -136,3 +136,43 @@ drop = []
 evidence = "cli-job-reads/job-status-json (Summary)"
 fill = {}
 drop = []
+
+# C4 (nodes).
+
+[types.Node]
+evidence = "cli-nodes/node-status-json (the dev reference's node: no drain, no allocations)"
+drop = ["ComputedClass", "IdentitySigningKeyID", "LastAllocUpdateIndex", "LastMissedHeartbeatIndex", "SecretID"]
+fill = { Reserved = "null", Resources = "null" }
+fields = { NodeResources = "NodeResources", ReservedResources = "NodeReservedResources" }
+
+[types.NodeResources]
+evidence = "cli-nodes/node-status-json"
+fill = {}
+drop = ["NodeNetworks", "Processors"]
+nested = { Networks = "NetworkResource" }
+
+[types.NetworkResource]
+evidence = "cli-nodes/node-status-json (NodeResources.Networks: a bridge entry with Mode alone, two host entries with CIDR, Device, IP, MBits and Mode)"
+drop = []
+
+[types.NetworkResource.fill]
+CIDR = '""'
+CNI = "null"
+DNS = "null"
+Device = '""'
+DynamicPorts = "null"
+Hostname = '""'
+IP = '""'
+MBits = "null"
+ReservedPorts = "null"
+
+[types.NodeReservedResources]
+evidence = "cli-nodes/node-status-json (no key of its own changes)"
+fill = {}
+drop = []
+fields = { Cpu = "NodeReservedCpuResources" }
+
+[types.NodeReservedCpuResources]
+evidence = "cli-nodes/node-status-json (ReservedCpuCores was null)"
+fill = {}
+drop = ["ReservedCpuCores"]

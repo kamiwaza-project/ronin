@@ -3,3 +3,24 @@
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
+[cli-nodes]
+node-status = "C4 Task 16"
+node-status-full-id = "C4 Task 16"
+node-status-verbose = "C4 Task 16"
+node-status-json = "C4 Task 16"
+node-status-template = "C4 Task 16"
+node-status-self = "C4 Task 16"
+node-status-short = "C4 Task 16"
+node-status-no-match = "C4 Task 16"
+node-status-alloc = "C4 Task 16"
+eligibility-disable = "C4 Task 17"
+eligibility-enable = "C4 Task 17"
+eligibility-both = "C4 Task 17"
+eligibility-neither = "C4 Task 17"
+drain-detach = "C4 Task 17"
+drain-disable = "C4 Task 17"
+drain-no-yes = "C4 Task 17"
+drain-both = "C4 Task 17"
+drain-neither = "C4 Task 17"
+drain-monitor-empty = "C4 Task 17"
+drain-monitor-alloc = "C4 Task 17"

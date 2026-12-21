@@ -172,7 +172,10 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | `15s ago`, `1m5s ago`, … | `<ago>` |
 | The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
 | A number under a key in `measured_keys`, in a body or `-json` stdout | `0` |
-| An `Allocation Time` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`) | `<measured>` |
+| An `Allocation Time` or `Uptime` line's value; a memory amount before `/` (`1.4 MiB/32 MiB`); the CPU use under `Host Resource Utilization` (`379/4000 MHz`) | `<measured>` |
+| A comma list of signals (`SIGTSTP,SIGABRT,…`: the node attribute `os.signals`, a Go set) | sorted |
+| `node drain`'s `<time>: Drain complete for node <id>` line, which races the allocation lines | moved to the end of the output |
+| In a step's exchanges, a blocking node read (`GET /v1/node/<id>?index=…`), which races the allocation reads of `node drain`'s monitor | moved to the end of the step |
 | Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` or a `<measured>` | two spaces |
 | In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name` |
 | With `index_keys`: a raft index in a response body member under those keys, the `x-nomad-index` header, an `index=` query value, `job plan`'s `Job Modify Index: <n>` and `-check-index <n>` | its ascending rank among the recording's indexes, a number (0 stays 0; request bodies are left alone) |

@@ -753,3 +753,9 @@
 # Client endpoints (the client's own structs package): Phase 2.
 "GET /v1/client/allocation/*/checks" = "-"
 "GET /v1/client/allocation/*/stats" = "-"
+# Node commands (C4).
+"GET /v1/node/*" = "Node"
+"GET /v1/node/*/allocations" = "[]Allocation"
+"PUT /v1/node/*/eligibility" = "NodeEligibilityUpdateResponse"
+"PUT /v1/node/*/drain" = "-" # node drain reply: type not extracted yet
+"GET /v1/client/stats" = "-" # the client's own stats type: Phase 2

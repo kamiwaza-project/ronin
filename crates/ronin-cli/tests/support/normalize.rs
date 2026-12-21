@@ -30,8 +30,18 @@ static IPV4: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
 /// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
-/// `Allocation Time`, and the memory used before `/<limit>` in `Task Resources`.
-static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| compile(r"(?m)^(Allocation Time +=) .*$"));
+/// `Allocation Time`, `node status`'s `Uptime`, the memory used before
+/// `/<limit>` in `Task Resources`, and the host's CPU use in `node status`.
+static ALLOC_TIME: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)^((?:Allocation Time|Uptime) +=) .*$"));
+static HOST_CPU: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
+/// The node attribute `os.signals`: a Go set, joined in random order.
+static SIGNALS: LazyLock<Regex> = LazyLock::new(|| compile(r"\bSIG[A-Z0-9]+(?:,SIG[A-Z0-9]+)+\b"));
+/// `node drain`'s line from its node watcher, which races the allocation
+/// watcher's lines: moved to the end.
+static DRAIN_DONE: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)^\S+: Drain complete for node \S+\n"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
@@ -111,6 +121,21 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = AGO.replace_all(&out, "<ago>");
     let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
     let out = MEMORY_USED.replace_all(&out, "<measured>/");
+    let out = HOST_CPU.replace_all(&out, "${1}<measured>/");
+    let out = SIGNALS.replace_all(&out, |c: &Captures<'_>| {
+        let mut signals: Vec<&str> = c[0].split(',').collect();
+        signals.sort_unstable();
+        signals.join(",")
+    });
+    let out = match DRAIN_DONE.find(&out) {
+        Some(done) => format!(
+            "{}{}{}",
+            &out[..done.start()],
+            &out[done.end()..],
+            done.as_str()
+        ),
+        None => out.into_owned(),
+    };
     // A relative time's or measured value's width varies, and with it the
     // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
@@ -249,6 +274,29 @@ mod tests {
         let mut map = IdMap::default();
         let text = "    t: Allocation \"b\" created: x\n    t: Allocation \"a\" modified: x\n";
         assert_eq!(normalize_cli(text, &mut map), text);
+    }
+
+    // req: CLI-003 (node status and node drain: the recorder's node rules)
+    #[test]
+    fn node_rules_follow_the_recorder() {
+        let mut map = IdMap::default();
+        let text = "Uptime          = 0s\n\n\
+                    Host Resource Utilization\nCPU         Memory      Disk\n\
+                    0/4000 MHz  0 B/12 GiB  (overlay)\n\n\
+                    Allocated Resources\nCPU          Memory\n50/4000 MHz  32 MiB/12 GiB\n\n\
+                    os.signals = SIGTSTP,SIGABRT\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "Uptime  = <measured>\n\n\
+             Host Resource Utilization\nCPU  Memory  Disk\n<measured>/4000 MHz  <measured>/12 GiB  (overlay)\n\n\
+             Allocated Resources\nCPU  Memory\n50/4000 MHz  <measured>/12 GiB\n\n\
+             os.signals = SIGABRT,SIGTSTP\n"
+        );
+        let text = "t: Drain complete for node n\nt: Alloc \"a\" status running -> complete\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "t: Alloc \"a\" status running -> complete\nt: Drain complete for node n\n"
+        );
     }
 
     #[test]

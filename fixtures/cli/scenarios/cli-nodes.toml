@@ -1,0 +1,244 @@
+# The node commands of the reference CLI (CLI core plan C4, Task 15):
+# node status <id>, node eligibility and node drain with its monitor, on
+# the dev reference's one node. The node ID comes from a setup capture
+# (`${node}`; each setup captures it again, captures do not carry over).
+# Steps that change the node are followed by a setup that undoes the
+# change (drain off, eligible), so each step starts from a known state; a
+# step after a drain first waits for the drain to complete. The service
+# job `svc` (one raw_exec allocation) runs for `node-status-alloc` and
+# `drain-monitor-alloc`; the drain stops it (one node: nothing to migrate
+# to, Q21); it is the last step. See docs/protocol/cli.md.
+name = "cli-nodes"
+description = "node status (prefix, full ID, -verbose, -json, -t, -self, -short, no match, with an allocation), node eligibility, node drain (detach, disable, no -yes, monitor with and without an allocation, flag errors)"
+
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "Options", "Tags", "Meta", "Links", "HostVolumes", "HostNetworks", "CSIControllerPlugins", "CSINodePlugins", "Details", "TaskStates", "Config", "QueuedAllocations", "DesiredTGUpdates", "Summary", "TaskGroups", "Scores"]
+
+# Measured and different in every run (Q20): the node's last status
+# update (Unix seconds), the placement time, the task's memory, and the
+# host's stats of `/v1/client/stats` (its totals stay: they are the host's).
+measured_keys = ["StatusUpdatedAt", "AllocationTime", "RSS", "Uptime", "CPUTicksConsumed", "Idle", "System", "User", "TotalPercent", "TotalTicks", "Used", "Free", "Available", "UsedPercent", "InodesUsedPercent"]
+
+[normalize]
+# `ComputedClass` is a hash over the node's attributes, which include the
+# random order of `os.signals`; `Pids` is keyed by process ID.
+volatile_keys = ["stats", "ComputedClass", "Pids"]
+
+[[step]]
+name = "node-status"
+args = ['node', 'status', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step]]
+name = "node-status-full-id"
+args = ['node', 'status', '${node}']
+
+[[step]]
+name = "node-status-verbose"
+args = ['node', 'status', '-verbose', '${node:8}']
+
+[[step]]
+name = "node-status-json"
+args = ['node', 'status', '-json', '${node:8}']
+
+[[step]]
+name = "node-status-template"
+args = ['node', 'status', '-t', '{{.Name}}', '${node:8}']
+
+[[step]]
+name = "node-status-self"
+args = ['node', 'status', '-self']
+
+[[step]]
+name = "node-status-short"
+args = ['node', 'status', '-short', '${node:8}']
+
+# A hex prefix that matches nothing.
+
+[[step]]
+name = "node-status-no-match"
+args = ['node', 'status', '0000']
+
+[[step]]
+name = "eligibility-disable"
+args = ['node', 'eligibility', '-disable', '${node:8}']
+
+[[step]]
+name = "eligibility-enable"
+args = ['node', 'eligibility', '-enable', '${node:8}']
+
+[[step]]
+name = "eligibility-both"
+args = ['node', 'eligibility', '-enable', '-disable', '${node:8}']
+
+[[step]]
+name = "eligibility-neither"
+args = ['node', 'eligibility', '${node:8}']
+
+[[step]]
+name = "drain-detach"
+args = ['node', 'drain', '-enable', '-yes', '-detach', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "drain-off"
+method = "PUT"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": null, "MarkEligible": true}'
+expect_status = 200
+
+[[step.setup]]
+name = "eligible"
+method = "PUT"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step]]
+name = "drain-disable"
+args = ['node', 'drain', '-disable', '-yes', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "drained"
+path = "/v1/node/${node}"
+expect_status = 200
+wait = { pointer = "/LastDrain/Status", equals = "complete" }
+
+# No tty: the prompt reads a closed stdin (podman exec without -i).
+
+[[step]]
+name = "drain-no-yes"
+args = ['node', 'drain', '-enable', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "drain-off"
+method = "PUT"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": null, "MarkEligible": true}'
+expect_status = 200
+
+[[step.setup]]
+name = "eligible"
+method = "PUT"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step]]
+name = "drain-both"
+args = ['node', 'drain', '-enable', '-disable', '-yes', '${node:8}']
+
+[[step]]
+name = "drain-neither"
+args = ['node', 'drain', '-yes', '${node:8}']
+
+[[step]]
+name = "drain-monitor-empty"
+args = ['node', 'drain', '-enable', '-yes', '-deadline', '5s', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "drain-off"
+method = "PUT"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": null, "MarkEligible": true}'
+expect_status = 200
+
+[[step.setup]]
+name = "eligible"
+method = "PUT"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step]]
+name = "node-status-alloc"
+args = ['node', 'status', '${node:8}']
+
+[[step.setup]]
+name = "nodes"
+path = "/v1/nodes"
+expect_status = 200
+capture = { node = "/0/ID" }
+
+[[step.setup]]
+name = "drained"
+path = "/v1/node/${node}"
+expect_status = 200
+wait = { pointer = "/LastDrain/Status", equals = "complete" }
+
+[[step.setup]]
+name = "drain-off"
+method = "PUT"
+path = "/v1/node/${node}/drain"
+body = '{"DrainSpec": null, "MarkEligible": true}'
+expect_status = 200
+
+[[step.setup]]
+name = "eligible"
+method = "PUT"
+path = "/v1/node/${node}/eligibility"
+body = '{"NodeID": "${node}", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step.setup]]
+name = "register-svc"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "svc", "Name": "svc", "Type": "service", "Datacenters": ["*"],
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "deployed-svc"
+path = "/v1/job/svc/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "drain-monitor-alloc"
+args = ['node', 'drain', '-enable', '-yes', '-deadline', '5s', '${node:8}']

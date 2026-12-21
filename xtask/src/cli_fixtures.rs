@@ -172,8 +172,19 @@ static IPV4: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
 /// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
-/// `Allocation Time`, and the memory used before `/<limit>` in `Task Resources`.
-static ALLOC_TIME: LazyLock<Regex> = LazyLock::new(|| compile(r"(?m)^(Allocation Time +=) .*$"));
+/// `Allocation Time`, `node status`'s `Uptime`, the memory used before
+/// `/<limit>` in `Task Resources`, and the host's CPU use in `node status`.
+static ALLOC_TIME: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)^((?:Allocation Time|Uptime) +=) .*$"));
+static HOST_CPU: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
+/// The node attribute `os.signals`: a Go set, joined in random order.
+static SIGNALS: LazyLock<Regex> = LazyLock::new(|| compile(r"\bSIG[A-Z0-9]+(?:,SIG[A-Z0-9]+)+\b"));
+/// `node drain`'s last line from its node watcher, which races the
+/// allocation watcher's lines.
+static DRAIN_DONE: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)^\S+: Drain complete for node \S+\n"));
+static NODE_PATH: LazyLock<Regex> = LazyLock::new(|| compile(r"^/v1/node/[^/]+$"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
@@ -230,11 +241,14 @@ impl IdMap {
 /// nanoseconds show [`MASKED_NANOS`]; an IPv4 address outside 127.0.0.0/8,
 /// with or without a port, has every digit replaced by `0`
 /// (`10.89.5.2:4647` → `00.00.0.0:0000`). Relative times (`15s ago`)
-/// become `<ago>`; measured values, an `Allocation Time` line's value and a
-/// memory amount before `/`, become `<measured>`. In a block (lines between
+/// become `<ago>`; measured values, an `Allocation Time` or `Uptime`
+/// line's value, a memory amount before `/` and the CPU use under `Host
+/// Resource Utilization`, become `<measured>`. In a block (lines between
 /// blank lines) with either, every run of spaces is cut to two. A periodic
 /// or dispatched child job's launch time shows `1000000000` and a
-/// dispatched one's random suffix `00000000`.
+/// dispatched one's random suffix `00000000`. A comma list of signals
+/// (`os.signals`, a Go set) is sorted, and `node drain`'s `Drain complete`
+/// line moves to the end.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = CHILD_JOB.replace_all(text, |c: &regex::Captures<'_>| {
         let suffix = if c.get(2).is_some() { "-00000000" } else { "" };
@@ -265,6 +279,21 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = AGO.replace_all(&out, "<ago>");
     let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
     let out = MEMORY_USED.replace_all(&out, "<measured>/");
+    let out = HOST_CPU.replace_all(&out, "${1}<measured>/");
+    let out = SIGNALS.replace_all(&out, |c: &regex::Captures<'_>| {
+        let mut signals: Vec<&str> = c[0].split(',').collect();
+        signals.sort_unstable();
+        signals.join(",")
+    });
+    let out = match DRAIN_DONE.find(&out) {
+        Some(done) => format!(
+            "{}{}{}",
+            &out[..done.start()],
+            &out[done.end()..],
+            done.as_str()
+        ),
+        None => out.into_owned(),
+    };
     // A relative time's or measured value's width varies, and with it the
     // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
@@ -1169,6 +1198,16 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
 
 type StepExchanges<'a> = BTreeMap<&'a str, Vec<Value>>;
 
+/// Moves a step's blocking node reads (`/v1/node/<id>?index=…`) to its
+/// end: `node drain`'s monitor blocks on the node and on its allocations
+/// side by side, and which answer the proxy logs first is a race.
+fn node_watch_last(list: &mut [Value]) {
+    list.sort_by_key(|e| {
+        let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or_default();
+        NODE_PATH.is_match(text("path")) && QUERY_INDEX.is_match(text("query"))
+    });
+}
+
 /// The log's exchanges per scenario step, and the resolved arguments of
 /// the steps logged with them.
 fn split_log<'a>(
@@ -1218,6 +1257,8 @@ fn split_log<'a>(
         let list = by_step
             .remove(&step.name)
             .with_context(|| format!("the log never started step {:?}", step.name))?;
+        let mut list = list;
+        node_watch_last(&mut list);
         exchanges.insert(step.name.as_str(), list);
     }
     Ok((exchanges, resolved))
@@ -1601,6 +1642,67 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
         let mut map = IdMap::default();
         let text = "    t: Allocation \"b\" created: x\n    t: Allocation \"a\" modified: x\n";
         assert_eq!(normalize_cli(text, &mut map), text);
+    }
+
+    #[test]
+    fn node_measures_are_normalised() {
+        // cli-nodes/node-status: the host's uptime and CPU use are
+        // measured; allocated CPU is not.
+        let mut map = IdMap::default();
+        let text = "Status          = ready\nUptime          = 8h59m39s\n\n\
+                    Allocated Resources\nCPU          Memory\n50/4000 MHz  0 B/12 GiB\n\n\
+                    Host Resource Utilization\nCPU           Memory          Disk\n\
+                    379/4000 MHz  857 MiB/12 GiB  (overlay)\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "Status  = ready\nUptime  = <measured>\n\n\
+             Allocated Resources\nCPU  Memory\n50/4000 MHz  <measured>/12 GiB\n\n\
+             Host Resource Utilization\nCPU  Memory  Disk\n<measured>/4000 MHz  <measured>/12 GiB  (overlay)\n"
+        );
+    }
+
+    #[test]
+    fn signal_lists_are_sorted() {
+        // The node attribute os.signals lists a Go set, in random order.
+        let mut map = IdMap::default();
+        assert_eq!(
+            normalize_cli(r#""os.signals": "SIGTSTP,SIGABRT,SIGINT","#, &mut map),
+            r#""os.signals": "SIGABRT,SIGINT,SIGTSTP","#
+        );
+        assert_eq!(normalize_cli("SIGINT", &mut map), "SIGINT");
+    }
+
+    #[test]
+    fn drain_complete_goes_last() {
+        // cli-nodes/drain-monitor-alloc: the node watcher's line and the
+        // allocation watcher's lines race.
+        let mut map = IdMap::default();
+        let text = "t: Alloc \"a\" draining\nt: Drain complete for node n\nt: Alloc \"a\" status running -> complete\nt: All allocations on node \"n\" have stopped\n";
+        assert_eq!(
+            normalize_cli(text, &mut map),
+            "t: Alloc \"a\" draining\nt: Alloc \"a\" status running -> complete\nt: All allocations on node \"n\" have stopped\nt: Drain complete for node n\n"
+        );
+        let done = "t: Drain complete for node n\n";
+        assert_eq!(normalize_cli(done, &mut map), done);
+    }
+
+    #[test]
+    fn node_watch_goes_last() {
+        // cli-nodes/drain-monitor-alloc: the node and allocation
+        // watchers block side by side; their answers race in the log.
+        let ex = |path: &str, query: &str| json!({"method": "GET", "path": path, "query": query});
+        let mut list = vec![
+            ex("/v1/node/n", ""),
+            ex("/v1/node/n/allocations", "index=31&stale="),
+            ex("/v1/node/n", "index=30&stale="),
+            ex("/v1/node/n/allocations", "index=33&stale="),
+        ];
+        node_watch_last(&mut list);
+        let order: Vec<_> = list.iter().map(|e| e["query"].as_str().unwrap()).collect();
+        assert_eq!(
+            order,
+            ["", "index=31&stale=", "index=33&stale=", "index=30&stale="]
+        );
     }
 
     #[test]
