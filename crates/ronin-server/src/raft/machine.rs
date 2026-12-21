@@ -7,9 +7,12 @@
 //! the same state.
 //!
 //! - **Index rule.** A write at Raft index `i` is applied at state index
-//!   `i + base`. `base` changes only on a restore, and every server derives
-//!   the same one: a snapshot's archive is at index `last_log_id + base`.
-//!   Blank and membership entries change no state.
+//!   `i + base`. Blank and membership entries change no state. `base`
+//!   changes only on a restore, and travels with each snapshot in its ID,
+//!   `<base>-<node>-<n>`. An installed snapshot puts the store at its
+//!   archive's index, the store's own index when it was built, so every
+//!   server that applied the same entries has the same state at the same
+//!   index.
 //! - **Results.** A [`CommitError`](crate::commit::CommitError) drops the
 //!   transaction on every server alike, and the machine goes on. The result
 //!   goes to the waiting writer only on the server that proposed the entry.
@@ -18,23 +21,28 @@
 //! - **Halts (FSM-2).** An entry that does not decode, or that names an
 //!   unknown kind without `ignore_unknown`, halts the machine: it applies
 //!   nothing more, answers each later write of this server with the reason,
-//!   and keeps its last applied ID, so a restart halts again.
+//!   builds no snapshot, and keeps its last applied ID, so a restart halts
+//!   again. Only a snapshot install brings it back: it replaces the whole
+//!   state with the leader's, past the entry that halted it.
 //! - **Snapshots.** A snapshot is the Nomad archive of
 //!   [`snapshot::save`](crate::snapshot::save), kept in the snapshot
 //!   directory as `<n>.snap` with openraft's metadata in `<n>.json`; `n`
-//!   counts up, and the two newest pairs are kept.
+//!   counts up, and the two newest pairs are kept. Opening the machine
+//!   removes leftovers of an interrupted write, and loads the newest pair
+//!   that reads, falling back to the older one.
 
 // openraft's storage traits are async; the state store is synchronous.
 #![allow(clippy::unused_async_trait_impl)]
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiyome_raft::openraft::storage::{RaftStateMachine, Snapshot, SnapshotMeta};
 use kiyome_raft::openraft::{
@@ -77,11 +85,10 @@ pub struct Waiters {
 }
 
 impl Default for Waiters {
-    /// Numbers start at the wall clock in nanoseconds, above those of an
+    /// Numbers start at a random point, so they do not meet those of an
     /// earlier run, whose entries a restart may apply again.
     fn default() -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let start = now.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        let start = RandomState::new().hash_one(0_u8);
         Self {
             next: Arc::new(AtomicU64::new(start)),
             waiting: Arc::default(),
@@ -128,14 +135,22 @@ pub enum MachineError {
     /// The archive, or the state in it.
     #[error(transparent)]
     Archive(#[from] ArchiveStateError),
-    /// An archive at an index below its Raft log index.
-    #[error("snapshot archive index {archive} is below its log index {log}")]
-    Base {
+    /// A snapshot ID that is not `<base>-<node>-<n>`.
+    #[error("snapshot ID {0:?} names no base")]
+    SnapshotId(String),
+    /// An archive at an index its log index and base cannot reach.
+    #[error("snapshot archive index {archive} is above log index {log} plus base {base}")]
+    Ahead {
         /// The archive's index.
         archive: u64,
         /// The Raft log index it was sent under.
         log: u64,
+        /// The base in its ID.
+        base: u64,
     },
+    /// The machine halted: it builds no snapshot.
+    #[error("the state machine halted: {0}")]
+    Halted(String),
 }
 
 #[derive(Debug)]
@@ -180,6 +195,7 @@ impl Machine {
         events: Arc<EventBroker>,
     ) -> Result<Self, MachineError> {
         fs::create_dir_all(&snapshot_dir)?;
+        tidy(&snapshot_dir)?;
         let pairs = pairs(&snapshot_dir)?;
         let machine = Self {
             reader: store.reader(),
@@ -198,9 +214,15 @@ impl Machine {
             leadership,
             events,
         };
-        if let Some((meta, data)) = machine.newest()? {
-            machine.install(&meta, &data)?;
+        let mut loaded = Ok(());
+        for &n in pairs.iter().rev() {
+            let pair = read_pair(&lock(&machine.files), n);
+            loaded = pair.and_then(|(meta, data)| machine.install(&meta, &data).map(drop));
+            if loaded.is_ok() {
+                break;
+            }
         }
+        loaded?;
         // After the install: the pair it loaded is on disk already.
         lock(&machine.inner).next_snapshot = pairs.last().map_or(1, |n| n + 1);
         Ok(machine)
@@ -307,33 +329,42 @@ impl Machine {
         Some(outcome)
     }
 
-    /// Replaces the state with the archive `data` that `meta` describes;
-    /// returns the number to keep it under.
+    /// Replaces the state with the archive `data` that `meta` describes,
+    /// at the archive's index, and clears a halt; returns the number to
+    /// keep it under. A refused snapshot changes nothing.
     fn install(
         &self,
         meta: &SnapshotMeta<u64, BasicNode>,
         data: &[u8],
     ) -> Result<u64, MachineError> {
+        let base = base_of(&meta.snapshot_id)
+            .ok_or_else(|| MachineError::SnapshotId(meta.snapshot_id.clone()))?;
         let archive = archive::read_archive(data).map_err(ArchiveStateError::from)?;
         let decoded =
             StateStore::decode_snapshot(&archive.state_bin).map_err(ArchiveStateError::from)?;
-        let log = meta.last_log_id.map_or(0, |id| id.index);
-        let base = archive
-            .meta
-            .index
-            .checked_sub(log)
-            .ok_or(MachineError::Base {
-                archive: archive.meta.index,
+        let (index, log) = (
+            archive.meta.index,
+            meta.last_log_id.map_or(0, |id| id.index),
+        );
+        if index > log + base {
+            return Err(MachineError::Ahead {
+                archive: index,
                 log,
-            })?;
+                base,
+            });
+        }
         let mut inner = lock(&self.inner);
-        inner
-            .store
-            .install(archive.meta.index, decoded)
-            .map_err(ArchiveStateError::from)?;
+        // Index 0: nothing was written yet; the store refuses it.
+        if index > 0 {
+            inner
+                .store
+                .install(index, decoded)
+                .map_err(ArchiveStateError::from)?;
+        }
         inner.last_applied = meta.last_log_id;
         inner.last_membership = meta.last_membership.clone();
         inner.base = base;
+        inner.halt = None;
         Ok(next_snapshot(&mut inner))
     }
 
@@ -358,12 +389,22 @@ impl Machine {
     /// The newest snapshot pair on disk.
     fn newest(&self) -> Result<Option<Pair>, MachineError> {
         let dir = lock(&self.files);
-        let Some(n) = pairs(&dir)?.pop() else {
-            return Ok(None);
-        };
-        let meta = serde_json::from_slice(&fs::read(path(&dir, n, "json"))?)?;
-        Ok(Some((meta, fs::read(path(&dir, n, "snap"))?)))
+        pairs(&dir)?.pop().map(|n| read_pair(&dir, n)).transpose()
     }
+}
+
+/// The snapshot pair `n` in `dir`.
+fn read_pair(dir: &Path, n: u64) -> Result<Pair, MachineError> {
+    let meta = serde_json::from_slice(&fs::read(path(dir, n, "json"))?)?;
+    Ok((meta, fs::read(path(dir, n, "snap"))?))
+}
+
+/// The base in a snapshot ID `<base>-<node>-<n>`.
+fn base_of(id: &str) -> Option<u64> {
+    let mut parts = id.split('-').map(str::parse::<u64>);
+    let base = parts.next()?.ok()?;
+    let rest: Vec<_> = parts.collect();
+    (rest.len() == 2 && rest.iter().all(Result::is_ok)).then_some(base)
 }
 
 /// Halts the machine at Raft index `index` for `e`; the error to answer.
@@ -398,9 +439,31 @@ fn pairs(dir: &Path) -> io::Result<Vec<u64>> {
     Ok(pairs)
 }
 
-/// Writes `data` to `to` through a synced temporary file and a rename.
+/// Removes what an interrupted write or removal left in `dir`: temporary
+/// files, and either file of a pair without the other.
+fn tidy(dir: &Path) -> io::Result<()> {
+    let names: Vec<String> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    for name in &names {
+        let stray = match name.rsplit_once('.') {
+            Some((_, "tmp")) => true,
+            Some((n, "snap")) => !names.contains(&format!("{n}.json")),
+            Some((n, "json")) => !names.contains(&format!("{n}.snap")),
+            _ => false,
+        };
+        if stray {
+            fs::remove_file(dir.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes `data` to `to` through its own synced temporary file and a
+/// rename.
 fn write_atomic(dir: &Path, to: &Path, data: &[u8]) -> io::Result<()> {
-    let tmp = to.with_extension("tmp");
+    let mut tmp = OsString::from(to);
+    tmp.push(".tmp");
     let mut file = fs::File::create(&tmp)?;
     file.write_all(data)?;
     file.sync_all()?;
@@ -418,21 +481,20 @@ fn read_error(e: &MachineError) -> StorageError<u64> {
 
 impl RaftSnapshotBuilder<TypeConfig> for Machine {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
-        let (state, meta, index, n) = {
+        let (state, meta, n) = {
             let mut inner = lock(&self.inner);
+            if let Some(reason) = &inner.halt {
+                return Err(write_error(&MachineError::Halted(reason.clone())));
+            }
+            let n = next_snapshot(&mut inner);
             let meta = SnapshotMeta {
                 last_log_id: inner.last_applied,
                 last_membership: inner.last_membership.clone(),
-                snapshot_id: format!("{:020}", inner.next_snapshot),
+                snapshot_id: format!("{}-{}-{n}", inner.base, self.node),
             };
-            let index = inner.last_applied.map_or(0, |id| id.index) + inner.base;
-            (
-                inner.store.snapshot(),
-                meta,
-                index,
-                next_snapshot(&mut inner),
-            )
+            (inner.store.snapshot(), meta, n)
         };
+        let index = state.index();
         let term = meta.last_log_id.map_or(0, |id| id.leader_id.term);
         let archive_meta = ArchiveMeta::new(term, index, 0, Configuration::default(), 0);
         let data =

@@ -351,7 +351,7 @@ async fn results_go_only_to_this_servers_proposals() {
     assert_eq!(state_index(&f), 4);
 }
 
-// req: FSM-2 (an entry the state is already past halts)
+// req: STS-3 (an invariant guard: an entry the state index is already past halts)
 #[tokio::test]
 async fn an_entry_below_the_state_halts() {
     let dir = tempfile::tempdir().unwrap();
@@ -381,7 +381,7 @@ async fn an_entry_below_the_state_halts() {
 async fn a_snapshot_that_cannot_be_kept_fails() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(&dir.path().join("snapshots"));
-    let (meta, data) = sent_snapshot(9, 2);
+    let (meta, data) = sent_snapshot(9, 2, "7-2-1");
     std::fs::remove_dir_all(dir.path().join("snapshots")).unwrap();
     assert!(f.machine.install_snapshot(&meta, data).await.is_err());
     let built = f
@@ -406,19 +406,19 @@ async fn failing_all_waiters_answers_each_with_the_error() {
 }
 
 /// A restarted server's writers do not take the numbers of the writes it
-/// proposed before, which it may apply again from its log.
+/// proposed before, which it may apply again from its log: each set of
+/// waiters starts at a random number.
 #[test]
-fn a_new_set_of_waiters_numbers_after_the_last() {
+fn a_new_set_of_waiters_numbers_elsewhere() {
     let before = Waiters::default();
     let (first, _rx) = before.register();
     let (last, _rx) = before.register();
-    assert_eq!(last, first + 1);
-    std::thread::sleep(std::time::Duration::from_millis(1));
+    assert_eq!(last, first.wrapping_add(1));
     let (after, _rx) = Waiters::default().register();
-    assert!(after > last, "{after} > {last}");
+    assert!(after != first && after != last, "{after} after {first}");
 }
 
-// req: STS-4 (Q4: the leader hears of commits only while it leads)
+// req: spec 03 §3 (leadership-scoped: the leader hears of commits only while it leads)
 #[tokio::test]
 async fn reports_only_while_leading() {
     let dir = tempfile::tempdir().unwrap();
@@ -488,7 +488,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     // req: FSM-3
     #[test]
-    fn restore_of_save_is_the_same_state(ops in prop::collection::vec(op(), 1..30)) {
+    fn restore_of_save_is_the_same_state(ops in prop::collection::vec(op(), 0..30)) {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         rt.block_on(async {
             let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -502,9 +502,9 @@ proptest! {
             buffer.get_mut().extend_from_slice(snapshot.snapshot.get_ref());
             copy.install_snapshot(&snapshot.meta, buffer).await.unwrap();
 
-            // The copy is at the index of the source's last entry.
-            let last = ops.len() as u64;
-            assert_eq!(copy.reader().snapshot().index(), last.max(source.reader().snapshot().index()));
+            // The copy is at the source's index, with its base.
+            assert_eq!(copy.reader().snapshot().index(), source.reader().snapshot().index());
+            assert_eq!(copy.base(), source.base());
             assert_eq!(state_bytes(&copy), state_bytes(&source));
             assert_eq!(copy.applied_state().await.unwrap(), source.applied_state().await.unwrap());
             assert_eq!(copy.get_current_snapshot().await.unwrap().unwrap().meta, snapshot.meta);
@@ -513,10 +513,11 @@ proptest! {
 }
 
 /// An archive of a state at `meta_index`, sent under raft log index
-/// `log_index`.
+/// `log_index` with snapshot ID `id`.
 fn sent_snapshot(
     meta_index: u64,
     log_index: u64,
+    id: &str,
 ) -> (SnapshotMeta<u64, BasicNode>, Box<Cursor<Vec<u8>>>) {
     let mut store = StateStore::new();
     let mut txn = store.txn(meta_index).unwrap();
@@ -537,17 +538,17 @@ fn sent_snapshot(
             Some(log_id(1)),
             Membership::new(vec![[NODE].into()], None),
         ),
-        snapshot_id: "leaders".into(),
+        snapshot_id: id.into(),
     };
     (meta, Box::new(Cursor::new(archive)))
 }
 
-// req: STS-3 (index rule: a snapshot install sets base)
+// req: STS-3 (index rule: a snapshot install sets base and the index)
 #[tokio::test]
 async fn a_snapshot_install_sets_base() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(dir.path());
-    let (meta, data) = sent_snapshot(900, 10);
+    let (meta, data) = sent_snapshot(900, 10, "890-2-7");
     f.machine.install_snapshot(&meta, data).await.unwrap();
     assert_eq!((state_index(&f), f.machine.base()), (900, 890));
     assert!(f.machine.reader().snapshot().node("restored").is_some());
@@ -562,10 +563,25 @@ async fn a_snapshot_install_sets_base() {
         .unwrap();
     assert_eq!(state_index(&f), 901);
 
-    // An archive below its log index, and one that is no archive, are
-    // refused and change nothing.
-    let (low, data) = sent_snapshot(5, 20);
-    assert!(f.machine.install_snapshot(&low, data).await.is_err());
+    // An archive above its log index plus base, an ID without a base,
+    // and no archive at all are refused and change nothing.
+    for (index, id) in [
+        (921, "900-2-8"),
+        (5, "leaders"),
+        (5, "1-2"),
+        (5, "1-2-x"),
+        (5, "1-2-3-4"),
+    ] {
+        let (refused, data) = sent_snapshot(index, 20, id);
+        assert!(
+            f.machine.install_snapshot(&refused, data).await.is_err(),
+            "{id}"
+        );
+    }
+    let (at_most, data) = sent_snapshot(920, 20, "900-2-8");
+    let other = tempfile::tempdir().unwrap();
+    let mut ok = open(other.path()).machine;
+    ok.install_snapshot(&at_most, data).await.unwrap();
     let garbage = Box::new(Cursor::new(b"not gzip".to_vec()));
     assert!(f.machine.install_snapshot(&meta, garbage).await.is_err());
     assert_eq!((state_index(&f), f.machine.base()), (901, 890));
@@ -593,7 +609,8 @@ async fn open_loads_the_newest_snapshot() {
 
     let mut reopened = open(dir.path()).machine;
     assert_eq!(state_bytes(&reopened), state_bytes(&f.machine));
-    assert_eq!(reopened.reader().snapshot().index(), 3);
+    // At the store's own index: the blank entry wrote nothing.
+    assert_eq!(reopened.reader().snapshot().index(), 2);
     assert!(reopened.reader().snapshot().eval("e2").is_some());
     assert_eq!(
         reopened.applied_state().await.unwrap().0,
@@ -679,4 +696,156 @@ async fn a_local_restore_lands_above_the_state_and_moves_base() {
         .await
         .unwrap();
     assert_eq!(state_index(&f), 53);
+}
+
+// req: STS-3 (a server that installs a snapshot is at the index of one that
+// applied the entries)
+#[tokio::test]
+async fn an_installed_server_matches_one_that_applied() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut first = open(a.path()).machine;
+    first
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    // A restore moves base, which the snapshot carries.
+    let decoded = {
+        let mut bin = Vec::new();
+        first.reader().snapshot().write_snapshot(&mut bin).unwrap();
+        StateStore::decode_snapshot(&bin).unwrap()
+    };
+    first.install_restore(decoded, 10).unwrap();
+    first
+        .apply([
+            write_at(2, &eval_write("e2"), 0, None),
+            at(3, EntryPayload::Blank),
+            write_at(4, &refused_variable(), 0, None),
+            at(5, unknown(200, true, None)),
+        ])
+        .await
+        .unwrap();
+    assert_eq!((first.reader().snapshot().index(), first.base()), (12, 10));
+
+    let snapshot = snapshot_of(&mut first).await;
+    let mut second = open(b.path()).machine;
+    second
+        .install_snapshot(
+            &snapshot.meta,
+            Box::new(Cursor::new(snapshot.snapshot.into_inner())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (second.reader().snapshot().index(), second.base()),
+        (12, 10)
+    );
+
+    let next = [write_at(6, &eval_write("e6"), 0, None)];
+    first.apply(next.clone()).await.unwrap();
+    second.apply(next).await.unwrap();
+    assert_eq!(first.reader().snapshot().index(), 16);
+    assert_eq!(second.reader().snapshot().index(), 16);
+    assert_eq!(state_bytes(&first), state_bytes(&second));
+}
+
+// req: FSM-2 (a halted machine builds no snapshot; an install brings it back)
+#[tokio::test]
+async fn a_halted_machine_builds_nothing_until_an_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    f.machine
+        .apply([at(1, unknown(200, false, None))])
+        .await
+        .unwrap();
+    assert!(f.machine.halted().is_some());
+    let built = f
+        .machine
+        .get_snapshot_builder()
+        .await
+        .build_snapshot()
+        .await;
+    assert!(built.is_err());
+    assert!(f.machine.get_current_snapshot().await.unwrap().is_none());
+
+    let (meta, data) = sent_snapshot(3, 2, "1-2-1");
+    f.machine.install_snapshot(&meta, data).await.unwrap();
+    assert_eq!(f.machine.halted(), None);
+    f.machine
+        .apply([write_at(3, &eval_write("e3"), 0, None)])
+        .await
+        .unwrap();
+    assert_eq!(state_index(&f), 4);
+}
+
+fn dir_files(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
+// req: RFT-003 (an unreadable newest pair falls back to the older one)
+#[tokio::test]
+async fn open_falls_back_to_the_older_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    f.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    let older = snapshot_of(&mut f.machine).await;
+    f.machine
+        .apply([write_at(2, &eval_write("e2"), 0, None)])
+        .await
+        .unwrap();
+    snapshot_of(&mut f.machine).await;
+    let files = dir_files(dir.path());
+    std::fs::write(dir.path().join(&files[3]), b"not gzip").unwrap();
+
+    let mut reopened = open(dir.path()).machine;
+    assert_eq!(reopened.reader().snapshot().index(), 1);
+    assert_eq!(
+        reopened.applied_state().await.unwrap().0,
+        older.meta.last_log_id
+    );
+
+    // No pair reads: the machine does not open.
+    std::fs::write(dir.path().join(&files[0]), b"{").unwrap();
+    let (_leadership, watching) = watch::channel(None);
+    let opened = Machine::open(
+        dir.path().to_path_buf(),
+        NODE,
+        StateStore::new(),
+        Waiters::default(),
+        leader_handle(),
+        watching,
+        Arc::new(EventBroker::new(BUFFER_FRAMES)),
+    );
+    assert!(opened.is_err());
+}
+
+// req: RFT-003 (open removes what an interrupted write left)
+#[tokio::test]
+async fn open_removes_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    f.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    snapshot_of(&mut f.machine).await;
+    let kept = dir_files(dir.path());
+    for stray in [
+        "00000000000000000001.snap.tmp",
+        "00000000000000000001.json.tmp",
+        "00000000000000000007.snap",
+        "00000000000000000008.json",
+    ] {
+        std::fs::write(dir.path().join(stray), b"x").unwrap();
+    }
+    let reopened = open(dir.path()).machine;
+    assert_eq!(dir_files(dir.path()), kept);
+    assert_eq!(reopened.reader().snapshot().index(), 1);
 }
