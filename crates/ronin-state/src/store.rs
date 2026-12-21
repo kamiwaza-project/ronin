@@ -298,7 +298,11 @@ impl Txn<'_> {
     /// `table_index`: they apply after all data, which sets indexes too.
     fn apply(&mut self, rec: Record, table_index: &mut Vec<SnapshotIndexEntry>) {
         match rec {
-            Record::Node(v) => self.upsert_node_arc(&Arc::new(v)),
+            Record::Node(mut v) => {
+                // `Drain` is JSON-only: the record does not carry it.
+                v.drain = v.drain_strategy.is_some();
+                self.upsert_node_arc(&Arc::new(v));
+            }
             Record::Job(v) => self.upsert_job_arc(Arc::new(v)),
             Record::Eval(v) => self.upsert_eval_arc(&Arc::new(v)),
             Record::Alloc(v) => self.upsert_alloc_arc(&Arc::new(v)),

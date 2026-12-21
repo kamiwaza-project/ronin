@@ -10,7 +10,7 @@ use std::time::Duration;
 use indexmap::IndexMap;
 use jiff::Timestamp;
 use ronin_server::applier::{PlanResult, Ticket};
-use ronin_server::commit::{Submission, VarOp, VersionRef, Write};
+use ronin_server::commit::{Submission, VarOp, VersionRef, Write, apply};
 use ronin_server::dispatch::DispatchRequest;
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
@@ -20,12 +20,13 @@ use ronin_server::{
     AllocHealth, DeploymentUpdate, DeploymentWrites, DrainCompletion, DrainWrites, Expired, GcPlan,
     JobTarget, Launch, Promotion, Target,
 };
+use ronin_state::StateStore;
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::go::GoTime;
 use ronin_structs::variable::{Items, VariableLock};
 use ronin_structs::{
-    Allocation, Deployment, DrainSpec, Evaluation, Job, JobSubmission, Namespace, Node, NodePool,
-    SchedulerConfiguration,
+    Allocation, Deployment, DrainSpec, DrainStrategy, Evaluation, Job, JobSubmission, Namespace,
+    Node, NodePool, SchedulerConfiguration,
 };
 
 fn job() -> Job {
@@ -59,6 +60,23 @@ fn alloc(id: &str) -> Allocation {
         node_id: "n1".into(),
         desired_status: "run".into(),
         job: Some(Box::new(job())),
+        ..Default::default()
+    }
+}
+
+/// A draining node. `Drain` is JSON-only, so an entry does not carry it:
+/// the apply sets it from `DrainStrategy`.
+fn draining_node(drain: bool) -> Node {
+    Node {
+        id: s("n1"),
+        name: s("node-1"),
+        status: s("ready"),
+        node_pool: s("default"),
+        drain,
+        drain_strategy: Some(Box::new(DrainStrategy {
+            deadline: 60,
+            ..Default::default()
+        })),
         ..Default::default()
     }
 }
@@ -192,12 +210,7 @@ fn every_write() -> Vec<Write> {
                 ..Default::default()
             })),
         },
-        Write::UpsertNode(Box::new(Node {
-            id: s("n1"),
-            name: s("node-1"),
-            status: s("ready"),
-            ..Default::default()
-        })),
+        Write::UpsertNode(Box::new(draining_node(false))),
         Write::Deregister {
             namespace: s("default"),
             job_id: s("web"),
@@ -452,4 +465,19 @@ fn a_kind_mismatch_is_an_error() {
     // A known kind whose payload is no write.
     entry.payload = vec![0xc1];
     assert!(decode(&entry).is_err());
+}
+
+#[test]
+fn a_draining_node_stays_draining_through_an_entry() {
+    // req: FSM-1
+    let entry = encode(&Write::UpsertNode(Box::new(draining_node(true))), 7, None).unwrap();
+    let write = decode(&entry).unwrap().unwrap();
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    apply(&mut txn, write, 7).unwrap();
+    txn.commit();
+    let state = store.snapshot();
+    let node = state.node("n1").unwrap();
+    assert!(node.drain);
+    assert!(node.drain_strategy.is_some());
 }

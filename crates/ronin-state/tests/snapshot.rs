@@ -413,3 +413,30 @@ fn a_capture_without_submissions_restores() {
     assert!(s.job_submission("default", "web", 0).is_none());
     assert_eq!(s.table_index(Table::JobSubmission), 0);
 }
+
+// req: SNAP-001 (`Drain` is JSON-only: a restored node takes it from its
+// drain strategy)
+#[test]
+fn a_restored_draining_node_reads_drain() {
+    let mut bin = vec![0x80];
+    rec(
+        &mut bin,
+        0,
+        &Node {
+            drain: true,
+            drain_strategy: Some(Box::default()),
+            ..node("n1")
+        },
+    );
+    rec(
+        &mut bin,
+        0,
+        &Node {
+            drain: true,
+            ..node("n2")
+        },
+    );
+    let s = StateStore::new().restore(9, &bin).unwrap();
+    assert!(s.node("n1").unwrap().drain);
+    assert!(!s.node("n2").unwrap().drain);
+}

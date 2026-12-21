@@ -969,9 +969,12 @@ fn now_time(now: i64) -> GoTime {
 
 const NANOS: i64 = 1_000_000_000;
 
-/// Writes `node` with its indexes stamped; returns it as written.
+/// Writes `node` with its indexes stamped and `Drain` set from its drain
+/// strategy; returns it as written.
 fn node(txn: &mut Txn<'_>, mut n: Node) -> Arc<Node> {
     let index = txn.index();
+    // `Drain` is JSON-only: a log entry or snapshot does not carry it.
+    n.drain = n.drain_strategy.is_some();
     n.create_index = created(txn.state().node(&n.id).map(|o| o.create_index), index);
     n.modify_index = index;
     let n = Arc::new(n);
@@ -1049,7 +1052,6 @@ fn drains(
             .deadline_reached
             .then(|| IndexMap::from([("deadline_reached".to_owned(), "true".to_owned())]));
         let mut n = Node {
-            drain: false,
             drain_strategy: None,
             last_drain: Some(Box::new(DrainMetadata {
                 status: DRAIN_COMPLETE.to_owned(),
@@ -2034,7 +2036,6 @@ fn set_drain(
         } else {
             GoTime::default()
         };
-        n.drain = true;
         "ineligible".clone_into(&mut n.scheduling_eligibility);
         n.drain_strategy = Some(Box::new(DrainStrategy {
             deadline: spec.deadline,
@@ -2051,7 +2052,6 @@ fn set_drain(
         }));
         push_event(index, &mut n, EVENT_DRAIN_SET, None, now);
     } else if n.drain_strategy.is_some() {
-        n.drain = false;
         n.drain_strategy = None;
         if let Some(last) = n.last_drain.as_deref_mut() {
             DRAIN_CANCELED.clone_into(&mut last.status);

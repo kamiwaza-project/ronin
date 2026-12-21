@@ -8,6 +8,11 @@
 //! Kinds, by [`Write`] variant. 0 is reserved. A new variant takes the
 //! next free number; a removed variant's number is never reused.
 //!
+//! The payload's variant and field names are part of the log format, for
+//! rolling upgrades between ronin versions: add a field only with a
+//! default (`#[serde(default)]`), never change a field's meaning, and give
+//! a new meaning a new kind.
+//!
 //! | kind | variant | kind | variant |
 //! |---:|---|---:|---|
 //! | 1 | `Plan` | 19 | `DeleteVariable` |
@@ -32,9 +37,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::commit::Write;
-
-/// The highest kind a [`Write`] has.
-const LAST_KIND: u8 = 36;
 
 /// One Raft log entry: a write, with what every server applies it with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,49 +88,62 @@ pub enum DecodeError {
     },
 }
 
-impl Write {
-    /// The write's kind (module docs).
-    #[must_use]
-    pub fn kind(&self) -> u8 {
-        match self {
-            Write::Plan(..) => 1,
-            Write::Evals(..) => 2,
-            Write::Cancel(_) => 3,
-            Write::Failed(_) => 4,
-            Write::Expired(_) => 5,
-            Write::Drain(_) => 6,
-            Write::Launches(_) => 7,
-            Write::Forced { .. } => 8,
-            Write::Gc(_) => 9,
-            Write::Deployments(_) => 10,
-            Write::Register { .. } => 11,
-            Write::UpsertNode(_) => 12,
-            Write::Deregister { .. } => 13,
-            Write::UpsertNamespace(_) => 14,
-            Write::SetVariable { .. } => 15,
-            Write::SchedulerConfig { .. } => 16,
-            Write::AutopilotConfig { .. } => 17,
-            Write::LapseLocks(_) => 18,
-            Write::DeleteVariable { .. } => 19,
-            Write::DeleteNamespace { .. } => 20,
-            Write::UpsertNodePool(_) => 21,
-            Write::DeleteNodePool { .. } => 22,
-            Write::NodeDrain { .. } => 23,
-            Write::NodePurge { .. } => 24,
-            Write::Evaluations(_) => 25,
-            Write::Eligibility { .. } => 26,
-            Write::StopAlloc { .. } => 27,
-            Write::Evaluate { .. } => 28,
-            Write::Revert { .. } => 29,
-            Write::Scale { .. } => 30,
-            Write::ScalingEval { .. } => 31,
-            Write::ScalingEvent { .. } => 32,
-            Write::Dispatch { .. } => 33,
-            Write::ReconcileSummaries => 34,
-            Write::DeleteEvals { .. } => 35,
-            Write::Stability { .. } => 36,
+/// Defines [`Write::kind`] and `KINDS` from one table, so the two
+/// cannot disagree.
+macro_rules! kinds {
+    ($($variant:ident = $kind:literal),* $(,)?) => {
+        impl Write {
+            /// The write's kind (module docs).
+            #[must_use]
+            pub fn kind(&self) -> u8 {
+                match self {
+                    $(Write::$variant { .. } => $kind,)*
+                }
+            }
         }
-    }
+
+        /// Every kind a [`Write`] has.
+        const KINDS: &[u8] = &[$($kind),*];
+    };
+}
+
+kinds! {
+    Plan = 1,
+    Evals = 2,
+    Cancel = 3,
+    Failed = 4,
+    Expired = 5,
+    Drain = 6,
+    Launches = 7,
+    Forced = 8,
+    Gc = 9,
+    Deployments = 10,
+    Register = 11,
+    UpsertNode = 12,
+    Deregister = 13,
+    UpsertNamespace = 14,
+    SetVariable = 15,
+    SchedulerConfig = 16,
+    AutopilotConfig = 17,
+    LapseLocks = 18,
+    DeleteVariable = 19,
+    DeleteNamespace = 20,
+    UpsertNodePool = 21,
+    DeleteNodePool = 22,
+    NodeDrain = 23,
+    NodePurge = 24,
+    Evaluations = 25,
+    Eligibility = 26,
+    StopAlloc = 27,
+    Evaluate = 28,
+    Revert = 29,
+    Scale = 30,
+    ScalingEval = 31,
+    ScalingEvent = 32,
+    Dispatch = 33,
+    ReconcileSummaries = 34,
+    DeleteEvals = 35,
+    Stability = 36,
 }
 
 /// `write` as an entry the leader proposes at `now`.
@@ -151,7 +166,7 @@ pub fn encode(write: &Write, now: i64, proposer: Option<Proposal>) -> Result<Ent
 /// An unknown kind without `ignore_unknown`, a payload that is no write,
 /// or a write of another kind than the entry's.
 pub fn decode(entry: &Entry) -> Result<Option<Write>, DecodeError> {
-    if !(1..=LAST_KIND).contains(&entry.kind) {
+    if !KINDS.contains(&entry.kind) {
         return if entry.ignore_unknown {
             Ok(None)
         } else {
