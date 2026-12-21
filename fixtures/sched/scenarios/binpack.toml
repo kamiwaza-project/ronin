@@ -1,0 +1,13 @@
+# A filler job holds half of sched-client1; a small service job then goes
+# to sched-client1, the fuller of the two equal default-pool nodes.
+name = "binpack"
+deterministic = true
+runs = 5
+source = "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-scheduling-works"
+
+[[setup]]
+job = "binpack-filler.json"
+
+[[step]]
+name = "register"
+job = "binpack-web.json"

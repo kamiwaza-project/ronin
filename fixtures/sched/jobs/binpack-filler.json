@@ -1,0 +1,4 @@
+{"Job": {"ID": "filler", "Name": "filler", "Type": "service", "Datacenters": ["*"], "NodePool": "default",
+  "Constraints": [{"LTarget": "${node.unique.name}", "RTarget": "sched-client1", "Operand": "="}],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["86400"]}, "Resources": {"CPU": 2000, "MemoryMB": 1024}}]}]}}

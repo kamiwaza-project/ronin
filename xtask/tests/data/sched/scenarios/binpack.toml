@@ -1,0 +1,14 @@
+name = "binpack"
+deterministic = true
+runs = 2
+source = "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-scheduling-works"
+
+[scheduler_configuration]
+SchedulerAlgorithm = "binpack"
+
+[[setup]]
+job = "filler.json"
+
+[[step]]
+name = "register"
+job = "web.json"

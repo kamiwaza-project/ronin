@@ -4,7 +4,9 @@
 #   fixtures/api/record.sh [OUTDIR] [SCENARIO.toml ...]
 # OUTDIR defaults to fixtures/api/recorded; scenarios default to all.
 # A scenario's top-level `profile = "…"` picks the compose profile: the dev
-# agent `reference` (the default), or `reference-server` (no -dev, no client).
+# agent `reference` (the default), `reference-server` (no -dev, no client),
+# `reference-cluster` (three servers, two clients) or `reference-sched` (one
+# server, three clients; see fixtures/sched/record.sh).
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-fixtures/api/recorded}

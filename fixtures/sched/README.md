@@ -28,7 +28,8 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
   the recorded scheduler configuration (default when absent) and the job's pool's overrides.
 - `job` is the job as the reference stored it (`GET /v1/job/:id` after registering).
 - `runs` holds one entry per repetition: the evaluation the registration created, read once it
-  is `complete` or `failed`, and the job's allocations after it. `runs` at the top says how
+  is `complete` or `failed`, and the job's allocations after it, without their copy of the
+  job (`Job`: the step's `job` holds it; the only field dropped). `runs` at the top says how
   many there are: 1 for deterministic scenarios, 1000 where node choice is random.
 - UUIDs become `<uuid:N>` consistently within a file; a node and every allocation that exists
   before the step keep their symbol across runs. Node names, times and indexes stay as they

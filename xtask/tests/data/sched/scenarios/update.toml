@@ -1,0 +1,12 @@
+name = "update"
+deterministic = true
+runs = 1
+source = "https://developer.hashicorp.com/nomad/docs/job-specification/update"
+
+[[step]]
+name = "register"
+job = "web.json"
+
+[[step]]
+name = "change"
+job = "web-v2.json"

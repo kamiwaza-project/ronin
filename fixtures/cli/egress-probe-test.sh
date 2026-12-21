@@ -3,11 +3,14 @@
 # without starting any Nomad agent: the probe must abort on a normal
 # network (with and without the host's search domains) and without its
 # tools, and pass with each agent's own settings in every reference
-# profile, once per agent service, whose agents, created but not started, must pass the check of
-# their settings; the step must abort for a profile without agents, for a
-# probe that exits 0 without its exact success line, for a targets file it
-# cannot read, and for an agent created with a way out (these against a
-# stub `dev` and `podman` in a scratch root). The spike scripts' probe must
+# profile (once per Nomad service, counted without agent_services), whose
+# agents, created but not started, must pass the check of their settings;
+# the step must abort for a profile without agents, for a probe that exits
+# 0 without its exact success line, for a targets file it cannot read, and
+# for an agent created with a way out, the count for an agent that
+# agent_services misses, and sched/record.sh for a recording that names a
+# local target (these against a stub `dev` and `podman` in a scratch
+# root). The spike scripts' probe must
 # pass on an internal network of their own and abort with search domains,
 # an unnamed subnet or a normal network. Only the relay and control
 # containers run (busybox tcpsvd, no agent). Runs on the host; needs podman.
@@ -43,6 +46,31 @@ expect() {
     [ "$got" = "$want" ] || { echo "FAIL: $label"; failed=1; }
 }
 
+# The Nomad agents of profile $1 found without agent_services: every
+# service in the rendered compose file whose image is a Nomad image, the
+# relays (*-cli) excepted.
+# shellcheck disable=SC2329 # run by probe_counted
+nomad_services() {
+    "$ROOT/dev" compose --profile "$1" config 2>/dev/null | awk '
+        /^services:/ { s = 1; next }
+        /^[^ ]/ { s = 0 }
+        s && /^  [^ ]/ { name = $1; sub(/:$/, "", name) }
+        s && /^    image: .*\/hashicorp\/nomad:/ && name !~ /-cli$/ { print name }' | sort
+}
+
+# Probes profile $1, then counts the probe's success lines against
+# nomad_services, which must list what agent_services lists.
+# shellcheck disable=SC2329 # run by expect
+probe_counted() (
+    egress_probe "$1"
+    agents=$(nomad_services "$1")
+    [ "$(agent_services "$1")" = "$agents" ] || { echo "agent_services misses a Nomad service of: $agents"; exit 1; }
+    n=$(tr -d '\r' <"$RAW/egress-probe.txt" | grep -cx 'egress probe: no way out')
+    want=$(printf '%s\n' "$agents" | grep -c .)
+    echo "$n success lines for $want Nomad services"
+    [ "$n" -eq "$want" ] && [ "$want" -gt 0 ]
+)
+
 # The step against a scratch root whose stub `dev` lists one agent and
 # runs the probe as `sh -c`, here and not in a container: the probe file
 # decides what the "container" prints.
@@ -51,6 +79,7 @@ cat >"$FAKE/dev" <<'STUB'
 #!/bin/sh
 case "$*" in
     *'config --services'*) printf 'nomad-a\nnomad-cluster-cli\n' ;;
+    *' config') cat "$(dirname "$0")/config.yaml" ;;
     *) for last; do :; done; sh -c "$last" ;;
 esac
 STUB
@@ -77,10 +106,50 @@ expect abort "probe step, a targets path that is a directory" fake_step
 rmdir "$FAKE/fixtures/cli/egress-targets.local"
 echo 'host.invalid' >"$FAKE/fixtures/cli/egress-targets.local"
 expect pass "probe step, a readable targets file" fake_step
+# The count, against the stub's rendered compose file.
+# shellcheck disable=SC2329 # run by expect
+fake_counted() (
+    rm -f "$FAKE/raw/egress-probe.txt"
+    ROOT=$FAKE RAW=$FAKE/raw probe_counted p
+)
+nomad=docker.io/hashicorp/nomad:2.0.7
+printf 'services:\n  nomad-a:\n    image: %s\n  nomad-cluster-cli:\n    image: %s\nnetworks:\n  cluster:\n' \
+    "$nomad" "$nomad" >"$FAKE/config.yaml"
+expect pass "probe count, every Nomad service probed" fake_counted
+printf 'services:\n  nomad-a:\n    image: %s\n  nomad-b:\n    image: %s\n' "$nomad" "$nomad" >"$FAKE/config.yaml"
+expect abort "probe count, a Nomad service agent_services misses" fake_counted
 if [ "$(id -u)" != 0 ]; then
     chmod 000 "$FAKE/fixtures/cli/egress-targets.local"
     expect abort "probe step, an unreadable targets file" fake_step
+    chmod 644 "$FAKE/fixtures/cli/egress-targets.local"
 fi
+
+# sched/record.sh against stub helpers and a stub `dev` whose recorder
+# writes $RECORDING: it copies a clean recording and no other.
+mkdir -p "$FAKE/sched/fixtures/sched/scenarios" "$FAKE/sched/fixtures/cli"
+cp "$ROOT/fixtures/sched/record.sh" "$FAKE/sched/fixtures/sched/record.sh"
+printf 'name = "s"\n' >"$FAKE/sched/fixtures/sched/scenarios/s.toml"
+cat >"$FAKE/sched/fixtures/cli/egress-probe-step.sh" <<'STUB'
+egress_targets() { printf 'host.invalid\n10.0.0.9:22\n'; }
+down_all() { :; }
+egress_start() { :; }
+reference_wait() { :; }
+STUB
+cat >"$FAKE/sched/dev" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$RECORDING" >"$(dirname "$0")/target/sched-record/s.json"
+STUB
+chmod +x "$FAKE/sched/dev"
+# shellcheck disable=SC2329 # run by expect
+fake_record() {
+    rm -rf "$FAKE/sched/fixtures/sched/recorded"
+    RECORDING=$1 sh "$FAKE/sched/fixtures/sched/record.sh" "s.toml" &&
+        [ -f "$FAKE/sched/fixtures/sched/recorded/s.json" ]
+}
+expect pass "sched record, a clean recording is copied" fake_record '{"Name": "sched-client1"}'
+expect abort "sched record, a recording naming a local host" fake_record '{"Name": "HOST.invalid"}'
+expect abort "sched record, a recording naming a local address" fake_record '{"Address": "10.0.0.9"}'
+[ ! -f "$FAKE/sched/fixtures/sched/recorded/s.json" ] || { echo "FAIL: a recording with a target was copied"; failed=1; }
 
 # The check of created agents, against a stub `podman` that prints
 # $INSPECT for `container inspect` (or fails without it).
@@ -150,15 +219,12 @@ rm -f "$RAW/egress-probe.txt"
 
 # Each profile as egress_start takes it, short of starting the agents:
 # the relay alone, the probe, the agents created and checked, not started.
-# The probe must print its success line once per agent service, none
-# skipped.
+# The probe must print its success line once per Nomad service, none
+# skipped (probe_counted).
 for profile in reference-cluster reference reference-server reference-sched; do
     down_all
     "$ROOT/dev" compose --profile "$profile" up -d "$(egress_relay "$profile")" >/dev/null 2>&1
-    # shellcheck disable=SC2016 # expanded by the inner shell
-    expect pass "probe step, $profile" sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe "$1" &&
-        n=$(tr -d "\r" <"$RAW/egress-probe.txt" | grep -cx "egress probe: no way out") && want=$(agent_services "$1" | wc -l) &&
-        echo "$n success lines for $want agent services" && [ "$n" -eq "$want" ] && [ "$want" -gt 0 ]' sh "$profile"
+    expect pass "probe step, $profile" probe_counted "$profile"
     rm -f "$RAW/egress-probe.txt"
     "$ROOT/dev" compose --profile "$profile" up --no-start >/dev/null 2>&1
     # shellcheck disable=SC2016 # expanded by the inner shell

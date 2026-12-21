@@ -140,11 +140,15 @@ must therefore:
   out. `fixtures/cli/egress-probe-test.sh` (on the host, no
   agent) shows the probe aborting on a normal network and without its
   tools, passing with the agents' settings in every profile (its success
-  line once per agent service, none skipped), the created
+  line once per Nomad service, none skipped: counted against every service
+  in the rendered compose file whose image is a Nomad image, relays
+  excepted, which must be the services the step probes), the created
   agents of every profile passing the check, and the step aborting for a
   profile without agents, and, against a stub `dev` and `podman`, for a
-  probe without its exact success line, an unreadable targets file and
-  each way out of a created agent;
+  probe without its exact success line, an unreadable targets file,
+  each way out of a created agent and a Nomad service the step misses,
+  and `fixtures/sched/record.sh` refusing a recording that names a local
+  target;
 - start a profile only through those scripts, never with a bare
   `compose up`;
 - keep the forwarding container off the agents' route: it publishes on

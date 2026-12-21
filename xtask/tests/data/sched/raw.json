@@ -1,0 +1,346 @@
+{
+ "scenario": "binpack",
+ "deterministic": true,
+ "runs": 2,
+ "provenance": {
+  "binary": "nomad 2.0.7",
+  "clients": [
+   "devenv/reference/sched-client.hcl",
+   "devenv/reference/sched-client1.hcl",
+   "devenv/reference/sched-client2.hcl",
+   "devenv/reference/sched-client3.hcl"
+  ],
+  "jobs": [
+   "binpack-filler.json",
+   "binpack-web.json"
+  ],
+  "source": "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-scheduling-works"
+ },
+ "steps": [
+  {
+   "name": "register",
+   "before": {
+    "nodes": [
+     {
+      "ID": "5c000001-0000-4000-8000-000000000001",
+      "Name": "sched-client1",
+      "Datacenter": "dc1",
+      "NodePool": "default",
+      "NodeClass": "alpha",
+      "ComputedClass": "v1:11984253053897272087",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "CreateIndex": 8,
+      "ModifyIndex": 15,
+      "StatusUpdatedAt": 1797867854,
+      "Meta": {
+       "app_version": "1.4.0",
+       "connect.gateway_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+       "connect.log_level": "info",
+       "connect.proxy_concurrency": "1",
+       "connect.sidecar_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+       "connect.transparent_proxy.default_outbound_port": "15001",
+       "connect.transparent_proxy.default_uid": "101",
+       "rack": "r1",
+       "tags": "a,b"
+      }
+     },
+     {
+      "ID": "5c000002-0000-4000-8000-000000000002",
+      "Name": "sched-client2",
+      "Datacenter": "dc2",
+      "NodePool": "default",
+      "NodeClass": "beta",
+      "ComputedClass": "v1:8942959908018714408",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "CreateIndex": 10,
+      "ModifyIndex": 16,
+      "StatusUpdatedAt": 1797867855,
+      "Meta": {
+       "app_version": "2.1.0",
+       "connect.gateway_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+       "connect.log_level": "info",
+       "connect.proxy_concurrency": "1",
+       "connect.sidecar_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+       "connect.transparent_proxy.default_outbound_port": "15001",
+       "connect.transparent_proxy.default_uid": "101",
+       "rack": "r2",
+       "tags": "b,c",
+       "zone": "z2"
+      }
+     },
+     {
+      "ID": "5c000003-0000-4000-8000-000000000003",
+      "Name": "sched-client3",
+      "Datacenter": "dc2",
+      "NodePool": "edge",
+      "NodeClass": "edge",
+      "ComputedClass": "v1:13875123333591918472",
+      "Status": "ready",
+      "SchedulingEligibility": "eligible",
+      "CreateIndex": 12,
+      "ModifyIndex": 14,
+      "StatusUpdatedAt": 1797867851,
+      "Meta": {
+       "connect.gateway_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+       "connect.log_level": "info",
+       "connect.proxy_concurrency": "1",
+       "connect.sidecar_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+       "connect.transparent_proxy.default_outbound_port": "15001",
+       "connect.transparent_proxy.default_uid": "101",
+       "rack": "r3"
+      }
+     }
+    ],
+    "allocations": [
+     {
+      "ID": "00000003-0000-4000-8000-000000000003",
+      "Namespace": "default",
+      "EvalID": "00000002-0000-4000-8000-000000000002",
+      "Name": "filler.g[0]",
+      "NodeID": "5c000001-0000-4000-8000-000000000001",
+      "NodeName": "sched-client1",
+      "JobID": "filler",
+      "TaskGroup": "g",
+      "DesiredStatus": "run",
+      "ClientStatus": "running",
+      "CreateIndex": 18,
+      "ModifyIndex": 20,
+      "CreateTime": 1797867888864072991,
+      "ModifyTime": 1797867889213056495,
+      "Job": {
+       "ID": "filler",
+       "Namespace": "default",
+       "Name": "filler",
+       "Type": "service",
+       "Status": "pending",
+       "Version": 0,
+       "CreateIndex": 17,
+       "ModifyIndex": 17,
+       "JobModifyIndex": 17,
+       "SubmitTime": 1797867888860182443
+      }
+     }
+    ],
+    "jobs": [
+     {
+      "ID": "filler",
+      "Namespace": "default",
+      "Name": "filler",
+      "Type": "service",
+      "Status": "running",
+      "Version": 0,
+      "CreateIndex": 17,
+      "ModifyIndex": 18,
+      "JobModifyIndex": 17,
+      "SubmitTime": 1797867888860182443
+     }
+    ],
+    "deployments": [],
+    "scheduler_configuration": {
+     "CreateIndex": 5,
+     "MemoryOversubscriptionEnabled": false,
+     "ModifyIndex": 5,
+     "NodeLimitForFeasibilityChecks": 0,
+     "PauseEvalBroker": false,
+     "PreemptionConfig": {
+      "BatchSchedulerEnabled": false,
+      "ServiceSchedulerEnabled": false,
+      "SysBatchSchedulerEnabled": false,
+      "SystemSchedulerEnabled": true
+     },
+     "RejectJobRegistration": false,
+     "SchedulerAlgorithm": "binpack"
+    },
+    "node_pools": [
+     {
+      "CreateIndex": 1,
+      "Description": "Node pool with all nodes in the cluster.",
+      "Hash": null,
+      "Meta": null,
+      "ModifyIndex": 1,
+      "Name": "all",
+      "NodeIdentityTTL": 86400000000000,
+      "SchedulerConfiguration": null
+     },
+     {
+      "CreateIndex": 1,
+      "Description": "Default node pool.",
+      "Hash": null,
+      "Meta": null,
+      "ModifyIndex": 1,
+      "Name": "default",
+      "NodeIdentityTTL": 86400000000000,
+      "SchedulerConfiguration": null
+     },
+     {
+      "CreateIndex": 12,
+      "Description": "",
+      "Hash": null,
+      "Meta": null,
+      "ModifyIndex": 12,
+      "Name": "edge",
+      "NodeIdentityTTL": 86400000000000,
+      "SchedulerConfiguration": null
+     }
+    ]
+   },
+   "job": {
+    "ID": "web",
+    "Namespace": "default",
+    "Name": "web",
+    "Type": "service",
+    "Status": "running",
+    "Version": 0,
+    "CreateIndex": 21,
+    "ModifyIndex": 22,
+    "JobModifyIndex": 21,
+    "SubmitTime": 1797867889396782304
+   },
+   "eval_type": "service",
+   "runs": [
+    {
+     "evaluation": {
+      "CreateIndex": 21,
+      "CreateTime": 1797867889396782304,
+      "DeploymentID": "00000009-0000-4000-8000-000000000009",
+      "ID": "0000000a-0000-4000-8000-00000000000a",
+      "JobID": "web",
+      "JobModifyIndex": 21,
+      "ModifyIndex": 23,
+      "ModifyTime": 1797867889404869943,
+      "Namespace": "default",
+      "PlanAnnotations": {
+       "DesiredTGUpdates": {
+        "g": {
+         "Canary": 0,
+         "DestructiveUpdate": 0,
+         "Disconnect": 0,
+         "Ignore": 0,
+         "InPlaceUpdate": 0,
+         "Migrate": 0,
+         "Place": 1,
+         "Preemptions": 0,
+         "Reconnect": 0,
+         "RescheduleLater": 0,
+         "RescheduleNow": 0,
+         "Stop": 0
+        }
+       },
+       "PreemptedAllocs": null
+      },
+      "Priority": 50,
+      "QueuedAllocations": {
+       "g": 0
+      },
+      "SnapshotIndex": 21,
+      "Status": "complete",
+      "TriggeredBy": "job-register",
+      "Type": "service"
+     },
+     "allocations": [
+      {
+       "ID": "0000000b-0000-4000-8000-00000000000b",
+       "Namespace": "default",
+       "EvalID": "0000000a-0000-4000-8000-00000000000a",
+       "Name": "web.g[0]",
+       "NodeID": "5c000001-0000-4000-8000-000000000001",
+       "NodeName": "sched-client1",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 22,
+       "ModifyIndex": 22,
+       "CreateTime": 1797867889400900728,
+       "ModifyTime": 1797867889400900728,
+       "Job": {
+        "ID": "web",
+        "Namespace": "default",
+        "Name": "web",
+        "Type": "service",
+        "Status": "running",
+        "Version": 0,
+        "CreateIndex": 21,
+        "ModifyIndex": 22,
+        "JobModifyIndex": 21,
+        "SubmitTime": 1797867889396782304
+       }
+      }
+     ]
+    },
+    {
+     "evaluation": {
+      "CreateIndex": 29,
+      "CreateTime": 1797867890438345598,
+      "DeploymentID": "0000000c-0000-4000-8000-00000000000c",
+      "ID": "0000000d-0000-4000-8000-00000000000d",
+      "JobID": "web",
+      "JobModifyIndex": 29,
+      "ModifyIndex": 31,
+      "ModifyTime": 1797867890449613700,
+      "Namespace": "default",
+      "PlanAnnotations": {
+       "DesiredTGUpdates": {
+        "g": {
+         "Canary": 0,
+         "DestructiveUpdate": 0,
+         "Disconnect": 0,
+         "Ignore": 0,
+         "InPlaceUpdate": 0,
+         "Migrate": 0,
+         "Place": 1,
+         "Preemptions": 0,
+         "Reconnect": 0,
+         "RescheduleLater": 0,
+         "RescheduleNow": 0,
+         "Stop": 0
+        }
+       },
+       "PreemptedAllocs": null
+      },
+      "Priority": 50,
+      "QueuedAllocations": {
+       "g": 0
+      },
+      "SnapshotIndex": 29,
+      "Status": "complete",
+      "TriggeredBy": "job-register",
+      "Type": "service"
+     },
+     "allocations": [
+      {
+       "ID": "0000000e-0000-4000-8000-00000000000e",
+       "Namespace": "default",
+       "EvalID": "0000000d-0000-4000-8000-00000000000d",
+       "Name": "web.g[0]",
+       "NodeID": "5c000001-0000-4000-8000-000000000001",
+       "NodeName": "sched-client1",
+       "JobID": "web",
+       "TaskGroup": "g",
+       "DesiredStatus": "run",
+       "ClientStatus": "pending",
+       "CreateIndex": 30,
+       "ModifyIndex": 30,
+       "CreateTime": 1797867890444399525,
+       "ModifyTime": 1797867890444399525,
+       "Job": {
+        "ID": "web",
+        "Namespace": "default",
+        "Name": "web",
+        "Type": "service",
+        "Status": "running",
+        "Version": 0,
+        "CreateIndex": 21,
+        "ModifyIndex": 22,
+        "JobModifyIndex": 21,
+        "SubmitTime": 1797867889396782304
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

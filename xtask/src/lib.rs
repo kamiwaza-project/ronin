@@ -5,10 +5,12 @@
 //! |---|---|
 //! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `ronin-gotemplate` |
 //! | `fixtures cli-proxy\|cli-plan\|cli-assemble` | 02 §3, 08 §5: record black-box CLI fixtures |
+//! | `fixtures sched-record` | 08 §5, SCH-004: record scheduler scenarios (`compat-sched`) |
 //! | everything else | [`kiyome_xtask::run`]: layers, coverage-gate, exemptions, trace, similarity, mutation-score, ui-vendor, fixtures record/diff, schema-check, structs-gen |
 
 pub mod cli_fixtures;
 pub mod gotemplate;
+pub mod sched_fixtures;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -36,7 +38,7 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// Record black-box CLI fixtures.
+    /// Record black-box CLI fixtures and scheduler scenarios.
     Fixtures {
         #[command(subcommand)]
         command: FixturesCommand,
@@ -44,10 +46,6 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
-#[allow(
-    clippy::enum_variant_names,
-    reason = "the subcommands are `fixtures cli-*`"
-)]
 enum FixturesCommand {
     /// Forward CLI requests to an agent and log every exchange (`fixtures/cli/record.sh`).
     CliProxy {
@@ -83,6 +81,17 @@ enum FixturesCommand {
         /// The `NOMAD_ADDR` the steps ran with, as given to `cli-plan`.
         #[arg(long, default_value = "http://host.containers.internal:4747")]
         address: String,
+    },
+    /// Record a scheduler scenario against a reference cluster (`fixtures/sched/record.sh`).
+    SchedRecord {
+        /// Base URL of the agent.
+        #[arg(long)]
+        target: String,
+        /// The directory `<name>.json` goes to.
+        #[arg(long)]
+        out: PathBuf,
+        /// The scheduler scenario.
+        scenario: PathBuf,
     },
 }
 
@@ -137,11 +146,13 @@ fn words(args: &[OsString]) -> Vec<std::borrow::Cow<'_, str>> {
     words
 }
 
-/// True for `gotemplate-golden` and `fixtures cli-*`.
+/// True for `gotemplate-golden`, `fixtures cli-*` and `fixtures sched-record`.
 fn is_ronin_command(args: &[OsString]) -> bool {
     match words(args).as_slice() {
         [first, ..] if first == "gotemplate-golden" => true,
-        [first, second] => first == "fixtures" && second.starts_with("cli-"),
+        [first, second] => {
+            first == "fixtures" && (second.starts_with("cli-") || second == "sched-record")
+        }
         _ => false,
     }
 }
@@ -158,7 +169,8 @@ fn is_top_level_help(args: &[OsString]) -> bool {
 /// Appended to the shared top-level help: the commands only ronin has.
 const RONIN_HELP: &str = "\nronin's own commands (see `xtask <command> --help`):\n  \
                           gotemplate-golden                          Generate (or check) Go text/template goldens for ronin-gotemplate\n  \
-                          fixtures cli-proxy|cli-plan|cli-assemble   Record black-box CLI fixtures\n";
+                          fixtures cli-proxy|cli-plan|cli-assemble   Record black-box CLI fixtures\n  \
+                          fixtures sched-record                      Record a scheduler scenario\n";
 
 /// The nearest ancestor of the current directory that holds `xtask.toml`,
 /// as in `kiyome_xtask`.
@@ -227,6 +239,18 @@ fn fixtures_command(command: FixturesCommand, root: &Path, out: &mut dyn Write) 
             writeln!(out, "assembled {name} ({steps} steps) to {file}")?;
             Ok(())
         }
+        FixturesCommand::SchedRecord {
+            target,
+            out: dir,
+            scenario,
+        } => {
+            let scenario = sched_fixtures::Scenario::load(&root.join(scenario))?;
+            let transport = fixtures::HttpTransport::default();
+            let client = sched_fixtures::Client::new(&target, &transport);
+            let file = sched_fixtures::record_to(&scenario, &client, &root.join(dir))?;
+            writeln!(out, "recorded {} to {}", scenario.name, file.display())?;
+            Ok(())
+        }
     }
 }
 
@@ -286,6 +310,9 @@ mod tests {
             "xtask", "--root", "fixtures", "fixtures", "cli-plan", "s"
         ]));
         assert!(words(&["xtask", "fixtures", "--root=r", "cli-assemble"]));
+        assert!(words(&["xtask", "fixtures", "sched-record", "s.toml"]));
+        assert!(!words(&["xtask", "fixtures", "sched-diff"]));
+        assert!(!words(&["xtask", "trace", "--out", "d"]));
         assert!(!words(&["xtask", "fixtures", "record", "cli-x"]));
         assert!(!words(&["xtask", "--root", "gotemplate-golden", "layers"]));
         assert!(!words(&["xtask", "fixtures"]));
@@ -414,6 +441,69 @@ mod tests {
         ]);
         assert_eq!(code, 1);
         assert!(err.contains("listening on nope"));
+    }
+
+    #[test]
+    fn sched_record_command() {
+        use std::io::{BufRead, BufReader, Read};
+        // An agent that answers every call alike: no node, no allocation,
+        // and every evaluation complete.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let body = r#"{"EvalID":"e","Status":"complete"}"#;
+                let mut w = stream;
+                write!(
+                    w,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::create_dir_all(dir.path().join("jobs")).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenarios")).unwrap();
+        std::fs::write(dir.path().join("jobs/j.json"), r#"{"Job":{"ID":"j"}}"#).unwrap();
+        std::fs::write(
+            dir.path().join("scenarios/s.toml"),
+            "name = \"s\"\ndeterministic = true\nruns = 1\nsource = \"d\"\n[[step]]\nname = \"a\"\njob = \"j.json\"\n",
+        )
+        .unwrap();
+        let args = [
+            "xtask",
+            "--root",
+            root,
+            "fixtures",
+            "sched-record",
+            "--out",
+            "out",
+        ];
+        let (code, out, err) =
+            run_args(&[&args[..], &["--target", &target, "scenarios/s.toml"]].concat());
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("recorded s to "), "{out}");
+        let rec = fixtures::read(&dir.path().join("out/s.json")).unwrap();
+        assert_eq!(
+            rec["steps"][0]["runs"][0]["evaluation"]["Status"],
+            "complete"
+        );
+        let (code, _, err) =
+            run_args(&[&args[..], &["--target", "http://127.0.0.1:1", "nope.toml"]].concat());
+        assert_eq!(code, 1);
+        assert!(err.contains("nope.toml"), "{err}");
     }
 
     #[test]

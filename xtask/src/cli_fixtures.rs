@@ -116,7 +116,7 @@ pub struct Alongside {
     pub args: Vec<String>,
 }
 
-static STEP_NAME: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z0-9_.-]+$"));
+pub(crate) static STEP_NAME: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z0-9_.-]+$"));
 static VAR: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::(\d+))?\}"));
 
