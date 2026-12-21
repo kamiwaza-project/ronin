@@ -365,7 +365,7 @@ pub fn writable_api() -> (Api, Arc<ronin_server::log::LocalLog>) {
 
 /// As [`writable_api`], with its clock.
 pub fn writable_api_with_clock() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
-    writable_over(StateStore::new())
+    writable_over(StateStore::new(), ronin_fsm::Limits::DEFAULT)
 }
 
 /// As [`writable_api`], over a store holding the built-in node pools, as a
@@ -374,12 +374,26 @@ pub fn writable_api_with_clock() -> (Api, Arc<ronin_server::log::LocalLog>, Arc<
 pub fn writable_api_with_pools() -> (Api, Arc<ronin_server::log::LocalLog>) {
     let mut store = StateStore::new();
     ronin_server::node_pools::bootstrap(&mut store);
-    let (api, log, _) = writable_over(store);
+    let (api, log, _) = writable_over(store, ronin_fsm::Limits::DEFAULT);
+    (api, log)
+}
+
+/// As [`writable_api_with_pools`], its log reading restored archives
+/// within `limits`.
+pub fn writable_api_with_limits(
+    limits: ronin_fsm::Limits,
+) -> (Api, Arc<ronin_server::log::LocalLog>) {
+    let mut store = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut store);
+    let (api, log, _) = writable_over(store, limits);
     (api, log)
 }
 
 /// A writable API over `store`, with its clock.
-fn writable_over(store: StateStore) -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
+fn writable_over(
+    store: StateStore,
+    limits: ronin_fsm::Limits,
+) -> (Api, Arc<ronin_server::log::LocalLog>, Arc<FakeClock>) {
     let clock = Arc::new(FakeClock::new(
         jiff::Timestamp::from_second(1_767_225_600).unwrap(),
     ));
@@ -389,12 +403,10 @@ fn writable_over(store: StateStore) -> (Api, Arc<ronin_server::log::LocalLog>, A
         ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
         clock.clone(),
     );
-    let log = Arc::new(ronin_server::log::LocalLog::new(
-        store,
-        handle,
-        clock.clone(),
-        ids.clone(),
-    ));
+    let log = Arc::new(
+        ronin_server::log::LocalLog::new(store, handle, clock.clone(), ids.clone())
+            .with_restore_limits(limits),
+    );
     let api = Api {
         log: log.clone(),
         clock: clock.clone(),

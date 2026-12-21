@@ -8,21 +8,27 @@
 //! headers; `stale` and the blocking parameters are ignored. The dev agent
 //! snapshots like a server without `-dev` (Q99).
 //!
-//! `PUT` and `POST` restore the archive in the body, of any size, through
-//! the log ([`ronin_server::log::Log::restore`]), and answer 200 with an
-//! empty body. A failure is 500 with the reference's text where it was
-//! recorded, else ronin's own behind the same lead (Q101).
+//! `PUT` and `POST` restore the archive in the body through the log
+//! ([`ronin_server::log::Log::restore`]), streamed: the log reads it within
+//! its limits, one restore at a time. They answer 200 with an empty body.
+//! A failure is 500 with the reference's text where it was recorded, else
+//! ronin's own behind the same lead (Q101).
 
-use axum::body::{Body, Bytes};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use base64::Engine as _;
+use futures_util::StreamExt as _;
 use ronin_fsm::ArchiveStateError;
 use ronin_fsm::archive::{ArchiveError, Configuration, Server, SnapshotMeta};
 use ronin_server::snapshot::RestoreError;
 use sha2::Digest as _;
+use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use crate::Api;
 use crate::response::ApiError;
@@ -118,13 +124,21 @@ fn restore_error(e: &RestoreError, empty: bool) -> String {
 ///
 /// # Errors
 /// [`ApiError::Refused`] (500) with the restore's error text.
-pub async fn restore(State(api): State<Api>, body: Bytes) -> Result<Response, ApiError> {
-    let empty = body.is_empty();
+pub async fn restore(State(api): State<Api>, body: Body) -> Result<Response, ApiError> {
+    let read = Arc::new(AtomicBool::new(false));
+    let chunks = body.into_data_stream().map({
+        let read = Arc::clone(&read);
+        move |chunk| {
+            // A body cut off midway reads as a cut archive.
+            let chunk =
+                chunk.map_err(|e| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, e))?;
+            read.fetch_or(!chunk.is_empty(), Ordering::Relaxed);
+            Ok::<_, std::io::Error>(chunk)
+        }
+    });
     api.log
-        // Without a copy where the body's buffer is its own (H16 review
-        // minor).
-        .restore(Vec::from(body))
+        .restore(Box::new(SyncIoBridge::new(StreamReader::new(chunks))))
         .await
-        .map_err(|e| ApiError::Refused(restore_error(&e, empty)))?;
+        .map_err(|e| ApiError::Refused(restore_error(&e, !read.load(Ordering::Relaxed))))?;
     Ok(Response::new(Body::empty()))
 }

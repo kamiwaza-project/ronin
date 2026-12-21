@@ -394,3 +394,137 @@ async fn a_multi_megabyte_snapshot_restores() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["x-nomad-index"], "2");
 }
+
+/// Answers a restore of `body`.
+async fn put_body(api: ronin_http::Api, body: Body) -> axum::response::Response {
+    ronin_http::router(api)
+        .oneshot(Request::put(SNAPSHOT).body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+// req: SNAP-001 (restore hardening Task 1: the body is read as it streams;
+// a snapshot over the log's limits is refused before the rest is pulled)
+#[tokio::test]
+async fn oversized_body_is_refused_while_streaming() {
+    use futures_util::StreamExt as _;
+    use ronin_fsm::archive::{Configuration, Limits, SnapshotMeta, write_archive};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // A state.bin of 1 MiB that does not compress.
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let state_bin: Vec<u8> = (0..1 << 20)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[0]
+        })
+        .collect();
+    let meta = SnapshotMeta::new(1, 1, 0, Configuration::default(), 1);
+    let archive = write_archive(Vec::new(), &meta, &state_bin, 0).unwrap();
+    let (api, _log) = common::writable_api_with_limits(Limits {
+        state_bin: 1024,
+        small_member: 1024,
+    });
+    let pulled = std::sync::Arc::new(AtomicUsize::new(0));
+    let chunks = archive
+        .chunks(4096)
+        .map(axum::body::Bytes::copy_from_slice)
+        .collect::<Vec<_>>();
+    let body = Body::from_stream(futures_util::stream::iter(chunks).map({
+        let pulled = pulled.clone();
+        move |chunk| {
+            pulled.fetch_add(chunk.len(), Ordering::SeqCst);
+            Ok::<_, std::io::Error>(chunk)
+        }
+    }));
+    let r = put_body(api, body).await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(
+        common::text(r).await,
+        "failed to restore from snapshot: snapshot state.bin is larger than the limit of 1024 bytes"
+    );
+    let pulled = pulled.load(Ordering::SeqCst);
+    assert!(
+        pulled < 64 * 1024,
+        "pulled {pulled} of {} bytes",
+        archive.len()
+    );
+}
+
+// req: SNAP-001 (restore hardening Task 1: an upload cut off midway is the
+// restore error, changes nothing, and lets the next restore run)
+#[tokio::test]
+async fn aborted_upload_fails_cleanly() {
+    let (api, _log) = common::writable_api_with_pools();
+    let archive = common::bytes(common::get(api.clone(), SNAPSHOT).await).await;
+    let before = api.log.reader().snapshot().index();
+    let half = axum::body::Bytes::copy_from_slice(&archive[..archive.len() / 2]);
+    let body = Body::from_stream(futures_util::stream::iter([
+        Ok(half),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let r = put_body(api.clone(), body).await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(
+        common::text(r).await,
+        "failed to restore from snapshot: failed to decompress snapshot: unexpected EOF"
+    );
+    assert_eq!(api.log.reader().snapshot().index(), before);
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        common::send_raw(api, "PUT", SNAPSHOT, &archive),
+    )
+    .await
+    .expect("the aborted restore let go");
+    assert_eq!(r.status(), 200);
+}
+
+// req: SNAP-001 (restore hardening Task 1, ruling R1: a restore that
+// arrives while another runs waits for it, and then runs)
+#[tokio::test]
+async fn restores_are_serialised() {
+    let (api, _log) = common::writable_api_with_pools();
+    let first = common::bytes(common::get(api.clone(), SNAPSHOT).await).await;
+    let r = common::send_raw(
+        api.clone(),
+        "PUT",
+        "/v1/node/pools",
+        br#"{"Name": "extra"}"#,
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let second = common::bytes(common::get(api.clone(), SNAPSHOT).await).await;
+    // The first restore's body comes in two parts; the test holds the
+    // second part back.
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(1);
+    let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|c| (Ok::<_, std::io::Error>(c), rx))
+    }));
+    let mid = first.len() / 2;
+    tx.send(axum::body::Bytes::copy_from_slice(&first[..mid]))
+        .await
+        .unwrap();
+    let running = tokio::spawn(put_body(api.clone(), body));
+    // Room in the channel: the first part was pulled.
+    drop(tx.reserve().await.unwrap());
+    let mut waiting = tokio::spawn({
+        let api = api.clone();
+        async move { common::send_raw(api, "PUT", SNAPSHOT, &second).await }
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), &mut waiting)
+            .await
+            .is_err(),
+        "the second restore waits for the first"
+    );
+    tx.send(axum::body::Bytes::copy_from_slice(&first[mid..]))
+        .await
+        .unwrap();
+    drop(tx);
+    assert_eq!(running.await.unwrap().status(), 200);
+    assert_eq!(waiting.await.unwrap().status(), 200);
+    // The second restore came last: its pools stand.
+    let pools = common::json_of(common::get(api, "/v1/node/pools").await).await;
+    assert_eq!(pools.as_array().unwrap().len(), 3);
+}

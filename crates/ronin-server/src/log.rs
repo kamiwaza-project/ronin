@@ -21,9 +21,11 @@
 //! the write (API-007).
 
 use std::fmt::Debug;
+use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
+use ronin_fsm::Limits;
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -52,9 +54,10 @@ pub trait Log: Send + Sync + Debug {
     fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>>;
     /// The committed state.
     fn reader(&self) -> StateReader;
-    /// Replaces the state with the snapshot archive `archive`; returns the
-    /// restore's index (plan Q101). A log that takes no snapshots refuses.
-    fn restore(&self, archive: Vec<u8>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+    /// Replaces the state with the snapshot archive `archive` reads, a
+    /// blocking reader; returns the restore's index (plan Q101). A log that
+    /// takes no snapshots refuses.
+    fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         drop(archive);
         Box::pin(async { Err(LogError::Halted(NO_SNAPSHOTS.into()).into()) })
     }
@@ -81,6 +84,9 @@ pub struct LocalLog {
     ids: Arc<dyn IdGen>,
     halt: watch::Sender<Option<String>>,
     events: Arc<EventBroker>,
+    limits: Limits,
+    /// Held by the restore that runs (restore hardening R1).
+    restoring: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl LocalLog {
@@ -101,7 +107,17 @@ impl LocalLog {
             ids,
             halt: watch::Sender::new(None),
             events: Arc::new(EventBroker::new(BUFFER_FRAMES)),
+            limits: Limits::DEFAULT,
+            restoring: Arc::default(),
         }
+    }
+
+    /// The log, reading restored archives within `limits` instead of
+    /// [`Limits::DEFAULT`].
+    #[must_use]
+    pub const fn with_restore_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Closes its event broker: every open event stream ends, and later
@@ -219,22 +235,27 @@ impl Log for LocalLog {
         Box::pin(async move { self.commit(write) })
     }
 
-    /// Reads and decodes the archive on a blocking thread, off the store's
-    /// lock (H16 review minor). Then, under the lock: installs the state at
-    /// the index above both the log's and the snapshot's (the tables keep
-    /// the snapshot's indexes), lets the leader start over on it, and
-    /// writes what the snapshot lacks: the scheduler configuration when it
-    /// has none, and the autopilot configuration, never in a snapshot (plan
-    /// Q101). A failure before the state is installed changes nothing; once
-    /// it is, the restore stands even if the log halts before those writes.
-    fn restore(&self, archive: Vec<u8>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+    /// One restore at a time (restore hardening R1): a later one waits.
+    /// Reads the archive within the log's limits and decodes it on a
+    /// blocking thread, off the store's lock (H16 review minor); that thread
+    /// holds the turn even if the caller goes away. Then, under the lock:
+    /// installs the state at the index above both the log's and the
+    /// snapshot's (the tables keep the snapshot's indexes), lets the leader
+    /// start over on it, and writes what the snapshot lacks: the scheduler
+    /// configuration when it has none, and the autopilot configuration,
+    /// never in a snapshot (plan Q101). A failure before the state is
+    /// installed changes nothing; once it is, the restore stands even if the
+    /// log halts before those writes.
+    fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         Box::pin(async move {
-            let (meta_index, decoded) = tokio::task::spawn_blocking(move || {
-                let archive = ronin_fsm::archive::read_archive(archive.as_slice())
+            let turn = Arc::clone(&self.restoring).lock_owned().await;
+            let limits = self.limits;
+            let (meta_index, decoded, _turn) = tokio::task::spawn_blocking(move || {
+                let archive = ronin_fsm::archive::read_archive_with_limits(archive, limits)
                     .map_err(ronin_fsm::ArchiveStateError::from)?;
                 let decoded = StateStore::decode_snapshot(&archive.state_bin)
                     .map_err(ronin_fsm::ArchiveStateError::from)?;
-                Ok::<_, RestoreError>((archive.meta.index, decoded))
+                Ok::<_, RestoreError>((archive.meta.index, decoded, turn))
             })
             .await
             .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;

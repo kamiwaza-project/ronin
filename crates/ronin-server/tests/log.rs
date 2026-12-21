@@ -288,7 +288,10 @@ async fn a_restore_takes_the_next_index() {
         log.write(drain_eval(id)).await.unwrap();
     }
     assert_eq!(log.reader().snapshot().index(), 5);
-    let index = log.restore(older).await.unwrap();
+    let index = log
+        .restore(Box::new(std::io::Cursor::new(older)))
+        .await
+        .unwrap();
     assert_eq!(index, 6);
     let state = log.reader().snapshot();
     assert!(state.index() > 6, "the missing configurations follow");
@@ -297,7 +300,10 @@ async fn a_restore_takes_the_next_index() {
     assert!(state.eval("a").is_none(), "the state is the snapshot's");
     // A snapshot ahead of the log: the restore lands above it.
     let (log, _) = crate::log();
-    let index = log.restore(captured()).await.unwrap();
+    let index = log
+        .restore(Box::new(std::io::Cursor::new(captured())))
+        .await
+        .unwrap();
     assert_eq!(index, 47);
     // The capture's own table index (its job list answers 46, the
     // summaries' index).
@@ -315,7 +321,10 @@ async fn a_restore_writes_the_missing_configurations() {
     txn.upsert_eval(eval("x"));
     txn.commit();
     let (log, _) = crate::log();
-    let index = log.restore(archive_of(&bare)).await.unwrap();
+    let index = log
+        .restore(Box::new(std::io::Cursor::new(archive_of(&bare))))
+        .await
+        .unwrap();
     let state = log.reader().snapshot();
     let sched = state.scheduler_config().unwrap();
     assert_eq!(sched.scheduler_algorithm, "binpack");
@@ -328,7 +337,10 @@ async fn a_restore_writes_the_missing_configurations() {
     let mut full = StateStore::new();
     ronin_server::node_pools::bootstrap(&mut full);
     let (log, _) = crate::log();
-    let index = log.restore(archive_of(&full)).await.unwrap();
+    let index = log
+        .restore(Box::new(std::io::Cursor::new(archive_of(&full))))
+        .await
+        .unwrap();
     let state = log.reader().snapshot();
     assert_eq!(state.scheduler_config().unwrap().create_index, 1);
     assert_eq!(state.autopilot_config().unwrap().create_index, index + 1);
@@ -349,7 +361,9 @@ async fn the_leader_starts_over_after_a_restore() {
     let mut txn = snap.next_txn();
     txn.upsert_eval(eval("restored"));
     txn.commit();
-    log.restore(archive_of(&snap)).await.unwrap();
+    log.restore(Box::new(std::io::Cursor::new(archive_of(&snap))))
+        .await
+        .unwrap();
     assert!(
         handle
             .with(|l| l.ack(&delivery.eval.id, &delivery.token))
@@ -370,21 +384,29 @@ async fn a_failed_restore_changes_nothing() {
     let before = log.reader().snapshot();
     for bad in [Vec::new(), b"garbage".to_vec(), captured()[..100].to_vec()] {
         assert!(matches!(
-            log.restore(bad).await.unwrap_err(),
+            log.restore(Box::new(std::io::Cursor::new(bad)))
+                .await
+                .unwrap_err(),
             RestoreError::Archive(_)
         ));
     }
     // A state.bin that does not decode.
     let mut bad_state = archive_of(&StateStore::new());
     bad_state.truncate(10);
-    assert!(log.restore(bad_state).await.is_err());
+    assert!(
+        log.restore(Box::new(std::io::Cursor::new(bad_state)))
+            .await
+            .is_err()
+    );
     let after = log.reader().snapshot();
     assert_eq!(after.index(), before.index());
     assert!(after.eval("a").is_some());
     // A halted log takes no restore.
     log.halt("stop");
     assert!(matches!(
-        log.restore(captured()).await.unwrap_err(),
+        log.restore(Box::new(std::io::Cursor::new(captured())))
+            .await
+            .unwrap_err(),
         RestoreError::Log(_)
     ));
 }
@@ -417,7 +439,9 @@ async fn a_restore_drops_the_writes_queued_before_it() {
         .unwrap();
     let mut snap = StateStore::new();
     ronin_server::node_pools::bootstrap(&mut snap);
-    log.restore(archive_of(&snap)).await.unwrap();
+    log.restore(Box::new(std::io::Cursor::new(archive_of(&snap))))
+        .await
+        .unwrap();
     assert_ne!(handle.read(Leader::generation), before);
     // The loop commits only batches of the current generation.
     let stop = tokio_util::sync::CancellationToken::new();
