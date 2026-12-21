@@ -38,6 +38,7 @@
 ## Consequences
 
 - Changing a type means changing the schema (with evidence), then regenerating; hand edits to `generated.rs` fail CI.
+- ronin's own field types (for example `NumaNodes`) are an override table in `xtask/src/structs_gen.rs`, applied after generation; an override whose anchor moves fails the generator loudly.
 - Behaviour goes in hand-written code next to the generated types (`impl` blocks in other modules), not in the generator.
 - A 2.0.x or 2.1 baseline bump is a new overlay file plus captures.
 - `generated.rs` is exempt from line coverage (COV-6 register); its gate is the corpus round trip plus the generator's tests.

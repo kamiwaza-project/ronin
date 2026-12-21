@@ -74,7 +74,7 @@ mod tests {
     const SOURCE: &str = "pub struct A {\n    pub x: u8,\n}\n\
                           pub struct B {\n    pub x: u8,\n    pub y: u8,\n}\n";
 
-    // req: SCH-004 (the generated types read the recorded nodes)
+    // req: API-002 (the generated types read the recorded nodes)
     #[test]
     fn an_override_replaces_its_field_in_its_struct_only() {
         let out = override_fields(
@@ -95,7 +95,7 @@ mod tests {
         assert!(missing("A", "    pub y: u8,\n").contains("A has no field \"pub y: u8,\""));
     }
 
-    // req: SCH-004 (the generated types, overrides applied, are up to date)
+    // req: API-002 (the generated types, overrides applied, are up to date)
     #[test]
     fn writes_and_checks_the_generated_module() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

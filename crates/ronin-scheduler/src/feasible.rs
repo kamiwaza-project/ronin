@@ -13,6 +13,9 @@
 //! protocol docs yet. Driver health changes at runtime and is checked per
 //! node; the datacenter is part of the cache key.
 //!
+//! Provisional: `distinct_property` and host-volume filters do not yet add to
+//! `ConstraintFiltered` or `ClassFiltered`; no recording covers them.
+//!
 //! Task-level `distinct_*` constraints are not allowed (constraint docs)
 //! and are ignored here; job validation rejects them.
 //!

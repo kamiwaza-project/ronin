@@ -112,7 +112,8 @@ must therefore:
   (`nomad-reference-cli`, `nomad-cluster-cli`) on a second network forwards
   the API inbound, and the recorded CLI runs in it;
 - prove there is no egress before any agent starts. `fixtures/cli/record.sh`,
-  `fixtures/api/record.sh` and `devenv/scripts/snapshot-roundtrip.sh` start
+  `fixtures/api/record.sh`, `fixtures/sched/record.sh` and
+  `devenv/scripts/snapshot-roundtrip.sh` start
   a profile only through `egress_start` (`fixtures/cli/egress-probe-step.sh`,
   which also holds the shared `down_all`, every profile down, and
   `reference_wait`, until a started profile can be recorded):
@@ -128,8 +129,8 @@ must therefore:
   (must not resolve) or `host:port` (must not connect) per line, `#`
   comments allowed; the step and the test pass them in. Output in
   `target/cli-record/<scenario>/egress-probe.txt` (`target/api-record/`,
-  `target/snapshot-roundtrip/`). Then it creates every container with
-  `up --no-start`, checks each created agent with `podman container
+  `target/sched-record/`, `target/snapshot-roundtrip/`). Then it creates every
+  container with `up --no-start`, checks each created agent with `podman container
   inspect` (exactly one network, `ronin_reference` or `ronin_cluster`; DNS
   search `.`; no published port), and only then starts them with
   `up -d --no-recreate`, which starts exactly the containers it checked.

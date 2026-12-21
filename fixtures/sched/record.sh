@@ -18,6 +18,7 @@ mkdir -p "$RAW" "$ROOT/fixtures/sched/recorded"
 . "$ROOT/fixtures/cli/egress-probe-step.sh"
 targets=$(egress_targets) || { echo "cannot read fixtures/cli/egress-targets.local" >&2; exit 1; }
 trap down_all EXIT
+trap 'down_all; exit 1' INT TERM
 for scenario in "$@"; do
     file="fixtures/sched/scenarios/$(basename "$scenario")"
     name=$(sed -n '/^\[/q; s/^name *= *"\(.*\)"$/\1/p' "$ROOT/$file")

@@ -457,6 +457,48 @@ mod tests {
         assert!(err.contains("listening on nope"));
     }
 
+    // req: SCH-004 (a command with a missing input names it and fails)
+    #[test]
+    fn commands_fail_on_missing_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        for args in [
+            &["gotemplate-golden", "--check"][..],
+            &["fixtures", "cli-plan", "nope.toml"],
+            &[
+                "fixtures",
+                "cli-proxy",
+                "--listen",
+                "127.0.0.1:0",
+                "--upstream",
+                "http://127.0.0.1:1",
+                "--log",
+                "l",
+                "--scenario",
+                "nope.toml",
+            ],
+        ] {
+            let (code, _, err) = run_args(&[&["xtask", "--root", root][..], args].concat());
+            assert_eq!(code, 1, "{args:?}");
+            assert!(err.starts_with("error: "), "{err}");
+        }
+    }
+
+    // req: API-002 (structs-gen checks the generated types against the schema)
+    #[test]
+    fn structs_gen_command() {
+        let repo = format!("{}/..", env!("CARGO_MANIFEST_DIR"));
+        let (code, out, _) = run_args(&["xtask", "--root", &repo, "structs-gen", "--check"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("up to date"), "{out}");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let (code, _, err) = run_args(&["xtask", "--root", root, "structs-gen", "--check"]);
+        assert_eq!(code, 1);
+        assert!(err.starts_with("error: "), "{err}");
+    }
+
+    // req: SCH-004 (the recorder drives an agent and writes the sched schema)
     #[test]
     fn sched_record_command() {
         use std::io::{BufRead, BufReader, Read};

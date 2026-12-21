@@ -59,9 +59,10 @@
 - **Q3 Runs for random scenarios (ruled 2026-12-21: N = 200, provisional; SCH-004 says "χ² over 1k runs"):** N = 200. The arguments:
   - The README's test is χ² homogeneity at α = 0.01, with one observation per run and bins below 5 expected merged. At N = 200 per side, any outcome with a frequency of 2.5 % or more keeps its own bin.
   - A 50/50 split against 70/30 gives χ² ≈ 16.7 (p ≈ 4·10⁻⁵), so power is above 0.9. Sampling noise such as 50/50 against 57/43 passes (p ≈ 0.13).
-  - The cost: N = 200 cannot see shifts of about 10 points or outcomes rarer than 2.5 %. N = 1000 could, but at about 70 minutes and roughly 15 MB per scenario. Measured in Task 4: about 1 s and up to 8 KB per run, so about 16 minutes per scenario and about 11.5 MB for the whole corpus even as compact JSON, against the 5 MB budget.
+  - The cost: N = 200 cannot see shifts of about 10 points or outcomes rarer than 2.5 %. N = 1000 could, but the pre-measurement guess was about 70 minutes and roughly 15 MB per scenario.
+  - Measured in Task 4: about 1 s per run, about 3.1 KB (count 1) and 7.3 KB (count 3) of compact JSON per run. So about 16 minutes per scenario at 1000, and about 11.5 MB for the whole corpus, against the 5 MB budget.
   - ronin's side uses fixed seeds 1…N, so the verdict is deterministic in CI. Two things remain. At recording time there is a one-off 1 % chance of a false failure. And a ronin change that alters RNG use can flip the verdict, which then needs investigation, not re-seeding.
-  - If the user rules 1k, only `runs` in two scenario files changes.
+  - If the user rules 1k, `runs` in two scenario files changes, and the 5 MB budget of `recorded/` must be revisited.
 - **Q4 Deterministic means proven stable:** a one-step deterministic scenario records 5 runs. The harness then marks a deterministic step whose runs disagree on nodes as unstable (today only counts are checked), and a scenario with no judged step fails the suite. Five runs miss a 50/50 coin with odds of 1 in 16.
   - Multi-step scenarios (`constraints`, `pools-and-datacenters`, `destructive-update`) record 1 run. They are deterministic by construction, with exactly one feasible node set per step.
   - Every scenario is recorded twice. The second copy must give the same report.
