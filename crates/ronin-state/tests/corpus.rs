@@ -17,18 +17,12 @@ fn captured_state_bin() -> Vec<u8> {
     kiyome_testkit::wire::snapshot_state_bin(&std::fs::read(path).unwrap()).unwrap()
 }
 
-/// `(record type, bytes)` of every record after the header.
+/// `(record type, bytes)` of every record after Nomad's empty-map header.
 fn split(state_bin: &[u8]) -> Vec<(u8, Vec<u8>)> {
-    let (_, mut at) = kiyome_codec::from_slice_partial::<kiyome_codec::Value>(state_bin).unwrap();
-    let mut out = Vec::new();
-    while at < state_bin.len() {
-        let kind = state_bin[at];
-        let (_, used) =
-            kiyome_codec::from_slice_partial::<kiyome_codec::Value>(&state_bin[at + 1..]).unwrap();
-        out.push((kind, state_bin[at + 1..at + 1 + used].to_vec()));
-        at += 1 + used;
-    }
-    out
+    assert_eq!(state_bin[0], 0x80, "header");
+    kiyome_snapshot::Records::new(state_bin, 1)
+        .map(|r| r.map(|r| (r.kind, r.raw.to_vec())).unwrap())
+        .collect()
 }
 
 // req: SNAP-001, STS-2

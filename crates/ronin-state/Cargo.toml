@@ -18,6 +18,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+kiyome-snapshot.workspace = true
 kiyome-testkit.workspace = true
 
 [lints]

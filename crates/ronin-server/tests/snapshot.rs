@@ -49,7 +49,7 @@ fn a_saved_snapshot_reads_back() {
     assert_eq!(archive.meta.index, 1);
     assert_eq!(archive.meta.peers, vec!["127.0.0.1:4647".to_owned()]);
     let mut other = StateStore::new();
-    let restored = other.restore(1, &archive.state).unwrap();
+    let restored = other.restore(1, &archive.state_bin).unwrap();
     assert_eq!(restored.scheduler_config(), state.scheduler_config());
     assert_eq!(restored.node_pools().count(), state.node_pools().count());
     assert_eq!(restored.namespaces().count(), 1);
@@ -61,7 +61,9 @@ fn a_saved_snapshot_reads_back() {
 fn save_keeps_opaque_records() {
     let captured = read_archive(captured().as_slice()).unwrap();
     let mut store = StateStore::new();
-    let state = store.restore(captured.meta.index, &captured.state).unwrap();
+    let state = store
+        .restore(captured.meta.index, &captured.state_bin)
+        .unwrap();
     let opaque: Vec<(u8, Vec<u8>)> = state
         .opaque_records()
         .map(|(k, v)| (k, v.to_vec()))
@@ -70,7 +72,7 @@ fn save_keeps_opaque_records() {
     let bytes = ronin_server::snapshot::save(&state, &meta(state.index()), 0).unwrap();
     let saved = read_archive(bytes.as_slice()).unwrap();
     let mut again = StateStore::new();
-    let back = again.restore(saved.meta.index, &saved.state).unwrap();
+    let back = again.restore(saved.meta.index, &saved.state_bin).unwrap();
     let back_opaque: Vec<(u8, Vec<u8>)> = back
         .opaque_records()
         .map(|(k, v)| (k, v.to_vec()))

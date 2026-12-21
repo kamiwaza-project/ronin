@@ -11,7 +11,8 @@
 use std::io::Read;
 
 use ronin_fsm::{
-    ArchiveError, Configuration, Server, SnapshotMeta, read_archive, snapshot_id, write_archive,
+    ArchiveError, Configuration, Limits, Server, SnapshotMeta, read_archive,
+    read_archive_with_limits, snapshot_id, write_archive,
 };
 use sha2::{Digest, Sha256};
 
@@ -106,9 +107,9 @@ fn reads_the_captured_archive() {
         }]
     );
     assert_eq!(a.meta.configuration_index, 1);
-    assert_eq!(a.meta.size, a.state.len() as u64);
+    assert_eq!(a.meta.size, a.state_bin.len() as u64);
     assert_eq!(
-        a.state,
+        a.state_bin,
         kiyome_testkit::wire::snapshot_state_bin(&captured()).unwrap()
     );
 }
@@ -118,7 +119,7 @@ fn reads_the_captured_archive() {
 fn writes_the_captured_archive_back_byte_for_byte() {
     let captured = captured();
     let a = read_archive(captured.as_slice()).unwrap();
-    let written = write_archive(Vec::new(), &a.meta, &a.state, CAPTURED_MTIME).unwrap();
+    let written = write_archive(Vec::new(), &a.meta, &a.state_bin, CAPTURED_MTIME).unwrap();
 
     // The tar stream is identical; only the gzip compression may differ.
     let (ours, go) = (gunzip(&written), gunzip(&captured));
@@ -160,7 +161,7 @@ fn new_metadata_and_size() {
     .unwrap();
     assert_eq!(a.meta.size, 3);
     assert_eq!(a.meta.configuration, config);
-    assert_eq!(a.state, state);
+    assert_eq!(a.state_bin, state);
 }
 
 // req: SNAP-001
@@ -177,7 +178,7 @@ fn checksums_may_be_upper_case_and_in_any_order() {
         ("state.bin", &state),
         ("meta.json", &meta),
     ]);
-    assert_eq!(read_archive(a.as_slice()).unwrap().state, state);
+    assert_eq!(read_archive(a.as_slice()).unwrap().state_bin, state);
 }
 
 // req: SNAP-001
@@ -416,4 +417,87 @@ fn path_tricks_and_links_are_refused() {
         (b"SHA256SUMS", regular, good_sums.as_bytes()),
     ]);
     assert!(read_archive(a.as_slice()).is_ok());
+}
+
+/// Small limits, so the bounded-reading tests stay fast.
+const TINY: Limits = Limits {
+    state_bin: 1024,
+    small_member: 64,
+};
+
+/// A gzip tar of one raw header claiming `size` bytes for `name`, and
+/// `body` (possibly shorter than claimed).
+fn targz_claiming(name: &str, kind: tar::EntryType, size: u64, body: &[u8]) -> Vec<u8> {
+    let mut h = tar::Header::new_gnu();
+    h.set_path(name).unwrap();
+    h.set_size(size);
+    h.set_mode(0o600);
+    h.set_entry_type(kind);
+    h.set_cksum();
+    let mut tar = h.as_bytes().to_vec();
+    tar.extend_from_slice(body);
+    gz(&tar)
+}
+
+// req: SNAP-001 (a restored snapshot is untrusted: a member larger than its
+// limit is refused before it is read)
+#[test]
+fn a_member_over_its_limit_is_refused_unread() {
+    let regular = tar::EntryType::Regular;
+    for (name, limit) in [
+        ("meta.json", TINY.small_member),
+        ("SHA256SUMS", TINY.small_member),
+        ("state.bin", TINY.state_bin),
+    ] {
+        // The header claims a terabyte and no body follows: reading it would
+        // fail as a cut tar, so the refusal comes from the header alone.
+        let a = targz_claiming(name, regular, 1 << 40, b"");
+        match read_archive_with_limits(a.as_slice(), TINY).unwrap_err() {
+            ArchiveError::TooLarge { member, limit: l } => {
+                assert_eq!((member, l), (name, limit));
+            }
+            other => panic!("{name}: {other}"),
+        }
+        // One byte over, honestly sized, is refused too.
+        let over = vec![b'x'; usize::try_from(limit).unwrap() + 1];
+        let a = targz(&[(name, over.as_slice())]);
+        assert!(matches!(
+            read_archive_with_limits(a.as_slice(), TINY).unwrap_err(),
+            ArchiveError::TooLarge { .. }
+        ));
+    }
+    // A state.bin exactly at its limit reads.
+    let state = vec![0x80u8; 1024];
+    let roomy = Limits {
+        small_member: 1024,
+        ..TINY
+    };
+    let a = valid(&meta_json(state.len()), &state);
+    assert_eq!(
+        read_archive_with_limits(a.as_slice(), roomy)
+            .unwrap()
+            .state_bin,
+        state
+    );
+}
+
+// req: SNAP-001 (a gzip bomb: the tar reader buffers a GNU long name itself,
+// so the whole decompressed stream is capped)
+#[test]
+fn a_gzip_bomb_is_refused() {
+    let name = vec![b'a'; 1 << 20];
+    let bomb = targz_claiming(
+        "././@LongLink",
+        tar::EntryType::GNULongName,
+        name.len() as u64,
+        &name,
+    );
+    assert!(bomb.len() < 4096, "{}", bomb.len());
+    match read_archive_with_limits(bomb.as_slice(), TINY).unwrap_err() {
+        ArchiveError::TooLarge { member, limit } => {
+            assert_eq!(member, "archive");
+            assert_eq!(limit, 1024 + 2 * 64 + 64 * 1024);
+        }
+        other => panic!("{other}"),
+    }
 }

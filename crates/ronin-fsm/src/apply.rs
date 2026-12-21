@@ -230,7 +230,7 @@ impl Fsm {
     /// is then unchanged.
     pub fn restore<R: Read>(&mut self, input: R) -> Result<SnapshotMeta, ArchiveStateError> {
         let archive = archive::read_archive(input)?;
-        self.store.restore(archive.meta.index, &archive.state)?;
+        self.store.restore(archive.meta.index, &archive.state_bin)?;
         self.halted = None;
         Ok(archive.meta)
     }

@@ -232,7 +232,7 @@ impl Log for LocalLog {
             let (meta_index, decoded) = tokio::task::spawn_blocking(move || {
                 let archive = ronin_fsm::archive::read_archive(archive.as_slice())
                     .map_err(ronin_fsm::ArchiveStateError::from)?;
-                let decoded = StateStore::decode_snapshot(&archive.state)
+                let decoded = StateStore::decode_snapshot(&archive.state_bin)
                     .map_err(ronin_fsm::ArchiveStateError::from)?;
                 Ok::<_, RestoreError>((archive.meta.index, decoded))
             })
