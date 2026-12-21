@@ -4,11 +4,13 @@
 # Needs ROOT (the repository) and RAW (where egress-probe.txt goes).
 
 # The local probe targets, one per line, without comments and blanks; none
-# without the untracked fixtures/cli/egress-targets.local.
+# without the untracked fixtures/cli/egress-targets.local. Fails when the
+# file is there but cannot be read.
 egress_targets() {
     local_file="$ROOT/fixtures/cli/egress-targets.local"
-    [ -f "$local_file" ] || return 0
-    sed -e 's/#.*//' -e 's/[[:space:]]//g' "$local_file" | grep . || true
+    [ -e "$local_file" ] || return 0
+    content=$(cat "$local_file") || return 1
+    echo "$content" | sed -e 's/#.*//' -e 's/[[:space:]]//g' | grep . || true
 }
 
 # The services `compose --profile $1 up -d` starts, the relay excepted (it
@@ -26,18 +28,22 @@ egress_abort() {
 
 # Runs egress-probe.sh in place of each agent of profile $1, with the
 # agent's own compose settings (network, DNS); every one must prove there
-# is no way out. Then checks that the probed agents are exactly those
-# `up -d` starts. Anything else aborts.
+# is no way out: exit 0 and print the probe's last line. Then checks that
+# the probed agents are exactly those `up -d` starts. Anything else aborts.
 egress_probe() {
     probe=$(cat "$ROOT/fixtures/cli/egress-probe.sh") || egress_abort "no egress-probe.sh"
-    targets=$(egress_targets)
+    targets=$(egress_targets) || egress_abort "cannot read fixtures/cli/egress-targets.local"
     services=$(agent_services "$1") || egress_abort "cannot list the services of profile $1"
     probed=''
     for service in $services; do
         echo "== $service" >>"$RAW/egress-probe.txt"
-        "$ROOT/dev" compose --profile "$1" run --rm --no-deps \
-            -e EGRESS_TARGETS="$targets" --entrypoint /bin/sh "$service" -c "$probe" \
-            >>"$RAW/egress-probe.txt" 2>&1 || egress_abort "$service would reach outside the host"
+        out=$("$ROOT/dev" compose --profile "$1" run --rm --no-deps \
+            -e EGRESS_TARGETS="$targets" --entrypoint /bin/sh "$service" -c "$probe" 2>&1) ||
+            { echo "$out" >>"$RAW/egress-probe.txt"; egress_abort "$service would reach outside the host"; }
+        echo "$out" >>"$RAW/egress-probe.txt"
+        # An empty or broken probe exits 0 too; only its last line proves it ran through.
+        echo "$out" | grep -q '^egress probe: no way out' ||
+            egress_abort "$service: the probe did not print its success line"
         probed="$probed$service
 "
     done
