@@ -604,14 +604,6 @@ mod tests {
     }
 
     #[test]
-    fn unbuilt_commands_say_so() {
-        let (code, out, err) = run_args(&["ronin", "status", "web"]);
-        assert_eq!(code, Outcome::Exit(1));
-        assert_eq!(out, "");
-        assert_eq!(err, format!("{}\n", commands::ERR_NOT_BUILT));
-    }
-
-    #[test]
     fn command_help_goes_to_stdout() {
         let (code, out, err) = run_args(&["ronin", "eval", "list", "-h"]);
         assert_eq!(code, Outcome::Exit(0));

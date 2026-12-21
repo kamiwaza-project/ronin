@@ -2,13 +2,3 @@
 # skips until the named milestone of the CLI core plan builds what they need.
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
-
-[cli-operator-status]
-status-job = "C5 Task 20"
-status-job-prefix = "C5 Task 20"
-status-node = "C5 Task 20"
-status-alloc = "C5 Task 20"
-status-eval = "C5 Task 20"
-status-no-match = "C5 Task 20"
-status-one-char = "C5 Task 20"
-status-two-contexts = "C5 Task 20"

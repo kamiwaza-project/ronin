@@ -46,6 +46,14 @@ pub const PEER_REMOVED: &str = "Removed peer:";
 /// Provisional (Q23): a second server cannot be recorded.
 pub const LEADERSHIP_TRANSFERRED: &str = "Transferred leadership to peer:";
 
+/// The State of the leader's row (`cli-operator-status/list-peers`).
+pub const LEADER: &str = "leader";
+
+/// The State of every other row.
+///
+/// Provisional (Q23): one server, so no follower is recorded.
+pub const FOLLOWER: &str = "follower";
+
 /// `operator raft list-peers [-stale]`: `GET
 /// /v1/operator/raft/configuration` and the server table
 /// (`cli-operator-status/list-peers`, `list-peers-stale`). No hint.
@@ -77,9 +85,9 @@ pub fn list_peers(a: &ListPeersArgs, env: Env<'_>, out: &mut dyn Write, err: &mu
     let servers = conf.get("Servers").and_then(Value::as_array);
     for s in servers.into_iter().flatten() {
         let state = if s.get("Leader") == Some(&Value::Bool(true)) {
-            "leader"
+            LEADER
         } else {
-            "follower"
+            FOLLOWER
         };
         rows.push(vec![
             cell(s, "Node"),

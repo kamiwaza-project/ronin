@@ -79,10 +79,10 @@ pub use node_status::{
 pub(crate) use node_status::{live, node_table};
 pub use operator_raft::{
     ERR_LEADERSHIP, ERR_LISTING_PEERS, ERR_PEER_BOTH, ERR_PEER_REMOVE, ERR_TRANSFER_NO_PEER,
-    LEADERSHIP_TRANSFERRED, MISSING_PEER, PEER_REMOVED, list_peers, remove_peer,
+    FOLLOWER, LEADER, LEADERSHIP_TRANSFERRED, MISSING_PEER, PEER_REMOVED, list_peers, remove_peer,
     transfer_leadership,
 };
-pub use status::status;
+pub use status::{ERR_SEARCHING, ERR_UNRESOLVED, MULTIPLE_MATCHES, status};
 pub(crate) use status::{date, job_table};
 
 /// What a command that is not built yet answers (exit 1).
