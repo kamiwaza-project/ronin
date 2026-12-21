@@ -484,6 +484,7 @@ async fn aborted_upload_fails_cleanly() {
 // arrives while another runs waits for it, and then runs)
 #[tokio::test]
 async fn restores_are_serialised() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (api, _log) = common::writable_api_with_pools();
     let first = common::bytes(common::get(api.clone(), SNAPSHOT).await).await;
     let r = common::send_raw(
@@ -508,15 +509,23 @@ async fn restores_are_serialised() {
     let running = tokio::spawn(put_body(api.clone(), body));
     // Room in the channel: the first part was pulled.
     drop(tx.reserve().await.unwrap());
-    let mut waiting = tokio::spawn({
-        let api = api.clone();
-        async move { common::send_raw(api, "PUT", SNAPSHOT, &second).await }
-    });
+    // The second restore's body notes when it is first pulled.
+    let pulled = std::sync::Arc::new(AtomicBool::new(false));
+    let body = Body::from_stream(futures_util::stream::once({
+        let pulled = pulled.clone();
+        async move {
+            pulled.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(axum::body::Bytes::from(second))
+        }
+    }));
+    let waiting = tokio::spawn(put_body(api.clone(), body));
+    // Let the second restore get as far as it can; it must not read yet.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(300), &mut waiting)
-            .await
-            .is_err(),
-        "the second restore waits for the first"
+        !pulled.load(Ordering::SeqCst),
+        "the second restore waits for the first before it reads"
     );
     tx.send(axum::body::Bytes::copy_from_slice(&first[mid..]))
         .await
