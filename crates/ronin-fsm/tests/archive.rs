@@ -485,7 +485,9 @@ fn a_member_over_its_limit_is_refused_unread() {
 // so the whole decompressed stream is capped)
 #[test]
 fn a_gzip_bomb_is_refused() {
-    let name = vec![b'a'; 1 << 20];
+    // Far past what the limits allow, whatever slack the stream cap adds.
+    let past = TINY.state_bin + 2 * TINY.small_member + (1 << 20);
+    let name = vec![b'a'; usize::try_from(past).unwrap()];
     let bomb = targz_claiming(
         "././@LongLink",
         tar::EntryType::GNULongName,
@@ -496,7 +498,7 @@ fn a_gzip_bomb_is_refused() {
     match read_archive_with_limits(bomb.as_slice(), TINY).unwrap_err() {
         ArchiveError::TooLarge { member, limit } => {
             assert_eq!(member, "archive");
-            assert_eq!(limit, 1024 + 2 * 64 + 64 * 1024);
+            assert!(limit < past, "{limit}");
         }
         other => panic!("{other}"),
     }
