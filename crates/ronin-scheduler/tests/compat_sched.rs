@@ -416,7 +416,9 @@ fn sparse_bins_are_merged() {
     assert!(homogeneity(&hist(&[("x", 10)]), &hist(&[])) < f64::EPSILON);
 }
 
-// req: SCH-004 (χ² at N = 200: a 70/30 split is caught, sampling noise is not)
+// req: SCH-004 (χ² at N = 200, provisional against SCH-004's 1k runs (scheduler
+// plan Q3): a 70/30 split is caught, sampling noise is not. The even side is
+// idealised; a real reference histogram carries its own noise.)
 #[test]
 fn two_hundred_runs_tell_a_shifted_split() {
     let even = hist(&[("n1", 100), ("n2", 100)]);
@@ -424,6 +426,12 @@ fn two_hundred_runs_tell_a_shifted_split() {
     assert!(shifted < 0.01, "{shifted}");
     let noise = homogeneity(&even, &hist(&[("n1", 115), ("n2", 85)]));
     assert!(noise > 0.01, "{noise}");
+    // Close to the α = 0.01 boundary (about 126/74): p ≈ 0.0024 and p ≈ 0.044
+    // with df = 1; a df off by one or a changed pooling would flip one of them.
+    let near = homogeneity(&even, &hist(&[("n1", 130), ("n2", 70)]));
+    assert!(near < 0.01, "{near}");
+    let below = homogeneity(&even, &hist(&[("n1", 120), ("n2", 80)]));
+    assert!(below > 0.01, "{below}");
 }
 
 fn fields(diffs: &[compat::compare::Difference]) -> Vec<&str> {
@@ -522,7 +530,7 @@ fn corpus() -> PathBuf {
 }
 
 /// The scenarios `fixtures/sched/recorded` must hold.
-const SCENARIOS: [&str; 10] = [
+const SCENARIOS: [&str; 11] = [
     "binpack",
     "constraints",
     "destructive-update",
@@ -531,6 +539,7 @@ const SCENARIOS: [&str; 10] = [
     "full-cluster",
     "pools-and-datacenters",
     "spread-algorithm",
+    "spread-preloaded",
     "sysbatch",
     "system-mixed",
 ];
@@ -544,6 +553,16 @@ fn the_corpus_is_recorded() {
         .filter(|name| !recorded.join(format!("{name}.json")).is_file())
         .collect();
     assert!(missing.is_empty(), "not recorded: {missing:?}");
+}
+
+// req: SCH-004 (spread-preloaded tells the algorithms apart: binpack fails it)
+#[test]
+fn spread_preloaded_fails_under_binpack() {
+    let mut rec = load(&corpus().join("recorded/spread-preloaded.json")).unwrap();
+    assert_eq!(compare(&rec, &[]).passed, ["register"]);
+    let config = rec.steps[0].before.scheduler_configuration.as_mut();
+    config.unwrap().scheduler_algorithm = "binpack".into();
+    assert_eq!(fields(&compare(&rec, &[]).failed), ["nodes"]);
 }
 
 // req: SCH-004 (the scenario corpus at parity)

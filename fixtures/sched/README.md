@@ -35,10 +35,11 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
   choice is random. 200 is provisional: SCH-004 asks for χ² over 1000 runs. At 200 per side,
   every outcome with a frequency of 2.5 % or more keeps its own bin, and a 50/50 split against
   70/30 fails at p ≈ 4·10⁻⁵, while 50/50 against 57/43 passes (p ≈ 0.13). Shifts of about 10
-  points and outcomes rarer than 2.5 % go unseen; 1000 runs would see them, at about 16 minutes
-  and up to 8 MB per scenario (measured at 200: about 1 s and 8 KB per run of count 3). Raising
-  the count changes only `runs` in the scenario file. Random recordings are written as compact
-  JSON, deterministic ones pretty, to keep `recorded/` under 5 MB.
+  points and outcomes rarer than 2.5 % go unseen. 1000 runs would see such shifts and lower
+  the bin floor to 0.5 %, at about 16 minutes and up to 8 MB per scenario (measured at 200:
+  about 1 s and 8 KB per run of count 3). Raising the count changes `runs` in the scenario
+  file, and needs the 5 MB budget of `recorded/` revisited. Random recordings are written as
+  compact JSON, deterministic ones pretty, to keep `recorded/` under 5 MB.
 - UUIDs become `<uuid:N>` consistently within a file; a node and every allocation that exists
   before the step keep their symbol across runs. Node names, times and indexes stay as they
   are (times must stay numeric: the evaluation's `CreateTime` is the scheduler's `now`).

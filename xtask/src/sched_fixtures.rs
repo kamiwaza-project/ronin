@@ -493,7 +493,7 @@ pub fn record_to(scenario: &Scenario, client: &Client<'_>, dir: &Path) -> Result
         fixtures::write(&file, &recording)?;
     } else {
         // 200 runs of one step: compact keeps fixtures/sched/recorded under its 5 MB budget.
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         std::fs::write(&file, format!("{recording}\n"))
             .with_context(|| format!("writing {}", file.display()))?;
     }

@@ -1,6 +1,8 @@
 # Count 3 on the two equal default-pool nodes with the cluster's algorithm
 # set to spread: two on one node, one on the other. Random, judged as a χ²
-# distribution over the runs.
+# distribution over the runs. Job anti-affinity, not the algorithm, decides
+# the 2+1 shape here (binpack gives it too); spread-preloaded is the step
+# that tells the algorithms apart.
 name = "spread-algorithm"
 deterministic = false
 runs = 200

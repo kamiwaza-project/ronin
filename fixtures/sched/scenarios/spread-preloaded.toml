@@ -1,0 +1,19 @@
+# The binpack scenario's pre-load (a filler holds half of sched-client1)
+# with the cluster's algorithm set to spread: the small job goes to
+# sched-client2, the emptier node, where binpack picks sched-client1. This
+# is the step that tells the two algorithms apart; spread-algorithm does
+# not (there, job anti-affinity decides).
+name = "spread-preloaded"
+deterministic = true
+runs = 5
+source = "https://developer.hashicorp.com/nomad/api-docs/operator/scheduler"
+
+[scheduler_configuration]
+SchedulerAlgorithm = "spread"
+
+[[setup]]
+job = "binpack-filler.json"
+
+[[step]]
+name = "register"
+job = "binpack-web.json"

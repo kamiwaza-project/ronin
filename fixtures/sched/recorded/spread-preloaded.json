@@ -1,0 +1,2618 @@
+{
+  "deterministic": true,
+  "provenance": {
+    "binary": "nomad 2.0.7",
+    "clients": [
+      "devenv/reference/sched-client.hcl",
+      "devenv/reference/sched-client1.hcl",
+      "devenv/reference/sched-client2.hcl",
+      "devenv/reference/sched-client3.hcl"
+    ],
+    "jobs": [
+      "binpack-filler.json",
+      "binpack-web.json"
+    ],
+    "source": "https://developer.hashicorp.com/nomad/api-docs/operator/scheduler"
+  },
+  "runs": 5,
+  "scenario": "spread-preloaded",
+  "steps": [
+    {
+      "before": {
+        "allocations": [
+          {
+            "AllocModifyIndex": 19,
+            "AllocatedResources": {
+              "Shared": {
+                "DiskMB": 300,
+                "Networks": null,
+                "Ports": null
+              },
+              "TaskLifecycles": {
+                "t": null
+              },
+              "Tasks": {
+                "t": {
+                  "Cpu": {
+                    "CpuShares": 2000,
+                    "ReservedCores": null
+                  },
+                  "Devices": null,
+                  "Memory": {
+                    "MemoryMB": 1024,
+                    "MemoryMaxMB": 0
+                  },
+                  "Networks": null
+                }
+              }
+            },
+            "ClientDescription": "Tasks are running",
+            "ClientStatus": "running",
+            "CreateIndex": 19,
+            "CreateTime": 1797876669416911090,
+            "DeploymentID": "<uuid:1>",
+            "DesiredStatus": "run",
+            "EvalID": "<uuid:2>",
+            "ID": "<uuid:3>",
+            "Job": {
+              "Affinities": null,
+              "AllAtOnce": false,
+              "Constraints": [
+                {
+                  "LTarget": "${node.unique.name}",
+                  "Operand": "=",
+                  "RTarget": "sched-client1"
+                }
+              ],
+              "ConsulNamespace": "",
+              "CreateIndex": 18,
+              "Datacenters": [
+                "*"
+              ],
+              "DispatchIdempotencyToken": "",
+              "Dispatched": false,
+              "ID": "filler",
+              "JobModifyIndex": 18,
+              "Meta": null,
+              "ModifyIndex": 18,
+              "Multiregion": null,
+              "Name": "filler",
+              "Namespace": "default",
+              "NodePool": "default",
+              "NomadTokenID": "",
+              "ParameterizedJob": null,
+              "ParentID": "",
+              "Payload": null,
+              "Periodic": null,
+              "Priority": 50,
+              "Region": "global",
+              "Spreads": null,
+              "Stable": false,
+              "Status": "pending",
+              "StatusDescription": "",
+              "Stop": false,
+              "SubmitTime": 1797876669413265505,
+              "TaskGroups": [
+                {
+                  "Affinities": null,
+                  "Constraints": null,
+                  "Consul": null,
+                  "Count": 1,
+                  "Disconnect": null,
+                  "EphemeralDisk": {
+                    "Migrate": false,
+                    "SizeMB": 300,
+                    "Sticky": false
+                  },
+                  "HasPerAllocVolumes": false,
+                  "MaxClientDisconnect": null,
+                  "MaxRunDuration": null,
+                  "Meta": null,
+                  "Migrate": {
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000
+                  },
+                  "Name": "g",
+                  "Networks": null,
+                  "PreventRescheduleOnLost": false,
+                  "ReschedulePolicy": {
+                    "Attempts": 0,
+                    "Delay": 30000000000,
+                    "DelayFunction": "exponential",
+                    "Interval": 0,
+                    "MaxDelay": 3600000000000,
+                    "Unlimited": true
+                  },
+                  "RestartPolicy": {
+                    "Attempts": 2,
+                    "Delay": 15000000000,
+                    "Interval": 1800000000000,
+                    "Mode": "fail",
+                    "RenderTemplates": false
+                  },
+                  "Scaling": null,
+                  "Services": null,
+                  "ShutdownDelay": null,
+                  "Spreads": null,
+                  "StopAfterClientDisconnect": null,
+                  "Tasks": [
+                    {
+                      "Actions": null,
+                      "Affinities": null,
+                      "Artifacts": null,
+                      "CSIPluginConfig": null,
+                      "Config": {
+                        "args": [
+                          "86400"
+                        ],
+                        "command": "/bin/sleep"
+                      },
+                      "Constraints": null,
+                      "Consul": null,
+                      "DispatchPayload": null,
+                      "Driver": "raw_exec",
+                      "Env": null,
+                      "Identities": null,
+                      "Identity": {
+                        "Audience": [
+                          "nomadproject.io"
+                        ],
+                        "ChangeMode": "",
+                        "ChangeSignal": "",
+                        "Env": false,
+                        "ExtraClaims": null,
+                        "File": false,
+                        "Filepath": "",
+                        "Name": "default",
+                        "ServiceName": "",
+                        "TTL": 0
+                      },
+                      "KillSignal": "",
+                      "KillTimeout": 5000000000,
+                      "Kind": "",
+                      "Leader": false,
+                      "Lifecycle": null,
+                      "LogConfig": {
+                        "Disabled": false,
+                        "MaxFileSizeMB": 10,
+                        "MaxFiles": 10
+                      },
+                      "Meta": null,
+                      "Name": "t",
+                      "Resources": {
+                        "CPU": 2000,
+                        "Cores": 0,
+                        "Devices": null,
+                        "DiskMB": 0,
+                        "IOPS": 0,
+                        "MemoryMB": 1024,
+                        "MemoryMaxMB": 0,
+                        "NUMA": null,
+                        "Networks": null,
+                        "SecretsMB": 0
+                      },
+                      "RestartPolicy": {
+                        "Attempts": 2,
+                        "Delay": 15000000000,
+                        "Interval": 1800000000000,
+                        "Mode": "fail",
+                        "RenderTemplates": false
+                      },
+                      "ScalingPolicies": null,
+                      "Schedule": null,
+                      "Secrets": null,
+                      "Services": null,
+                      "ShutdownDelay": 0,
+                      "Templates": null,
+                      "User": "",
+                      "Vault": null,
+                      "VolumeMounts": null
+                    }
+                  ],
+                  "Update": {
+                    "AutoPromote": false,
+                    "AutoRevert": false,
+                    "Canary": 0,
+                    "HealthCheck": "checks",
+                    "HealthyDeadline": 300000000000,
+                    "MaxParallel": 1,
+                    "MinHealthyTime": 10000000000,
+                    "ProgressDeadline": 600000000000,
+                    "Stagger": 30000000000
+                  },
+                  "Volumes": null
+                }
+              ],
+              "Type": "service",
+              "UI": null,
+              "Update": {
+                "AutoPromote": false,
+                "AutoRevert": false,
+                "Canary": 0,
+                "HealthCheck": "",
+                "HealthyDeadline": 0,
+                "MaxParallel": 1,
+                "MinHealthyTime": 0,
+                "ProgressDeadline": 0,
+                "Stagger": 30000000000
+              },
+              "VaultNamespace": "",
+              "Version": 0,
+              "VersionTag": null
+            },
+            "JobID": "filler",
+            "Metrics": {
+              "AllocationTime": 25084,
+              "ClassExhausted": null,
+              "ClassFiltered": {
+                "beta": 1
+              },
+              "CoalescedFailures": 0,
+              "ConstraintFiltered": {
+                "${node.unique.name} = sched-client1": 1
+              },
+              "DimensionExhausted": null,
+              "NodePool": "default",
+              "NodesAvailable": {
+                "dc1": 1,
+                "dc2": 1
+              },
+              "NodesEvaluated": 2,
+              "NodesExhausted": 0,
+              "NodesFiltered": 1,
+              "NodesInPool": 2,
+              "QuotaExhausted": null,
+              "ResourcesExhausted": null,
+              "ScoreMetaData": [
+                {
+                  "NodeID": "<uuid:4>",
+                  "NormScore": 0.24025307335204216,
+                  "Scores": {
+                    "binpack": 0.24025307335204216,
+                    "job-anti-affinity": 0.0,
+                    "node-affinity": 0.0,
+                    "node-reschedule-penalty": 0.0
+                  }
+                }
+              ],
+              "Scores": null
+            },
+            "ModifyIndex": 21,
+            "ModifyTime": 1797876669871714736,
+            "Name": "filler.g[0]",
+            "Namespace": "default",
+            "NetworkStatus": {
+              "Address": "",
+              "AddressIPv6": "",
+              "DNS": null,
+              "InterfaceName": ""
+            },
+            "NodeID": "<uuid:4>",
+            "NodeName": "sched-client1",
+            "Resources": {
+              "CPU": 2000,
+              "Cores": 0,
+              "Devices": null,
+              "DiskMB": 300,
+              "IOPS": 0,
+              "MemoryMB": 1024,
+              "MemoryMaxMB": 1024,
+              "NUMA": null,
+              "Networks": null,
+              "SecretsMB": 0
+            },
+            "SharedResources": {
+              "CPU": 0,
+              "Cores": 0,
+              "Devices": null,
+              "DiskMB": 300,
+              "IOPS": 0,
+              "MemoryMB": 0,
+              "MemoryMaxMB": 0,
+              "NUMA": null,
+              "Networks": null,
+              "SecretsMB": 0
+            },
+            "SigningKeyID": "<uuid:5>",
+            "TaskGroup": "g",
+            "TaskResources": {
+              "t": {
+                "CPU": 2000,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 0,
+                "IOPS": 0,
+                "MemoryMB": 1024,
+                "MemoryMaxMB": 0,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              }
+            },
+            "TaskStates": {
+              "t": {
+                "Events": [
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task received by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1797876669424332301,
+                    "Type": "Received",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {
+                      "message": "Building Task Directory"
+                    },
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Building Task Directory",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "Building Task Directory",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1797876669433931054,
+                    "Type": "Task Setup",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  },
+                  {
+                    "Details": {},
+                    "DiskLimit": 0,
+                    "DisplayMessage": "Task started by client",
+                    "DownloadError": "",
+                    "DriverError": "",
+                    "DriverMessage": "",
+                    "ExitCode": 0,
+                    "FailedSibling": "",
+                    "FailsTask": false,
+                    "GenericSource": "",
+                    "KillError": "",
+                    "KillReason": "",
+                    "KillTimeout": 0,
+                    "Message": "",
+                    "RestartReason": "",
+                    "SetupError": "",
+                    "Signal": 0,
+                    "StartDelay": 0,
+                    "TaskSignal": "",
+                    "TaskSignalReason": "",
+                    "Time": 1797876669487801738,
+                    "Type": "Started",
+                    "ValidationError": "",
+                    "VaultError": ""
+                  }
+                ],
+                "Failed": false,
+                "FinishedAt": null,
+                "LastRestart": null,
+                "Paused": "",
+                "Restarts": 0,
+                "StartedAt": "2026-12-21T18:11:09.487820071Z",
+                "State": "running"
+              }
+            }
+          }
+        ],
+        "deployments": [],
+        "jobs": [
+          {
+            "Affinities": null,
+            "AllAtOnce": false,
+            "Constraints": [
+              {
+                "LTarget": "${node.unique.name}",
+                "Operand": "=",
+                "RTarget": "sched-client1"
+              }
+            ],
+            "ConsulNamespace": "",
+            "CreateIndex": 18,
+            "Datacenters": [
+              "*"
+            ],
+            "DispatchIdempotencyToken": "",
+            "Dispatched": false,
+            "ID": "filler",
+            "JobModifyIndex": 18,
+            "Meta": null,
+            "ModifyIndex": 19,
+            "Multiregion": null,
+            "Name": "filler",
+            "Namespace": "default",
+            "NodePool": "default",
+            "NomadTokenID": "",
+            "ParameterizedJob": null,
+            "ParentID": "",
+            "Payload": null,
+            "Periodic": null,
+            "Priority": 50,
+            "Region": "global",
+            "Spreads": null,
+            "Stable": false,
+            "Status": "running",
+            "StatusDescription": "",
+            "Stop": false,
+            "SubmitTime": 1797876669413265505,
+            "TaskGroups": [
+              {
+                "Affinities": null,
+                "Constraints": null,
+                "Consul": null,
+                "Count": 1,
+                "Disconnect": null,
+                "EphemeralDisk": {
+                  "Migrate": false,
+                  "SizeMB": 300,
+                  "Sticky": false
+                },
+                "HasPerAllocVolumes": false,
+                "MaxClientDisconnect": null,
+                "MaxRunDuration": null,
+                "Meta": null,
+                "Migrate": {
+                  "HealthCheck": "checks",
+                  "HealthyDeadline": 300000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 10000000000
+                },
+                "Name": "g",
+                "Networks": null,
+                "PreventRescheduleOnLost": false,
+                "ReschedulePolicy": {
+                  "Attempts": 0,
+                  "Delay": 30000000000,
+                  "DelayFunction": "exponential",
+                  "Interval": 0,
+                  "MaxDelay": 3600000000000,
+                  "Unlimited": true
+                },
+                "RestartPolicy": {
+                  "Attempts": 2,
+                  "Delay": 15000000000,
+                  "Interval": 1800000000000,
+                  "Mode": "fail",
+                  "RenderTemplates": false
+                },
+                "Scaling": null,
+                "Services": null,
+                "ShutdownDelay": null,
+                "Spreads": null,
+                "StopAfterClientDisconnect": null,
+                "Tasks": [
+                  {
+                    "Actions": null,
+                    "Affinities": null,
+                    "Artifacts": null,
+                    "CSIPluginConfig": null,
+                    "Config": {
+                      "args": [
+                        "86400"
+                      ],
+                      "command": "/bin/sleep"
+                    },
+                    "Constraints": null,
+                    "Consul": null,
+                    "DispatchPayload": null,
+                    "Driver": "raw_exec",
+                    "Env": null,
+                    "Identities": null,
+                    "Identity": {
+                      "Audience": [
+                        "nomadproject.io"
+                      ],
+                      "ChangeMode": "",
+                      "ChangeSignal": "",
+                      "Env": false,
+                      "ExtraClaims": null,
+                      "File": false,
+                      "Filepath": "",
+                      "Name": "default",
+                      "ServiceName": "",
+                      "TTL": 0
+                    },
+                    "KillSignal": "",
+                    "KillTimeout": 5000000000,
+                    "Kind": "",
+                    "Leader": false,
+                    "Lifecycle": null,
+                    "LogConfig": {
+                      "Disabled": false,
+                      "MaxFileSizeMB": 10,
+                      "MaxFiles": 10
+                    },
+                    "Meta": null,
+                    "Name": "t",
+                    "Resources": {
+                      "CPU": 2000,
+                      "Cores": 0,
+                      "Devices": null,
+                      "DiskMB": 0,
+                      "IOPS": 0,
+                      "MemoryMB": 1024,
+                      "MemoryMaxMB": 0,
+                      "NUMA": null,
+                      "Networks": null,
+                      "SecretsMB": 0
+                    },
+                    "RestartPolicy": {
+                      "Attempts": 2,
+                      "Delay": 15000000000,
+                      "Interval": 1800000000000,
+                      "Mode": "fail",
+                      "RenderTemplates": false
+                    },
+                    "ScalingPolicies": null,
+                    "Schedule": null,
+                    "Secrets": null,
+                    "Services": null,
+                    "ShutdownDelay": 0,
+                    "Templates": null,
+                    "User": "",
+                    "Vault": null,
+                    "VolumeMounts": null
+                  }
+                ],
+                "Update": {
+                  "AutoPromote": false,
+                  "AutoRevert": false,
+                  "Canary": 0,
+                  "HealthCheck": "checks",
+                  "HealthyDeadline": 300000000000,
+                  "MaxParallel": 1,
+                  "MinHealthyTime": 10000000000,
+                  "ProgressDeadline": 600000000000,
+                  "Stagger": 30000000000
+                },
+                "Volumes": null
+              }
+            ],
+            "Type": "service",
+            "UI": null,
+            "Update": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "Canary": 0,
+              "HealthCheck": "",
+              "HealthyDeadline": 0,
+              "MaxParallel": 1,
+              "MinHealthyTime": 0,
+              "ProgressDeadline": 0,
+              "Stagger": 30000000000
+            },
+            "VaultNamespace": "",
+            "Version": 0,
+            "VersionTag": null
+          }
+        ],
+        "node_pools": [
+          {
+            "CreateIndex": 1,
+            "Description": "Node pool with all nodes in the cluster.",
+            "Hash": null,
+            "Meta": null,
+            "ModifyIndex": 1,
+            "Name": "all",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          },
+          {
+            "CreateIndex": 1,
+            "Description": "Default node pool.",
+            "Hash": null,
+            "Meta": null,
+            "ModifyIndex": 1,
+            "Name": "default",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          },
+          {
+            "CreateIndex": 12,
+            "Description": "",
+            "Hash": null,
+            "Meta": null,
+            "ModifyIndex": 12,
+            "Name": "edge",
+            "NodeIdentityTTL": 86400000000000,
+            "SchedulerConfiguration": null
+          }
+        ],
+        "nodes": [
+          {
+            "Attributes": {
+              "cpu.arch": "arm64",
+              "cpu.numcores": "10",
+              "cpu.reservablecores": "10",
+              "cpu.totalcompute": "4000",
+              "cpu.usablecompute": "4000",
+              "driver.exec": "1",
+              "driver.raw_exec": "1",
+              "kernel.arch": "aarch64",
+              "kernel.landlock": "v8",
+              "kernel.name": "linux",
+              "kernel.version": "7.0.12-201.fc44.aarch64",
+              "memory.totalbytes": "2147483648",
+              "nomad.bridge.hairpin_mode": "false",
+              "nomad.revision": "9dcbdc5e64ecc4ec63e42b225af729c87c87cf83",
+              "nomad.service_discovery": "true",
+              "nomad.version": "2.0.7",
+              "numa.node.count": "1",
+              "numa.node0.cores": "0-9",
+              "os.cgroups.version": "2",
+              "os.signals": "SIGIO,SIGPIPE,SIGSTOP,SIGTRAP,SIGTSTP,SIGTTIN,SIGUSR1,SIGUSR2,SIGNULL,SIGALRM,SIGCONT,SIGIOT,SIGTERM,SIGTTOU,SIGWINCH,SIGXCPU,SIGFPE,SIGHUP,SIGILL,SIGINT,SIGKILL,SIGPROF,SIGQUIT,SIGXFSZ,SIGABRT,SIGBUS,SIGSEGV,SIGSYS",
+              "plugins.host_volume.mkdir.version": "0.0.1",
+              "plugins.secrets.nomad.version": "1.0.0",
+              "plugins.secrets.vault.version": "1.0.0",
+              "unique.advertise.address": "10.89.240.41:4646",
+              "unique.host_id": "<uuid:6>",
+              "unique.hostname": "sched-client1",
+              "unique.network.ip-address": "10.89.240.41",
+              "unique.storage.bytestotal": "99162456064",
+              "unique.storage.volume": "fuse-overlayfs"
+            },
+            "CSIControllerPlugins": {},
+            "CSINodePlugins": {},
+            "CgroupParent": "nomad.slice",
+            "ComputedClass": "v1:17180401469940139102",
+            "CreateIndex": 8,
+            "Datacenter": "dc1",
+            "Drain": false,
+            "DrainStrategy": null,
+            "Drivers": {
+              "docker": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "Failed to connect to docker daemon",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.392304419Z"
+              },
+              "exec": {
+                "Attributes": {
+                  "driver.exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-12-21T18:10:26.391290377Z"
+              },
+              "java": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.392107252Z"
+              },
+              "qemu": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.393935336Z"
+              },
+              "raw_exec": {
+                "Attributes": {
+                  "driver.raw_exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-12-21T18:10:26.391311169Z"
+              }
+            },
+            "Events": [
+              {
+                "CreateIndex": 0,
+                "Details": null,
+                "Message": "Node registered",
+                "Subsystem": "Cluster",
+                "Timestamp": "2026-12-21T18:10:26Z"
+              }
+            ],
+            "GCVolumesOnNodeGC": false,
+            "HTTPAddr": "10.89.240.41:4646",
+            "HostNetworks": null,
+            "HostVolumes": {},
+            "ID": "<uuid:4>",
+            "IdentitySigningKeyID": "<uuid:5>",
+            "LastAllocUpdateIndex": 21,
+            "LastDrain": null,
+            "LastMissedHeartbeatIndex": 0,
+            "Links": {},
+            "Meta": {
+              "app_version": "1.4.0",
+              "connect.gateway_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+              "connect.log_level": "info",
+              "connect.proxy_concurrency": "1",
+              "connect.sidecar_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+              "connect.transparent_proxy.default_outbound_port": "15001",
+              "connect.transparent_proxy.default_uid": "101",
+              "rack": "r1",
+              "tags": "a,b"
+            },
+            "ModifyIndex": 16,
+            "Name": "sched-client1",
+            "NodeClass": "alpha",
+            "NodeMaxAllocs": 0,
+            "NodePool": "default",
+            "NodeResources": {
+              "Cpu": {
+                "CpuShares": 4000,
+                "ReservableCpuCores": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9
+                ],
+                "TotalCpuCores": 10
+              },
+              "Devices": null,
+              "Disk": {
+                "DiskMB": 94568
+              },
+              "MaxDynamicPort": 32000,
+              "Memory": {
+                "MemoryMB": 2048
+              },
+              "MinDynamicPort": 20000,
+              "Networks": [
+                {
+                  "Mode": "bridge"
+                },
+                {
+                  "CIDR": "10.89.240.41/32",
+                  "Device": "eth0",
+                  "IP": "10.89.240.41",
+                  "MBits": 10000,
+                  "Mode": "host"
+                }
+              ],
+              "NodeNetworks": [
+                {
+                  "Addresses": null,
+                  "Device": "",
+                  "MacAddress": "",
+                  "Mode": "bridge",
+                  "Speed": 0
+                },
+                {
+                  "Addresses": [
+                    {
+                      "Address": "10.89.240.41",
+                      "Alias": "default",
+                      "Family": "ipv4",
+                      "Gateway": "",
+                      "ReservedPorts": ""
+                    }
+                  ],
+                  "Device": "eth0",
+                  "MacAddress": "3e:e2:28:b9:bd:56",
+                  "Mode": "host",
+                  "Speed": 10000
+                }
+              ],
+              "Processors": {
+                "Topology": {
+                  "Cores": [
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 0,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 1,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 2,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 3,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 4,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 5,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 6,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 7,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 8,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 9,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    }
+                  ],
+                  "Distances": null,
+                  "Nodes": [
+                    0
+                  ],
+                  "OverrideTotalCompute": 4000,
+                  "OverrideWitholdCompute": 0
+                }
+              }
+            },
+            "ReservedResources": {
+              "Cpu": {
+                "CpuShares": 0,
+                "ReservedCpuCores": null
+              },
+              "Disk": {
+                "DiskMB": 0
+              },
+              "Memory": {
+                "MemoryMB": 0
+              },
+              "Networks": {
+                "ReservedHostPorts": ""
+              }
+            },
+            "SchedulingEligibility": "eligible",
+            "SecretID": "",
+            "Status": "ready",
+            "StatusDescription": "",
+            "StatusUpdatedAt": 1797876635,
+            "TLSEnabled": false
+          },
+          {
+            "Attributes": {
+              "cpu.arch": "arm64",
+              "cpu.numcores": "10",
+              "cpu.reservablecores": "10",
+              "cpu.totalcompute": "4000",
+              "cpu.usablecompute": "4000",
+              "driver.exec": "1",
+              "driver.raw_exec": "1",
+              "kernel.arch": "aarch64",
+              "kernel.landlock": "v8",
+              "kernel.name": "linux",
+              "kernel.version": "7.0.12-201.fc44.aarch64",
+              "memory.totalbytes": "2147483648",
+              "nomad.bridge.hairpin_mode": "false",
+              "nomad.revision": "9dcbdc5e64ecc4ec63e42b225af729c87c87cf83",
+              "nomad.service_discovery": "true",
+              "nomad.version": "2.0.7",
+              "numa.node.count": "1",
+              "numa.node0.cores": "0-9",
+              "os.cgroups.version": "2",
+              "os.signals": "SIGTRAP,SIGTSTP,SIGWINCH,SIGINT,SIGPIPE,SIGSTOP,SIGXCPU,SIGXFSZ,SIGNULL,SIGALRM,SIGBUS,SIGCONT,SIGFPE,SIGHUP,SIGILL,SIGIO,SIGIOT,SIGKILL,SIGTERM,SIGTTIN,SIGTTOU,SIGUSR1,SIGUSR2,SIGABRT,SIGPROF,SIGQUIT,SIGSEGV,SIGSYS",
+              "plugins.host_volume.mkdir.version": "0.0.1",
+              "plugins.secrets.nomad.version": "1.0.0",
+              "plugins.secrets.vault.version": "1.0.0",
+              "unique.advertise.address": "10.89.240.42:4646",
+              "unique.host_id": "<uuid:6>",
+              "unique.hostname": "sched-client2",
+              "unique.network.ip-address": "10.89.240.42",
+              "unique.storage.bytestotal": "99162456064",
+              "unique.storage.volume": "fuse-overlayfs"
+            },
+            "CSIControllerPlugins": {},
+            "CSINodePlugins": {},
+            "CgroupParent": "nomad.slice",
+            "ComputedClass": "v1:10152524286366135053",
+            "CreateIndex": 10,
+            "Datacenter": "dc2",
+            "Drain": false,
+            "DrainStrategy": null,
+            "Drivers": {
+              "docker": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "Failed to connect to docker daemon",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.488764283Z"
+              },
+              "exec": {
+                "Attributes": {
+                  "driver.exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-12-21T18:10:26.483950573Z"
+              },
+              "java": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.488707908Z"
+              },
+              "qemu": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.489843242Z"
+              },
+              "raw_exec": {
+                "Attributes": {
+                  "driver.raw_exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-12-21T18:10:26.487670283Z"
+              }
+            },
+            "Events": [
+              {
+                "CreateIndex": 0,
+                "Details": null,
+                "Message": "Node registered",
+                "Subsystem": "Cluster",
+                "Timestamp": "2026-12-21T18:10:26Z"
+              }
+            ],
+            "GCVolumesOnNodeGC": false,
+            "HTTPAddr": "10.89.240.42:4646",
+            "HostNetworks": null,
+            "HostVolumes": {},
+            "ID": "<uuid:7>",
+            "IdentitySigningKeyID": "<uuid:5>",
+            "LastAllocUpdateIndex": 0,
+            "LastDrain": null,
+            "LastMissedHeartbeatIndex": 0,
+            "Links": {},
+            "Meta": {
+              "app_version": "2.1.0",
+              "connect.gateway_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+              "connect.log_level": "info",
+              "connect.proxy_concurrency": "1",
+              "connect.sidecar_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+              "connect.transparent_proxy.default_outbound_port": "15001",
+              "connect.transparent_proxy.default_uid": "101",
+              "rack": "r2",
+              "tags": "b,c",
+              "zone": "z2"
+            },
+            "ModifyIndex": 14,
+            "Name": "sched-client2",
+            "NodeClass": "beta",
+            "NodeMaxAllocs": 0,
+            "NodePool": "default",
+            "NodeResources": {
+              "Cpu": {
+                "CpuShares": 4000,
+                "ReservableCpuCores": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9
+                ],
+                "TotalCpuCores": 10
+              },
+              "Devices": null,
+              "Disk": {
+                "DiskMB": 94568
+              },
+              "MaxDynamicPort": 32000,
+              "Memory": {
+                "MemoryMB": 2048
+              },
+              "MinDynamicPort": 20000,
+              "Networks": [
+                {
+                  "Mode": "bridge"
+                },
+                {
+                  "CIDR": "10.89.240.42/32",
+                  "Device": "eth0",
+                  "IP": "10.89.240.42",
+                  "MBits": 10000,
+                  "Mode": "host"
+                }
+              ],
+              "NodeNetworks": [
+                {
+                  "Addresses": null,
+                  "Device": "",
+                  "MacAddress": "",
+                  "Mode": "bridge",
+                  "Speed": 0
+                },
+                {
+                  "Addresses": [
+                    {
+                      "Address": "10.89.240.42",
+                      "Alias": "default",
+                      "Family": "ipv4",
+                      "Gateway": "",
+                      "ReservedPorts": ""
+                    }
+                  ],
+                  "Device": "eth0",
+                  "MacAddress": "62:d7:4a:03:55:6a",
+                  "Mode": "host",
+                  "Speed": 10000
+                }
+              ],
+              "Processors": {
+                "Topology": {
+                  "Cores": [
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 0,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 1,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 2,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 3,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 4,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 5,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 6,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 7,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 8,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 9,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    }
+                  ],
+                  "Distances": null,
+                  "Nodes": [
+                    0
+                  ],
+                  "OverrideTotalCompute": 4000,
+                  "OverrideWitholdCompute": 0
+                }
+              }
+            },
+            "ReservedResources": {
+              "Cpu": {
+                "CpuShares": 0,
+                "ReservedCpuCores": null
+              },
+              "Disk": {
+                "DiskMB": 0
+              },
+              "Memory": {
+                "MemoryMB": 0
+              },
+              "Networks": {
+                "ReservedHostPorts": ""
+              }
+            },
+            "SchedulingEligibility": "eligible",
+            "SecretID": "",
+            "Status": "ready",
+            "StatusDescription": "",
+            "StatusUpdatedAt": 1797876634,
+            "TLSEnabled": false
+          },
+          {
+            "Attributes": {
+              "cpu.arch": "arm64",
+              "cpu.numcores": "10",
+              "cpu.reservablecores": "10",
+              "cpu.totalcompute": "4000",
+              "cpu.usablecompute": "4000",
+              "driver.exec": "1",
+              "kernel.arch": "aarch64",
+              "kernel.landlock": "v8",
+              "kernel.name": "linux",
+              "kernel.version": "7.0.12-201.fc44.aarch64",
+              "memory.totalbytes": "2147483648",
+              "nomad.bridge.hairpin_mode": "false",
+              "nomad.revision": "9dcbdc5e64ecc4ec63e42b225af729c87c87cf83",
+              "nomad.service_discovery": "true",
+              "nomad.version": "2.0.7",
+              "numa.node.count": "1",
+              "numa.node0.cores": "0-9",
+              "os.cgroups.version": "2",
+              "os.signals": "SIGPIPE,SIGTSTP,SIGUSR2,SIGWINCH,SIGXFSZ,SIGALRM,SIGILL,SIGINT,SIGPROF,SIGQUIT,SIGTRAP,SIGTTIN,SIGABRT,SIGIO,SIGSTOP,SIGUSR1,SIGXCPU,SIGNULL,SIGBUS,SIGFPE,SIGKILL,SIGSEGV,SIGSYS,SIGTERM,SIGTTOU,SIGCONT,SIGHUP,SIGIOT",
+              "plugins.host_volume.mkdir.version": "0.0.1",
+              "plugins.secrets.nomad.version": "1.0.0",
+              "plugins.secrets.vault.version": "1.0.0",
+              "unique.advertise.address": "10.89.240.43:4646",
+              "unique.host_id": "<uuid:6>",
+              "unique.hostname": "sched-client3",
+              "unique.network.ip-address": "10.89.240.43",
+              "unique.storage.bytestotal": "99162456064",
+              "unique.storage.volume": "fuse-overlayfs"
+            },
+            "CSIControllerPlugins": {},
+            "CSINodePlugins": {},
+            "CgroupParent": "nomad.slice",
+            "ComputedClass": "v1:4372487280679749428",
+            "CreateIndex": 12,
+            "Datacenter": "dc2",
+            "Drain": false,
+            "DrainStrategy": null,
+            "Drivers": {
+              "docker": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "Failed to connect to docker daemon",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.618227658Z"
+              },
+              "exec": {
+                "Attributes": {
+                  "driver.exec": "true"
+                },
+                "Detected": true,
+                "HealthDescription": "Healthy",
+                "Healthy": true,
+                "UpdateTime": "2026-12-21T18:10:26.616985449Z"
+              },
+              "java": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.617671116Z"
+              },
+              "qemu": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.619513492Z"
+              },
+              "raw_exec": {
+                "Attributes": {},
+                "Detected": false,
+                "HealthDescription": "disabled",
+                "Healthy": false,
+                "UpdateTime": "2026-12-21T18:10:26.617033699Z"
+              }
+            },
+            "Events": [
+              {
+                "CreateIndex": 0,
+                "Details": null,
+                "Message": "Node registered",
+                "Subsystem": "Cluster",
+                "Timestamp": "2026-12-21T18:10:26Z"
+              }
+            ],
+            "GCVolumesOnNodeGC": false,
+            "HTTPAddr": "10.89.240.43:4646",
+            "HostNetworks": null,
+            "HostVolumes": {},
+            "ID": "<uuid:8>",
+            "IdentitySigningKeyID": "<uuid:5>",
+            "LastAllocUpdateIndex": 0,
+            "LastDrain": null,
+            "LastMissedHeartbeatIndex": 0,
+            "Links": {},
+            "Meta": {
+              "connect.gateway_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+              "connect.log_level": "info",
+              "connect.proxy_concurrency": "1",
+              "connect.sidecar_image": "docker.io/envoyproxy/envoy:v${NOMAD_envoy_version}",
+              "connect.transparent_proxy.default_outbound_port": "15001",
+              "connect.transparent_proxy.default_uid": "101",
+              "rack": "r3"
+            },
+            "ModifyIndex": 15,
+            "Name": "sched-client3",
+            "NodeClass": "edge",
+            "NodeMaxAllocs": 0,
+            "NodePool": "edge",
+            "NodeResources": {
+              "Cpu": {
+                "CpuShares": 4000,
+                "ReservableCpuCores": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9
+                ],
+                "TotalCpuCores": 10
+              },
+              "Devices": null,
+              "Disk": {
+                "DiskMB": 94568
+              },
+              "MaxDynamicPort": 32000,
+              "Memory": {
+                "MemoryMB": 2048
+              },
+              "MinDynamicPort": 20000,
+              "Networks": [
+                {
+                  "Mode": "bridge"
+                },
+                {
+                  "CIDR": "10.89.240.43/32",
+                  "Device": "eth0",
+                  "IP": "10.89.240.43",
+                  "MBits": 10000,
+                  "Mode": "host"
+                }
+              ],
+              "NodeNetworks": [
+                {
+                  "Addresses": null,
+                  "Device": "",
+                  "MacAddress": "",
+                  "Mode": "bridge",
+                  "Speed": 0
+                },
+                {
+                  "Addresses": [
+                    {
+                      "Address": "10.89.240.43",
+                      "Alias": "default",
+                      "Family": "ipv4",
+                      "Gateway": "",
+                      "ReservedPorts": ""
+                    }
+                  ],
+                  "Device": "eth0",
+                  "MacAddress": "b6:f2:d1:02:11:5b",
+                  "Mode": "host",
+                  "Speed": 10000
+                }
+              ],
+              "Processors": {
+                "Topology": {
+                  "Cores": [
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 0,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 1,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 2,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 3,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 4,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 5,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 6,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 7,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 8,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    },
+                    {
+                      "BaseSpeed": 0,
+                      "Disable": false,
+                      "Grade": true,
+                      "GuessSpeed": 0,
+                      "ID": 9,
+                      "MaxSpeed": 0,
+                      "NodeID": 0,
+                      "SocketID": 0
+                    }
+                  ],
+                  "Distances": null,
+                  "Nodes": [
+                    0
+                  ],
+                  "OverrideTotalCompute": 4000,
+                  "OverrideWitholdCompute": 0
+                }
+              }
+            },
+            "ReservedResources": {
+              "Cpu": {
+                "CpuShares": 0,
+                "ReservedCpuCores": null
+              },
+              "Disk": {
+                "DiskMB": 0
+              },
+              "Memory": {
+                "MemoryMB": 0
+              },
+              "Networks": {
+                "ReservedHostPorts": ""
+              }
+            },
+            "SchedulingEligibility": "eligible",
+            "SecretID": "",
+            "Status": "ready",
+            "StatusDescription": "",
+            "StatusUpdatedAt": 1797876635,
+            "TLSEnabled": false
+          }
+        ],
+        "scheduler_configuration": {
+          "CreateIndex": 5,
+          "MemoryOversubscriptionEnabled": false,
+          "ModifyIndex": 17,
+          "NodeLimitForFeasibilityChecks": 0,
+          "PauseEvalBroker": false,
+          "PreemptionConfig": {
+            "BatchSchedulerEnabled": false,
+            "ServiceSchedulerEnabled": false,
+            "SysBatchSchedulerEnabled": false,
+            "SystemSchedulerEnabled": true
+          },
+          "RejectJobRegistration": false,
+          "SchedulerAlgorithm": "spread"
+        }
+      },
+      "eval_type": "service",
+      "job": {
+        "Affinities": null,
+        "AllAtOnce": false,
+        "Constraints": null,
+        "ConsulNamespace": "",
+        "CreateIndex": 22,
+        "Datacenters": [
+          "*"
+        ],
+        "DispatchIdempotencyToken": "",
+        "Dispatched": false,
+        "ID": "web",
+        "JobModifyIndex": 22,
+        "Meta": null,
+        "ModifyIndex": 23,
+        "Multiregion": null,
+        "Name": "web",
+        "Namespace": "default",
+        "NodePool": "default",
+        "NomadTokenID": "",
+        "ParameterizedJob": null,
+        "ParentID": "",
+        "Payload": null,
+        "Periodic": null,
+        "Priority": 50,
+        "Region": "global",
+        "Spreads": null,
+        "Stable": false,
+        "Status": "running",
+        "StatusDescription": "",
+        "Stop": false,
+        "SubmitTime": 1797876670451407963,
+        "TaskGroups": [
+          {
+            "Affinities": null,
+            "Constraints": null,
+            "Consul": null,
+            "Count": 1,
+            "Disconnect": null,
+            "EphemeralDisk": {
+              "Migrate": false,
+              "SizeMB": 300,
+              "Sticky": false
+            },
+            "HasPerAllocVolumes": false,
+            "MaxClientDisconnect": null,
+            "MaxRunDuration": null,
+            "Meta": null,
+            "Migrate": {
+              "HealthCheck": "checks",
+              "HealthyDeadline": 300000000000,
+              "MaxParallel": 1,
+              "MinHealthyTime": 10000000000
+            },
+            "Name": "g",
+            "Networks": null,
+            "PreventRescheduleOnLost": false,
+            "ReschedulePolicy": {
+              "Attempts": 0,
+              "Delay": 30000000000,
+              "DelayFunction": "exponential",
+              "Interval": 0,
+              "MaxDelay": 3600000000000,
+              "Unlimited": true
+            },
+            "RestartPolicy": {
+              "Attempts": 2,
+              "Delay": 15000000000,
+              "Interval": 1800000000000,
+              "Mode": "fail",
+              "RenderTemplates": false
+            },
+            "Scaling": null,
+            "Services": null,
+            "ShutdownDelay": null,
+            "Spreads": null,
+            "StopAfterClientDisconnect": null,
+            "Tasks": [
+              {
+                "Actions": null,
+                "Affinities": null,
+                "Artifacts": null,
+                "CSIPluginConfig": null,
+                "Config": {
+                  "args": [
+                    "86400"
+                  ],
+                  "command": "/bin/sleep"
+                },
+                "Constraints": null,
+                "Consul": null,
+                "DispatchPayload": null,
+                "Driver": "raw_exec",
+                "Env": null,
+                "Identities": null,
+                "Identity": {
+                  "Audience": [
+                    "nomadproject.io"
+                  ],
+                  "ChangeMode": "",
+                  "ChangeSignal": "",
+                  "Env": false,
+                  "ExtraClaims": null,
+                  "File": false,
+                  "Filepath": "",
+                  "Name": "default",
+                  "ServiceName": "",
+                  "TTL": 0
+                },
+                "KillSignal": "",
+                "KillTimeout": 5000000000,
+                "Kind": "",
+                "Leader": false,
+                "Lifecycle": null,
+                "LogConfig": {
+                  "Disabled": false,
+                  "MaxFileSizeMB": 10,
+                  "MaxFiles": 10
+                },
+                "Meta": null,
+                "Name": "t",
+                "Resources": {
+                  "CPU": 100,
+                  "Cores": 0,
+                  "Devices": null,
+                  "DiskMB": 0,
+                  "IOPS": 0,
+                  "MemoryMB": 64,
+                  "MemoryMaxMB": 0,
+                  "NUMA": null,
+                  "Networks": null,
+                  "SecretsMB": 0
+                },
+                "RestartPolicy": {
+                  "Attempts": 2,
+                  "Delay": 15000000000,
+                  "Interval": 1800000000000,
+                  "Mode": "fail",
+                  "RenderTemplates": false
+                },
+                "ScalingPolicies": null,
+                "Schedule": null,
+                "Secrets": null,
+                "Services": null,
+                "ShutdownDelay": 0,
+                "Templates": null,
+                "User": "",
+                "Vault": null,
+                "VolumeMounts": null
+              }
+            ],
+            "Update": {
+              "AutoPromote": false,
+              "AutoRevert": false,
+              "Canary": 0,
+              "HealthCheck": "checks",
+              "HealthyDeadline": 300000000000,
+              "MaxParallel": 1,
+              "MinHealthyTime": 10000000000,
+              "ProgressDeadline": 600000000000,
+              "Stagger": 30000000000
+            },
+            "Volumes": null
+          }
+        ],
+        "Type": "service",
+        "UI": null,
+        "Update": {
+          "AutoPromote": false,
+          "AutoRevert": false,
+          "Canary": 0,
+          "HealthCheck": "",
+          "HealthyDeadline": 0,
+          "MaxParallel": 1,
+          "MinHealthyTime": 0,
+          "ProgressDeadline": 0,
+          "Stagger": 30000000000
+        },
+        "VaultNamespace": "",
+        "Version": 0,
+        "VersionTag": null
+      },
+      "name": "register",
+      "runs": [
+        {
+          "allocations": [
+            {
+              "AllocModifyIndex": 23,
+              "AllocatedResources": {
+                "Shared": {
+                  "DiskMB": 300,
+                  "Networks": null,
+                  "Ports": null
+                },
+                "TaskLifecycles": {
+                  "t": null
+                },
+                "Tasks": {
+                  "t": {
+                    "Cpu": {
+                      "CpuShares": 100,
+                      "ReservedCores": null
+                    },
+                    "Devices": null,
+                    "Memory": {
+                      "MemoryMB": 64,
+                      "MemoryMaxMB": 0
+                    },
+                    "Networks": null
+                  }
+                }
+              },
+              "ClientStatus": "pending",
+              "CreateIndex": 23,
+              "CreateTime": 1797876670455304048,
+              "DeploymentID": "<uuid:9>",
+              "DesiredStatus": "run",
+              "EvalID": "<uuid:10>",
+              "ID": "<uuid:11>",
+              "JobID": "web",
+              "Metrics": {
+                "AllocationTime": 58791,
+                "ClassExhausted": null,
+                "ClassFiltered": null,
+                "CoalescedFailures": 0,
+                "ConstraintFiltered": null,
+                "DimensionExhausted": null,
+                "NodePool": "default",
+                "NodesAvailable": {
+                  "dc1": 1,
+                  "dc2": 1
+                },
+                "NodesEvaluated": 2,
+                "NodesExhausted": 0,
+                "NodesFiltered": 0,
+                "NodesInPool": 2,
+                "QuotaExhausted": null,
+                "ResourcesExhausted": null,
+                "ScoreMetaData": [
+                  {
+                    "NodeID": "<uuid:7>",
+                    "NormScore": 0.9303516206753456,
+                    "Scores": {
+                      "binpack": 0.9303516206753456,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  },
+                  {
+                    "NodeID": "<uuid:4>",
+                    "NormScore": 0.21822832195151343,
+                    "Scores": {
+                      "binpack": 0.21822832195151343,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  }
+                ],
+                "Scores": null
+              },
+              "ModifyIndex": 23,
+              "ModifyTime": 1797876670455304048,
+              "Name": "web.g[0]",
+              "Namespace": "default",
+              "NodeID": "<uuid:7>",
+              "NodeName": "sched-client2",
+              "Resources": {
+                "CPU": 100,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 64,
+                "MemoryMaxMB": 64,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SharedResources": {
+                "CPU": 0,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 0,
+                "MemoryMaxMB": 0,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SigningKeyID": "<uuid:5>",
+              "TaskGroup": "g",
+              "TaskResources": {
+                "t": {
+                  "CPU": 100,
+                  "Cores": 0,
+                  "Devices": null,
+                  "DiskMB": 0,
+                  "IOPS": 0,
+                  "MemoryMB": 64,
+                  "MemoryMaxMB": 0,
+                  "NUMA": null,
+                  "Networks": null,
+                  "SecretsMB": 0
+                }
+              }
+            }
+          ],
+          "evaluation": {
+            "CreateIndex": 22,
+            "CreateTime": 1797876670451407963,
+            "DeploymentID": "<uuid:9>",
+            "ID": "<uuid:10>",
+            "JobID": "web",
+            "JobModifyIndex": 22,
+            "ModifyIndex": 24,
+            "ModifyTime": 1797876670459667758,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": 22,
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          }
+        },
+        {
+          "allocations": [
+            {
+              "AllocModifyIndex": 31,
+              "AllocatedResources": {
+                "Shared": {
+                  "DiskMB": 300,
+                  "Networks": null,
+                  "Ports": null
+                },
+                "TaskLifecycles": {
+                  "t": null
+                },
+                "Tasks": {
+                  "t": {
+                    "Cpu": {
+                      "CpuShares": 100,
+                      "ReservedCores": null
+                    },
+                    "Devices": null,
+                    "Memory": {
+                      "MemoryMB": 64,
+                      "MemoryMaxMB": 0
+                    },
+                    "Networks": null
+                  }
+                }
+              },
+              "ClientStatus": "pending",
+              "CreateIndex": 31,
+              "CreateTime": 1797876671493180172,
+              "DeploymentID": "<uuid:12>",
+              "DesiredStatus": "run",
+              "EvalID": "<uuid:13>",
+              "ID": "<uuid:14>",
+              "JobID": "web",
+              "Metrics": {
+                "AllocationTime": 79208,
+                "ClassExhausted": null,
+                "ClassFiltered": null,
+                "CoalescedFailures": 0,
+                "ConstraintFiltered": null,
+                "DimensionExhausted": null,
+                "NodePool": "default",
+                "NodesAvailable": {
+                  "dc1": 1,
+                  "dc2": 1
+                },
+                "NodesEvaluated": 2,
+                "NodesExhausted": 0,
+                "NodesFiltered": 0,
+                "NodesInPool": 2,
+                "QuotaExhausted": null,
+                "ResourcesExhausted": null,
+                "ScoreMetaData": [
+                  {
+                    "NodeID": "<uuid:7>",
+                    "NormScore": 0.9303516206753456,
+                    "Scores": {
+                      "binpack": 0.9303516206753456,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  },
+                  {
+                    "NodeID": "<uuid:4>",
+                    "NormScore": 0.21822832195151343,
+                    "Scores": {
+                      "binpack": 0.21822832195151343,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  }
+                ],
+                "Scores": null
+              },
+              "ModifyIndex": 31,
+              "ModifyTime": 1797876671493180172,
+              "Name": "web.g[0]",
+              "Namespace": "default",
+              "NodeID": "<uuid:7>",
+              "NodeName": "sched-client2",
+              "Resources": {
+                "CPU": 100,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 64,
+                "MemoryMaxMB": 64,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SharedResources": {
+                "CPU": 0,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 0,
+                "MemoryMaxMB": 0,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SigningKeyID": "<uuid:5>",
+              "TaskGroup": "g",
+              "TaskResources": {
+                "t": {
+                  "CPU": 100,
+                  "Cores": 0,
+                  "Devices": null,
+                  "DiskMB": 0,
+                  "IOPS": 0,
+                  "MemoryMB": 64,
+                  "MemoryMaxMB": 0,
+                  "NUMA": null,
+                  "Networks": null,
+                  "SecretsMB": 0
+                }
+              }
+            }
+          ],
+          "evaluation": {
+            "CreateIndex": 30,
+            "CreateTime": 1797876671487372962,
+            "DeploymentID": "<uuid:12>",
+            "ID": "<uuid:13>",
+            "JobID": "web",
+            "JobModifyIndex": 30,
+            "ModifyIndex": 32,
+            "ModifyTime": 1797876671499832758,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": 30,
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          }
+        },
+        {
+          "allocations": [
+            {
+              "AllocModifyIndex": 39,
+              "AllocatedResources": {
+                "Shared": {
+                  "DiskMB": 300,
+                  "Networks": null,
+                  "Ports": null
+                },
+                "TaskLifecycles": {
+                  "t": null
+                },
+                "Tasks": {
+                  "t": {
+                    "Cpu": {
+                      "CpuShares": 100,
+                      "ReservedCores": null
+                    },
+                    "Devices": null,
+                    "Memory": {
+                      "MemoryMB": 64,
+                      "MemoryMaxMB": 0
+                    },
+                    "Networks": null
+                  }
+                }
+              },
+              "ClientStatus": "pending",
+              "CreateIndex": 39,
+              "CreateTime": 1797876672535858382,
+              "DeploymentID": "<uuid:15>",
+              "DesiredStatus": "run",
+              "EvalID": "<uuid:16>",
+              "ID": "<uuid:17>",
+              "JobID": "web",
+              "Metrics": {
+                "AllocationTime": 73250,
+                "ClassExhausted": null,
+                "ClassFiltered": null,
+                "CoalescedFailures": 0,
+                "ConstraintFiltered": null,
+                "DimensionExhausted": null,
+                "NodePool": "default",
+                "NodesAvailable": {
+                  "dc1": 1,
+                  "dc2": 1
+                },
+                "NodesEvaluated": 2,
+                "NodesExhausted": 0,
+                "NodesFiltered": 0,
+                "NodesInPool": 2,
+                "QuotaExhausted": null,
+                "ResourcesExhausted": null,
+                "ScoreMetaData": [
+                  {
+                    "NodeID": "<uuid:7>",
+                    "NormScore": 0.9303516206753456,
+                    "Scores": {
+                      "binpack": 0.9303516206753456,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  },
+                  {
+                    "NodeID": "<uuid:4>",
+                    "NormScore": 0.21822832195151343,
+                    "Scores": {
+                      "binpack": 0.21822832195151343,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  }
+                ],
+                "Scores": null
+              },
+              "ModifyIndex": 39,
+              "ModifyTime": 1797876672535858382,
+              "Name": "web.g[0]",
+              "Namespace": "default",
+              "NodeID": "<uuid:7>",
+              "NodeName": "sched-client2",
+              "Resources": {
+                "CPU": 100,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 64,
+                "MemoryMaxMB": 64,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SharedResources": {
+                "CPU": 0,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 0,
+                "MemoryMaxMB": 0,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SigningKeyID": "<uuid:5>",
+              "TaskGroup": "g",
+              "TaskResources": {
+                "t": {
+                  "CPU": 100,
+                  "Cores": 0,
+                  "Devices": null,
+                  "DiskMB": 0,
+                  "IOPS": 0,
+                  "MemoryMB": 64,
+                  "MemoryMaxMB": 0,
+                  "NUMA": null,
+                  "Networks": null,
+                  "SecretsMB": 0
+                }
+              }
+            }
+          ],
+          "evaluation": {
+            "CreateIndex": 38,
+            "CreateTime": 1797876672529961880,
+            "DeploymentID": "<uuid:15>",
+            "ID": "<uuid:16>",
+            "JobID": "web",
+            "JobModifyIndex": 38,
+            "ModifyIndex": 40,
+            "ModifyTime": 1797876672541394842,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": 38,
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          }
+        },
+        {
+          "allocations": [
+            {
+              "AllocModifyIndex": 47,
+              "AllocatedResources": {
+                "Shared": {
+                  "DiskMB": 300,
+                  "Networks": null,
+                  "Ports": null
+                },
+                "TaskLifecycles": {
+                  "t": null
+                },
+                "Tasks": {
+                  "t": {
+                    "Cpu": {
+                      "CpuShares": 100,
+                      "ReservedCores": null
+                    },
+                    "Devices": null,
+                    "Memory": {
+                      "MemoryMB": 64,
+                      "MemoryMaxMB": 0
+                    },
+                    "Networks": null
+                  }
+                }
+              },
+              "ClientStatus": "pending",
+              "CreateIndex": 47,
+              "CreateTime": 1797876673577661091,
+              "DeploymentID": "<uuid:18>",
+              "DesiredStatus": "run",
+              "EvalID": "<uuid:19>",
+              "ID": "<uuid:20>",
+              "JobID": "web",
+              "Metrics": {
+                "AllocationTime": 103042,
+                "ClassExhausted": null,
+                "ClassFiltered": null,
+                "CoalescedFailures": 0,
+                "ConstraintFiltered": null,
+                "DimensionExhausted": null,
+                "NodePool": "default",
+                "NodesAvailable": {
+                  "dc1": 1,
+                  "dc2": 1
+                },
+                "NodesEvaluated": 2,
+                "NodesExhausted": 0,
+                "NodesFiltered": 0,
+                "NodesInPool": 2,
+                "QuotaExhausted": null,
+                "ResourcesExhausted": null,
+                "ScoreMetaData": [
+                  {
+                    "NodeID": "<uuid:7>",
+                    "NormScore": 0.9303516206753456,
+                    "Scores": {
+                      "binpack": 0.9303516206753456,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  },
+                  {
+                    "NodeID": "<uuid:4>",
+                    "NormScore": 0.21822832195151343,
+                    "Scores": {
+                      "binpack": 0.21822832195151343,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  }
+                ],
+                "Scores": null
+              },
+              "ModifyIndex": 47,
+              "ModifyTime": 1797876673577661091,
+              "Name": "web.g[0]",
+              "Namespace": "default",
+              "NodeID": "<uuid:7>",
+              "NodeName": "sched-client2",
+              "Resources": {
+                "CPU": 100,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 64,
+                "MemoryMaxMB": 64,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SharedResources": {
+                "CPU": 0,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 0,
+                "MemoryMaxMB": 0,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SigningKeyID": "<uuid:5>",
+              "TaskGroup": "g",
+              "TaskResources": {
+                "t": {
+                  "CPU": 100,
+                  "Cores": 0,
+                  "Devices": null,
+                  "DiskMB": 0,
+                  "IOPS": 0,
+                  "MemoryMB": 64,
+                  "MemoryMaxMB": 0,
+                  "NUMA": null,
+                  "Networks": null,
+                  "SecretsMB": 0
+                }
+              }
+            }
+          ],
+          "evaluation": {
+            "CreateIndex": 46,
+            "CreateTime": 1797876673572104172,
+            "DeploymentID": "<uuid:18>",
+            "ID": "<uuid:19>",
+            "JobID": "web",
+            "JobModifyIndex": 46,
+            "ModifyIndex": 48,
+            "ModifyTime": 1797876673582960592,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": 46,
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          }
+        },
+        {
+          "allocations": [
+            {
+              "AllocModifyIndex": 55,
+              "AllocatedResources": {
+                "Shared": {
+                  "DiskMB": 300,
+                  "Networks": null,
+                  "Ports": null
+                },
+                "TaskLifecycles": {
+                  "t": null
+                },
+                "Tasks": {
+                  "t": {
+                    "Cpu": {
+                      "CpuShares": 100,
+                      "ReservedCores": null
+                    },
+                    "Devices": null,
+                    "Memory": {
+                      "MemoryMB": 64,
+                      "MemoryMaxMB": 0
+                    },
+                    "Networks": null
+                  }
+                }
+              },
+              "ClientStatus": "pending",
+              "CreateIndex": 55,
+              "CreateTime": 1797876674621734926,
+              "DeploymentID": "<uuid:21>",
+              "DesiredStatus": "run",
+              "EvalID": "<uuid:22>",
+              "ID": "<uuid:23>",
+              "JobID": "web",
+              "Metrics": {
+                "AllocationTime": 85000,
+                "ClassExhausted": null,
+                "ClassFiltered": null,
+                "CoalescedFailures": 0,
+                "ConstraintFiltered": null,
+                "DimensionExhausted": null,
+                "NodePool": "default",
+                "NodesAvailable": {
+                  "dc1": 1,
+                  "dc2": 1
+                },
+                "NodesEvaluated": 2,
+                "NodesExhausted": 0,
+                "NodesFiltered": 0,
+                "NodesInPool": 2,
+                "QuotaExhausted": null,
+                "ResourcesExhausted": null,
+                "ScoreMetaData": [
+                  {
+                    "NodeID": "<uuid:7>",
+                    "NormScore": 0.9303516206753456,
+                    "Scores": {
+                      "binpack": 0.9303516206753456,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  },
+                  {
+                    "NodeID": "<uuid:4>",
+                    "NormScore": 0.21822832195151343,
+                    "Scores": {
+                      "binpack": 0.21822832195151343,
+                      "job-anti-affinity": 0.0,
+                      "node-affinity": 0.0,
+                      "node-reschedule-penalty": 0.0
+                    }
+                  }
+                ],
+                "Scores": null
+              },
+              "ModifyIndex": 55,
+              "ModifyTime": 1797876674621734926,
+              "Name": "web.g[0]",
+              "Namespace": "default",
+              "NodeID": "<uuid:7>",
+              "NodeName": "sched-client2",
+              "Resources": {
+                "CPU": 100,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 64,
+                "MemoryMaxMB": 64,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SharedResources": {
+                "CPU": 0,
+                "Cores": 0,
+                "Devices": null,
+                "DiskMB": 300,
+                "IOPS": 0,
+                "MemoryMB": 0,
+                "MemoryMaxMB": 0,
+                "NUMA": null,
+                "Networks": null,
+                "SecretsMB": 0
+              },
+              "SigningKeyID": "<uuid:5>",
+              "TaskGroup": "g",
+              "TaskResources": {
+                "t": {
+                  "CPU": 100,
+                  "Cores": 0,
+                  "Devices": null,
+                  "DiskMB": 0,
+                  "IOPS": 0,
+                  "MemoryMB": 64,
+                  "MemoryMaxMB": 0,
+                  "NUMA": null,
+                  "Networks": null,
+                  "SecretsMB": 0
+                }
+              }
+            }
+          ],
+          "evaluation": {
+            "CreateIndex": 54,
+            "CreateTime": 1797876674614220423,
+            "DeploymentID": "<uuid:21>",
+            "ID": "<uuid:22>",
+            "JobID": "web",
+            "JobModifyIndex": 54,
+            "ModifyIndex": 56,
+            "ModifyTime": 1797876674626847302,
+            "Namespace": "default",
+            "PlanAnnotations": {
+              "DesiredTGUpdates": {
+                "g": {
+                  "Canary": 0,
+                  "DestructiveUpdate": 0,
+                  "Disconnect": 0,
+                  "Ignore": 0,
+                  "InPlaceUpdate": 0,
+                  "Migrate": 0,
+                  "Place": 1,
+                  "Preemptions": 0,
+                  "Reconnect": 0,
+                  "RescheduleLater": 0,
+                  "RescheduleNow": 0,
+                  "Stop": 0
+                }
+              },
+              "PreemptedAllocs": null
+            },
+            "Priority": 50,
+            "QueuedAllocations": {
+              "g": 0
+            },
+            "SnapshotIndex": 54,
+            "Status": "complete",
+            "TriggeredBy": "job-register",
+            "Type": "service"
+          }
+        }
+      ]
+    }
+  ]
+}

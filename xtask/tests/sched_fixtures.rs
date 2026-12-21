@@ -579,7 +579,7 @@ fn a_random_recording_is_written_compact() {
         &Client::new("http://agent", &agent),
         &dir.path().join("file"),
     );
-    assert!(err.is_err());
+    assert!(format!("{:#}", err.unwrap_err()).contains("creating"));
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir_all(out.join("binpack.json/x")).unwrap();
     let err = record_to(&scenario, &Client::new("http://agent", &agent), &out).unwrap_err();

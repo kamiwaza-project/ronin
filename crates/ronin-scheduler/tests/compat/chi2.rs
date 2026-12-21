@@ -1,6 +1,7 @@
 //! The χ² homogeneity test for node choice that depends on randomness
 //! (SCH-004: "we compare distributions statistically (χ² over 1k runs)";
-//! scheduler plan Q44).
+//! scheduler plan Q44). The recorded corpus uses 200 runs, provisionally
+//! (`fixtures/sched/README.md`).
 
 use std::collections::BTreeMap;
 
