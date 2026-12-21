@@ -11,8 +11,9 @@
 name = "cli-nodes"
 description = "node status (prefix, full ID, -verbose, -json, -t, -self, -short, no match, with an allocation), node eligibility, node drain (detach, disable, no -yes, monitor with and without an allocation, flag errors)"
 
-# Go maps: their keys come in random order, so the recording sorts them.
-map_keys = ["Drivers", "Attributes", "Options", "Tags", "Meta", "Links", "HostVolumes", "HostNetworks", "CSIControllerPlugins", "CSINodePlugins", "Details", "TaskStates", "Config", "QueuedAllocations", "DesiredTGUpdates", "Summary", "TaskGroups", "Scores"]
+# Go maps: their keys come in random order, so the recording sorts them
+# (`stats` of `/v1/agent/self` and its members too).
+map_keys = ["Drivers", "Attributes", "Options", "Tags", "Meta", "Links", "HostVolumes", "HostNetworks", "CSIControllerPlugins", "CSINodePlugins", "Details", "TaskStates", "Config", "QueuedAllocations", "DesiredTGUpdates", "Summary", "TaskGroups", "Scores", "stats", "client", "nomad", "raft", "runtime", "serf"]
 
 # Measured and different in every run (Q20): the node's last status
 # update (Unix seconds), the placement time, the task's memory, and the
@@ -21,8 +22,15 @@ measured_keys = ["StatusUpdatedAt", "AllocationTime", "RSS", "Uptime", "CPUTicks
 
 [normalize]
 # `ComputedClass` is a hash over the node's attributes, which include the
-# random order of `os.signals`; `Pids` is keyed by process ID.
-volatile_keys = ["stats", "ComputedClass", "Pids"]
+# random order of `os.signals`; `Pids` is keyed by process ID. The rest are
+# the timings, counters and indexes under `stats` of `/v1/agent/self` (as in
+# fixtures/api/scenarios/agent.toml); `stats.client.node_id` stays for
+# `node status -self`.
+volatile_keys = [
+  "ComputedClass", "Pids",
+  "heartbeat_ttl", "last_heartbeat", "applied_index", "commit_index", "last_log_index",
+  "goroutines", "last_contact", "fsm_pending", "last_snapshot_index", "num_allocations",
+]
 
 [[step]]
 name = "node-status"
