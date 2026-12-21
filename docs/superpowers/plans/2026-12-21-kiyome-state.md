@@ -1,5 +1,7 @@
 # ronin-state onto kiyome-state Implementation Plan
 
+**Status: complete.**
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** fix ronin-state's lost-wakeup bug, bump ronin to kiyome-crates v0.3.1, then move ronin-state's store engine onto the shared `kiyome-state` and ronin-fsm's snapshot archive onto `kiyome-snapshot`. Downstream crates should change by a handful of `use` lines at most.
@@ -40,7 +42,7 @@
 
 ## Behaviour differences after Task 3 (each one tested)
 
-- **B1, backwards install.** A watch registered before a backwards install, one whose index is above the store's, becomes ready at once in kiyome. In ronin today it waits until its deadline, because `restored_at` floors the comparison. This is reachable: `PUT /v1/operator/snapshot` can restore to a lower index. kiyome's behaviour is the correct one.
+- **B1, backwards install.** A watch registered before a backwards install, one whose index is above the store's, becomes ready at once in kiyome. In ronin today it waits until its deadline, because `restored_at` floors the comparison. Not reachable through `PUT /v1/operator/snapshot`, which always installs above the current index; only `Fsm::restore`, which has no production caller yet, installs lower. It becomes reachable once a Raft install path uses it. kiyome's behaviour is the correct one.
 - **B2, which waiters a commit wakes.** A commit wakes only the waiters whose index is below the commit's. Waiters at the commit's own index stay registered. `ronin-http/tests/blocking.rs` (around lines 449-534), which compares `watch_registrations()` counts, must still pass.
 - **B3, install with index 0.** kiyome reports `Error::ZeroIndex`. ronin maps it to `SnapshotError::ZeroIndex` with `map_err`; an unreachable match arm would cost branch coverage.
 - **B4, key buckets after install.** kiyome clears them, while ronin today sets them to the install index. Watches behave the same in both, because `restored_at` is the floor. Only the test helper `State::key_index` sees the difference, so the two asserts that use it move to `WatchSet::changed_after`.
