@@ -5,6 +5,7 @@ source = "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-sch
 
 [scheduler_configuration]
 SchedulerAlgorithm = "binpack"
+PreemptionConfig = { ServiceSchedulerEnabled = true }
 
 [[setup]]
 job = "filler.json"

@@ -194,11 +194,14 @@ const EVAL: &str = "aaaaaaaa-1111-4222-8333-444444444444";
 
 /// A one-node cluster with a running `filler` job: `PUT /v1/jobs` places
 /// one `web` allocation, the purge stops it and the system GC removes it
-/// (unless `keeps_allocs`). Evaluations finish unless `stuck`.
+/// (unless `keeps_allocs`). Evaluations finish unless `stuck`; once `web`
+/// is registered, its deployment is read `deploying` times as running,
+/// then as successful.
 #[derive(Default)]
 struct Agent {
     stuck: bool,
     keeps_allocs: bool,
+    deploying: RefCell<usize>,
     /// How many cluster-wide allocation lists still show `filler` pending.
     pending: RefCell<usize>,
     /// Registrations of `web` so far: the stored job's version follows.
@@ -238,7 +241,8 @@ impl Agent {
             }
             ("GET", "/v1/operator/scheduler/configuration") => (
                 200,
-                json!({"SchedulerConfig": {"SchedulerAlgorithm": "spread", "MemoryOversubscriptionEnabled": true}}),
+                json!({"SchedulerConfig": {"SchedulerAlgorithm": "spread", "MemoryOversubscriptionEnabled": true,
+                    "PreemptionConfig": {"SystemSchedulerEnabled": true, "ServiceSchedulerEnabled": false}}}),
             ),
             ("PUT", "/v1/operator/scheduler/configuration") => {
                 *self.config.borrow_mut() = serde_json::from_slice(body.unwrap()).unwrap();
@@ -273,7 +277,7 @@ impl Agent {
                     json!({"ID": "web", "Stored": true, "Version": version}),
                 )
             }
-            ("GET", "/v1/job/web/deployments?namespace=default") => (200, json!([])),
+            ("GET", "/v1/job/web/deployments?namespace=default") => (200, self.deployments()),
             ("GET", "/v1/node/pools") => (200, json!([{"Name": "default"}])),
             ("PUT", "/v1/jobs") => {
                 let job: Value = serde_json::from_slice(body.unwrap()).unwrap();
@@ -301,6 +305,21 @@ impl Agent {
             }
             _ => (404, json!("no route")),
         }
+    }
+
+    /// The deployments of `web`: none before it is registered.
+    fn deployments(&self) -> Value {
+        if *self.registered.borrow() == 0 {
+            return json!([]);
+        }
+        let mut deploying = self.deploying.borrow_mut();
+        let status = if *deploying > 0 {
+            "running"
+        } else {
+            "successful"
+        };
+        *deploying = deploying.saturating_sub(1);
+        json!([{"ID": EVAL, "Status": status}])
     }
 
     fn seen(&self) -> Vec<String> {
@@ -363,8 +382,9 @@ fn the_capture_sequence_reads_full_objects() {
     );
     assert_eq!(
         *agent.config.borrow(),
-        json!({"SchedulerAlgorithm": "binpack", "MemoryOversubscriptionEnabled": true}),
-        "the scenario's keys merged into the cluster's"
+        json!({"SchedulerAlgorithm": "binpack", "MemoryOversubscriptionEnabled": true,
+            "PreemptionConfig": {"SystemSchedulerEnabled": true, "ServiceSchedulerEnabled": true}}),
+        "the scenario's keys merged into the cluster's, one level down too"
     );
     let step = &raw["steps"][0];
     let before = &step["before"];
@@ -468,6 +488,28 @@ fn a_job_registered_again_is_purged_after_its_last_step() {
         raw["provenance"]["jobs"],
         json!(["web.json", "web-v2.json"])
     );
+}
+
+// req: SCH-004 (the pre-state is read once the job's deployment no longer changes)
+#[test]
+fn a_step_waits_for_the_jobs_deployment() {
+    let agent = Agent {
+        deploying: RefCell::new(2),
+        ..Agent::default()
+    };
+    let scenario = Scenario::load(&data("scenarios/update.toml")).unwrap();
+    let raw = record(&scenario, &Client::new("http://agent", &agent)).unwrap();
+    assert_eq!(raw["steps"][0]["before"]["deployments"], json!([]));
+    assert_eq!(
+        raw["steps"][1]["before"]["deployments"][0]["Status"],
+        "successful"
+    );
+    let seen = agent.seen();
+    let reads = seen
+        .iter()
+        .filter(|s| *s == "GET /v1/job/web/deployments?namespace=default")
+        .count();
+    assert_eq!(reads, 6, "settle 1, settle 2 three times, two pre-states");
 }
 
 // req: SCH-004 (an evaluation that never finishes aborts the recording)

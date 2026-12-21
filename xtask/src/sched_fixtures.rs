@@ -12,8 +12,9 @@
 //! deterministic = true
 //! runs = 5                # one step only when > 1
 //! source = "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-scheduling-works"
-//! [scheduler_configuration] # optional: merged into the cluster's, PUT before setup
+//! [scheduler_configuration] # optional: merged key by key into the cluster's, PUT before setup
 //! SchedulerAlgorithm = "binpack"
+//! PreemptionConfig = { ServiceSchedulerEnabled = true } # the other preemption keys stay
 //! [[setup]]               # registered, then waited on until its allocations run
 //! job = "filler.json"     # `{"Job": {...}}`, in `jobs/` beside the scenario's directory
 //! [[step]]
@@ -44,6 +45,9 @@ const CLIENTS: [&str; 4] = [
 /// How often a wait asks, and the pause between: two minutes in all.
 const TRIES: usize = 240;
 const PAUSE: Duration = Duration::from_millis(500);
+/// Deployment statuses that no longer change (`cancelled`: recorded when a
+/// job is stopped).
+const TERMINAL: [&str; 3] = ["successful", "failed", "cancelled"];
 
 /// A scheduler scenario (`fixtures/sched/scenarios/*.toml`).
 #[derive(Debug, Deserialize)]
@@ -241,14 +245,24 @@ impl<'a> Client<'a> {
         })
     }
 
-    /// Waits until no evaluation and no allocation is pending.
-    fn settle(&self) -> Result<()> {
+    /// Waits until no evaluation and no allocation is pending and every
+    /// deployment of the job `id` in `ns` is terminal, so that none flips
+    /// between the pre-state and the registration.
+    fn settle(&self, id: &str, ns: &str) -> Result<()> {
         self.wait("settling", || {
             let evals = self.get("/v1/evaluations?namespace=*")?;
             let allocs = self.get("/v1/allocations?namespace=*")?;
+            let deployments = self.get(&format!("/v1/job/{id}/deployments?namespace={ns}"))?;
             let pending =
                 count(&evals, "/Status", "pending") + count(&allocs, "/ClientStatus", "pending");
-            Ok(((pending == 0).then_some(()), format!("{pending} pending")))
+            let live = deployments.as_array().into_iter().flatten();
+            let live = live
+                .filter(|d| !TERMINAL.contains(&text(d, "/Status", "")))
+                .count();
+            Ok((
+                (pending + live == 0).then_some(()),
+                format!("{pending} pending, {live} deployments not terminal"),
+            ))
         })
     }
 
@@ -289,6 +303,19 @@ impl<'a> Client<'a> {
             let extra: Vec<&String> = now.symmetric_difference(base).collect();
             Ok(((now == *base).then_some(()), format!("{extra:?} differ")))
         })
+    }
+}
+
+/// Sets `keys` in `into`; an object value is merged key by key, so one
+/// `PreemptionConfig` key leaves the others as they are.
+fn merge(into: &mut Map<String, Value>, keys: &Map<String, Value>) {
+    for (key, value) in keys {
+        match (into.get_mut(key), value) {
+            (Some(Value::Object(old)), Value::Object(new)) => merge(old, new),
+            _ => {
+                into.insert(key.clone(), value.clone());
+            }
+        }
     }
 }
 
@@ -336,7 +363,7 @@ pub fn record(scenario: &Scenario, client: &Client<'_>) -> Result<Value> {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        merged.extend(keys.clone());
+        merge(&mut merged, keys);
         client.call(
             "PUT",
             "/v1/operator/scheduler/configuration",
@@ -365,7 +392,7 @@ pub fn record(scenario: &Scenario, client: &Client<'_>) -> Result<Value> {
             let (_, next_id, next_ns) = scenario.job(&next.job);
             (next_id.as_str(), next_ns.as_str()) == (id.as_str(), ns.as_str())
         });
-        client.settle()?;
+        client.settle(&id, &ns)?;
         let before = client.before(&id, &ns)?;
         let restore_to = base
             .get_or_insert_with(|| before.get("allocations").map(ids).unwrap_or_default())
@@ -374,7 +401,7 @@ pub fn record(scenario: &Scenario, client: &Client<'_>) -> Result<Value> {
         let mut runs = Vec::new();
         for run in 0..scenario.runs {
             if run > 0 {
-                client.settle()?;
+                client.settle(&id, &ns)?;
             }
             let evaluation = client.register(body)?;
             if run == 0 {
