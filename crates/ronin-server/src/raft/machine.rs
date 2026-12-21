@@ -116,7 +116,8 @@ impl Waiters {
         }
     }
 
-    fn take(&self, seq: u64) -> Option<oneshot::Sender<Outcome>> {
+    /// Takes the writer waiting under `seq` away.
+    pub(crate) fn take(&self, seq: u64) -> Option<oneshot::Sender<Outcome>> {
         lock(&self.waiting).remove(&seq)
     }
 }
@@ -217,19 +218,24 @@ impl Machine {
             events,
         };
         let mut loaded = Ok(());
-        for (newer, &n) in pairs.iter().rev().enumerate() {
+        let mut unreadable = Vec::new();
+        for &n in pairs.iter().rev() {
             let pair = read_pair(&lock(&machine.files), n);
             loaded = pair.and_then(|(meta, data)| machine.install(&meta, &data).map(drop));
-            if loaded.is_ok() {
-                // The pairs that did not read go, so openraft is served the
-                // loaded one; the next open tidies their archives.
-                for &gone in pairs.iter().rev().take(newer) {
-                    fs::remove_file(path(&lock(&machine.files), gone, "json"))?;
-                }
-                break;
+            match &loaded {
+                Ok(()) => break,
+                // A failing read may pass: that pair stays.
+                Err(MachineError::Io(_)) => {}
+                Err(_) => unreadable.push(n),
             }
         }
         loaded?;
+        // The newer pairs that do not read go, so openraft is served the
+        // loaded one; the next open tidies their archives. One that stays
+        // is tried again then.
+        for gone in unreadable {
+            let _ = fs::remove_file(path(&lock(&machine.files), gone, "json"));
+        }
         // After the install: the pair it loaded is on disk already.
         lock(&machine.inner).next_snapshot = pairs.last().map_or(1, |n| n + 1);
         Ok(machine)
@@ -317,7 +323,9 @@ impl Machine {
             Ok(write) => write?,
             Err(e) => return Some(Err(halt(inner, index, e))),
         };
-        let state_index = index + inner.base;
+        let Some(state_index) = index.checked_add(inner.base) else {
+            return Some(Err(halt(inner, index, "its state index is out of range")));
+        };
         let mut txn = match inner.store.txn(state_index) {
             Ok(txn) => txn,
             Err(e) => return Some(Err(halt(inner, index, e))),
@@ -360,7 +368,10 @@ impl Machine {
             archive.meta.index,
             meta.last_log_id.map_or(0, |id| id.index),
         );
-        if index > log.saturating_add(base) {
+        let Some(reach) = log.checked_add(base) else {
+            return Err(MachineError::SnapshotId(meta.snapshot_id.clone()));
+        };
+        if index > reach {
             return Err(MachineError::Ahead {
                 archive: index,
                 log,
@@ -497,19 +508,17 @@ fn read_error(e: &MachineError) -> StorageError<u64> {
 
 impl RaftSnapshotBuilder<TypeConfig> for Machine {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
-        let halted_at = {
-            let inner = lock(&self.inner);
-            inner
-                .halt
-                .is_some()
-                .then_some((inner.last_applied, inner.base))
-        };
         // Halted, the state is frozen: a pair of it is handed back, not
-        // built again on every commit (module docs).
-        if let Some((last, base)) = halted_at
+        // built again on every commit (module docs). Checked again after
+        // the read, which an install may pass.
+        let frozen = |meta: &SnapshotMeta<u64, BasicNode>| {
+            let inner = lock(&self.inner);
+            (inner.halt.is_some(), inner.last_applied, Some(inner.base))
+                == (true, meta.last_log_id, base_of(&meta.snapshot_id))
+        };
+        if lock(&self.inner).halt.is_some()
             && let Ok(Some((meta, data))) = self.newest()
-            && meta.last_log_id == last
-            && base_of(&meta.snapshot_id) == Some(base)
+            && frozen(&meta)
         {
             return Ok(Snapshot {
                 meta,

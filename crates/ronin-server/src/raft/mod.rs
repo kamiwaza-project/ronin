@@ -2,9 +2,12 @@
 //!
 //! - [`entry`]: a [`Write`](crate::commit::Write) as a Raft log entry.
 //! - [`machine`]: the state machine that applies committed entries.
+//! - [`log`]: the [`Log`](crate::log::Log) on openraft.
 
 pub mod entry;
+pub mod log;
 pub mod machine;
 
 pub use entry::{DecodeError, EncodeError, Entry, Proposal, decode, encode};
+pub use log::{LogDeps, OpenError, RaftLog, RaftLogConfig};
 pub use machine::{Machine, MachineError, Outcome, TypeConfig, Waiters};

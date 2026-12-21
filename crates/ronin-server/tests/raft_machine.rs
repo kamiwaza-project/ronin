@@ -571,6 +571,7 @@ async fn a_snapshot_install_sets_base() {
         (5, "1-2"),
         (5, "1-2-x"),
         (5, "1-2-3-4"),
+        (5, "18446744073709551615-2-1"),
     ] {
         let (refused, data) = sent_snapshot(index, 20, id);
         assert!(
@@ -585,6 +586,22 @@ async fn a_snapshot_install_sets_base() {
     let garbage = Box::new(Cursor::new(b"not gzip".to_vec()));
     assert!(f.machine.install_snapshot(&meta, garbage).await.is_err());
     assert_eq!((state_index(&f), f.machine.base()), (901, 890));
+}
+
+// req: FSM-2, STS-3 (an entry whose state index is out of range halts)
+#[tokio::test]
+async fn a_state_index_out_of_range_halts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let base = u64::MAX - 20;
+    let (meta, data) = sent_snapshot(5, 20, &format!("{base}-2-1"));
+    f.machine.install_snapshot(&meta, data).await.unwrap();
+    f.machine
+        .apply([write_at(21, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    assert!(f.machine.halted().unwrap().contains("out of range"));
+    assert_eq!(state_index(&f), 5);
 }
 
 // req: RFT-003
@@ -824,7 +841,7 @@ async fn open_falls_back_to_the_older_pair() {
         .apply([write_at(2, &eval_write("e2"), 0, None)])
         .await
         .unwrap();
-    snapshot_of(&mut f.machine).await;
+    let newer = snapshot_of(&mut f.machine).await;
     let files = dir_files(dir.path());
     std::fs::write(dir.path().join(&files[3]), b"not gzip").unwrap();
 
@@ -838,6 +855,18 @@ async fn open_falls_back_to_the_older_pair() {
     let current = reopened.get_current_snapshot().await.unwrap().unwrap();
     assert_eq!(current.meta, older.meta);
     assert!(!dir.path().join(&files[2]).exists());
+
+    // A newer pair that fails to read, not to decode, stays.
+    let blocked = dir.path().join(&files[3]);
+    std::fs::remove_file(&blocked).unwrap();
+    std::fs::create_dir(&blocked).unwrap();
+    let meta = serde_json::to_vec(&newer.meta).unwrap();
+    std::fs::write(dir.path().join(&files[2]), meta).unwrap();
+    let pairs_before = dir_files(dir.path());
+    let reopened = open(dir.path()).machine;
+    assert_eq!(reopened.reader().snapshot().index(), 1);
+    assert_eq!(dir_files(dir.path()), pairs_before);
+    std::fs::remove_dir(&blocked).unwrap();
 
     // No pair reads: the machine does not open.
     std::fs::write(dir.path().join(&files[0]), b"{").unwrap();

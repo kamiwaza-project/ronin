@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
 use ronin_fsm::Limits;
-use ronin_state::{StateReader, StateStore};
+use ronin_state::{Decoded, State, StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -46,6 +46,9 @@ pub enum LogError {
     /// This write failed.
     #[error("the write failed: {0}")]
     Commit(#[from] CommitError),
+    /// This server does not lead; the leader's address, or `""`.
+    #[error("this server does not lead (leader {0:?})")]
+    NotLeader(String),
 }
 
 /// Where writes go.
@@ -128,26 +131,12 @@ impl LocalLog {
 
     /// Halts the log for `reason`; the first reason stays.
     pub fn halt(&self, reason: impl Into<String>) {
-        let reason = reason.into();
-        self.halt.send_if_modified(|halted| {
-            let first = halted.is_none();
-            if first {
-                *halted = Some(reason);
-            }
-            first
-        });
+        halt(&self.halt, reason.into());
     }
 
     /// Completes with the reason once the log halts.
     pub async fn halted(&self) -> String {
-        let mut halted = self.halt.subscribe();
-        loop {
-            if let Some(reason) = halted.borrow_and_update().clone() {
-                return reason;
-            }
-            // The sender lives as long as the log, which `self` holds.
-            let _ = halted.changed().await;
-        }
+        halted(&self.halt).await
     }
 
     /// Waits for `task`, the server task `what`; if it ends while `stop`
@@ -230,6 +219,65 @@ impl LocalLog {
     }
 }
 
+/// Halts the log of `halt` for `reason`; the first reason stays.
+pub(crate) fn halt(halt: &watch::Sender<Option<String>>, reason: String) {
+    halt.send_if_modified(|halted| {
+        let first = halted.is_none();
+        if first {
+            *halted = Some(reason);
+        }
+        first
+    });
+}
+
+/// Completes with the reason once the log of `halt` halts.
+pub(crate) async fn halted(halt: &watch::Sender<Option<String>>) -> String {
+    let mut halted = halt.subscribe();
+    loop {
+        if let Some(reason) = halted.borrow_and_update().clone() {
+            return reason;
+        }
+        // The sender lives as long as the log, which the caller holds.
+        let _ = halted.changed().await;
+    }
+}
+
+/// Reads `archive` within `limits` and decodes its state on a blocking
+/// thread, which holds `turn` even if the caller goes away; the archive's
+/// index and the state.
+pub(crate) async fn decode_archive<T: Send + 'static>(
+    archive: Box<dyn Read + Send>,
+    limits: Limits,
+    turn: T,
+) -> Result<(u64, Decoded, T), RestoreError> {
+    tokio::task::spawn_blocking(move || {
+        let archive = ronin_fsm::archive::read_archive_with_limits(archive, limits)
+            .map_err(ronin_fsm::ArchiveStateError::from)?;
+        let decoded = StateStore::decode_snapshot(&archive.state_bin)
+            .map_err(ronin_fsm::ArchiveStateError::from)?;
+        Ok::<_, RestoreError>((archive.meta.index, decoded, turn))
+    })
+    .await
+    .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?
+}
+
+/// What a restored `state` lacks (plan Q101): the scheduler configuration
+/// when it has none, and the autopilot configuration, never in a snapshot.
+pub(crate) fn missing_after_restore(state: &State) -> Vec<Write> {
+    let mut missing = Vec::new();
+    if state.scheduler_config().is_none() {
+        missing.push(Write::SchedulerConfig {
+            config: Box::new(ronin_scheduler::select::nomad_defaults()),
+            cas: None,
+        });
+    }
+    missing.push(Write::AutopilotConfig {
+        config: Box::default(),
+        cas: None,
+    });
+    missing
+}
+
 impl Log for LocalLog {
     fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
         Box::pin(async move { self.commit(write) })
@@ -249,16 +297,7 @@ impl Log for LocalLog {
     fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         Box::pin(async move {
             let turn = Arc::clone(&self.restoring).lock_owned().await;
-            let limits = self.limits;
-            let (meta_index, decoded, _turn) = tokio::task::spawn_blocking(move || {
-                let archive = ronin_fsm::archive::read_archive_with_limits(archive, limits)
-                    .map_err(ronin_fsm::ArchiveStateError::from)?;
-                let decoded = StateStore::decode_snapshot(&archive.state_bin)
-                    .map_err(ronin_fsm::ArchiveStateError::from)?;
-                Ok::<_, RestoreError>((archive.meta.index, decoded, turn))
-            })
-            .await
-            .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;
+            let (meta_index, decoded, _turn) = decode_archive(archive, self.limits, turn).await?;
             let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(reason) = self.halt.borrow().clone() {
                 return Err(LogError::Halted(reason).into());
@@ -272,20 +311,9 @@ impl Log for LocalLog {
                     leader.establish(&state);
                 }
             });
-            let mut missing = Vec::new();
-            if state.scheduler_config().is_none() {
-                missing.push(Write::SchedulerConfig {
-                    config: Box::new(ronin_scheduler::select::nomad_defaults()),
-                    cas: None,
-                });
-            }
-            missing.push(Write::AutopilotConfig {
-                config: Box::default(),
-                cas: None,
-            });
             // The state is installed: a write the log refuses now (it
             // halted meanwhile) does not undo the restore.
-            let written = missing
+            let written = missing_after_restore(&state)
                 .into_iter()
                 .try_for_each(|write| self.commit_locked(&mut store, write).map(drop));
             drop(written);

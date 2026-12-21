@@ -1,0 +1,712 @@
+//! The Raft log: writes committed through openraft on redb and applied by
+//! the replicated state machine, on one server and on three over loopback
+//! (spec 05 §1, §2; RFT-002, RFT-003, FSM-2, STS-3).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kiyome_core::Env;
+use kiyome_raft::network::serve;
+use kiyome_raft::openraft::{BasicNode, Raft, ServerState};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
+use ronin_server::commit::{CommitError, VarOp, Write};
+use ronin_server::deployments::DeploymentWrites;
+use ronin_server::events::{BUFFER_FRAMES, EventBroker};
+use ronin_server::log::{Log, LogError};
+use ronin_server::raft::{Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig};
+use ronin_server::snapshot::RestoreError;
+use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
+use ronin_state::StateExt;
+use ronin_structs::Evaluation;
+use ronin_structs::variable::Items;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// How long a test waits for the group to get somewhere.
+const WAIT: Duration = Duration::from_secs(20);
+
+/// The Raft a loopback listener serves; `None` while the server is down.
+type Slot = Arc<Mutex<Option<Raft<TypeConfig>>>>;
+
+/// One server: its log, data directory, address and own clock.
+struct Server {
+    node: u64,
+    dir: PathBuf,
+    addr: String,
+    slot: Slot,
+    policy: (u64, u64),
+    log: Arc<RaftLog>,
+    leadership: watch::Receiver<Leadership>,
+    handle: LeaderHandle,
+    clock: Arc<FakeClock>,
+}
+
+/// A listener on `127.0.0.1:0` that serves what its slot holds.
+async fn listen() -> (String, Slot) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let slot: Slot = Arc::default();
+    let serving = Arc::clone(&slot);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let raft = serving.lock().unwrap().clone();
+            if let Some(raft) = raft {
+                tokio::spawn(async move {
+                    let _ = serve(&raft, stream).await;
+                });
+            }
+        }
+    });
+    (addr, slot)
+}
+
+impl Server {
+    /// Server `node` over `dir`, snapshotting by `policy` (threshold,
+    /// trailing logs), with a clock of its own time; node 1 bootstraps.
+    async fn start(node: u64, dir: &Path, policy: (u64, u64)) -> Self {
+        let (addr, slot) = listen().await;
+        let clock = Arc::new(FakeClock::new(
+            jiff::Timestamp::from_second(1_800_000_000 + i64::try_from(node).unwrap() * 1000)
+                .unwrap(),
+        ));
+        let (log, leadership, handle) = open_log(node, dir, &addr, &slot, policy, &clock).await;
+        Self {
+            node,
+            dir: dir.to_path_buf(),
+            addr,
+            slot,
+            policy,
+            log,
+            leadership,
+            handle,
+            clock,
+        }
+    }
+
+    /// Shuts the server down; its listener drops what it accepts.
+    async fn stop(&self) {
+        *self.slot.lock().unwrap() = None;
+        self.log.shutdown().await;
+    }
+
+    /// Stops the server and opens it again over the same directory.
+    async fn reopen(&mut self) {
+        self.stop().await;
+        let (log, leadership, handle) = open_log(
+            self.node,
+            &self.dir,
+            &self.addr,
+            &self.slot,
+            self.policy,
+            &self.clock,
+        )
+        .await;
+        self.log = log;
+        self.leadership = leadership;
+        self.handle = handle;
+    }
+
+    fn raft(&self) -> &Raft<TypeConfig> {
+        self.log.raft()
+    }
+
+    fn index(&self) -> u64 {
+        self.log.reader().snapshot().index()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.log
+            .reader()
+            .snapshot()
+            .write_snapshot(&mut out)
+            .unwrap();
+        out
+    }
+
+    fn now(&self) -> i64 {
+        i64::try_from(kiyome_core::Clock::now(&*self.clock).as_nanosecond()).unwrap()
+    }
+}
+
+async fn open_log(
+    node: u64,
+    dir: &Path,
+    addr: &str,
+    slot: &Slot,
+    (snapshot_threshold, trailing_logs): (u64, u64),
+    clock: &Arc<FakeClock>,
+) -> (Arc<RaftLog>, watch::Receiver<Leadership>, LeaderHandle) {
+    let (deps, handle) = deps(node, clock);
+    let (log, leadership) = RaftLog::open(
+        RaftLogConfig {
+            data_dir: dir.to_path_buf(),
+            node,
+            addr: addr.to_owned(),
+            bootstrap: node == 1,
+            snapshot_threshold,
+            trailing_logs,
+        },
+        deps,
+    )
+    .await
+    .unwrap();
+    *slot.lock().unwrap() = Some(log.raft().clone());
+    (log, leadership, handle)
+}
+
+/// What server `node`'s log reports to, with its leader handle.
+fn deps(node: u64, clock: &Arc<FakeClock>) -> (LogDeps, LeaderHandle) {
+    let env = Env::new(
+        clock.clone(),
+        Arc::new(SeededRng::new(node)),
+        Arc::new(SeqIdGen::default()),
+    );
+    let handle = LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock.clone());
+    let deps = LogDeps {
+        leader: handle.clone(),
+        clock: clock.clone(),
+        ids: Arc::new(SeqIdGen::default()),
+        events: Arc::new(EventBroker::new(BUFFER_FRAMES)),
+        limits: ronin_fsm::Limits::DEFAULT,
+    };
+    (deps, handle)
+}
+
+fn default_policy() -> (u64, u64) {
+    let d = RaftLogConfig::default();
+    (d.snapshot_threshold, d.trailing_logs)
+}
+
+/// A single server that leads.
+async fn single(dir: &Path) -> Server {
+    let server = Server::start(1, dir, default_policy()).await;
+    server
+        .raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "the single server leads")
+        .await
+        .unwrap();
+    server
+}
+
+/// Three voters, nodes 1–3, in `dirs`; node 1 bootstraps the group.
+async fn group(dirs: &[tempfile::TempDir; 3], policy: (u64, u64)) -> Vec<Server> {
+    let mut servers = Vec::new();
+    for (node, dir) in (1..).zip(dirs) {
+        servers.push(Server::start(node, dir.path(), policy).await);
+    }
+    let first = servers[0].raft();
+    first
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "node 1 leads")
+        .await
+        .unwrap();
+    for s in &servers[1..] {
+        first
+            .add_learner(s.node, BasicNode::new(&s.addr), true)
+            .await
+            .unwrap();
+    }
+    first.change_membership([1, 2, 3], false).await.unwrap();
+    servers
+}
+
+/// The position in `servers` of the leader among the running ones.
+async fn leader(servers: &[Server], running: &[usize]) -> usize {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            for &i in running {
+                let m = servers[i].raft().metrics().borrow().clone();
+                if m.state == ServerState::Leader && m.current_leader == Some(servers[i].node) {
+                    return i;
+                }
+            }
+            let mut changed = servers[running[0]].raft().metrics();
+            let _ = changed.changed().await;
+        }
+    })
+    .await
+    .expect("a leader")
+}
+
+/// Waits until every running server applied the leader's last entry.
+async fn settle(servers: &[Server], running: &[usize]) {
+    let l = leader(servers, running).await;
+    let last = servers[l].raft().metrics().borrow().last_log_index.unwrap();
+    for &i in running {
+        servers[i]
+            .raft()
+            .wait(Some(WAIT))
+            .applied_index_at_least(Some(last), "the server catches up")
+            .await
+            .unwrap();
+    }
+}
+
+fn assert_identical(servers: &[Server], running: &[usize]) {
+    let first = &servers[running[0]];
+    for &i in &running[1..] {
+        assert_eq!(
+            servers[i].index(),
+            first.index(),
+            "node {}",
+            servers[i].node
+        );
+        assert!(
+            servers[i].bytes() == first.bytes(),
+            "node {}",
+            servers[i].node
+        );
+    }
+}
+
+fn dirs() -> [tempfile::TempDir; 3] {
+    [(); 3].map(|()| tempfile::tempdir().unwrap())
+}
+
+fn eval(id: &str) -> Evaluation {
+    Evaluation {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: format!("job-{id}"),
+        r#type: "service".into(),
+        status: "pending".into(),
+        ..Default::default()
+    }
+}
+
+/// A write that stamps its evaluation with the write's time.
+fn eval_write(id: &str) -> Write {
+    Write::Deployments(DeploymentWrites {
+        evals: vec![Arc::new(eval(id))],
+        ..Default::default()
+    })
+}
+
+fn refused_variable() -> Write {
+    Write::SetVariable {
+        namespace: "default".into(),
+        path: "p".into(),
+        items: Items::default(),
+        cas: Some(7),
+        op: VarOp::Set { lock: None },
+    }
+}
+
+fn register() -> Write {
+    Write::Register {
+        job: Box::new(ronin_structs::Job {
+            id: "web".into(),
+            name: "web".into(),
+            namespace: "default".into(),
+            r#type: "service".into(),
+            ..Default::default()
+        }),
+        eval_id: Some("ev1".into()),
+        submission: ronin_server::commit::Submission::Carried,
+    }
+}
+
+/// The 2.0.7 capture snapshot.
+fn captured() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+    ))
+    .unwrap()
+}
+
+// req: RFT-003
+#[tokio::test]
+async fn a_single_server_commits_and_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let (index, applied) = s.log.write(register()).await.unwrap();
+    let state = s.log.reader().snapshot();
+    assert_eq!(state.index(), index);
+    assert_eq!(state.job("default", "web").unwrap().modify_index, index);
+    assert_eq!(applied.evals[0].id, "ev1");
+    assert!(s.log.events().is_some());
+    assert!(format!("{:?}", s.log).contains("RaftLog"));
+
+    // The outbox loop commits the leader's writes until it is stopped.
+    let stop = CancellationToken::new();
+    let looped = tokio::spawn(Arc::clone(&s.log).run_outbox(stop.clone()));
+    let last = s.raft().metrics().borrow().last_applied.unwrap().index;
+    s.handle.with(|l| {
+        l.requeue_deployment_writes(DeploymentWrites {
+            evals: vec![Arc::new(eval("o1"))],
+            ..Default::default()
+        });
+    });
+    s.raft()
+        .wait(Some(WAIT))
+        .applied_index_at_least(Some(last + 1), "the outbox write commits")
+        .await
+        .unwrap();
+    assert!(s.log.reader().snapshot().eval("o1").is_some());
+    stop.cancel();
+    assert_eq!(looped.await.unwrap(), Ok(()));
+}
+
+// req: RFT-002, RFT-003 (every server applies the same writes; a follower
+// sends the writer to the leader)
+#[tokio::test]
+async fn three_servers_apply_the_same_writes() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    for i in 0..20 {
+        servers[l]
+            .log
+            .write(eval_write(&format!("e{i}")))
+            .await
+            .unwrap();
+    }
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(servers[0].log.reader().snapshot().eval("e19").is_some());
+
+    let follower = (l + 1) % 3;
+    let refused = servers[follower].log.write(eval_write("f")).await;
+    assert_eq!(refused, Err(LogError::NotLeader(servers[l].addr.clone())));
+
+    // An outbox write a follower is refused does not halt its log.
+    let looped =
+        tokio::spawn(Arc::clone(&servers[follower].log).run_outbox(CancellationToken::new()));
+    servers[follower].handle.with(|l| {
+        l.requeue_deployment_writes(DeploymentWrites {
+            evals: vec![Arc::new(eval("f"))],
+            ..Default::default()
+        });
+    });
+    // Once the loop took the write, it is refused at once: a halt would
+    // end the loop.
+    tokio::time::timeout(WAIT, async {
+        while servers[follower].handle.with(|l| {
+            let writes = l.take_deployment_writes();
+            let waiting = !writes.is_empty();
+            l.requeue_deployment_writes(writes);
+            waiting
+        }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let ended = tokio::time::timeout(Duration::from_millis(300), looped).await;
+    assert!(ended.is_err(), "the loop goes on: {ended:?}");
+    let refused = servers[follower].log.write(eval_write("f")).await;
+    assert!(
+        matches!(refused, Err(LogError::NotLeader(_))),
+        "{refused:?}"
+    );
+}
+
+// req: RFT-003 (a log that cannot open says why)
+#[tokio::test]
+async fn a_log_that_cannot_open_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let _running = single(dir.path()).await;
+    let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+    let open = |data_dir: PathBuf| {
+        let cfg = RaftLogConfig {
+            data_dir,
+            ..RaftLogConfig::default()
+        };
+        RaftLog::open(cfg, deps(1, &clock).0)
+    };
+    // The directory of a running log.
+    let twice = open(dir.path().to_path_buf()).await.map(drop);
+    assert!(matches!(twice, Err(OpenError::Store(_))), "{twice:?}");
+    // A file where the directory should be.
+    let file = dir.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    let file = open(file).await.map(drop);
+    assert!(matches!(file, Err(OpenError::Io(_))), "{file:?}");
+}
+
+// req: RFT-002, FSM-1 (a refused write answers its writer and changes no
+// server)
+#[tokio::test]
+async fn a_refused_write_leaves_every_server_identical() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let (index, _) = servers[l].log.write(eval_write("e1")).await.unwrap();
+    let refused = servers[l].log.write(refused_variable()).await;
+    assert!(
+        matches!(refused, Err(LogError::Commit(CommitError::Variable(_)))),
+        "{refused:?}"
+    );
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert_eq!(servers[0].index(), index);
+}
+
+// req: FSM-1 (followers store the leader's time, not their own)
+#[tokio::test]
+async fn followers_store_the_leaders_time() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    servers[l].log.write(eval_write("e1")).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    let now = servers[l].now();
+    for s in &servers {
+        let stored = s.log.reader().snapshot().eval("e1").unwrap().clone();
+        assert_eq!(stored.create_time, now, "node {}", s.node);
+    }
+}
+
+// req: RFT-003, STS-3 (a server behind a purged log catches up by snapshot,
+// at the leader's index)
+#[tokio::test]
+async fn a_lagging_server_installs_a_snapshot() {
+    let dirs = dirs();
+    let mut servers = group(&dirs, (4, 0)).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let lag = (l + 1) % 3;
+    let running = [l, (l + 2) % 3];
+    servers[lag].stop().await;
+    let behind = servers[lag].raft().metrics().borrow().last_log_index;
+    for i in 0..20 {
+        servers[l]
+            .log
+            .write(eval_write(&format!("e{i}")))
+            .await
+            .unwrap();
+    }
+    servers[l]
+        .raft()
+        .wait(Some(WAIT))
+        .metrics(
+            |m| m.purged.map(|p| p.index) > behind,
+            "the leader purges what the stopped server lacks",
+        )
+        .await
+        .unwrap();
+    settle(&servers, &running).await;
+
+    servers[lag].reopen().await;
+    servers[l].log.write(eval_write("last")).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    let installed = servers[lag].raft().metrics().borrow().snapshot;
+    assert!(installed.map(|s| s.index) > behind, "{installed:?}");
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(servers[lag].log.reader().snapshot().eval("last").is_some());
+}
+
+// req: RFT-003 (the state and its index survive a restart)
+#[tokio::test]
+async fn a_single_server_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    s.log.write(eval_write("e1")).await.unwrap();
+    let (index, _) = s.log.write(eval_write("e2")).await.unwrap();
+    let bytes = s.bytes();
+    s.reopen().await;
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "it leads again")
+        .await
+        .unwrap();
+    assert_eq!((s.index(), s.bytes() == bytes), (index, true));
+    let (next, _) = s.log.write(eval_write("e3")).await.unwrap();
+    assert!(next > index);
+}
+
+// req: SNAP-001, RFT-003 (a restore and its index survive a restart; what
+// the snapshot lacks is written after it)
+#[tokio::test]
+async fn a_restored_state_survives_a_restart() {
+    use ronin_state::Table;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    s.log.write(eval_write("before")).await.unwrap();
+    let index = s
+        .log
+        .restore(Box::new(std::io::Cursor::new(captured())))
+        .await
+        .unwrap();
+    assert_eq!(index, 47);
+    let state = s.log.reader().snapshot();
+    assert!(
+        state.eval("before").is_none(),
+        "the state is the snapshot's"
+    );
+    assert_eq!(state.table_index(Table::Jobs), 44);
+    assert!(state.autopilot_config().unwrap().create_index > index);
+    let (bytes, restored) = (s.bytes(), s.index());
+
+    s.reopen().await;
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "it leads again")
+        .await
+        .unwrap();
+    assert_eq!((s.index(), s.bytes() == bytes), (restored, true));
+    assert_eq!(s.log.reader().snapshot().table_index(Table::Jobs), 44);
+    let (next, _) = s.log.write(eval_write("after")).await.unwrap();
+    assert!(next > restored);
+}
+
+// req: SNAP-001 (a restore whose snapshot cannot be kept says so)
+#[tokio::test]
+async fn a_restore_that_cannot_be_kept_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let snapshots = dir.path().join("server/snapshots");
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    std::fs::write(&snapshots, b"x").unwrap();
+    let failed = s
+        .log
+        .restore(Box::new(std::io::Cursor::new(captured())))
+        .await;
+    assert!(
+        matches!(&failed, Err(RestoreError::Log(LogError::Commit(CommitError::Failed(r))))
+            if r.starts_with("keeping the restored state")),
+        "{failed:?}"
+    );
+}
+
+// req: SNAP-001 (Q5: a restore needs a single voter for now)
+#[tokio::test]
+async fn restore_is_refused_with_more_than_one_voter() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let index = servers[l].index();
+    let refused = servers[l]
+        .log
+        .restore(Box::new(std::io::Cursor::new(captured())))
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(RestoreError::Log(LogError::Commit(CommitError::Refused(
+                "restoring a snapshot in a multi-server cluster comes later"
+            ))))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(servers[l].index(), index);
+}
+
+// req: STS-4 (a writer waiting on a server that shuts down is answered)
+#[tokio::test]
+async fn waiters_resolve_when_the_raft_shuts_down() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    for i in [(l + 1) % 3, (l + 2) % 3] {
+        servers[i].stop().await;
+    }
+    let proposed = servers[l].raft().metrics().borrow().last_log_index;
+    let log = Arc::clone(&servers[l].log);
+    let pending = tokio::spawn(async move { log.write(eval_write("never")).await });
+    servers[l]
+        .raft()
+        .wait(Some(WAIT))
+        .metrics(|m| m.last_log_index > proposed, "the write is proposed")
+        .await
+        .unwrap();
+    servers[l].stop().await;
+    let answered = tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
+    assert!(answered.is_err(), "{answered:?}");
+    assert!(servers[l].log.write(eval_write("later")).await.is_err());
+}
+
+// req: RFT-001 (03 §3: the leadership watch follows Raft)
+#[tokio::test]
+async fn leadership_follows_raft() {
+    let dirs = dirs();
+    let mut servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let term = *tokio::time::timeout(WAIT, servers[l].leadership.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    let term = term.unwrap();
+    for i in [(l + 1) % 3, (l + 2) % 3] {
+        assert_eq!(*servers[i].leadership.borrow_and_update(), None);
+    }
+    // A write moves the metrics, not leadership: no watch changes.
+    servers[l].leadership.borrow_and_update();
+    servers[l].log.write(eval_write("e1")).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    for s in &servers {
+        assert!(!s.leadership.has_changed().unwrap(), "node {}", s.node);
+    }
+    servers[l].stop().await;
+    tokio::time::timeout(WAIT, servers[l].leadership.wait_for(Option::is_none))
+        .await
+        .unwrap()
+        .unwrap();
+    let rest = [(l + 1) % 3, (l + 2) % 3];
+    let next = leader(&servers, &rest).await;
+    let later = *tokio::time::timeout(
+        WAIT,
+        servers[next]
+            .leadership
+            .wait_for(|t| t.is_some_and(|t| t > term)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(later > Some(term));
+}
+
+// req: FSM-2 (Q31: an outbox write that fails halts the log)
+#[tokio::test]
+async fn an_outbox_failure_halts_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    // An entry of a kind no server knows halts the machine; the leader's
+    // next write fails with the halt.
+    s.raft()
+        .client_write(Entry {
+            kind: 250,
+            ignore_unknown: false,
+            now: 0,
+            proposer: None,
+            payload: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    let looped = tokio::spawn(Arc::clone(&s.log).run_outbox(stop));
+    s.handle.with(|l| {
+        l.requeue_deployment_writes(DeploymentWrites {
+            evals: vec![Arc::new(eval("e1"))],
+            ..Default::default()
+        });
+    });
+    let ended = tokio::time::timeout(WAIT, looped).await.unwrap().unwrap();
+    let Err(failed @ LogError::Halted(_)) = ended else {
+        panic!("{ended:?}");
+    };
+    // The log halts with the failed write's error, as `LocalLog` does.
+    let reason = failed.to_string();
+    assert!(reason.contains("unknown log entry kind 250"), "{reason}");
+    let refused = s.log.write(eval_write("e2")).await;
+    assert_eq!(refused, Err(LogError::Halted(reason.clone())));
+    let restore = s
+        .log
+        .restore(Box::new(std::io::Cursor::new(captured())))
+        .await;
+    assert!(
+        matches!(restore, Err(RestoreError::Log(LogError::Halted(ref r))) if *r == reason),
+        "{restore:?}"
+    );
+}

@@ -1,0 +1,363 @@
+//! The [`Log`] of a server in a Raft group (spec 05 §1, §2; RFT-001,
+//! RFT-003).
+//!
+//! [`RaftLog`] proposes each write as an [`Entry`] stamped with this
+//! server's time. openraft keeps the log in a [`RedbLogStore`] and
+//! replicates it over [`StreamNetworkFactory`], and every server's
+//! [`Machine`] applies the committed entries. The writer waits for the
+//! outcome that the machine of its own server hands back.
+//!
+//! - **The same start everywhere.** Every server's store starts with the
+//!   built-in node pools ([`node_pools::bootstrap`]) at index 1, never only
+//!   the bootstrapping one, so all of them apply the same entries to the
+//!   same state.
+//! - **Leadership.** The watch [`RaftLog::open`] returns reads `Some(term)`
+//!   while openraft's metrics show this server leading, `None` otherwise.
+//! - **Restore (plan Q5).** Only with a single voter. It installs the
+//!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
+//!   of it at once, so a restart starts from it, and then writes what the
+//!   archive lacks through the log.
+//! - **Halts (plan Q31).** As in [`LocalLog`](crate::log::LocalLog): a
+//!   write of the leader's outbox that fails halts the log, and every later
+//!   write is refused with the first reason. A write refused because
+//!   leadership moved on does not halt it.
+
+use std::collections::BTreeMap;
+use std::fmt::{self, Debug};
+use std::io::{self, Read};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use kiyome_core::{Clock, IdGen};
+use kiyome_raft::log_store::{RedbLogStore, StoreError};
+use kiyome_raft::network::{StreamNetworkFactory, TcpConnector};
+use kiyome_raft::openraft::error::{Fatal, InitializeError, RaftError};
+use kiyome_raft::openraft::{
+    BasicNode, Config, ConfigError, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
+    SnapshotPolicy,
+};
+use ronin_fsm::{ArchiveStateError, Limits};
+use ronin_state::{StateReader, StateStore};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+use super::entry::{Proposal, encode};
+use super::machine::{Machine, MachineError, TypeConfig, Waiters};
+use crate::commit::{self, Applied, CommitError, Write};
+use crate::events::EventBroker;
+use crate::log::{Log, LogError, decode_archive, halt, halted, missing_after_restore};
+use crate::snapshot::RestoreError;
+use crate::worker::BoxFuture;
+use crate::{Leader, LeaderHandle, Leadership, node_pools};
+
+/// Why a restore is refused with more than one voter (plan Q5,
+/// provisional).
+pub const MULTI_SERVER_RESTORE: &str = "restoring a snapshot in a multi-server cluster comes later";
+
+/// What a writer waiting on a log that shuts down is answered.
+pub const SHUT_DOWN: &str = "the log shut down";
+
+/// Where a server keeps its log and how it snapshots.
+#[derive(Debug, Clone)]
+pub struct RaftLogConfig {
+    /// The data directory; the log lives in its `server/`.
+    pub data_dir: PathBuf,
+    /// This server's Raft node ID.
+    pub node: u64,
+    /// The address other servers reach its Raft listener at.
+    pub addr: String,
+    /// Whether this server starts the group, when nothing is initialized.
+    pub bootstrap: bool,
+    /// Entries applied since the last snapshot that start a new one.
+    pub snapshot_threshold: u64,
+    /// Entries a snapshot covers that are kept in the log.
+    pub trailing_logs: u64,
+}
+
+impl Default for RaftLogConfig {
+    /// The thresholds are the documented defaults of
+    /// `raft_snapshot_threshold` and `raft_trailing_logs` (plan Q6).
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::new(),
+            node: 0,
+            addr: String::new(),
+            bootstrap: false,
+            snapshot_threshold: 8192,
+            trailing_logs: 10240,
+        }
+    }
+}
+
+/// What the log reports to and stamps writes with.
+#[derive(Debug, Clone)]
+pub struct LogDeps {
+    /// The leader commits are reported to while this server leads.
+    pub leader: LeaderHandle,
+    /// The time writes are stamped with.
+    pub clock: Arc<dyn Clock>,
+    /// Evaluation IDs of the outbox's writes.
+    pub ids: Arc<dyn IdGen>,
+    /// Where commits' events go.
+    pub events: Arc<EventBroker>,
+    /// What a restored archive may hold.
+    pub limits: Limits,
+}
+
+/// Why a log did not open.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    /// The data directory.
+    #[error("data directory: {0}")]
+    Io(#[from] io::Error),
+    /// The log store.
+    #[error("raft log store: {0}")]
+    Store(#[from] StoreError),
+    /// The state machine's snapshots.
+    #[error(transparent)]
+    Machine(#[from] MachineError),
+    /// openraft's configuration.
+    #[error("raft configuration: {0}")]
+    Config(#[from] Box<ConfigError>),
+    /// openraft stopped.
+    #[error("raft: {0}")]
+    Fatal(#[from] Box<Fatal<u64>>),
+    /// Starting the group.
+    #[error("raft: {0}")]
+    Initialize(#[from] Box<RaftError<u64, InitializeError<u64, BasicNode>>>),
+}
+
+/// The log of a server in a Raft group. See the module docs.
+pub struct RaftLog {
+    raft: Raft<TypeConfig>,
+    machine: Machine,
+    waiters: Waiters,
+    node: u64,
+    deps: LogDeps,
+    halt: watch::Sender<Option<String>>,
+    /// Held by the restore that runs, and by an outbox batch.
+    restoring: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Debug for RaftLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RaftLog")
+            .field("node", &self.node)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RaftLog {
+    /// Opens the log in `cfg.data_dir`, and starts the group with this
+    /// server alone if `cfg.bootstrap` is set and nothing was initialized.
+    /// Returns it with its leadership watch.
+    ///
+    /// # Errors
+    /// [`OpenError`] when the directory, the log store, the snapshots or
+    /// openraft fail.
+    pub async fn open(
+        cfg: RaftLogConfig,
+        deps: LogDeps,
+    ) -> Result<(Arc<Self>, watch::Receiver<Leadership>), OpenError> {
+        let dir = cfg.data_dir.join("server");
+        std::fs::create_dir_all(&dir)?;
+        let config = Config {
+            snapshot_policy: SnapshotPolicy::LogsSinceLast(cfg.snapshot_threshold),
+            max_in_snapshot_log_to_keep: cfg.trailing_logs,
+            ..Config::default()
+        }
+        .validate()
+        .map_err(Box::new)?;
+        let store = RedbLogStore::open(dir.join("raft.db"))?;
+        let mut state = StateStore::new();
+        node_pools::bootstrap(&mut state);
+        let (lead, leadership) = watch::channel(None);
+        let waiters = Waiters::default();
+        let machine = Machine::open(
+            dir.join("snapshots"),
+            cfg.node,
+            state,
+            waiters.clone(),
+            deps.leader.clone(),
+            leadership.clone(),
+            Arc::clone(&deps.events),
+        )?;
+        let raft = Raft::new(
+            cfg.node,
+            Arc::new(config),
+            StreamNetworkFactory::new(TcpConnector),
+            store,
+            machine.clone(),
+        )
+        .await
+        .map_err(Box::new)?;
+        if cfg.bootstrap && !raft.is_initialized().await.map_err(Box::new)? {
+            let members = BTreeMap::from([(cfg.node, BasicNode::new(cfg.addr))]);
+            raft.initialize(members).await.map_err(Box::new)?;
+        }
+        tokio::spawn(follow_leadership(raft.metrics(), lead));
+        let log = Self {
+            raft,
+            machine,
+            waiters,
+            node: cfg.node,
+            deps,
+            halt: watch::Sender::new(None),
+            restoring: Arc::default(),
+        };
+        Ok((Arc::new(log), leadership))
+    }
+
+    /// The Raft group's handle, for membership and metrics.
+    #[must_use]
+    pub fn raft(&self) -> &Raft<TypeConfig> {
+        &self.raft
+    }
+
+    /// Stops this server's Raft, then answers every writer still waiting.
+    pub async fn shutdown(&self) {
+        // A Raft that stopped already has nothing more to stop.
+        let _ = self.raft.shutdown().await;
+        self.waiters.fail_all(&LogError::Halted(SHUT_DOWN.into()));
+    }
+
+    /// Takes the leader's writes and commits them until `stop` is
+    /// cancelled or the log halts, as `LocalLog::run_outbox` does; a write
+    /// that fails halts it, unless leadership moved on.
+    ///
+    /// # Errors
+    /// [`LogError::Halted`] once the log halted, or the write that failed.
+    pub async fn run_outbox(self: Arc<Self>, stop: CancellationToken) -> Result<(), LogError> {
+        loop {
+            let (outbox, generation) = tokio::select! {
+                () = stop.cancelled() => return Ok(()),
+                reason = halted(&self.halt) => return Err(LogError::Halted(reason)),
+                taken = self.deps.leader.next_outbox_of_generation() => taken,
+            };
+            // Under the restore's turn, so no restore comes between: a batch
+            // taken before the leader started over is dropped (as in
+            // `LocalLog`).
+            let _turn = self.restoring.lock().await;
+            let current = self.deps.leader.read(Leader::generation) == generation;
+            let writes = commit::writes_of(outbox, &*self.deps.ids);
+            for write in writes.into_iter().filter(|_| current) {
+                match self.write(write).await {
+                    Ok(_) => {}
+                    // The next leader writes its own.
+                    Err(LogError::NotLeader(_)) => break,
+                    Err(e) => {
+                        halt(&self.halt, e.to_string());
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Why a write is refused before it is proposed, if it is.
+    fn halted_now(&self) -> Option<String> {
+        self.halt.borrow().clone()
+    }
+}
+
+/// Keeps `lead` at `Some(term)` while the metrics show this server
+/// leading, and at `None` otherwise and once the Raft stops; it changes
+/// only when leadership does.
+async fn follow_leadership(
+    mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
+    lead: watch::Sender<Leadership>,
+) {
+    loop {
+        let leading = {
+            let m = metrics.borrow_and_update();
+            (m.state == ServerState::Leader).then_some(m.current_term)
+        };
+        lead.send_if_modified(|l| std::mem::replace(l, leading) != leading);
+        if metrics.changed().await.is_err() {
+            lead.send_replace(None);
+            return;
+        }
+    }
+}
+
+impl Log for RaftLog {
+    fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
+        Box::pin(async move {
+            if let Some(reason) = self.halted_now() {
+                return Err(LogError::Halted(reason));
+            }
+            // What `LocalLog` applies a write with.
+            let now = i64::try_from(self.deps.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
+            let mut entry =
+                encode(&write, now, None).map_err(|e| CommitError::Failed(e.to_string()))?;
+            let (seq, outcome) = self.waiters.register();
+            entry.proposer = Some(Proposal {
+                node: self.node,
+                seq,
+            });
+            if let Err(e) = self.raft.client_write(entry).await {
+                self.waiters.take(seq);
+                return Err(match e.forward_to_leader() {
+                    Some(to) => LogError::NotLeader(
+                        to.leader_node
+                            .as_ref()
+                            .map_or_else(String::new, |n| n.addr.clone()),
+                    ),
+                    None => LogError::Halted(e.to_string()),
+                });
+            }
+            outcome
+                .await
+                .unwrap_or_else(|_| Err(LogError::Halted(SHUT_DOWN.into())))
+        })
+    }
+
+    fn reader(&self) -> StateReader {
+        self.machine.reader()
+    }
+
+    /// One restore at a time, and only with a single voter (plan Q5). The
+    /// archive is read within the log's limits and decoded off the
+    /// machine's lock. A failure before the state is installed changes
+    /// nothing; once it is, the restore stands even if a later step fails.
+    fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+        Box::pin(async move {
+            let turn = Arc::clone(&self.restoring).lock_owned().await;
+            let voters = self
+                .raft
+                .metrics()
+                .borrow()
+                .membership_config
+                .membership()
+                .voter_ids()
+                .count();
+            if voters > 1 {
+                return Err(LogError::from(CommitError::Refused(MULTI_SERVER_RESTORE)).into());
+            }
+            let (meta_index, decoded, _turn) =
+                decode_archive(archive, self.deps.limits, turn).await?;
+            if let Some(reason) = self.halted_now().or(self.machine.halted()) {
+                return Err(LogError::Halted(reason).into());
+            }
+            let index = self
+                .machine
+                .install_restore(decoded, meta_index)
+                .map_err(ArchiveStateError::from)?;
+            // A restart starts from the restored state, not from the log.
+            self.machine.clone().build_snapshot().await.map_err(|e| {
+                LogError::from(CommitError::Failed(format!(
+                    "keeping the restored state: {e}"
+                )))
+            })?;
+            for write in missing_after_restore(&self.machine.reader().snapshot()) {
+                // The restore stands without them.
+                drop(self.write(write).await);
+            }
+            Ok(index)
+        })
+    }
+
+    fn events(&self) -> Option<Arc<EventBroker>> {
+        Some(Arc::clone(&self.deps.events))
+    }
+}
