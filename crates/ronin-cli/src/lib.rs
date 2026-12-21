@@ -114,7 +114,7 @@ const TOP: &[(&str, Leaf, &str)] = &[
         Leaf::JobRun,
         "Register a job and follow it (job run)",
     ),
-    ("status", Leaf::Status, "List the jobs"),
+    ("status", Leaf::Status, "List the jobs, or look up any ID"),
     ("stop", Leaf::JobStop, "Stop a job and follow it (job stop)"),
     (
         "version",
@@ -198,13 +198,13 @@ const GROUPS: &[Group] = &[
     ),
     (
         "operator",
-        "Cluster-level tools",
+        "Tools for the cluster as a whole",
         &[
             ("raft list-peers", Leaf::ListPeers, "List the Raft servers"),
             (
                 "raft remove-peer",
                 Leaf::RemovePeer,
-                "Remove a server from the Raft configuration",
+                "Drop a server from the Raft peer set",
             ),
             (
                 "raft transfer-leadership",
@@ -530,7 +530,10 @@ mod tests {
             let (code, out, err) = run_args(args);
             assert_eq!(code, Outcome::Exit(127));
             assert!(out.starts_with("Usage: ronin <command>"), "{out}");
-            assert!(out.contains("    status     List the jobs\n"), "{out}");
+            assert!(
+                out.contains("    status     List the jobs, or look up any ID\n"),
+                "{out}"
+            );
             assert_eq!(err, "");
         }
     }

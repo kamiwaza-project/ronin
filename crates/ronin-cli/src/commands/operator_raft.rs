@@ -31,7 +31,7 @@ pub const ERR_LEADERSHIP: &str = "Error transferring leadership to peer:";
 /// Provisional (CLI core plan Q23): unrecorded.
 pub const ERR_LISTING_PEERS: &str = "Error querying Raft configuration:";
 
-/// `remove-peer` with both flags.
+/// `remove-peer` or `transfer-leadership` with both flags.
 ///
 /// Provisional (Q23): unrecorded.
 pub const ERR_PEER_BOTH: &str = "Only one of -peer-id and -peer-address may be given";
@@ -49,9 +49,8 @@ pub const LEADERSHIP_TRANSFERRED: &str = "Transferred leadership to peer:";
 /// The State of the leader's row (`cli-operator-status/list-peers`).
 pub const LEADER: &str = "leader";
 
-/// The State of every other row.
-///
-/// Provisional (Q23): one server, so no follower is recorded.
+/// The State of every other row. Not recorded (one server); the public
+/// `operator/raft/list-peers` page names it.
 pub const FOLLOWER: &str = "follower";
 
 /// `operator raft list-peers [-stale]`: `GET
@@ -135,21 +134,20 @@ pub fn remove_peer(a: &PeerArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dy
 /// (`cli-operator-status/transfer-leadership-unknown`).
 ///
 /// Provisional (Q23): `-peer-address` sends `address=`; both flags are
-/// sent as given.
+/// refused ([`ERR_PEER_BOTH`]), as the public page says to give one.
 pub fn transfer_leadership(
     a: &PeerArgs,
     env: Env<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let (id, address) = (flag(a.peer_id.as_ref()), flag(a.peer_address.as_ref()));
-    let query: Vec<(&str, String)> = [("id", id), ("address", address)]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|v| (k, v.to_owned())))
-        .collect();
-    let Some(peer) = id.or(address) else {
-        return report(err, ERR_TRANSFER_NO_PEER);
+    let (key, peer) = match (flag(a.peer_id.as_ref()), flag(a.peer_address.as_ref())) {
+        (None, None) => return report(err, ERR_TRANSFER_NO_PEER),
+        (Some(_), Some(_)) => return report(err, ERR_PEER_BOTH),
+        (Some(id), None) => ("id", id),
+        (None, Some(address)) => ("address", address),
     };
+    let query = [(key, peer.to_owned())];
     let (rt, client) = match connect(&a.global, env) {
         Ok(conn) => conn,
         Err(e) => return report(err, &e),
@@ -278,6 +276,10 @@ mod tests {
             ..id.clone()
         };
         assert_eq!(run(remove_peer, &both, "").2, format!("{ERR_PEER_BOTH}\n"));
+        assert_eq!(
+            run(transfer_leadership, &both, "").2,
+            format!("{ERR_PEER_BOTH}\n")
+        );
         let empty = PeerArgs {
             peer_id: Some(String::new()),
             ..PeerArgs::default()
