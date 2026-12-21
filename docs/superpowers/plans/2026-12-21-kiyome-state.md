@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** fix ronin-state's lost-wakeup bug, bump ronin to kiyome-crates v0.2.2, then move ronin-state's store engine onto the shared `kiyome-state`. Downstream crates should change by a handful of `use` lines at most.
+**Goal:** fix ronin-state's lost-wakeup bug, bump ronin to kiyome-crates v0.3.1, then move ronin-state's store engine onto the shared `kiyome-state` and ronin-fsm's snapshot archive onto `kiyome-snapshot`. Downstream crates should change by a handful of `use` lines at most.
 
 **Architecture:**
 - **What moves to kiyome-state:** the MVCC engine, `Store<D, T>`. It covers the root pointer, the watch hub, transaction index checks, install and fire, the `Reader`, `Snapshot`, `Watch`, `WatchSet` and `KEY_BUCKETS`.
@@ -12,7 +12,7 @@
   - `StateStore` and `Txn` become thin wrappers that keep today's methods.
   - `max_index` and `write_snapshot` move into a `StateExt` trait. Rust forbids inherent methods on the foreign `State`, so a trait is needed.
 
-**Tech Stack:** Rust 1.99 (edition 2024), kiyome-crates v0.2.2 (tag `74b4dd0`), `imbl`, `arc-swap` (dropped if unused).
+**Tech Stack:** Rust 1.99 (edition 2024), kiyome-crates v0.3.1 (tag `30ade5c`; plan written against v0.2.2, `74b4dd0`), `imbl`, `arc-swap` (dropped if unused).
 
 **Spec:** `docs/spec/03-architecture.md` §4 (STS-1, STS-2, STS-3), ARC-8 (shared crates, ADR-0016), `docs/spec/04-compatibility.md` (SNAP-001/002).
 
@@ -67,18 +67,18 @@
 - [ ] **Fix it in ronin as the code stands.** Register the waiter first, then load the root and check it. That is about 6 lines in `Shared::watch` and `Watch::new`.
 - [ ] Run every gate, then commit `fix(state): register a watch before reading the state`.
 
-### Task 2: Bump kiyome-crates to v0.2.2
+### Task 2: Bump kiyome-crates to v0.3.1
 
 **Files:** `Cargo.toml` (the 6 tags), `Cargo.lock`, `devenv/tools.toml`, `devenv/image.lock`, `.devcontainer/devcontainer.json`.
 
-- [ ] Copy `devenv/tools.toml` from v0.2.2 byte for byte. Set `image.lock` to the v0.2.2 digest, then run `./dev image pull`, `./dev image verify` and `./dev image sync`.
+- [ ] Copy `devenv/tools.toml` from v0.3.1 byte for byte (and `dev` if it differs). Set `image.lock` to the v0.3.1 digest, then run `./dev image pull`, `./dev image verify` and `./dev image sync`.
 - [ ] Move the tags and update the lockfile.
-- [ ] Run every gate, plus `structs-gen --check` and a local `dev-sync` check (`cmp dev` and `devenv/tools.toml` against the v0.2.2 checkout).
+- [ ] Run every gate, plus `structs-gen --check` and a local `dev-sync` check (`cmp dev` and `devenv/tools.toml` against the v0.3.1 checkout).
 - [ ] Re-add the step `cli-cluster/remove-peer-id`. kiyome-xtask v0.2.1 and later accept its empty 200 body.
   - Record it through `fixtures/cli/record.sh` with the `reference-cluster` profile. The run must go through `egress_start` with the egress probe passing.
   - ronin already prints `Removed peer with id "<id>"`. Take the provisional mark off that text in Q23 and in `cli.md`.
   - If the recording shows a different text, change ronin to match.
-- [ ] Commit `build: kiyome-crates v0.2.2` and `feat(fixtures): record the successful remove-peer`.
+- [ ] Commit `build: kiyome-crates v0.3.1` and `feat(fixtures): record the successful remove-peer`.
 
 ### Task 3: ronin-state on kiyome-state
 
@@ -105,6 +105,22 @@
 - [ ] **Run every gate.** In particular `./dev cov` (ronin-state 100/100), mutants on the glue code, `ronin-http/tests/blocking.rs`, the snapshot tests in `tests/corpus.rs` and `ronin-fsm/tests/archive.rs`, compat-api and compat-cli.
 - [ ] Commit `refactor(state): store engine from kiyome-state`.
 - [ ] Tell the unsu session that ronin now runs on kiyome-state.
+
+### Task 4: ronin-fsm's snapshot archive onto kiyome-snapshot
+
+**Why:** ronin-fsm's `read_archive` (`crates/ronin-fsm/src/archive.rs`) does not bound memory. It reads a member before checking its size, and the tar reader buffers GNU long-name and PAX entries without any limit. A restored snapshot is untrusted input (`PUT /v1/operator/snapshot`), so a gzip bomb can exhaust memory. `kiyome-snapshot` (v0.3.1) is the same container code with these limits:
+- `read_archive_with_limits(input, Limits { state_bin, small_member })`, with `Limits::DEFAULT` of 4 GiB for `state_bin` and 1 MiB for `small_member`;
+- a cap on the whole decompressed stream.
+
+- [ ] **Red tests first, in ronin-fsm's archive tests:**
+  - an archive whose member claims more than `small_member` is refused before it is read;
+  - a gzip stream that decompresses past the cap is refused, using a small synthetic bomb.
+- [ ] **Migrate.**
+  - ronin-fsm re-exports or wraps `kiyome_snapshot`, so downstream names stay. `Archive.state` becomes `state_bin`: update every caller.
+  - Use `StateBin::parse`/`Records` only where they replace ronin's own framing code one for one. Nomad's empty-map header is `Records::new(bytes, 1)`.
+  - Delete ronin's copy.
+- [ ] **Gates.** Run every gate, including `ronin-fsm/tests/archive.rs`, `ronin-state/tests/corpus.rs`, the snapshot compat scenario and `devenv/scripts/snapshot-roundtrip.sh`. That script runs on the host through `egress_start`, with the probe passing.
+- [ ] **Commit** `fix(fsm): bounded snapshot reading from kiyome-snapshot`.
 
 ### Not in this plan
 
