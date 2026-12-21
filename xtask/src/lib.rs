@@ -6,11 +6,13 @@
 //! | `gotemplate-golden` | 06 §7: Go `text/template` goldens for `ronin-gotemplate` |
 //! | `fixtures cli-proxy\|cli-plan\|cli-assemble` | 02 §3, 08 §5: record black-box CLI fixtures |
 //! | `fixtures sched-record` | 08 §5, SCH-004: record scheduler scenarios (`compat-sched`) |
-//! | everything else | [`kiyome_xtask::run`]: layers, coverage-gate, exemptions, trace, similarity, mutation-score, ui-vendor, fixtures record/diff, schema-check, structs-gen |
+//! | `structs-gen` | ADR-0014: the shared generator plus ronin's field type overrides |
+//! | everything else | [`kiyome_xtask::run`]: layers, coverage-gate, exemptions, trace, similarity, mutation-score, ui-vendor, fixtures record/diff, schema-check |
 
 pub mod cli_fixtures;
 pub mod gotemplate;
 pub mod sched_fixtures;
+pub mod structs_gen;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -35,6 +37,12 @@ enum Command {
     /// Generate (or check) Go text/template goldens for ronin-gotemplate.
     GotemplateGolden {
         /// Fail if the stored goldens differ instead of writing them.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Generate (or check) ronin-structs from the wire schema.
+    StructsGen {
+        /// Fail if the generated file is stale instead of writing it.
         #[arg(long)]
         check: bool,
     },
@@ -146,10 +154,11 @@ fn words(args: &[OsString]) -> Vec<std::borrow::Cow<'_, str>> {
     words
 }
 
-/// True for `gotemplate-golden`, `fixtures cli-*` and `fixtures sched-record`.
+/// True for `gotemplate-golden`, `structs-gen`, `fixtures cli-*` and
+/// `fixtures sched-record`.
 fn is_ronin_command(args: &[OsString]) -> bool {
     match words(args).as_slice() {
-        [first, ..] if first == "gotemplate-golden" => true,
+        [first, ..] if first == "gotemplate-golden" || first == "structs-gen" => true,
         [first, second] => {
             first == "fixtures" && (second.starts_with("cli-") || second == "sched-record")
         }
@@ -189,6 +198,10 @@ fn execute(command: Command, root: &Path, out: &mut dyn Write) -> Result<()> {
                 "{}",
                 gotemplate::run(root, &gotemplate::GoCommand::default(), check)?
             )?;
+            Ok(())
+        }
+        Command::StructsGen { check } => {
+            writeln!(out, "{}", structs_gen::run(root, check)?)?;
             Ok(())
         }
         Command::Fixtures { command } => fixtures_command(command, root, out),
@@ -311,6 +324,7 @@ mod tests {
         ]));
         assert!(words(&["xtask", "fixtures", "--root=r", "cli-assemble"]));
         assert!(words(&["xtask", "fixtures", "sched-record", "s.toml"]));
+        assert!(words(&["xtask", "structs-gen", "--check"]));
         assert!(!words(&["xtask", "fixtures", "sched-diff"]));
         assert!(!words(&["xtask", "trace", "--out", "d"]));
         assert!(!words(&["xtask", "fixtures", "record", "cli-x"]));

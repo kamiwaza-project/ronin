@@ -9,12 +9,7 @@
 
 mod common;
 
-use common::{Recorded, get, matches_recording, text, without_node_deviations};
-
-/// As `matches_recording`, without the named node deviations.
-async fn matches_node_recording(r: axum::response::Response, step: &str) {
-    common::matches_recording_except(r, "nodes", step, without_node_deviations).await;
-}
+use common::{Recorded, get, matches_recording, text};
 use serde_json::Value;
 
 /// Before any job: the registered node, and the allocations table as it
@@ -34,21 +29,26 @@ fn node_id() -> String {
 // req: API-002 (the recorded node list)
 #[tokio::test]
 async fn the_recorded_list() {
-    matches_node_recording(get(registered().build().0, "/v1/nodes").await, "list").await;
+    matches_recording(
+        get(registered().build().0, "/v1/nodes").await,
+        "nodes",
+        "list",
+    )
+    .await;
 }
 
 // req: API-004 (the recorded node list with resources)
 #[tokio::test]
 async fn the_recorded_list_with_resources() {
     let r = get(registered().build().0, "/v1/nodes?resources=true").await;
-    matches_node_recording(r, "list-with-resources").await;
+    matches_recording(r, "nodes", "list-with-resources").await;
 }
 
 // req: API-002 (the recorded node)
 #[tokio::test]
 async fn the_recorded_node() {
     let r = get(registered().build().0, &format!("/v1/node/{}", node_id())).await;
-    matches_node_recording(r, "read").await;
+    matches_recording(r, "nodes", "read").await;
 }
 
 // req: API-002 (the recorded node after it was marked ineligible)
@@ -56,7 +56,7 @@ async fn the_recorded_node() {
 async fn the_recorded_ineligible_node() {
     let state = Recorded::new("nodes").node("read-ineligible", "").build();
     let r = get(state.0, &format!("/v1/node/{}", node_id())).await;
-    matches_node_recording(r, "read-ineligible").await;
+    matches_recording(r, "nodes", "read-ineligible").await;
 }
 
 // req: API-003 (the recorded 404, when the nodes table stood at 8)

@@ -353,12 +353,12 @@ evidence = "Node.Register request NodeResources.Processors"
 fields = [{ name = "Topology", wire = "Topology", type = "*NumaTopology" }]
 
 [types.NumaTopology]
-evidence = "Node.Register request Processors.Topology; OverrideTotalCompute unsigned (cd 0f a0); Nodes is a raw bitmap"
+evidence = "Node.Register request Processors.Topology; OverrideTotalCompute unsigned (cd 0f a0)"
 fields = [
   { name = "BusAssociativity", wire = "BusAssociativity", type = "map[string]interface{}", only = "msgpack", evidence = "{} in msgpack; absent from the API's node JSON" },
   { name = "Cores", wire = "Cores", type = "[]NumaCore" },
   { name = "Distances", wire = "Distances", type = "interface{}" },
-  { name = "Nodes", wire = "Nodes", type = "[]byte" },
+  { name = "Nodes", wire = "Nodes", type = "[]uint8", evidence = "NUMA node IDs, one byte each: raw bytes in msgpack (a1 00 in fixtures/wire/rpc/nomad-2.0.7/conns/000.c2s), a number list in the API JSON ([0], 8 times in fixtures/api/recorded); Rust type ronin_structs::numa::NumaNodes (xtask structs-gen)" },
   { name = "OverrideTotalCompute", wire = "OverrideTotalCompute", type = "uint64" },
   { name = "OverrideWithholdCompute", wire = "OverrideWitholdCompute", type = "uint64", evidence = "wire key spelled as Nomad sends it" },
 ]

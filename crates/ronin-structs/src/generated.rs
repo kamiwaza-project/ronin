@@ -6441,9 +6441,9 @@ pub struct NumaTopology {
     /// Wire key `Distances`, Go type `interface{}`.
     #[serde(rename = "Distances")]
     pub distances: Opaque,
-    /// Wire key `Nodes`, Go type `[]byte`.
+    /// Wire key `Nodes`, Go type `[]uint8`.
     #[serde(rename = "Nodes")]
-    pub nodes: Option<Bytes>,
+    pub nodes: Option<crate::numa::NumaNodes>,
     /// Wire key `OverrideTotalCompute`, Go type `uint64`.
     #[serde(rename = "OverrideTotalCompute")]
     pub override_total_compute: u64,

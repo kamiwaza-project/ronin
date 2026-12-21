@@ -118,42 +118,6 @@ fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> T {
     serde_json::from_value(v.clone()).unwrap()
 }
 
-/// Known deviations from the recordings, by JSON pointer below a node:
-/// left out of decoding and of the comparison, each with its reason.
-pub const NODE_DEVIATIONS: &[(&str, &str)] = &[(
-    "/NodeResources/Processors/Topology/Nodes",
-    "a raw bitmap on msgpack, a number list in the API JSON; the mapping is \
-     not documented (plan Q18)",
-)];
-
-/// `v` without the value at `pointer` (`/a/b/c`), if there is one.
-pub fn remove_pointer(v: &mut Value, pointer: &str) {
-    let Some((parent, key)) = pointer.rsplit_once('/') else {
-        return;
-    };
-    let target = if parent.is_empty() {
-        Some(v)
-    } else {
-        v.pointer_mut(parent)
-    };
-    if let Some(Value::Object(m)) = target {
-        m.remove(key);
-    }
-}
-
-/// `v` (a node, or a list of nodes) without the [`NODE_DEVIATIONS`].
-pub fn without_node_deviations(v: &mut Value) {
-    let nodes: Vec<&mut Value> = match v {
-        Value::Array(a) => a.iter_mut().collect(),
-        other => vec![other],
-    };
-    for node in nodes {
-        for (pointer, _) in NODE_DEVIATIONS {
-            remove_pointer(node, pointer);
-        }
-    }
-}
-
 /// A write into a transaction.
 type Write = Box<dyn FnOnce(&mut Txn<'_>)>;
 
@@ -231,11 +195,9 @@ impl Recorded {
         self.at(d.modify_index, Box::new(move |t| t.upsert_deployment(d)))
     }
 
-    /// The node at `pointer` in `step` (without [`NODE_DEVIATIONS`]).
+    /// The node at `pointer` in `step`.
     pub fn node(self, step: &str, pointer: &str) -> Self {
-        let mut v = self.object(step, pointer);
-        without_node_deviations(&mut v);
-        let node: Node = decode(&v);
+        let node: Node = decode(&self.object(step, pointer));
         self.at(node.modify_index, Box::new(move |t| t.upsert_node(node)))
     }
 
@@ -243,9 +205,7 @@ impl Recorded {
     /// own `ModifyIndex` (for a table index the recording shows without
     /// the write that set it).
     pub fn node_at(self, step: &str, pointer: &str, index: u64) -> Self {
-        let mut v = self.object(step, pointer);
-        without_node_deviations(&mut v);
-        let node: Node = decode(&v);
+        let node: Node = decode(&self.object(step, pointer));
         self.at(index, Box::new(move |t| t.upsert_node(node)))
     }
 
