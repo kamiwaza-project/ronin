@@ -7,7 +7,7 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
 
 | Path | Contents |
 |---|---|
-| `recorded/*.json` | One scenario per file (schema below). None yet: the suite then passes (with `--nocapture` it prints `compat-sched: no recordings`). |
+| `recorded/*.json` | One scenario per file (schema below), recorded by `record.sh` from `scenarios/*.toml` and `jobs/`. The suite fails when a scenario it expects is missing. |
 | `deviations.toml` | Accepted differences. Unlisted differences fail the suite, and so do listed ones that no longer happen. |
 
 ## Recording schema

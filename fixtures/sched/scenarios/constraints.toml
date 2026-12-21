@@ -1,0 +1,39 @@
+# One job per step, each with one constraint on the two default-pool nodes
+# (fixtures/sched/README.md; client meta in devenv/reference/). The last is
+# unsatisfiable and fails with ConstraintFiltered.
+name = "constraints"
+deterministic = true
+runs = 1
+source = "https://developer.hashicorp.com/nomad/docs/job-specification/constraint"
+
+[[step]]
+name = "eq"
+job = "constraints-eq.json"
+
+[[step]]
+name = "ne"
+job = "constraints-ne.json"
+
+[[step]]
+name = "regexp"
+job = "constraints-regexp.json"
+
+[[step]]
+name = "version"
+job = "constraints-version.json"
+
+[[step]]
+name = "set-contains"
+job = "constraints-set-contains.json"
+
+[[step]]
+name = "is-set"
+job = "constraints-is-set.json"
+
+[[step]]
+name = "class"
+job = "constraints-class.json"
+
+[[step]]
+name = "unsatisfiable"
+job = "constraints-unsatisfiable.json"

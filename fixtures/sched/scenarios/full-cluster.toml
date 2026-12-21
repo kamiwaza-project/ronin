@@ -1,0 +1,10 @@
+# A job that needs 4096 MB fits on no node (2048 MB each): one queued
+# allocation, every node of the pool exhausted on memory.
+name = "full-cluster"
+deterministic = true
+runs = 5
+source = "https://developer.hashicorp.com/nomad/docs/concepts/scheduling/how-scheduling-works"
+
+[[step]]
+name = "register"
+job = "full-cluster-big.json"

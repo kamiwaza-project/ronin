@@ -1,0 +1,10 @@
+# Count 3 with distinct_hosts on the two default-pool nodes: one
+# allocation on each, the third fails.
+name = "distinct-hosts"
+deterministic = true
+runs = 5
+source = "https://developer.hashicorp.com/nomad/docs/job-specification/constraint#distinct_hosts"
+
+[[step]]
+name = "register"
+job = "distinct-hosts-web.json"

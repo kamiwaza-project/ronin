@@ -1,0 +1,10 @@
+# A sysbatch job runs once on every eligible node of its pool: sched-client1
+# and sched-client2.
+name = "sysbatch"
+deterministic = true
+runs = 5
+source = "https://developer.hashicorp.com/nomad/docs/schedulers#system-batch"
+
+[[step]]
+name = "register"
+job = "sysbatch-batch.json"

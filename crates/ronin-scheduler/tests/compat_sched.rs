@@ -506,10 +506,38 @@ fn a_deterministic_step_whose_runs_disagree_on_nodes_is_unstable() {
     assert!(r.passed.is_empty());
 }
 
+/// `fixtures/sched`.
+fn corpus() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sched")
+}
+
+/// The scenarios `fixtures/sched/recorded` must hold.
+const SCENARIOS: [&str; 8] = [
+    "binpack",
+    "constraints",
+    "destructive-update",
+    "distinct-hosts",
+    "full-cluster",
+    "pools-and-datacenters",
+    "sysbatch",
+    "system-mixed",
+];
+
+// req: SCH-004 (the scenario corpus is recorded: no vacuous pass)
+#[test]
+fn the_corpus_is_recorded() {
+    let recorded = corpus().join("recorded");
+    let missing: Vec<&str> = SCENARIOS
+        .into_iter()
+        .filter(|name| !recorded.join(format!("{name}.json")).is_file())
+        .collect();
+    assert!(missing.is_empty(), "not recorded: {missing:?}");
+}
+
 // req: SCH-004 (the scenario corpus at parity)
 #[test]
 fn compat_sched_corpus() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sched");
+    let root = corpus();
     let deviations = load_deviations(&root.join("deviations.toml")).unwrap();
     let reports = suite(&root.join("recorded"), &deviations).unwrap();
     let orphans = orphaned(&deviations, &reports);
@@ -517,10 +545,7 @@ fn compat_sched_corpus() {
         orphans.is_empty(),
         "deviations without a recording: {orphans:#?}"
     );
-    if reports.is_empty() {
-        println!("compat-sched: no recordings");
-        return;
-    }
+    assert!(!reports.is_empty(), "compat-sched: no recordings");
     for r in &reports {
         for s in &r.unstable {
             println!(

@@ -1,0 +1,1 @@
+{"Job": {"ID": "p-dc3", "Name": "p-dc3", "Type": "service", "Datacenters": ["dc3"], "NodePool": "default", "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["86400"]}, "Resources": {"CPU": 100, "MemoryMB": 64}}]}]}}

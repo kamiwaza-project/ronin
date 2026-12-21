@@ -1,0 +1,10 @@
+# A system job in pool all: sched-client1 and sched-client2 run it;
+# sched-client3 has no raw_exec and is filtered.
+name = "system-mixed"
+deterministic = true
+runs = 5
+source = "https://developer.hashicorp.com/nomad/docs/schedulers#system"
+
+[[step]]
+name = "register"
+job = "system-mixed-sys.json"

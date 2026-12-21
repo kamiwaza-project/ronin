@@ -1,0 +1,27 @@
+# Datacenters and node pools: dc1, a d*2 glob, pool all in dc2 (sched-client3
+# lacks raw_exec), pool edge (only sched-client3: fails on the driver) and
+# dc3 (no node).
+name = "pools-and-datacenters"
+deterministic = true
+runs = 1
+source = "https://developer.hashicorp.com/nomad/docs/concepts/node-pools"
+
+[[step]]
+name = "dc1"
+job = "pools-dc1.json"
+
+[[step]]
+name = "dc-glob"
+job = "pools-dc-glob.json"
+
+[[step]]
+name = "all-dc2"
+job = "pools-all-dc2.json"
+
+[[step]]
+name = "edge"
+job = "pools-edge.json"
+
+[[step]]
+name = "dc3"
+job = "pools-dc3.json"

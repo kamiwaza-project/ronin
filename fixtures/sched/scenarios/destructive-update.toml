@@ -1,0 +1,14 @@
+# A job pinned to sched-client1, then the same job with new args: a
+# destructive update stops the old allocation and places one new one.
+name = "destructive-update"
+deterministic = true
+runs = 1
+source = "https://developer.hashicorp.com/nomad/docs/job-specification/update"
+
+[[step]]
+name = "register"
+job = "destructive-update-v1.json"
+
+[[step]]
+name = "change"
+job = "destructive-update-v2.json"

@@ -1,0 +1,1 @@
+{"Job": {"ID": "c-eq", "Name": "c-eq", "Type": "service", "Datacenters": ["*"], "NodePool": "default", "Constraints": [{"LTarget": "${meta.rack}", "RTarget": "r1", "Operand": "="}], "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec", "Config": {"command": "/bin/sleep", "args": ["86400"]}, "Resources": {"CPU": 100, "MemoryMB": 64}}]}]}}
