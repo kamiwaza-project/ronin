@@ -279,7 +279,7 @@ impl Client {
 
 /// `url` with its host replaced by `-tls-server-name`, so the certificate
 /// is verified against that name; [`Client::new`] pins the name to the
-/// address's sockets (R4, `docs/protocol/cli.md`, "TLS server name"). Only
+/// address's sockets (R4, `docs/protocol/cli.md`, "Rulings (C6)"). Only
 /// for `https` and a name that is a domain.
 // shortcut: an IP literal or invalid name is not applied, so the address's host is verified (fails closed); pin IPs with a custom verifier if one is needed.
 fn server_name_url(url: &Url, name: Option<&str>) -> Option<Url> {
