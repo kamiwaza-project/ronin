@@ -530,15 +530,10 @@ mod tests {
 
     #[test]
     fn unbuilt_commands_say_so() {
-        for args in [
-            &["ronin", "status", "web"][..],
-            &["ronin", "node", "status", "web"],
-        ] {
-            let (code, out, err) = run_args(args);
-            assert_eq!(code, Outcome::Exit(1), "{args:?}");
-            assert_eq!(out, "");
-            assert_eq!(err, format!("{}\n", commands::ERR_NOT_BUILT));
-        }
+        let (code, out, err) = run_args(&["ronin", "status", "web"]);
+        assert_eq!(code, Outcome::Exit(1));
+        assert_eq!(out, "");
+        assert_eq!(err, format!("{}\n", commands::ERR_NOT_BUILT));
     }
 
     #[test]

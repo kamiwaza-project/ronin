@@ -3,7 +3,7 @@
 //!
 //! C1 builds the lists: `status` and `job status` without an ID, `eval
 //! list` and `node status` without an ID. C2 builds the job reads, C3 the
-//! job writes. What later milestones build answers [`ERR_NOT_BUILT`] until
+//! job writes, C4 the node commands. What later milestones build answers [`ERR_NOT_BUILT`] until
 //! then.
 
 mod alloc_status;
@@ -62,7 +62,10 @@ pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
 pub use job_stop::{ERR_STOPPING, job_stop};
 pub use job_validate::{ERR_VALIDATING, VALIDATION_ERRORS, VALIDATION_OK, job_validate};
 pub use jobspec::{ERR_JOB_STRUCT, ERR_PARSE_JSON, UNEXPECTED_EOF};
-pub use node_status::{ERR_QUERYING_NODES, HINT_NODES, node_status};
+pub(crate) use node_status::node_table;
+pub use node_status::{
+    ERR_NO_CLIENT, ERR_NODE_ARGS, ERR_QUERYING_NODES, HINT_NODE, HINT_NODES, NO_ALLOCS, node_status,
+};
 pub use status::status;
 pub(crate) use status::{date, job_table};
 
@@ -512,6 +515,14 @@ pub struct NodeStatusArgs {
     /// Print the nodes through a Go template.
     #[arg(long = "t", value_name = "template")]
     pub template: Option<String>,
+    /// Show one node without its resources and events.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub short: Option<bool>,
+    /// Show the node of the agent asked.
+    #[arg(long = "self", num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub this: Option<bool>,
     /// The node, by ID or prefix.
     #[arg(value_name = "node")]
     pub args: Vec<String>,
@@ -1212,6 +1223,199 @@ pub(crate) mod tests {
         let (code, out, err) = ronin(&["alloc", "status", "0123"], vec![ALLOC_STUB, ALLOC]);
         assert_eq!((code, err.as_str()), (Exit(0), ""));
         assert!(out.contains("Recent Events:"), "{out}");
+    }
+
+    const NODE_STUB: &str = r#"[{"ID":"0123456789abcdef"}]"#;
+    const NODE: &str = r#"{"ID":"0123456789abcdef","Name":"n1","NodePool":"default","Datacenter":"dc1","Drain":false,"SchedulingEligibility":"eligible","Status":"ready","HostVolumes":{"b":{},"a":{}},"Drivers":{"raw_exec":{"Detected":true,"Healthy":false},"exec":{"Detected":true,"Healthy":true},"qemu":{"Detected":false,"Healthy":true}},"Events":[{"Message":"Node registered","Subsystem":"Cluster","Timestamp":"2000-01-01T00:00:00Z"},{"Message":"m","Subsystem":"Drain","Timestamp":"2000-01-01T00:00:01Z","Details":{"k":"v"}}],"NodeResources":{"Cpu":{"CpuShares":4000},"Memory":{"MemoryMB":1024},"Disk":{"DiskMB":2048}},"Attributes":{"unique.storage.volume":"overlay"},"Meta":{"m":"1"}}"#;
+    const NODE_ALLOCS: &str = r#"[{"ID":"a1234567-0000","NodeID":"0123456789abcdef","TaskGroup":"g","JobVersion":0,"DesiredStatus":"run","ClientStatus":"running","CreateIndex":2,"CreateTime":0,"ModifyTime":0,"Resources":{"CPU":100,"MemoryMB":64,"DiskMB":300}},{"ID":"b1234567-0000","ClientStatus":"complete","CreateIndex":1,"Resources":{"CPU":7,"MemoryMB":7,"DiskMB":7}}]"#;
+    const HOST_STATS: &str =
+        r#"{"Uptime":3725,"CPUTicksConsumed":12.4,"Memory":{"Used":1048576,"Total":2147483648}}"#;
+    const ALLOC_STATS: &str =
+        r#"{"ResourceUsage":{"CpuStats":{"TotalTicks":3},"MemoryStats":{"RSS":2097152}}}"#;
+    const NODE_KEYS: &str = "ID              = 0123456789abcdef\n\
+                             Name            = n1\n\
+                             Node Pool       = default\n\
+                             Class           = <none>\n\
+                             DC              = dc1\n\
+                             Drain           = false\n\
+                             Eligibility     = eligible\n\
+                             Status          = ready\n\
+                             CSI Controllers = <none>\n\
+                             CSI Drivers     = <none>\n";
+
+    /// `ronin node status <args>` in UTC with hints on.
+    fn node(args: &[&str], bodies: Vec<&'static str>) -> (Outcome, String, String) {
+        let addr = serve(bodies);
+        let args: Vec<&str> = ["node", "status"].iter().chain(args).copied().collect();
+        ronin_env(&args, &|k| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "TZ" => Some("UTC".into()),
+            _ => None,
+        })
+    }
+
+    // req: CLI-003 (node status <id>: every section, sums over the live
+    // allocations, cli-nodes/node-status, node-status-alloc)
+    #[test]
+    fn node_status_sections() {
+        let (code, out, err) = node(
+            &["0123"],
+            vec![NODE_STUB, NODE, NODE_ALLOCS, HOST_STATS, ALLOC_STATS, "{}"],
+        );
+        assert_eq!(code, Exit(0), "{err}");
+        let head = format!(
+            "{NODE_KEYS}Uptime          = 1h2m5s\n\
+             Host Volumes    = a,b\n\
+             Host Networks   = <none>\n\
+             CSI Volumes     = <none>\n\
+             Driver Status   = exec\n\n\
+             Node Events\n\
+             Time                  Subsystem  Message\n\
+             2000-01-01T00:00:01Z  Drain      m\n\
+             2000-01-01T00:00:00Z  Cluster    Node registered\n\n\
+             Allocated Resources\n\
+             CPU           Memory          Disk             Alloc Count\n\
+             100/4000 MHz  64 MiB/1.0 GiB  300 MiB/2.0 GiB  1\n\n\
+             Allocation Resource Utilization\n\
+             CPU         Memory\n\
+             3/4000 MHz  2.0 MiB/1.0 GiB\n\n\
+             Host Resource Utilization\n\
+             CPU          Memory           Disk\n\
+             12/4000 MHz  1.0 MiB/2.0 GiB  (overlay)\n\n\
+             Allocations\n\
+             ID        Node ID   Task Group  Version  Desired  Status    Created"
+        );
+        assert!(out.starts_with(&head), "{out}");
+        assert!(out.contains("\na1234567  01234567  g "), "{out}");
+        assert!(out.contains("\nb1234567 "), "{out}");
+        assert!(out.contains(" complete "), "{out}");
+        assert!(err.ends_with("/ui/clients/0123456789abcdef\n"), "{err}");
+    }
+
+    // req: CLI-002 (node status prints the server-side sections when the
+    // client's stats fail, and leaves out the host section and the Uptime;
+    // CLI core plan Q20)
+    #[test]
+    fn client_stats_failing() {
+        let fail = "HTTP/1.1 500 x\r\nno client";
+        let (code, out, err) = node(
+            &["0123"],
+            vec![NODE_STUB, NODE, NODE_ALLOCS, fail, fail, "{}"],
+        );
+        assert_eq!(code, Exit(0), "{err}");
+        assert!(out.starts_with(NODE_KEYS), "{out}");
+        assert!(!out.contains("Uptime"), "{out}");
+        assert!(!out.contains("Host Resource Utilization"), "{out}");
+        assert!(
+            out.contains("Allocation Resource Utilization\nCPU         Memory\n0/4000 MHz  0 B/1.0 GiB\n\nAllocations\n"),
+            "{out}"
+        );
+        assert!(
+            err.contains("View client details and metrics in the Web UI"),
+            "{err}"
+        );
+        assert!(err.ends_with("/ui/clients/0123456789abcdef\n"), "{err}");
+    }
+
+    // req: CLI-003 (node status -verbose and -short, cli-nodes/node-status-verbose,
+    // node-status-short)
+    #[test]
+    fn node_status_verbose_and_short() {
+        let (code, out, _) = node(
+            &["-verbose", "0123"],
+            vec![NODE_STUB, NODE, "[]", HOST_STATS, "{}"],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(out.starts_with(&format!("{NODE_KEYS}Uptime          = 1h2m5s\n\nDrivers\nDriver    Detected  Healthy  Message  Time\nexec      true      true     <none>   \n")), "{out}");
+        assert!(
+            out.contains("Message          Details\n2000-01-01T00:00:01Z  Drain      m "),
+            "{out}"
+        );
+        assert!(
+            out.contains(" k: v\n2000-01-01T00:00:00Z  Cluster    Node registered  <none>\n"),
+            "{out}"
+        );
+        assert!(out.ends_with("Allocations\nNo allocations placed\n\nAttributes\nunique.storage.volume = overlay\n\nMeta\nm = 1\n"), "{out}");
+        let (code, out, err) = node(&["-short", "0123"], vec![NODE_STUB, NODE, "[]", "{}"]);
+        assert_eq!(code, Exit(0), "{err}");
+        assert_eq!(
+            out,
+            format!(
+                "{NODE_KEYS}Host Volumes    = a,b\nHost Networks   = <none>\nCSI Volumes     = <none>\nDrivers         = exec\n\nAllocations\nNo allocations placed\n"
+            )
+        );
+        assert!(err.ends_with("/ui/clients/0123456789abcdef\n"), "{err}");
+    }
+
+    // req: CLI-001 (node status -self looks up the agent's node,
+    // stats.client.node_id of /v1/agent/self, fixtures/api agent recording;
+    // an agent without a client fails, CLI core plan Q20)
+    #[test]
+    fn node_status_self() {
+        let agent = r#"{"stats":{"client":{"node_id":"0123456789abcdef"}}}"#;
+        let (code, out, _) = node(&["-self", "-short"], vec![agent, NODE_STUB, NODE, "[]"]);
+        assert_eq!(code, Exit(0));
+        assert!(out.starts_with(NODE_KEYS), "{out}");
+        let (code, out, err) = node(&["-self"], vec![r#"{"stats":"<volatile>"}"#]);
+        assert_eq!((code, out.as_str()), (Exit(1), ""));
+        assert_eq!(err, "Error: the agent runs no client node\n");
+        let (code, _, err) = node(&["-self"], vec!["HTTP/1.1 500 x\r\ndown"]);
+        assert_eq!(code, Exit(1));
+        assert!(
+            err.starts_with("Error: the agent runs no client node: Unexpected response code: 500"),
+            "{err}"
+        );
+    }
+
+    // req: CLI-002 (node status <id>: argument count, format flags, failed
+    // reads, -json and -t of the node, cli-nodes/node-status-template)
+    #[test]
+    fn node_status_errors_and_formats() {
+        let (code, _, err) = node(&["a", "b"], vec![]);
+        assert_eq!(code, Exit(1));
+        assert_eq!(
+            err,
+            "This command takes either no arguments or one: <node>\n"
+        );
+        let (code, _, err) = node(&["-self", "a"], vec![]);
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("This command takes"), "{err}");
+        let (code, _, err) = node(&["-json", "-t", "x", "a"], vec![]);
+        assert_eq!(
+            (code, err.as_str()),
+            (
+                Exit(1),
+                "Both json and template formatting are not allowed\n"
+            )
+        );
+        let (code, _, err) = node(
+            &["0123"],
+            vec![NODE_STUB, "HTTP/1.1 404 x\r\nnode not found"],
+        );
+        assert_eq!(code, Exit(1));
+        assert!(
+            err.starts_with("Error querying nodes: Unexpected response code: 404"),
+            "{err}"
+        );
+        let (code, _, err) = node(&["0123"], vec![NODE_STUB, NODE, "HTTP/1.1 500 x\r\nx"]);
+        assert_eq!(code, Exit(1));
+        assert!(
+            err.starts_with("Error querying nodes: Unexpected response code: 500"),
+            "{err}"
+        );
+        let (code, out, err) = node(&["-t", "{{.Name}}", "0123"], vec![NODE_STUB, NODE]);
+        assert_eq!((code, out.as_str(), err.as_str()), (Exit(0), "n1\n", ""));
+        let (code, _, err) = node(&["-t", "{{", "0123"], vec![NODE_STUB, NODE]);
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error formatting the data:"), "{err}");
+        let (code, _, err) = node(&["0000"], vec!["[]"]);
+        assert_eq!(
+            (code, err.as_str()),
+            (Exit(1), "No node(s) with prefix \"0000\" found\n")
+        );
+        let (code, _, err) = node(&["-ca-cert=/nonexistent", "a"], vec![]);
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error initializing client:"), "{err}");
     }
 
     // req: CLI-001 (a stub without a Namespace sends no empty namespace=;

@@ -1,4 +1,4 @@
-//! Looking a job, allocation or evaluation up by ID prefix
+//! Looking a job, allocation, evaluation or node up by ID prefix
 //! (`docs/protocol/cli.md`, "Prefixes (Q13)").
 //!
 //! The one ID that equals the prefix wins over longer matches
@@ -14,7 +14,9 @@ use jiff::tz::TimeZone;
 use ronin_api::Client;
 use serde_json::Value;
 
-use crate::commands::{ERR_QUERYING_JOBS, cell, date, eval_table, job_table};
+use crate::commands::{
+    ERR_QUERYING_JOBS, ERR_QUERYING_NODES, cell, date, eval_table, job_table, node_table,
+};
 use crate::output::{ago, columns, short_id};
 use crate::report;
 
@@ -28,6 +30,14 @@ pub const ERR_NO_ALLOC: &str = "No allocation(s) with prefix or id";
 /// No evaluation matches; followed by the quoted prefix and `found`
 /// (`cli-alloc-eval/eval-status-no-match`).
 pub const ERR_NO_EVAL: &str = "No evaluation(s) with prefix or id";
+/// No node matches; followed by the quoted prefix and `found`
+/// (`cli-nodes/node-status-no-match`: `prefix`, not `prefix or ID`).
+pub const ERR_NO_NODE: &str = "No node(s) with prefix";
+/// Before the node table of an ambiguous prefix, on stderr.
+///
+/// Provisional (CLI core plan Q20): the dev reference has one node, so an
+/// ambiguous node prefix is unrecorded; this follows `eval status`.
+pub const MULTIPLE_NODES: &str = "Prefix matched multiple nodes";
 /// Before the allocation table of an ambiguous prefix
 /// (`cli-alloc-eval/alloc-status-ambiguous`).
 pub const MULTIPLE_ALLOCS: &str = "Prefix matched multiple allocations";
@@ -128,6 +138,21 @@ pub async fn eval_id(client: &Client, prefix: &str) -> Result<(String, String), 
         let table = eval_table(&newest_first(evals), false);
         CliError::Failed(format!("{MULTIPLE_EVALS}\n\n{table}"))
     })
+}
+
+/// The node whose ID starts with `prefix`: `GET /v1/nodes?prefix=`, no
+/// `per_page` (`cli-nodes/node-status`). Several matches list the node
+/// table on stderr (provisional, [`MULTIPLE_NODES`]).
+///
+/// # Errors
+///
+/// No match, several, or a failed request: [`CliError::Failed`].
+pub async fn node_id(client: &Client, prefix: &str) -> Result<String, CliError> {
+    let nodes = list(client, "/v1/nodes", &[], prefix, ERR_QUERYING_NODES).await?;
+    pick(&nodes, prefix, ERR_NO_NODE, |nodes| {
+        CliError::Failed(format!("{MULTIPLE_NODES}\n\n{}", node_table(nodes, false)))
+    })
+    .map(|(id, _)| id)
 }
 
 /// `GET <path>` with `query` and the prefix (none when empty, as
@@ -238,7 +263,11 @@ pub(crate) fn alloc_table(
             id(a, "ID"),
             id(a, "NodeID"),
             cell(a, "TaskGroup"),
-            cell(a, "JobVersion"),
+            // Stubs carry JobVersion; full allocations (`cli-nodes/node-status-alloc`) their job's.
+            match a.get("JobVersion") {
+                Some(_) => cell(a, "JobVersion"),
+                None => cell(a.get("Job").unwrap_or(&Value::Null), "Version"),
+            },
             cell(a, "DesiredStatus"),
             cell(a, "ClientStatus"),
             when(a, "CreateTime"),
@@ -264,6 +293,7 @@ mod tests {
         Job,
         Alloc,
         Eval,
+        Node,
     }
 
     /// Looks `prefix` up against the agent at `addr`.
@@ -282,6 +312,7 @@ mod tests {
                 Kind::Job => job_id(&client, prefix, None, None, &TimeZone::UTC).await,
                 Kind::Alloc => alloc_id(&client, prefix).await,
                 Kind::Eval => eval_id(&client, prefix).await,
+                Kind::Node => node_id(&client, prefix).await.map(|id| (id, String::new())),
             }
         })
     }
@@ -362,6 +393,19 @@ mod tests {
         assert_eq!(got.unwrap(), ("<uuid:2>".into(), "default".into()));
         let (got, _) = recorded_lookup(Kind::Eval, "cli-alloc-eval", "eval-status");
         assert_eq!(got.unwrap(), ("<uuid:1>".into(), "default".into()));
+        let (got, _) = recorded_lookup(Kind::Node, "cli-nodes", "node-status");
+        assert_eq!(got.unwrap(), ("<uuid:1>".into(), String::new()));
+        // Two nodes list on stderr (provisional, Q20: one node recorded).
+        let addr = serve(vec![
+            r#"[{"ID":"ab12345678","Name":"a","NodePool":"default","Datacenter":"dc1","NodeClass":"","Drain":false,"SchedulingEligibility":"eligible","Status":"ready"},{"ID":"ab98765432","Name":"b"}]"#,
+        ]);
+        let table = "ID        Node Pool  DC   Name  Class   Drain  Eligibility  Status\n\
+                     ab123456  default    dc1  a     <none>  false  eligible     ready\n\
+                     ab987654                  b     <none>                      \n";
+        assert_eq!(
+            lookup(Kind::Node, &addr, "ab"),
+            Err(CliError::Failed(format!("{MULTIPLE_NODES}\n\n{table}")))
+        );
         // The same ID in two namespaces (`-namespace=*`) lists both (Q13, unrecorded).
         let twice = serde_json::json!([
             {"ID": "web", "Namespace": "a"},
@@ -386,6 +430,7 @@ mod tests {
             (Kind::Eval, "cli-alloc-eval", "eval-status-no-match"),
             (Kind::Alloc, "cli-alloc-eval", "alloc-status-missing"),
             (Kind::Eval, "cli-alloc-eval", "eval-status-missing"),
+            (Kind::Node, "cli-nodes", "node-status-no-match"),
         ] {
             let (got, step) = recorded_lookup(kind, scenario, step);
             let want = step["stderr"].as_str().unwrap().trim_end().to_owned();

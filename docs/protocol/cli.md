@@ -1,6 +1,6 @@
 # CLI
 
-Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3, built). The node commands (`node status <id>`, `node eligibility`, `node drain` and its monitor; C4, recorded, not built yet). Later commands follow in the same form: scenario, recording, then this document.
+Status: Phase 1 baseline for the global options, errors, hints and the list commands (`status`, `job status`, `eval list`, `node status`), and the recorded job reads (`job status <id>`, `job inspect`, `job history`, `job allocs`, `job deployments`, `alloc status`, `eval status`; C2, built). The job writes (`job validate`, `job plan`, `job run` and its monitor, `job eval`, `job scale`, `job revert`, `job stop`, `job dispatch`, `job periodic force`; C3, built). The node commands (`node status <id>`, built; `node eligibility`, `node drain` and its monitor; C4, recorded, not built yet). Later commands follow in the same form: scenario, recording, then this document.
 
 ## Sources (CR-1, CR-2)
 
@@ -325,6 +325,7 @@ No node request carries `namespace`; the lookup sends no `per_page`.
 - `-json`: the node, filled and dropped as `cli-json.toml` says; `-t '{{.Name}}'` prints `nomad-reference` (`cli-nodes/node-status-json`, `node-status-template`).
 - The hint: `View client details and metrics in the Web UI: <cli-addr>/ui/clients/<full id>`, also after `-self` and `-short` (`cli-nodes/node-status`).
 - No match: stderr `No node(s) with prefix "0000" found` (`prefix`, not `prefix or ID`), exit 1, after the lookup alone (`cli-nodes/node-status-no-match`).
+- `-self` takes the agent's node ID from `stats.client.node_id` of `GET /v1/agent/self` (recorded in `fixtures/api/recorded/agent.json`, scenario `agent`). `cli-nodes` masks the whole `stats` object as volatile, so its `node-status-self` step cannot replay until `cli-nodes` is recorded again with that key kept (`fixtures/cli/pending.toml`).
 
 #### `node eligibility`, `node drain`
 

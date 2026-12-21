@@ -310,9 +310,11 @@ fn resources(alloc: &Value, name: &str, stats: &Value) -> String {
 
 /// Bytes in binary units: `0 B`, `1.4 MiB`, `32 MiB` (one decimal below 10).
 ///
-/// Provisional (CLI core plan Q12): the used memory is masked in the
-/// recordings (`<measured>`); the limits print as recorded.
-fn ibytes(bytes: f64) -> String {
+/// Recorded whole: `0 B`, `32 MiB`, `300 MiB`, `12 GiB`, `92 GiB`
+/// (`cli-alloc-eval/alloc-status`, `cli-nodes/node-status-alloc`; 12 GiB is
+/// 11.6 rounded). Provisional (CLI core plan Q12, Q20): the one-decimal form,
+/// `KiB` and `TiB`; the used memory is masked in the recordings (`<measured>`).
+pub(super) fn ibytes(bytes: f64) -> String {
     let units = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes;
     let mut unit = 0;

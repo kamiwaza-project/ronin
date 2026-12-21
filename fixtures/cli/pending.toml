@@ -4,15 +4,7 @@
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
 [cli-nodes]
-node-status = "C4 Task 16"
-node-status-full-id = "C4 Task 16"
-node-status-verbose = "C4 Task 16"
-node-status-json = "C4 Task 16"
-node-status-template = "C4 Task 16"
-node-status-self = "C4 Task 16"
-node-status-short = "C4 Task 16"
-node-status-no-match = "C4 Task 16"
-node-status-alloc = "C4 Task 16"
+node-status-self = "C4: re-record cli-nodes; its volatile stats hide the agent's node ID"
 eligibility-disable = "C4 Task 17"
 eligibility-enable = "C4 Task 17"
 eligibility-both = "C4 Task 17"
