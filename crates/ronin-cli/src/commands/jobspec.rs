@@ -1,9 +1,9 @@
 //! The JSON job file of `job validate`, `job plan` and `job run`
 //! (`docs/protocol/cli.md`, "Job writes"; JSON jobspecs only, JS-003).
 
-use std::sync::LazyLock;
+use std::fmt::Write as _;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 use super::ERR_ONE_ARG;
 use crate::ERR_HCL;
@@ -22,68 +22,60 @@ pub const ERR_PARSE_JSON: &str = "Failed to parse JSON job:";
 /// Other syntax errors print `serde_json`'s text, provisional (Q17).
 pub const UNEXPECTED_EOF: &str = "unexpected EOF";
 
-/// The fields of the reference CLI's job types, each with the value it
-/// sends when the file leaves the field out, from the recorded request
-/// bodies (`cli-job-writes/validate-invalid`, `run-failing`).
+/// The fields of the reference CLI's job types in Go's order, from the
+/// recorded request bodies (`cli-job-writes/validate-invalid`,
+/// `run-failing`) and `job run -output` (`cli-phase1-flags/run-output`):
+/// each field sends `null` when the file leaves it out, or the JSON value
+/// after its `=`.
 ///
 /// Provisional (Q17, "Job files"): a field the recordings only show set
 /// sends `null` when left out; the types not listed here (and those not
 /// named in [`NESTED`]) go out as the file has them, and so do keys outside
 /// a listed type's fields.
-static GO_TYPES: LazyLock<Value> = LazyLock::new(|| {
-    json!({
-        "Job": {
-            "Region": null, "Namespace": null, "ID": null, "Name": null, "Type": null,
-            "Priority": null, "AllAtOnce": null, "Datacenters": null, "NodePool": null,
-            "Constraints": null, "Affinities": null, "TaskGroups": null, "Update": null,
-            "Multiregion": null, "Spreads": null, "Periodic": null,
-            "ParameterizedJob": null, "Reschedule": null, "Migrate": null, "Meta": null,
-            "UI": null, "Stop": null, "ParentID": null, "Dispatched": false,
-            "DispatchIdempotencyToken": null, "Payload": null, "ConsulNamespace": null,
-            "VaultNamespace": null, "NomadTokenID": null, "Status": null,
-            "StatusDescription": null, "Stable": null, "Version": null, "SubmitTime": null,
-            "CreateIndex": null, "ModifyIndex": null, "JobModifyIndex": null,
-            "VersionTag": null
-        },
-        "TaskGroup": {
-            "Name": null, "Count": null, "Constraints": null, "Affinities": null,
-            "Tasks": null, "Spreads": null, "Volumes": null, "RestartPolicy": null,
-            "Disconnect": null, "ReschedulePolicy": null, "EphemeralDisk": null,
-            "Update": null, "Migrate": null, "Networks": null, "Meta": null,
-            "Services": null, "ShutdownDelay": null, "MaxRunDuration": null,
-            "StopAfterClientDisconnect": null, "MaxClientDisconnect": null,
-            "Scaling": null, "Consul": null, "PreventRescheduleOnLost": null
-        },
-        "Task": {
-            "Name": null, "Driver": "", "User": "", "Lifecycle": null, "Config": null,
-            "Constraints": null, "Affinities": null, "Env": null, "Services": null,
-            "Resources": null, "RestartPolicy": null, "Meta": null, "KillTimeout": null,
-            "LogConfig": null, "Artifacts": null, "Vault": null, "Consul": null,
-            "Templates": null, "DispatchPayload": null, "VolumeMounts": null,
-            "Leader": false, "ShutdownDelay": 0, "KillSignal": "", "Kind": "",
-            "ScalingPolicies": null, "Secrets": null, "Identity": null, "Identities": null,
-            "Actions": null, "Schedule": null
-        },
-        "Resources": {
-            "CPU": null, "Cores": null, "MemoryMB": null, "MemoryMaxMB": null,
-            "DiskMB": null, "Networks": null, "Devices": null, "NUMA": null,
-            "SecretsMB": null, "IOPS": null
-        },
-        "UpdateStrategy": {
-            "Stagger": null, "MaxParallel": null, "HealthCheck": null,
-            "MinHealthyTime": null, "HealthyDeadline": null, "ProgressDeadline": null,
-            "Canary": null, "AutoRevert": null, "AutoPromote": null
-        },
-        "RestartPolicy": {
-            "Interval": null, "Attempts": null, "Delay": null, "Mode": null,
-            "RenderTemplates": null
-        },
-        "ReschedulePolicy": {
-            "Attempts": null, "Interval": null, "Delay": null, "DelayFunction": null,
-            "MaxDelay": null, "Unlimited": null
-        }
-    })
-});
+const GO_TYPES: &[(&str, &str)] = &[
+    (
+        "Job",
+        "Region Namespace ID Name Type Priority AllAtOnce Datacenters NodePool \
+         Constraints Affinities TaskGroups Update Multiregion Spreads Periodic \
+         ParameterizedJob Reschedule Migrate Meta UI Stop ParentID \
+         Dispatched=false DispatchIdempotencyToken Payload ConsulNamespace \
+         VaultNamespace NomadTokenID Status StatusDescription Stable Version \
+         SubmitTime CreateIndex ModifyIndex JobModifyIndex VersionTag",
+    ),
+    (
+        "TaskGroup",
+        "Name Count Constraints Affinities Tasks Spreads Volumes RestartPolicy \
+         Disconnect ReschedulePolicy EphemeralDisk Update Migrate Networks Meta \
+         Services ShutdownDelay MaxRunDuration StopAfterClientDisconnect \
+         MaxClientDisconnect Scaling Consul PreventRescheduleOnLost",
+    ),
+    (
+        "Task",
+        "Name Driver=\"\" User=\"\" Lifecycle Config Constraints Affinities Env \
+         Services Resources RestartPolicy Meta KillTimeout LogConfig Artifacts \
+         Vault Consul Templates DispatchPayload VolumeMounts Leader=false \
+         ShutdownDelay=0 KillSignal=\"\" Kind=\"\" ScalingPolicies Secrets \
+         Identity Identities Actions Schedule",
+    ),
+    (
+        "Resources",
+        "CPU Cores MemoryMB MemoryMaxMB DiskMB Networks Devices NUMA SecretsMB \
+         IOPS",
+    ),
+    (
+        "UpdateStrategy",
+        "Stagger MaxParallel HealthCheck MinHealthyTime HealthyDeadline \
+         ProgressDeadline Canary AutoRevert AutoPromote",
+    ),
+    (
+        "RestartPolicy",
+        "Interval Attempts Delay Mode RenderTemplates",
+    ),
+    (
+        "ReschedulePolicy",
+        "Attempts Interval Delay DelayFunction MaxDelay Unlimited",
+    ),
+];
 
 /// Which field of a type holds which type (a list holds it per item).
 const NESTED: &[(&str, &str, &str)] = &[
@@ -130,16 +122,18 @@ pub(super) fn read(json: Option<bool>, args: &[String]) -> Result<(String, Strin
 // shortcut: ASCII case folding only, and values keep their JSON type (Go
 // folds Unicode and refuses wrong types); upgrade once a recording shows either.
 fn shape(value: &Value, ty: &str) -> Value {
-    match (value, GO_TYPES.get(ty)) {
+    match (value, fields(ty)) {
         (Value::Array(items), _) => items.iter().map(|i| shape(i, ty)).collect(),
-        (Value::Object(given), Some(Value::Object(fields))) => {
+        (Value::Object(given), Some(fields)) => {
+            let fields: Map<String, Value> =
+                fields.map(|(name, zero)| (name.to_owned(), zero)).collect();
             let mut out = fields.clone();
             for (k, v) in given {
                 match fields.keys().find(|f| f.eq_ignore_ascii_case(k)) {
                     Some(f) if f != k && given.contains_key(f) => {}
                     Some(f) => {
-                        let v = match NESTED.iter().find(|n| n.0 == ty && n.1 == f) {
-                            Some(n) => shape(v, n.2),
+                        let v = match nested(ty, f) {
+                            Some(n) => shape(v, n),
                             None => v.clone(),
                         };
                         out.insert(f.clone(), v);
@@ -155,10 +149,72 @@ fn shape(value: &Value, ty: &str) -> Value {
     }
 }
 
+/// The fields of the Go type `ty` in Go's order, each with the value it
+/// sends when left out; `None` for a type [`GO_TYPES`] does not list.
+fn fields(ty: &str) -> Option<impl Iterator<Item = (&'static str, Value)>> {
+    let (_, list) = GO_TYPES.iter().find(|(t, _)| *t == ty)?;
+    Some(list.split_whitespace().map(|f| match f.split_once('=') {
+        Some((name, zero)) => (name, serde_json::from_str(zero).unwrap_or(Value::Null)),
+        None => (f, Value::Null),
+    }))
+}
+
+/// The type the field `field` of the type `ty` holds ([`NESTED`]).
+fn nested(ty: &str, field: &str) -> Option<&'static str> {
+    NESTED
+        .iter()
+        .find(|n| n.0 == ty && n.1 == field)
+        .map(|n| n.2)
+}
+
+/// `{"Job": <job>}` as `job run -output` prints it: indented by four
+/// spaces, the fields of the [`GO_TYPES`] in Go's order, other keys (Go
+/// maps) sorted (`cli-phase1-flags/run-output`).
+// shortcut: keys of unlisted struct types print sorted too; Go would keep their field order, check once recorded.
+pub(super) fn output(job: &Value) -> String {
+    let mut out = String::from("{\n    \"Job\": ");
+    go_ordered(&mut out, job, "Job", 1);
+    out.push_str("\n}\n");
+    out
+}
+
+/// Writes `v`, of the Go type `ty`, at `depth` levels of indent.
+fn go_ordered(out: &mut String, v: &Value, ty: &str, depth: usize) {
+    let (inner, outer) = ("    ".repeat(depth + 1), "    ".repeat(depth));
+    match v {
+        Value::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                out.push_str(if i == 0 { "\n" } else { ",\n" });
+                out.push_str(&inner);
+                go_ordered(out, item, ty, depth + 1);
+            }
+            let _ = write!(out, "\n{outer}]");
+        }
+        Value::Object(map) if !map.is_empty() => {
+            let order: Vec<&str> = fields(ty)
+                .map(|f| f.map(|(name, _)| name).collect())
+                .unwrap_or_default();
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            // A stable sort: keys outside the type's fields stay sorted, last.
+            entries.sort_by_key(|(k, _)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
+            out.push('{');
+            for (i, (k, child)) in entries.into_iter().enumerate() {
+                out.push_str(if i == 0 { "\n" } else { ",\n" });
+                let _ = write!(out, "{inner}{}: ", Value::from(k.as_str()));
+                go_ordered(out, child, nested(ty, k).unwrap_or(""), depth + 1);
+            }
+            let _ = write!(out, "\n{outer}}}");
+        }
+        _ => out.push_str(&v.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::output::recorded;
+    use serde_json::json;
 
     // req: JS-003 (the job goes out with every field of the reference's
     // types, unwrapped from {"Job": …}, as recorded)
@@ -179,6 +235,22 @@ mod tests {
             let sent: Value = serde_json::from_str(sent.as_str().unwrap()).unwrap();
             assert_eq!(job, sent["Job"], "{step}");
         }
+    }
+
+    // req: JS-003 (job run -output prints {"Job": …} with the listed
+    // types' fields in Go's order and other keys sorted after them;
+    // cli-phase1-flags/run-output)
+    #[test]
+    fn output_keeps_go_field_order() {
+        let jobs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/cli/jobs");
+        let (_, _, job) = read(Some(true), &[format!("{jobs}/run.json")]).unwrap();
+        let step = recorded::step("cli-phase1-flags", "run-output");
+        assert_eq!(output(&job), step["stdout"].as_str().unwrap());
+        let odd = json!({"Zed": [], "Meta": {}, "Alpha": [{"b": 1, "a": {}}, 2], "ID": "x"});
+        assert_eq!(
+            output(&odd),
+            "{\n    \"Job\": {\n        \"ID\": \"x\",\n        \"Meta\": {},\n        \"Alpha\": [\n            {\n                \"a\": {},\n                \"b\": 1\n            },\n            2\n        ],\n        \"Zed\": []\n    }\n}\n"
+        );
     }
 
     // req: JS-003 (types outside the recorded ones pass as given)

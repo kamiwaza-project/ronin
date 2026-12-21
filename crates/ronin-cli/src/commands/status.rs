@@ -6,7 +6,9 @@ use std::io::Write;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use ronin_api::Client;
 use serde_json::Value;
+use tokio::runtime::Runtime;
 
 use super::{
     AllocStatusArgs, ERR_NOT_BUILT, ERR_QUERYING_JOBS, ERR_STATUS_ARGS, Env, EvalStatusArgs,
@@ -15,7 +17,7 @@ use super::{
 };
 use crate::global::Global;
 use crate::lookup::ERR_SHORT_ID;
-use crate::output::columns;
+use crate::output::{NONE, columns, kv};
 use crate::report;
 
 /// Prefix of a failed search, followed by the error.
@@ -27,6 +29,13 @@ pub const ERR_SEARCHING: &str = "Error searching for the identifier:";
 /// No search context matches; followed by the quoted identifier
 /// (`cli-operator-status/status-no-match`).
 pub const ERR_UNRESOLVED: &str = "Unable to resolve ID:";
+
+/// Prefix of a failed namespace read after the search, followed by the
+/// error.
+///
+/// Provisional (CLI core plan Q22): unrecorded; it follows the recorded
+/// `Error querying jobs:`.
+pub const ERR_QUERYING_NAMESPACES: &str = "Error querying namespaces:";
 
 /// Before the matches of several IDs; followed by the quoted identifier
 /// (`cli-operator-status/status-two-contexts`).
@@ -43,7 +52,9 @@ pub fn status(a: &StatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn W
 
 /// `status <identifier>`: `PUT /v1/search` over every context, then the
 /// command of the one match (`docs/protocol/cli.md`, "`status
-/// <identifier>`"). No match, or more than one ID, ends after the search.
+/// <identifier>`"). No match, or more than one ID, ends after the search,
+/// unless the one context's IDs hold the identifier itself
+/// (`cli-phase1-flags/status-web-web2`: `web` beside `web2`).
 fn by_prefix(
     a: &StatusArgs,
     id: &str,
@@ -82,7 +93,9 @@ fn by_prefix(
     matches.sort_unstable();
     match matches.as_slice() {
         [] => report(err, &format!("{ERR_UNRESOLVED} {id:?}")),
-        [(ctx, ids)] if ids.len() == 1 => dispatch(a, ctx, id, env, out, err),
+        [(ctx, ids)] if ids.len() == 1 || ids.contains(&id) => {
+            dispatch(a, &conn, ctx, id, env, out, err)
+        }
         _ => {
             let mut text = format!("{MULTIPLE_MATCHES} {id:?}\n");
             for (ctx, ids) in &matches {
@@ -103,9 +116,11 @@ fn by_prefix(
 }
 
 /// Runs the command of the search context `ctx` on `id`, with `status`'s
-/// global options and `-verbose` (Q22).
+/// global options and `-verbose` (Q22); a namespace on the search's
+/// connection `conn`.
 fn dispatch(
     a: &StatusArgs,
+    conn: &(Runtime, Client),
     ctx: &str,
     id: &str,
     env: Env<'_>,
@@ -153,9 +168,67 @@ fn dispatch(
             };
             eval_status(&a, env, out, err)
         }
-        // Deployments, plugins, volumes, quotas, namespaces, …: C6 (Q22).
+        "namespaces" => namespace(conn, id, env, out, err),
+        // Deployments, plugins, volumes, quotas, …: not Phase 1 (R1, Q22).
         _ => report(err, ERR_NOT_BUILT),
     }
+}
+
+/// `status <namespace>`: `GET /v1/namespaces?prefix=<identifier>`, then the
+/// key block of the namespace named so, else of the only one; no hint
+/// (`cli-phase1-flags/status-namespace`, CLI core plan R1). Empty values
+/// read `<none>`, empty driver and network mode lists `*` when enabled.
+// shortcut: drivers are joined by ",", and the network modes always print `*` and `<none>` (their Capabilities keys are unrecorded); check once a recording sets them.
+fn namespace(
+    conn: &(Runtime, Client),
+    id: &str,
+    env: Env<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let query = [("prefix", id.to_owned())];
+    let list = match get_list(
+        &conn.0,
+        &conn.1,
+        "/v1/namespaces",
+        &query,
+        ERR_QUERYING_NAMESPACES,
+    ) {
+        Ok((list, _)) => list,
+        Err(e) => return report(err, &e),
+    };
+    let exact = list.iter().find(|n| cell(n, "Name") == id);
+    let ((Some(ns), _) | (None, [ns])) = (exact, list.as_slice()) else {
+        return report(err, &format!("{ERR_UNRESOLVED} {id:?}"));
+    };
+    let or = |text: String, empty: &str| {
+        if text.is_empty() {
+            empty.to_owned()
+        } else {
+            text
+        }
+    };
+    let drivers = |key: &str, empty: &str| {
+        let names: Vec<&str> = ns
+            .get("Capabilities")
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        or(names.join(","), empty)
+    };
+    let text = kv(&[
+        ("Name", cell(ns, "Name")),
+        ("Description", or(cell(ns, "Description"), NONE)),
+        ("Quota", or(cell(ns, "Quota"), NONE)),
+        ("Enabled Drivers", drivers("EnabledTaskDrivers", "*")),
+        ("Disabled Drivers", drivers("DisabledTaskDrivers", NONE)),
+        ("Enabled Network Modes", "*".to_owned()),
+        ("Disabled Network Modes", NONE.to_owned()),
+    ]);
+    finish(&text, None, conn, env, out, err)
 }
 
 /// The job list of `status` and `job status`, with a `Namespace` column
@@ -321,6 +394,48 @@ mod tests {
         assert!(err.starts_with(crate::commands::ERR_CLIENT), "{err}");
     }
 
+    // req: CLI-003 (a namespace match prints its key block: `<none>` for
+    // empty values, `*` for no enabled drivers; the named namespace, else
+    // the only one; cli-phase1-flags/status-namespace, CLI core plan R1)
+    #[test]
+    fn namespace_key_block() {
+        let found = r#"{"Matches":{"namespaces":["ns1"]}}"#;
+        let ns1 = r#"[{"Name":"ns10","Description":"x"},{"Name":"ns1","Capabilities":null,"Description":"","Quota":""}]"#;
+        assert_eq!(
+            by_prefix(None, "ns1", vec![found, ns1]),
+            (
+                0,
+                "Name                   = ns1\nDescription            = <none>\nQuota                  = <none>\n\
+                 Enabled Drivers        = *\nDisabled Drivers       = <none>\n\
+                 Enabled Network Modes  = *\nDisabled Network Modes = <none>\n"
+                    .to_owned(),
+                String::new()
+            )
+        );
+        let set = r#"[{"Name":"ns2","Description":"d","Quota":"q",
+            "Capabilities":{"EnabledTaskDrivers":["exec","docker"],"DisabledTaskDrivers":["java"]}}]"#;
+        let (code, out, _) = by_prefix(None, "ns", vec![found, set]);
+        assert_eq!(code, 0);
+        for line in [
+            "Name                   = ns2\n",
+            "Description            = d\n",
+            "Quota                  = q\n",
+            "Enabled Drivers        = exec,docker\n",
+            "Disabled Drivers       = java\n",
+        ] {
+            assert!(out.contains(line), "{out}");
+        }
+        for list in ["[]", r#"[{"Name":"a"},{"Name":"b"}]"#] {
+            assert_eq!(
+                by_prefix(None, "ns", vec![found, list]),
+                (1, String::new(), format!("{ERR_UNRESOLVED} \"ns\"\n"))
+            );
+        }
+        let (code, _, err) = by_prefix(None, "ns", vec![found, "{}"]);
+        assert_eq!(code, 1);
+        assert!(err.starts_with(ERR_QUERYING_NAMESPACES), "{err}");
+    }
+
     // req: CLI-002 (several matches list every context and pick none, IDs
     // of one context joined by `, `; a context with no command yet; a
     // one-character match of an evaluation, node or allocation is refused;
@@ -342,10 +457,20 @@ mod tests {
             by_prefix(None, "e", vec![evals]).2,
             "Multiple matches found for id \"e\"\n\nEvals:\ne1, e2\n"
         );
-        let ns = r#"{"Matches":{"namespaces":["default"]}}"#;
+        let deployment = r#"{"Matches":{"deployment":["de1"]}}"#;
         assert_eq!(
-            by_prefix(None, "de", vec![ns]),
+            by_prefix(None, "de", vec![deployment]),
             (1, String::new(), format!("{ERR_NOT_BUILT}\n"))
+        );
+        // Several IDs in one context, one of them the identifier itself:
+        // that one (cli-phase1-flags/status-web-web2); none: listed.
+        let jobs = r#"{"Matches":{"jobs":["web","web2"]}}"#;
+        let (code, _, err) = by_prefix(None, "web", vec![jobs]);
+        assert_eq!(code, 1);
+        assert!(err.contains("connection refused"), "{err}");
+        assert_eq!(
+            by_prefix(None, "we", vec![jobs]).2,
+            "Multiple matches found for id \"we\"\n\nJobs:\nweb, web2\n"
         );
         for ctx in ["allocs", "evals", "nodes"] {
             let body = format!(r#"{{"Matches":{{"{ctx}":["fab"]}}}}"#);

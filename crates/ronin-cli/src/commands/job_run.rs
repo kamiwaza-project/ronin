@@ -11,7 +11,7 @@ use super::{Env, JobRunArgs, cell, connect, jobspec};
 use crate::global::Global;
 use crate::monitor::monitor;
 use crate::output;
-use crate::report;
+use crate::{ERR_HCL, report};
 
 /// The first line of `-detach` (`cli-job-writes/run-detach`).
 pub const REGISTERED: &str = "Job registration successful";
@@ -43,11 +43,36 @@ pub const ERR_REGISTERING: &str = "Error registering the job:";
 /// and `EvalPriority` to the body, the public API docs' names, which no
 /// recording sends; an answer without an evaluation prints [`REGISTERED`]
 /// alone; the hint as [`job_page`] has it.
+///
+/// `-consul-namespace` and `-vault-namespace` set the job's
+/// `ConsulNamespace` and `VaultNamespace`, `-preserve-resources` adds
+/// `"PreserveResources": true`; `-output` prints the job and sends nothing
+/// (`cli-phase1-flags/run-*`). The HCL-only `-var`, `-var-file` and
+/// `-hcl2-strict` answer [`ERR_HCL`] before anything else (CLI core plan R2).
 pub fn job_run(a: &JobRunArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let (_, source, job) = match jobspec::read(a.json, &a.args) {
+    if !a.var.is_empty() || !a.var_file.is_empty() || a.hcl2_strict.is_some() {
+        return report(err, ERR_HCL);
+    }
+    let (_, source, mut job) = match jobspec::read(a.json, &a.args) {
         Ok(file) => file,
         Err(e) => return report(err, &e),
     };
+    if let Some(fields) = job.as_object_mut() {
+        for (key, flag) in [
+            ("ConsulNamespace", &a.consul_namespace),
+            ("VaultNamespace", &a.vault_namespace),
+        ] {
+            if let Some(ns) = flag {
+                fields.insert(key.to_owned(), ns.as_str().into());
+            }
+        }
+    }
+    if a.output == Some(true) {
+        return match write!(out, "{}", jobspec::output(&job)) {
+            Ok(()) => 0,
+            Err(e) => report(err, &e.to_string()),
+        };
+    }
     let conn = match connect(&a.global, env) {
         Ok(conn) => conn,
         Err(e) => return report(err, &e),
@@ -59,6 +84,7 @@ pub fn job_run(a: &JobRunArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn 
     let body: Map<String, Value> = [
         ("Submission", Some(submission)),
         ("Job", Some(job.clone())),
+        ("PreserveResources", on(a.preserve_resources)),
         ("Region", Some("".into())),
         ("Namespace", Some("".into())),
         ("SecretID", Some("".into())),

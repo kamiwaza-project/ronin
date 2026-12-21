@@ -785,6 +785,39 @@ fn hcl_file_refused_without_request() {
     }
 }
 
+// req: JS-003 (the HCL-only flags -var, -var-file and -hcl2-strict of job
+// run, and job inspect's -hcl and -with-vars, answer ERR_HCL with exit 1
+// before any request; CLI core plan R2)
+#[test]
+fn hcl_only_flags_refused_without_request() {
+    for args in [
+        &["job", "run", "-json", "-var", "a=b", "/jobs/web.json"][..],
+        &[
+            "job",
+            "run",
+            "-json",
+            "-var-file",
+            "v.hcl",
+            "/jobs/web.json",
+        ],
+        &["job", "run", "-json", "-hcl2-strict", "/jobs/web.json"],
+        &["run", "-json", "-detach", "-var=a=b", "/jobs/web.json"],
+        &["job", "inspect", "-hcl", "web"],
+        &["job", "inspect", "-with-vars", "web"],
+    ] {
+        assert_eq!(
+            without_agent(args),
+            (
+                ronin_cli::Outcome::Exit(1),
+                String::new(),
+                format!("{}\n", ronin_cli::ERR_HCL),
+                0
+            ),
+            "{args:?}"
+        );
+    }
+}
+
 // req: JS-003 (a job file that is no valid JSON prints the recorded parse
 // error with exit 1 and sends nothing, cli-job-writes/run-invalid-json)
 #[test]

@@ -119,13 +119,18 @@ type Line = (usize, &'static str, String);
 /// node's fields and objects follow it one level deeper (the job's at its
 /// level). Each line is indented two spaces per level, then its marker padded
 /// to the widest marker below the job line and a space (no padding when none
-/// has one); the job line pads its own marker.
+/// has one); the job line pads its own marker. A blank line separates task
+/// groups.
 fn tree(diff: &Value) -> String {
     let mut lines: Vec<Line> = Vec::new();
     if cell(diff, "Type") == "Edited" {
         details(&mut lines, 0, diff);
     }
-    for g in list(diff, "TaskGroups") {
+    for (i, g) in list(diff, "TaskGroups").enumerate() {
+        // Task groups are separated by a blank line (`cli-phase1-flags/plan-group`).
+        if i > 0 {
+            lines.push((0, "", String::new()));
+        }
         let counts: Vec<String> = g
             .get("Updates")
             .and_then(Value::as_object)
@@ -168,6 +173,10 @@ fn tree(diff: &Value) -> String {
     let mut text = format!("{}Job: {:?}\n", pad(job, job.len()), cell(diff, "ID"));
     let width = lines.iter().map(|l| l.1.len()).max().unwrap_or(0);
     for (depth, mark, line) in lines {
+        if line.is_empty() {
+            text.push('\n');
+            continue;
+        }
         let _ = writeln!(text, "{}{}{line}", "  ".repeat(depth), pad(mark, width));
     }
     text

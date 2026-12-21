@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::{
     ERR_ONE_ARG, Env, EvalStatusArgs, cell, connect,
     eval_list::placement_failures,
-    finish, formatted, get_value, newest,
+    finish, follow, formatted, get_value, newest,
     status::{date, nanos, time_zone},
 };
 use crate::lookup::{ERR_QUERYING_EVAL, alloc_table, eval_id};
@@ -22,7 +22,9 @@ use crate::report;
 pub const HINT_EVAL: &str = "View evaluation details in the Web UI";
 
 /// `eval status <eval>`: the evaluation's key block and sections; `-json`
-/// and `-t` the evaluation (`cli-alloc-eval/eval-status*`).
+/// and `-t` the evaluation (`cli-alloc-eval/eval-status*`); `-monitor`
+/// follows it as `job run` does, without a hint
+/// (`cli-phase1-flags/eval-status-monitor`).
 pub fn eval_status(
     a: &EvalStatusArgs,
     env: Env<'_>,
@@ -47,6 +49,10 @@ pub fn eval_status(
         Ok((id, _)) => id,
         Err(e) => return e.print(out, err),
     };
+    // shortcut: -monitor wins over -json and -t, unrecorded; check once recorded.
+    if a.monitor == Some(true) {
+        return follow(&conn, &id, a.verbose, env, out, err);
+    }
     let path = format!("/v1/evaluation/{id}");
     let related = [("related", "true".to_owned())];
     let eval = match get_value(rt, client, &path, &related, ERR_QUERYING_EVAL) {

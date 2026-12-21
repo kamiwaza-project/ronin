@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{ERR_JOB_ARG, ERR_QUERYING_JOB, Env, JobInspectArgs, finish, get_value, job_lookup};
 use crate::lookup::ns_query;
 use crate::output::{fill, go_json, render_typed};
-use crate::report;
+use crate::{ERR_HCL, report};
 
 /// The Go type `-t` runs over and names in its errors
 /// (`cli-job-reads/job-inspect-template`).
@@ -21,13 +21,18 @@ pub const ERR_NO_VERSION: &str = "Error: no version of the job is numbered";
 /// `job inspect <job>`: `{"Job": <job>}` as `-json` prints it; `-t` over the
 /// job itself; `-version` picks a version from the versions list
 /// (`cli-job-reads/job-inspect`, `job-inspect-template-id`,
-/// `job-inspect-version`). No hint.
+/// `job-inspect-version`); `-json` the job alone
+/// (`cli-phase1-flags/job-inspect-json`). No hint. `-hcl` and `-with-vars`
+/// answer [`ERR_HCL`] before any request (CLI core plan R2).
 pub fn job_inspect(
     a: &JobInspectArgs,
     env: Env<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    if a.hcl == Some(true) || a.with_vars == Some(true) {
+        return report(err, ERR_HCL);
+    }
     let [prefix] = a.args.as_slice() else {
         return report(err, ERR_JOB_ARG);
     };
@@ -61,6 +66,8 @@ pub fn job_inspect(
         let job = fill(&job, Some("Job"));
         match &a.template {
             Some(t) => render_typed(t, &job, JOB_TYPE),
+            // shortcut: -json with -t prints the template, unrecorded; check once recorded.
+            None if a.json == Some(true) => Ok(go_json(&job, None)),
             None => Ok(go_json(&json!({ "Job": job }), None)),
         }
     });

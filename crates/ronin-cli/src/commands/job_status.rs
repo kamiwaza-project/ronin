@@ -62,9 +62,9 @@ fn show(a: &JobStatusArgs, id: &str, env: Env<'_>, out: &mut dyn Write, err: &mu
     let tz = time_zone(env);
     let read = reader(&conn, &id, &ns);
     let text = if format == Format::Table {
-        table(&read, a.verbose == Some(true), &tz)
+        table(&read, a, &tz)
     } else {
-        read("", false)
+        read("", None)
             .and_then(|_| Ok(vec![job_json(&read)?]))
             .and_then(|data| aggregate(&data, &format))
     };
@@ -111,20 +111,18 @@ fn all_jobs(a: &JobStatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn 
     }
 }
 
-/// A read under `/v1/job/<id>`: the suffix, and whether it sends `all=false`.
-type Read<'a> = dyn Fn(&str, bool) -> Result<Value, CliError> + 'a;
+/// A read under `/v1/job/<id>`: the suffix, and the `all=` it sends, if any.
+type Read<'a> = dyn Fn(&str, Option<bool>) -> Result<Value, CliError> + 'a;
 
 /// The reads under `/v1/job/<id>`, with the namespace `ns`.
 fn reader<'a>(
     (rt, client): &'a (Runtime, Client),
     id: &'a str,
     ns: &'a str,
-) -> impl Fn(&str, bool) -> Result<Value, CliError> + 'a {
-    move |suffix: &str, all: bool| {
+) -> impl Fn(&str, Option<bool>) -> Result<Value, CliError> + 'a {
+    move |suffix: &str, all: Option<bool>| {
         let mut query = ns_query(ns);
-        if all {
-            query.push(("all", "false".to_owned()));
-        }
+        query.extend(all.map(|all| ("all", all.to_string())));
         get_value(
             rt,
             client,
@@ -137,13 +135,13 @@ fn reader<'a>(
 }
 
 /// The job view, from the reads in the recorded order: the job,
-/// allocations, evaluations, deployment and summary (`cli-job-reads/job-status`).
-fn table(read: &Read<'_>, verbose: bool, tz: &TimeZone) -> Result<String, CliError> {
-    let job = read("", false)?;
-    let allocs = read("/allocations", true)?;
-    let evals = read("/evaluations", false)?;
-    let deployment = read("/deployment", false)?;
-    let summary = read("/summary", false)?;
+/// allocations, evaluations, deployment and summary (`cli-job-reads/job-status`);
+/// `-short` reads and prints the job alone, `-evals` adds the evaluations
+/// as `-verbose` does, `-all-allocs` sends `all=true`
+/// (`cli-phase1-flags/job-status-short`, `job-status-evals`, `job-status-all-allocs`).
+fn table(read: &Read<'_>, a: &JobStatusArgs, tz: &TimeZone) -> Result<String, CliError> {
+    let verbose = a.verbose == Some(true);
+    let job = read("", None)?;
     let set = |key: &str| job.get(key).is_some_and(|v| !v.is_null()).to_string();
     let datacenters: Vec<String> = job
         .get("Datacenters")
@@ -166,6 +164,13 @@ fn table(read: &Read<'_>, verbose: bool, tz: &TimeZone) -> Result<String, CliErr
         ("Periodic", set("Periodic")),
         ("Parameterized", set("ParameterizedJob")),
     ])];
+    if a.short == Some(true) {
+        return Ok(blocks.concat());
+    }
+    let allocs = read("/allocations", Some(a.all_allocs == Some(true)))?;
+    let evals = read("/evaluations", None)?;
+    let deployment = read("/deployment", None)?;
+    let summary = read("/summary", None)?;
     let mut rows = vec![
         std::iter::once("Task Group")
             .chain(SUMMARY)
@@ -179,7 +184,7 @@ fn table(read: &Read<'_>, verbose: bool, tz: &TimeZone) -> Result<String, CliErr
             .collect()
     }));
     blocks.push(format!("Summary\n{}", columns(&rows)));
-    if verbose {
+    if verbose || a.evals == Some(true) {
         let mut rows = vec![
             [
                 "ID",
@@ -193,7 +198,7 @@ fn table(read: &Read<'_>, verbose: bool, tz: &TimeZone) -> Result<String, CliErr
         ];
         rows.extend(newest(&evals).iter().map(|e| {
             vec![
-                short_id(&cell(e, "ID"), true).to_owned(),
+                short_id(&cell(e, "ID"), verbose).to_owned(),
                 cell(e, "Priority"),
                 cell(e, "TriggeredBy"),
                 cell(e, "Status"),
@@ -229,10 +234,10 @@ const SUMMARY: [&str; 7] = [
 /// recorded order after the job: the summary, allocations, deployment and
 /// evaluations (`cli-job-reads/job-status-json`, `job-status-all-json`).
 fn job_json(read: &Read<'_>) -> Result<Value, CliError> {
-    let summary = read("/summary", false)?;
-    let allocs = read("/allocations", true)?;
-    let deployment = read("/deployment", false)?;
-    let evals = read("/evaluations", false)?;
+    let summary = read("/summary", None)?;
+    let allocs = read("/allocations", Some(false))?;
+    let deployment = read("/deployment", None)?;
+    let evals = read("/evaluations", None)?;
     Ok(json!({
         "Allocations": fill(&Value::Array(newest(&allocs)), Some("AllocListStub")),
         "Evaluations": fill(&Value::Array(newest(&evals)), Some("Evaluation")),

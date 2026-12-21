@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
 jiff.workspace = true
 ronin-api = { path = "../ronin-api" }

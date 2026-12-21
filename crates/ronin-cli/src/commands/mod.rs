@@ -50,18 +50,22 @@ pub use eval_list::{ERR_QUERYING_EVALS, HINT_EVALS, NO_EVALS, PAGINATED, eval_li
 pub use eval_status::{HINT_EVAL, eval_status};
 pub use job_allocs::job_allocs;
 pub use job_deployments::job_deployments;
-pub use job_dispatch::{DISPATCH_FILTER, DISPATCHED, ERR_DISPATCHING, job_dispatch};
+pub use job_dispatch::{
+    DISPATCH_FILTER, DISPATCHED, ERR_DISPATCH_ARGS, ERR_DISPATCHING, ERR_PAYLOAD, job_dispatch,
+};
 pub use job_eval::{CREATED_EVAL, ERR_EVALUATING, job_eval};
-pub use job_history::job_history;
+pub use job_history::{ERR_DIFF_WITHOUT_P, job_history};
 pub use job_inspect::job_inspect;
-pub use job_periodic::{ERR_FORCING, PERIODIC_FILTER, job_periodic_force};
+pub use job_periodic::{ERR_FORCING, FORCED, PERIODIC_FILTER, job_periodic_force};
 pub use job_plan::{
     ALL_PLACED, CHECK_INDEX_ADVICE, DRY_RUN, ERR_PLANNING, EXIT_PLAN_ERROR, FAILED_PLACEMENTS,
     job_plan,
 };
 pub use job_revert::{ERR_REVERT_ARGS, ERR_REVERTING, job_revert};
 pub use job_run::{ERR_REGISTERING, EVAL_ID, HINT_RUN, JOB_NOT_UPDATED, REGISTERED, job_run};
-pub use job_scale::{ERR_SCALE_ARGS, ERR_SCALING, SCALE_MESSAGE, job_scale};
+pub use job_scale::{
+    ERR_SCALE_ARGS, ERR_SCALE_GROUP, ERR_SCALING, SCALE_MESSAGE, SCALED, job_scale,
+};
 pub use job_status::{ERR_QUERYING_JOB, HINT_JOB, JOB_JSON_TYPE, job_status};
 pub use job_stop::{ERR_STOPPING, job_stop};
 pub use job_validate::{ERR_VALIDATING, VALIDATION_ERRORS, VALIDATION_OK, job_validate};
@@ -171,6 +175,18 @@ pub struct JobStatusArgs {
     /// Print the job through a Go template.
     #[arg(long = "t", value_name = "template")]
     pub template: Option<String>,
+    /// Add the job's evaluations to the view.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub evals: Option<bool>,
+    /// Include allocations of earlier jobs with the same ID.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub all_allocs: Option<bool>,
+    /// Show the job's key block alone.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub short: Option<bool>,
     /// The job, by ID or prefix.
     #[arg(value_name = "job")]
     pub args: Vec<String>,
@@ -244,6 +260,18 @@ pub struct JobInspectArgs {
     /// Print the job through a Go template.
     #[arg(long = "t", value_name = "template")]
     pub template: Option<String>,
+    /// Print the job alone, without the `Job` wrapper.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the job's HCL source (refused: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub hcl: Option<bool>,
+    /// Print the job's HCL variables (refused: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub with_vars: Option<bool>,
     /// The job, by ID or prefix.
     #[arg(value_name = "job")]
     pub args: Vec<String>,
@@ -267,6 +295,15 @@ pub struct JobHistoryArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub json: Option<bool>,
+    /// Print the versions through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// Show this version only.
+    #[arg(long, value_name = "version")]
+    pub version: Option<u64>,
+    /// With `-p`, compare every version with this one.
+    #[arg(long, value_name = "version")]
+    pub diff_version: Option<u64>,
     /// The job, by ID or prefix.
     #[arg(value_name = "job")]
     pub args: Vec<String>,
@@ -347,6 +384,30 @@ pub struct JobRunArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub policy_override: Option<bool>,
+    /// Print the job as it would be sent, and send nothing.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub output: Option<bool>,
+    /// Use this Consul namespace for the job.
+    #[arg(long, value_name = "namespace")]
+    pub consul_namespace: Option<String>,
+    /// Use this Vault namespace for the job.
+    #[arg(long, value_name = "namespace")]
+    pub vault_namespace: Option<String>,
+    /// Keep the resources of the running allocations.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub preserve_resources: Option<bool>,
+    /// An HCL variable (refused: HCL is not supported yet).
+    #[arg(long, value_name = "key=value")]
+    pub var: Vec<String>,
+    /// A file of HCL variables (refused: HCL is not supported yet).
+    #[arg(long, value_name = "path")]
+    pub var_file: Vec<String>,
+    /// Strict HCL2 parsing (refused: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub hcl2_strict: Option<bool>,
     /// The job file.
     #[arg(value_name = "path")]
     pub args: Vec<String>,
@@ -424,9 +485,35 @@ pub struct JobFollowArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub verbose: Option<bool>,
+    /// Print the evaluation ID and return instead of following it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub detach: Option<bool>,
     /// The job, by ID or prefix, and the command's arguments.
     #[arg(value_name = "args")]
     pub args: Vec<String>,
+}
+
+/// `job scale [options] <job> [<group>] <count>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobScaleArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub follow: JobFollowArgs,
+    /// Scale only if the job's modify index is this one.
+    #[arg(long, value_name = "index")]
+    pub check_index: Option<u64>,
+}
+
+/// `job dispatch [options] <job> [<payload file>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct JobDispatchArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub follow: JobFollowArgs,
+    /// Metadata for the dispatched job, `key=value`; repeatable.
+    #[arg(long, value_name = "key=value")]
+    pub meta: Vec<String>,
 }
 
 /// `alloc status [options] <alloc>`.
@@ -472,6 +559,10 @@ pub struct EvalStatusArgs {
     /// Print the evaluation through a Go template.
     #[arg(long = "t", value_name = "template")]
     pub template: Option<String>,
+    /// Follow the evaluation like `job run` does.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub monitor: Option<bool>,
     /// The evaluation, by ID or prefix.
     #[arg(value_name = "eval")]
     pub args: Vec<String>,
@@ -713,6 +804,16 @@ fn follow(
         return 0;
     }
     rt.block_on(monitor(client, eval, verbose == Some(true), out, err, env))
+}
+
+/// What `-detach` prints in place of the monitor: `head`, then the
+/// evaluation ID (`cli-phase1-flags/scale-detach`, `revert-detach`,
+/// `periodic-force-detach`).
+fn detached(head: &str, eval: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    match writeln!(out, "{head}{EVAL_ID} {eval}") {
+        Ok(()) => 0,
+        Err(e) => report(err, &e.to_string()),
+    }
 }
 
 /// The items of a list body, newest first (CLI core plan Q14); a body that
@@ -1853,7 +1954,7 @@ pub(crate) mod tests {
         let (code, out, err) = quiet_all(&["job", "plan", "-json", &web], vec![answer]);
         assert_eq!((code, err.as_str()), (Exit(1), ""));
         let want = format!(
-            "+/- Job: \"web\"\n    x: \"\"\n-   Task Group: \"old\"\n+/- Task Group: \"g\" (1 destroy)\n  +/- Task: \"t\" (a, b)\n    +   Env[x]: \"1\"\n    +   Env {{\n      -   y: \"2\"\n          Inner {{\n          }}\n        }}\n      Task: \"u\"\n\n{DRY_RUN}\n{FAILED_PLACEMENTS}\n  Task Group \"g\" (failed to place 1 allocation):\n\nJob Modify Index: 7\n"
+            "+/- Job: \"web\"\n    x: \"\"\n-   Task Group: \"old\"\n\n+/- Task Group: \"g\" (1 destroy)\n  +/- Task: \"t\" (a, b)\n    +   Env[x]: \"1\"\n    +   Env {{\n      -   y: \"2\"\n          Inner {{\n          }}\n        }}\n      Task: \"u\"\n\n{DRY_RUN}\n{FAILED_PLACEMENTS}\n  Task Group \"g\" (failed to place 1 allocation):\n\nJob Modify Index: 7\n"
         );
         assert!(out.starts_with(&want), "{out}");
         assert!(out.ends_with(&format!("-check-index 7 {web}\n\n{CHECK_INDEX_ADVICE}\n")));
@@ -2039,9 +2140,13 @@ pub(crate) mod tests {
         for (args, want) in [
             (&["stop"][..], ERR_JOB_ARG.to_owned()),
             (&["job", "eval", "a", "b"], ERR_JOB_ARG.to_owned()),
-            (&["job", "dispatch"], ERR_JOB_ARG.to_owned()),
+            (&["job", "dispatch"], ERR_DISPATCH_ARGS.to_owned()),
+            (
+                &["job", "dispatch", "a", "b", "c"],
+                ERR_DISPATCH_ARGS.to_owned(),
+            ),
             (&["job", "periodic", "force"], ERR_JOB_ARG.to_owned()),
-            (&["job", "scale", "web", "2"], ERR_SCALE_ARGS.to_owned()),
+            (&["job", "scale", "web"], ERR_SCALE_ARGS.to_owned()),
             (&["job", "revert", "web"], ERR_REVERT_ARGS.to_owned()),
             (
                 &["job", "scale", "web", "g", "x"],
@@ -2192,8 +2297,11 @@ pub(crate) mod tests {
             "NOMAD_CLI_SHOW_HINTS" => Some("0".into()),
             _ => None,
         };
-        let a = JobFollowArgs {
-            args: vec!["web".into()],
+        let a = JobDispatchArgs {
+            follow: JobFollowArgs {
+                args: vec!["web".into()],
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut err = Vec::new();
@@ -2213,6 +2321,198 @@ pub(crate) mod tests {
     }
 
     /// A stdout whose writes fail.
+    // req: CLI-002 (the C6 job flags' unrecorded edges: a scale without a
+    // group on a job with several, an unreadable payload, a -meta without
+    // `=`, a version -version does not name, -json with -t, and -detach on
+    // a closed stdout; provisional, Q19)
+    #[test]
+    fn phase1_flag_edges() {
+        let groups = r#"{"TaskGroups":{"a":{},"b":{}}}"#;
+        assert_eq!(
+            quiet_all(&["job", "scale", "web", "2"], vec![WEB, groups]),
+            (Exit(1), String::new(), format!("{ERR_SCALE_GROUP}\n"))
+        );
+        let (code, _, err) = ronin_env(&["job", "dispatch", "web", "/nonexistent"], &|_| None);
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with(&format!("{ERR_PAYLOAD} ")), "{err}");
+        let answer = r#"{"DispatchedJobID":"p/c","EvalID":"e1"}"#;
+        let (code, out, _) = quiet_all(
+            &[
+                "job", "dispatch", "-detach", "-meta", "k", "-meta", "a=b=c", "web",
+            ],
+            vec![WEB, answer],
+        );
+        assert_eq!(
+            (code, out.as_str()),
+            (Exit(0), "Dispatched Job ID = p/c\nEvaluation ID     = e1\n")
+        );
+        let versions = r#"{"Versions":[{"Version":1},{"Version":0}]}"#;
+        assert_eq!(
+            quiet_all(
+                &["job", "history", "-version", "3", "web"],
+                vec![WEB, versions]
+            ),
+            (
+                Exit(1),
+                String::new(),
+                "Error: no version of the job is numbered 3\n".to_owned()
+            )
+        );
+        let (code, out, _) = quiet_all(
+            &["job", "history", "-version", "0", "web"],
+            vec![WEB, versions],
+        );
+        assert_eq!(
+            (code, out.as_str()),
+            (Exit(0), "Version     = 0\nStable      = \nSubmit Date = \n")
+        );
+        assert_eq!(
+            ronin_env(&["job", "history", "-json", "-t", "x", "web"], &|_| None),
+            (
+                Exit(1),
+                String::new(),
+                format!("{}\n", output::ERR_BOTH_FORMATS)
+            )
+        );
+        let (code, _, err) = quiet_all(
+            &["job", "history", "-t", "{{.x", "web"],
+            vec![WEB, versions],
+        );
+        assert_eq!(code, Exit(1));
+        assert!(err.starts_with("Error formatting the data:"), "{err}");
+        for (args, bodies) in [
+            (
+                &["job", "revert", "-detach", "web", "0"][..],
+                vec![WEB, "{}"],
+            ),
+            (
+                &["job", "scale", "-detach", "web", "g", "1"],
+                vec![WEB, "{}", "{}", "{}"],
+            ),
+        ] {
+            let addr = serve(bodies);
+            let env = |k: &str| (k == "NOMAD_ADDR").then(|| addr.clone());
+            let mut err = Vec::new();
+            let words = std::iter::once("ronin").chain(args.iter().copied());
+            let code = crate::run(words, &env, &mut std::io::empty(), &mut Broken, &mut err);
+            assert_eq!(
+                (code, err.as_slice()),
+                (Exit(1), &b"closed\n"[..]),
+                "{args:?}"
+            );
+        }
+        let mut err = Vec::new();
+        let a = JobRunArgs {
+            json: Some(true),
+            output: Some(true),
+            args: vec![job_file("run.json")],
+            ..Default::default()
+        };
+        assert_eq!(job_run(&a, &|_| None, &mut Broken, &mut err), 1);
+        assert_eq!(err, b"closed\n");
+        // A job file that is no object takes no namespace flags.
+        let dir = std::env::temp_dir().join(format!("ronin-cli-output-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("list.json");
+        std::fs::write(&list, "[1]").unwrap();
+        let a = JobRunArgs {
+            consul_namespace: Some("x".into()),
+            args: vec![list.to_str().unwrap().to_owned()],
+            ..a
+        };
+        let mut out = Vec::new();
+        assert_eq!(job_run(&a, &|_| None, &mut out, &mut Vec::new()), 0);
+        assert_eq!(out, b"{\n    \"Job\": [\n        1\n    ]\n}\n");
+    }
+
+    // req: CLI-001 (the C6 job flags reach their commands: the HCL-only
+    // flags refuse first (R2), -diff-version needs -p, -detach prints the
+    // evaluation, a scale without a group takes the job's one group,
+    // eval status -monitor follows; cli-phase1-flags)
+    #[test]
+    fn phase1_flags_reach_their_commands() {
+        let hcl = format!("{}\n", crate::ERR_HCL);
+        for args in [
+            &["job", "run", "-var", "a=b", "x"][..],
+            &["job", "run", "-var-file", "v", "x"],
+            &["job", "run", "-hcl2-strict=false", "x"],
+            &["job", "inspect", "-hcl", "web"],
+            &["job", "inspect", "-with-vars", "web"],
+        ] {
+            assert_eq!(
+                ronin_env(args, &|_| None),
+                (Exit(1), String::new(), hcl.clone()),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            ronin_env(&["job", "history", "-diff-version", "0", "web"], &|_| None),
+            (Exit(1), String::new(), format!("{ERR_DIFF_WITHOUT_P}\n"))
+        );
+        let diffs = r#"{"Versions":[{"Version":1},{"Version":0}],
+            "Diffs":[{"Type":"Edited","ID":"web"},{"Type":"None","ID":"web"}]}"#;
+        let (code, out, _) = quiet_all(
+            &["job", "history", "-p", "-diff-version", "0", "web"],
+            vec![WEB, diffs],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.ends_with("+/- Job: \"web\"\n\nVersion     = 0\nStable      = \nSubmit Date = \n"),
+            "{out}"
+        );
+        let eval = r#"{"EvalID":"e1"}"#;
+        for (args, bodies, want) in [
+            (
+                &["job", "periodic", "force", "-detach", "web"][..],
+                vec![WEB, eval],
+                format!("{FORCED}\nEvaluation ID: e1\n"),
+            ),
+            (
+                &["job", "revert", "-detach", "web", "0"],
+                vec![WEB, eval],
+                "Evaluation ID: e1\n".to_owned(),
+            ),
+            (
+                &["job", "scale", "-detach", "web", "2"],
+                vec![WEB, r#"{"TaskGroups":{"g":{}}}"#, eval, "{}"],
+                format!("{SCALED}\nEvaluation ID: e1\n"),
+            ),
+        ] {
+            assert_eq!(
+                quiet_all(args, bodies),
+                (Exit(0), want, String::new()),
+                "{args:?}"
+            );
+        }
+        let (code, out, _) = ronin_env(
+            &[
+                "job",
+                "run",
+                "-json",
+                "-output",
+                "-consul-namespace",
+                "c",
+                "-vault-namespace",
+                "v",
+                &job_file("run.json"),
+            ],
+            &|_| None,
+        );
+        assert_eq!(code, Exit(0));
+        assert!(
+            out.contains("\"ConsulNamespace\": \"c\",\n        \"VaultNamespace\": \"v\""),
+            "{out}"
+        );
+        let lookup = r#"[{"ID":"e1"}]"#;
+        let done = r#"{"ID":"e1","Status":"complete","JobID":"j"}"#;
+        let (code, out, _) = quiet_all(
+            &["eval", "status", "-monitor", "e1"],
+            vec![lookup, done, "[]"],
+        );
+        assert_eq!(code, Exit(0));
+        assert!(out.contains("Monitoring evaluation \"e1\""), "{out}");
+    }
+
     pub(crate) struct Broken;
 
     impl Write for Broken {
