@@ -143,16 +143,17 @@ fn empty_record_bomb_is_refused() {
     ));
 }
 
-// req: SNAP-001 (restore hardening: a record that declares a huge nested
-// collection in a few bytes fails without allocating for it)
+// req: SNAP-001 (restore hardening: a record that declares a nested
+// collection longer than the remaining input fails without allocating for
+// it; guards kiyome-codec's pre-allocation cap)
 #[test]
 fn nested_array_bomb_fails_fast() {
     // A job whose TaskGroups claims 2^32 - 1 elements (array32) and has none.
     let mut bin = vec![0x80, 1, 0x81, 0xaa];
     bin.extend(b"TaskGroups");
     bin.extend([0xdd, 0xff, 0xff, 0xff, 0xff]);
-    // Pre-allocating for the claim would abort, not return an error. The
-    // budget (two units per byte) never fires before the input runs out.
+    // Pre-allocating for the claim would abort, not return an error:
+    // kiyome-codec caps pre-allocation by the remaining input.
     match StateStore::decode_snapshot(&bin).unwrap_err() {
         SnapshotError::Record {
             record: 0,

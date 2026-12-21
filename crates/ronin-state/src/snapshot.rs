@@ -49,23 +49,13 @@ const HEADER: u8 = 0x80;
 /// an ID. Provisional; the smallest recorded Nomad 2.0.7 record takes 18.
 pub(crate) const MIN_RECORD_BYTES: usize = 16;
 
-/// Decode options for `input`: an element budget of two units per byte, as
-/// kiyome-codec recommends. It rejects nothing well-formed and keeps every
-/// decode, nested collections included, linear in its input.
-fn budget(input: &[u8]) -> kiyome_codec::Options {
-    let mut opts = kiyome_codec::Options::default();
-    opts.max_elements = Some(2 * input.len() as u64);
-    opts
-}
-
 /// A snapshot read or write failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
     /// The header value is malformed or missing.
     #[error("snapshot header: {0}")]
     Header(#[source] kiyome_codec::Error),
-    /// A record is malformed, truncated, over the decode budget, or does not
-    /// decode as its type.
+    /// A record is malformed, truncated, or does not decode as its type.
     #[error("snapshot record {record} (type {kind}) at byte {offset}: {source}")]
     Record {
         /// Position of the record, from 0.
@@ -127,8 +117,8 @@ pub(crate) struct Records<'a> {
 impl<'a> Records<'a> {
     /// Reads past the header.
     pub(crate) fn new(input: &'a [u8]) -> Result<Self, SnapshotError> {
-        let (_, used) = kiyome_codec::from_slice_partial_with::<Value>(input, budget(input))
-            .map_err(SnapshotError::Header)?;
+        let (_, used) =
+            kiyome_codec::from_slice_partial::<Value>(input).map_err(SnapshotError::Header)?;
         Ok(Self {
             input,
             offset: used,
@@ -141,8 +131,7 @@ impl<'a> Records<'a> {
             body: &'b [u8],
             wrap: fn(T) -> Record,
         ) -> Result<(Record, usize), kiyome_codec::Error> {
-            kiyome_codec::from_slice_partial_with::<T>(body, budget(body))
-                .map(|(v, used)| (wrap(v), used))
+            kiyome_codec::from_slice_partial::<T>(body).map(|(v, used)| (wrap(v), used))
         }
         match kind {
             kind::NODE => typed(body, Record::Node),
@@ -158,7 +147,7 @@ impl<'a> Records<'a> {
             kind::SCHEDULER_CONFIG => typed(body, Record::SchedulerConfig),
             kind::JOB_SUBMISSION => typed(body, Record::JobSubmission),
             _ => {
-                let (_, used) = kiyome_codec::from_slice_partial_with::<Value>(body, budget(body))?;
+                let (_, used) = kiyome_codec::from_slice_partial::<Value>(body)?;
                 let raw = body.get(..used).unwrap_or_default();
                 Ok((Record::Opaque(kind, raw.into()), used))
             }
@@ -259,17 +248,5 @@ impl Data {
     /// the order they were restored: `(record type, msgpack bytes)`.
     pub fn opaque_records(&self) -> impl Iterator<Item = (u8, &[u8])> {
         self.opaque.iter().map(|(k, raw)| (*k, &**raw))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // req: SNAP-001 (restore hardening: two budget units per input byte)
-    #[test]
-    fn the_budget_is_two_units_per_byte() {
-        assert_eq!(budget(&[0; 7]).max_elements, Some(14));
-        assert_eq!(budget(&[]).max_elements, Some(0));
     }
 }

@@ -1,14 +1,14 @@
 # Snapshot restore hardening Implementation Plan
 
-**Status: complete for the record budget and the streamed body. Since kiyome-crates v0.5.0, nested collections are bounded too (see Residual).**
+**Status: complete for the record budget and the streamed body; decoded memory is not bounded (see Residual).**
 
 **Residual:**
-- The R2 budget stops top-level record floods. Since kiyome-crates v0.5.0, the header and every record also decode under kiyome-codec's element budget, `max_elements` = 2·len of the bytes being decoded, so nested collections (such as `TaskGroups: [{},{},…]`) are bounded linearly in the input. Each counted map can still fill a default struct, so decoded memory is a per-type constant factor above the input. No record type, down its nested structs, uses serde `flatten`, `transparent` or `from`, which the budget cannot see through, so none stays unbounded. What remains is a stalled upload holding the restore lock (a follow-up in `docs/protocol/http-api.md`).
+- The R2 budget stops top-level record floods only. Since kiyome-crates v0.5.0, a declared collection length can no longer force a huge allocation: kiyome-codec caps pre-allocation by the remaining input. Decoded memory is still amplified per input byte, because each empty map becomes a default-filled struct: about 768× measured for empty `TaskGroups` maps and about 1535× for nested `Tasks`, against a `state.bin` limit of 4 GiB. kiyome-codec's element budget (`max_elements`) does not help at 2·len, as the codec charges at most 2 units per input byte, so ronin does not use it. The real bound is one absolute element cap shared across the whole `state.bin`, through kiyome-codec's `Deserializer::with_options`, calibrated on a real large snapshot first. It stays a follow-up in `docs/protocol/http-api.md`, due before ACLs land or before a non-loopback default bind, as does a stalled upload holding the restore lock.
 - `restores_are_serialised` catches a missing lock only when the timing allows: its 100 `yield_now` calls may end before the second reader starts. It cannot fail falsely.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** a snapshot restore (`PUT|POST /v1/operator/snapshot`) no longer buffers its body whole, and decoding refuses a `state.bin` with too many top-level records. Decoded memory is not fully bounded (see Residual). Two gaps get closed:
+**Goal:** a snapshot restore (`PUT|POST /v1/operator/snapshot`) no longer buffers its body whole, and decoding refuses a `state.bin` with too many top-level records. Decoded memory is not bounded (see Residual). Two gaps get closed:
 - The request body is currently buffered whole and unbounded. Stream it instead.
 - A small `state.bin` can expand enormously when decoded, because each tiny record (an empty msgpack map is one byte) becomes a default-filled struct. Decoding gets a budget.
 
