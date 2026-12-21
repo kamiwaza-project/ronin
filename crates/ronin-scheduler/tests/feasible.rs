@@ -321,6 +321,20 @@ fn metrics_count_evaluated_filtered_and_reasons() {
     );
 }
 
+// req: SCH-004 (a node outside the job's datacenters is not a candidate: fixtures/sched/recorded/pools-and-datacenters.json, step dc3)
+#[test]
+fn a_node_outside_the_datacenters_is_not_counted() {
+    let v = MemView::new("global");
+    let g = group();
+    let j = Job {
+        datacenters: Some(vec!["dc3".into()]),
+        ..job(vec![])
+    };
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    assert_eq!(f.check(&node("n1")), Err(Filtered::Datacenter));
+    assert_eq!(*f.metric(), fresh());
+}
+
 // req: SCH-002 (node class caching)
 #[test]
 fn driver_health_is_checked_per_node() {

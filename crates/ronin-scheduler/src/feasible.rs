@@ -21,10 +21,12 @@
 //! nodes in the pool, nodes available per datacenter (an empty map, not
 //! null, when there are none), nodes filtered per node class by the
 //! cached checks, and nodes filtered per constraint. A node outside the
-//! job's pool is not a candidate: it is neither evaluated nor filtered
-//! (recorded: `events.json`, `FailedTGAllocs.g` of a job in a pool without
-//! nodes, against a dev agent whose node is in `default`: `NodePool`
-//! `"empty"`, `NodesAvailable: {}`, every count 0).
+//! job's pool or datacenters is not a candidate: it is neither evaluated
+//! nor filtered, nor counted in the pool (recorded: `events.json`,
+//! `FailedTGAllocs.g` of a job in a pool without nodes, against a dev agent
+//! whose node is in `default`: `NodePool` `"empty"`, `NodesAvailable: {}`,
+//! every count 0; `fixtures/sched/recorded/pools-and-datacenters.json`,
+//! step `dc3`: a job in `dc3` and pool `default`, every count 0).
 
 use std::collections::HashMap;
 
@@ -122,6 +124,12 @@ impl<'a> Feasibility<'a> {
         // Not a candidate: not counted (module docs).
         if !in_pool(self.job, node) {
             return Err(Filtered::Pool);
+        }
+        if !in_datacenters(
+            self.job.datacenters.as_deref().unwrap_or(&[]),
+            &node.datacenter,
+        ) {
+            return Err(Filtered::Datacenter);
         }
         self.metric.nodes_evaluated += 1;
         let result = self.run(node);
