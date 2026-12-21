@@ -15,7 +15,7 @@ use ronin_api::Client;
 use serde_json::Value;
 
 use crate::commands::{
-    ERR_QUERYING_JOBS, ERR_QUERYING_NODES, cell, date, eval_table, job_table, node_table,
+    ERR_QUERYING_JOBS, ERR_QUERYING_NODES, cell, date, eval_table, job_table, or_none,
 };
 use crate::output::{ago, columns, short_id};
 use crate::report;
@@ -33,10 +33,8 @@ pub const ERR_NO_EVAL: &str = "No evaluation(s) with prefix or id";
 /// No node matches; followed by the quoted prefix and `found`
 /// (`cli-nodes/node-status-no-match`: `prefix`, not `prefix or ID`).
 pub const ERR_NO_NODE: &str = "No node(s) with prefix";
-/// Before the node table of an ambiguous prefix, on stderr.
-///
-/// Provisional (CLI core plan Q20): the dev reference has one node, so an
-/// ambiguous node prefix is unrecorded; this follows `eval status`.
+/// Before the node table of an ambiguous prefix, on stderr
+/// (`cli-cluster/node-status-ambiguous`).
 pub const MULTIPLE_NODES: &str = "Prefix matched multiple nodes";
 /// Before the allocation table of an ambiguous prefix
 /// (`cli-alloc-eval/alloc-status-ambiguous`).
@@ -141,19 +139,47 @@ pub async fn eval_id(client: &Client, prefix: &str) -> Result<(String, String), 
 }
 
 /// The node whose ID starts with `prefix`: `GET /v1/nodes?prefix=`, no
-/// `per_page` (`cli-nodes/node-status`). Several matches list the node
-/// table on stderr (provisional, [`MULTIPLE_NODES`]).
+/// `per_page` (`cli-nodes/node-status`). One character is refused before
+/// any request (`cli-cluster/node-status-one-char`). Several matches list
+/// on stderr, newest first: `ID` (whole with `full`, as `node drain`,
+/// `node eligibility` and `node status -verbose` print it), `DC`, `Name`,
+/// `Class`, `Drain`, `Eligibility`, `Status` (`cli-cluster/node-status-ambiguous`,
+/// `eligibility-ambiguous`, `drain-ambiguous`).
 ///
 /// # Errors
 ///
-/// No match, several, or a failed request: [`CliError::Failed`].
-pub async fn node_id(client: &Client, prefix: &str) -> Result<String, CliError> {
+/// No match, several, one character, or a failed request: [`CliError::Failed`].
+pub async fn node_id(client: &Client, prefix: &str, full: bool) -> Result<String, CliError> {
+    if prefix.chars().count() == 1 {
+        return Err(CliError::Failed(ERR_SHORT_ID.to_owned()));
+    }
     let nodes = list(client, "/v1/nodes", &[], prefix, ERR_QUERYING_NODES).await?;
     pick(&nodes, prefix, ERR_NO_NODE, |nodes| {
-        CliError::Failed(format!(
-            "{MULTIPLE_NODES}\n\n{}",
-            node_table(nodes, false, false, None)
-        ))
+        let mut rows = vec![
+            [
+                "ID",
+                "DC",
+                "Name",
+                "Class",
+                "Drain",
+                "Eligibility",
+                "Status",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ];
+        rows.extend(newest_first(nodes).iter().map(|n| {
+            vec![
+                short_id(&cell(n, "ID"), full).to_owned(),
+                cell(n, "Datacenter"),
+                cell(n, "Name"),
+                or_none(cell(n, "NodeClass")),
+                cell(n, "Drain"),
+                cell(n, "SchedulingEligibility"),
+                cell(n, "Status"),
+            ]
+        }));
+        CliError::Failed(format!("{MULTIPLE_NODES}\n\n{}", columns(&rows)))
     })
     .map(|(id, _)| id)
 }
@@ -297,6 +323,7 @@ mod tests {
         Alloc,
         Eval,
         Node,
+        NodeFull,
     }
 
     /// Looks `prefix` up against the agent at `addr`.
@@ -315,7 +342,12 @@ mod tests {
                 Kind::Job => job_id(&client, prefix, None, None, &TimeZone::UTC).await,
                 Kind::Alloc => alloc_id(&client, prefix).await,
                 Kind::Eval => eval_id(&client, prefix).await,
-                Kind::Node => node_id(&client, prefix).await.map(|id| (id, String::new())),
+                Kind::Node => node_id(&client, prefix, false)
+                    .await
+                    .map(|id| (id, String::new())),
+                Kind::NodeFull => node_id(&client, prefix, true)
+                    .await
+                    .map(|id| (id, String::new())),
             }
         })
     }
@@ -368,7 +400,8 @@ mod tests {
     // req: CLI-002 (an ambiguous prefix lists the matches and acts on none:
     // jobs and evaluations on stderr, allocations on stdout with exit 0,
     // newest first, cli-job-reads/job-status-ambiguous,
-    // cli-alloc-eval/alloc-status-ambiguous, eval-status-ambiguous)
+    // cli-alloc-eval/alloc-status-ambiguous, eval-status-ambiguous,
+    // cli-cluster/node-status-ambiguous)
     #[test]
     fn ambiguous_prefix_lists_matches() {
         for (kind, scenario, step) in [
@@ -398,15 +431,20 @@ mod tests {
         assert_eq!(got.unwrap(), ("<uuid:1>".into(), "default".into()));
         let (got, _) = recorded_lookup(Kind::Node, "cli-nodes", "node-status");
         assert_eq!(got.unwrap(), ("<uuid:1>".into(), String::new()));
-        // Two nodes list on stderr (provisional, Q20: one node recorded).
+        // Two nodes list on stderr, newest first, without `Node Pool`
+        // (cli-cluster/node-status-ambiguous); `node drain` and `node
+        // eligibility` list full IDs (eligibility-ambiguous), as here.
+        let (got, step) = recorded_lookup(Kind::Node, "cli-cluster", "node-status-ambiguous");
+        let want = step["stderr"].as_str().unwrap().trim_end_matches('\n');
+        assert_eq!(got, Err(CliError::Failed(format!("{want}\n"))));
         let addr = serve(vec![
-            r#"[{"ID":"ab12345678","Name":"a","NodePool":"default","Datacenter":"dc1","NodeClass":"","Drain":false,"SchedulingEligibility":"eligible","Status":"ready"},{"ID":"ab98765432","Name":"b"}]"#,
+            r#"[{"ID":"ab12345678","Name":"a","Datacenter":"dc1","NodeClass":"","Drain":false,"SchedulingEligibility":"eligible","Status":"ready","CreateIndex":1},{"ID":"ab98765432","Name":"b","CreateIndex":2}]"#,
         ]);
-        let table = "ID        Node Pool  DC   Name  Class   Drain  Eligibility  Status\n\
-                     ab123456  default    dc1  a     <none>  false  eligible     ready\n\
-                     ab987654                  b     <none>                      \n";
+        let table = "ID          DC   Name  Class   Drain  Eligibility  Status\n\
+                     ab98765432       b     <none>                      \n\
+                     ab12345678  dc1  a     <none>  false  eligible     ready\n";
         assert_eq!(
-            lookup(Kind::Node, &addr, "ab"),
+            lookup(Kind::NodeFull, &addr, "ab"),
             Err(CliError::Failed(format!("{MULTIPLE_NODES}\n\n{table}")))
         );
         // The same ID in two namespaces (`-namespace=*`) lists both (Q13, unrecorded).
@@ -424,7 +462,7 @@ mod tests {
     // req: CLI-002 (no match and a failed lookup print the recorded errors,
     // cli-job-reads/job-status-missing, cli-alloc-eval/alloc-status-no-match,
     // eval-status-no-match, alloc-status-missing, eval-status-missing,
-    // alloc-status-one-char)
+    // alloc-status-one-char, cli-cluster/node-status-one-char)
     #[test]
     fn missing_prefix_errors() {
         for (kind, scenario, step) in [
@@ -439,11 +477,14 @@ mod tests {
             let want = step["stderr"].as_str().unwrap().trim_end().to_owned();
             assert_eq!(got, Err(CliError::Failed(want)), "{kind:?}");
         }
-        // One character is refused before any request: nothing listens here.
-        assert_eq!(
-            lookup(Kind::Alloc, "http://127.0.0.1:1", "e"),
-            Err(CliError::Failed(ERR_SHORT_ID.to_owned()))
-        );
+        // One character is refused before any request: nothing listens here
+        // (cli-cluster/node-status-one-char for nodes).
+        for kind in [Kind::Alloc, Kind::Node] {
+            assert_eq!(
+                lookup(kind, "http://127.0.0.1:1", "e"),
+                Err(CliError::Failed(ERR_SHORT_ID.to_owned()))
+            );
+        }
         // A body that is no list fails the lookup.
         let got = format!("{:?}", lookup(Kind::Eval, &serve(vec!["{}"]), "ab"));
         assert!(

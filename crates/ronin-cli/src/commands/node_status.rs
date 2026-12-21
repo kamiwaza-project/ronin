@@ -12,7 +12,7 @@ use tokio::runtime::Runtime;
 use super::alloc_status::ibytes;
 use super::status::{date, time_zone};
 use super::{Env, NodeStatusArgs, cell, connect, finish, formatted, get_list, get_value, newest};
-use crate::lookup::{alloc_table, node_id};
+use crate::lookup::{alloc_table, newest_first, node_id};
 use crate::output::{NONE, columns, format_flags, kv, short_id};
 use crate::report;
 
@@ -79,8 +79,9 @@ fn list(a: &NodeStatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Wri
         .chain(a.per_page.map(|n| ("per_page", n.to_string())))
         .collect();
     let (rt, client) = &conn;
+    // Newest first, in every form (cli-cluster/node-status-list, -quiet, -json).
     let nodes = match get_list(rt, client, "/v1/nodes", &query, ERR_QUERYING_NODES) {
-        Ok((nodes, _)) => nodes,
+        Ok((nodes, _)) => newest_first(&nodes),
         Err(e) => return report(err, &e),
     };
     // Checked after the request, like `eval list` (unrecorded here).
@@ -132,12 +133,7 @@ fn list(a: &NodeStatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Wri
 /// status is `running` (recorded with none); with `-verbose`, `OS` comes
 /// before `Address`.
 // shortcut: an empty list prints the header alone, unrecorded; fix once a recording has no node.
-pub(crate) fn node_table(
-    nodes: &[Value],
-    verbose: bool,
-    os: bool,
-    running: Option<&[usize]>,
-) -> String {
+fn node_table(nodes: &[Value], verbose: bool, os: bool, running: Option<&[usize]>) -> String {
     let mut header = vec!["ID", "Node Pool", "DC", "Name", "Class"];
     if os {
         header.push("OS");
@@ -223,7 +219,7 @@ fn one(
             Err(e) => return report(err, &e),
         },
     };
-    let id = match rt.block_on(node_id(client, &prefix)) {
+    let id = match rt.block_on(node_id(client, &prefix, a.verbose == Some(true))) {
         Ok(id) => id,
         Err(e) => return e.print(out, err),
     };
@@ -288,7 +284,7 @@ pub(crate) fn live(alloc: &Value) -> bool {
 }
 
 /// `<none>` for an empty value (`cli-nodes/node-status`).
-fn or_none(text: String) -> String {
+pub(crate) fn or_none(text: String) -> String {
     if text.is_empty() {
         NONE.to_owned()
     } else {

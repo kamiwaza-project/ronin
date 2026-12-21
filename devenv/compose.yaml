@@ -7,6 +7,7 @@
 # Profiles:
 #   reference   Nomad 2.0.7 dev agent (server + client) on :4646
 #   reference-server  Nomad 2.0.7 server without -dev on :4646 (snapshots)
+#   reference-cluster Nomad 2.0.7: three servers (nomad-server1 on :4646) and two raw_exec clients
 #   consul      Consul dev agent on :8500
 #   vault       Vault dev server on :8200 (root token "root")
 #   mixed       Go servers + ronin clients and vice versa      (Phase 2; needs `ronin agent`)
@@ -54,6 +55,119 @@ services:
       interval: 5s
       retries: 12
 
+  # Three 2.0.7 servers and two clients (CLI core plan C6): what one dev
+  # agent cannot show (raft followers, migrations, several nodes).
+  #
+  # RULE: network isolation (fixtures/README.md, "Network isolation"). The
+  # user's LAN runs a production Nomad cluster, and a server of this profile
+  # once joined it: a join hostname not yet in podman's DNS fell through to
+  # the host's search domains. So every Nomad agent here:
+  # - sits on the network `cluster` alone, which is `internal: true` (no
+  #   route out of the host), at a static address;
+  # - joins by static IP only, never by a name;
+  # - has its search domains cleared (`dns_search: ["."]`; podman-compose
+  #   drops an empty list and inherits the host's domains);
+  # - gossips with a key (a test value used nowhere else), so it cannot
+  #   merge with any other cluster.
+  # fixtures/cli/record.sh proves there is no egress before it starts any
+  # agent. No agent publishes a port; only the CLI container below has a
+  # second network.
+  nomad-server1: &cluster-server
+    profiles: ["reference-cluster"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: nomad-server1
+    # Fixed node IDs, written where the agent keeps its own, so that steps
+    # can name a server. Names, IDs and addresses sort in three different
+    # orders (server1: ID 5e000003, .12; server2: 5e000001, .13; server3:
+    # 5e000002, .11), so a recording shows which one a table sorts by.
+    entrypoint: ["/bin/sh", "-c", "mkdir -p /tmp/nomad/server && printf %s \"$$NODE_ID\" >/tmp/nomad/server/node-id && exec nomad \"$$@\"", "sh"]
+    environment:
+      NODE_ID: 5e000003-0000-4000-8000-000000000003
+    command: ["agent", "-server", "-bootstrap-expect=3", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO",
+              "-encrypt=oV30ZklhyjIXWnCWA6sSCrgnGv/W29g9h9sYrTqRAy4=",
+              "-retry-join=10.89.240.11", "-retry-join=10.89.240.12", "-retry-join=10.89.240.13"]
+    dns_search: ["."]
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.12
+
+  nomad-server2:
+    <<: *cluster-server
+    hostname: nomad-server2
+    environment:
+      NODE_ID: 5e000001-0000-4000-8000-000000000001
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.13
+
+  nomad-server3:
+    <<: *cluster-server
+    hostname: nomad-server3
+    environment:
+      NODE_ID: 5e000002-0000-4000-8000-000000000002
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.11
+
+  # Privileged with the reference entrypoint, like `nomad-reference`: the
+  # client sets up its cgroups.
+  nomad-client1: &cluster-client
+    profiles: ["reference-cluster"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: nomad-client1
+    # A fixed node ID (entrypoint.sh): the two share the prefix `cc`.
+    environment:
+      CLIENT_ID: cc000001-0000-4000-8000-000000000001
+    entrypoint: ["/etc/nomad.d/entrypoint.sh"]
+    command: ["agent", "-client", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO", "-config=/etc/nomad.d/client.hcl"]
+    privileged: true
+    volumes:
+      - ./reference/client.hcl:/etc/nomad.d/client.hcl:ro,Z
+      - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
+    dns_search: ["."]
+    # Healthy once the node is registered.
+    healthcheck:
+      test: ["CMD", "nomad", "node", "status", "-self"]
+      interval: 2s
+      retries: 30
+    # A fixed MAC too: the node lists it (`NodeResources.NodeNetworks`).
+    mac_address: 02:00:0a:59:f0:15
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.21
+
+  # Registers after nomad-client1, so the two nodes' create indexes keep
+  # their order in every run.
+  nomad-client2:
+    <<: *cluster-client
+    hostname: nomad-client2
+    depends_on:
+      nomad-client1:
+        condition: service_healthy
+    environment:
+      CLIENT_ID: cc000002-0000-4000-8000-000000000002
+    mac_address: 02:00:0a:59:f0:16
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.22
+
+  # Runs the recorded `nomad` CLI (fixtures/cli/record.sh), which reaches
+  # the recording proxy on the host through the default network. Inbound
+  # only, it forwards :4646 to nomad-server1's API (busybox `tcpsvd` and
+  # `nc`), so the proxy and record.sh reach the cluster on the host's :4646.
+  nomad-cluster-cli:
+    profiles: ["reference-cluster"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: nomad-cluster-cli
+    entrypoint: ["tcpsvd", "0.0.0.0", "4646", "nc", "10.89.240.12", "4646"]
+    ports:
+      - "4646:4646"
+    dns_search: ["."]
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.5
+      default: {}
+
   consul:
     profiles: ["consul"]
     image: docker.io/hashicorp/consul:2.0.4@sha256:8cd2d9759b25a90e2416e80b46e196a04f3ce11e8c4f6f9b90f843c7e6e4e975
@@ -71,3 +185,12 @@ services:
       VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
     ports:
       - "8200:8200"
+
+networks:
+  default: {}
+  # `reference-cluster`'s own network: internal, no route out (above).
+  cluster:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.240.0/24

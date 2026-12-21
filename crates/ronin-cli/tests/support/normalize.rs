@@ -27,7 +27,7 @@ static UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1\d{18}\b"));
 static AGO: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h|d))+ ago\b"));
 static IPV4: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
+    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:(?::|%3A)\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
 /// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
 /// `Allocation Time`, `node status`'s `Uptime` and its `-stats` lines (a
@@ -166,7 +166,7 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         if c[0].starts_with("127.") {
             c[0].to_owned()
         } else {
-            DIGIT.replace_all(&c[0], "0").into_owned()
+            DIGIT.replace_all(&c[0], "0").replace("%0A", "%3A")
         }
     })
     .into_owned()
@@ -260,11 +260,12 @@ mod tests {
     fn rules_follow_the_recorder() {
         let mut map = IdMap::default();
         let text = "a 70d5e321-9a4c-4b4e-8d0e-6c1f2a3b4c5d 70d5e321 deadbeef \
-                    0001-01-01T00:00:00Z 15s ago 1m3s ago 10.89.5.2:4647 127.0.0.1:4646";
+                    0001-01-01T00:00:00Z 15s ago 1m3s ago 10.89.5.2:4647 127.0.0.1:4646 \
+                    address=10.89.5.2%3A4647";
         assert_eq!(
             normalize_cli(text, &mut map),
             "a <uuid:1> <id8:1> deadbeef 0001-01-01T00:00:00Z <ago> <ago> \
-             00.00.0.0:0000 127.0.0.1:4646"
+             00.00.0.0:0000 127.0.0.1:4646 address=00.00.0.0%3A0000"
         );
         let text =
             "A    B\n9s ago    x\n\nAllocation Time     = 96.625µs\n0/50 MHz  1.4 MiB/32 MiB";

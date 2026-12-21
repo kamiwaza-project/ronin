@@ -49,6 +49,9 @@ pub struct CliScenario {
     /// What the scenario covers.
     #[serde(default)]
     pub description: String,
+    /// The compose profile `record.sh` starts for it; `reference` when
+    /// unset (`reference-cluster`: three servers, two clients).
+    pub profile: Option<String>,
     /// Rules for the JSON bodies of the exchanges, applied before
     /// [`normalize_cli`]: `volatile_keys` and `time_keys`; `index_keys`
     /// ranks raft indexes over the whole recording, as numbers (see
@@ -96,6 +99,21 @@ pub struct CliStep {
     /// API calls made against the agent before the step, not recorded.
     #[serde(default)]
     pub setup: Vec<fixtures::Step>,
+    /// A second CLI call made while the step runs, not recorded.
+    pub alongside: Option<Alongside>,
+}
+
+/// A CLI call that runs `after` seconds into its step, in the background,
+/// with no `NOMAD_ADDR` (its arguments name the agent, so it bypasses the
+/// proxy); its output goes to `<raw>/<step>.alongside`. The arguments are
+/// literal: captured values are not filled in.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alongside {
+    /// Seconds after the step starts.
+    pub after: u64,
+    /// Arguments after `nomad`.
+    pub args: Vec<String>,
 }
 
 static STEP_NAME: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z0-9_.-]+$"));
@@ -168,8 +186,9 @@ static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
 static UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1\d{18}\b"));
 static AGO: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b(?:\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h|d))+ ago\b"));
+/// An IPv4 address, with a port after `:` or, escaped in a query, `%3A`.
 static IPV4: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b"));
+    LazyLock::new(|| compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:(?::|%3A)\d{1,5})?\b"));
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| compile(r"\d"));
 /// Measured values in text (see `measured_keys`): `alloc status -verbose`'s
 /// `Allocation Time`, `node status`'s `Uptime` and its `-stats` lines (a
@@ -328,7 +347,8 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         if c[0].starts_with("127.") {
             c[0].to_owned()
         } else {
-            DIGIT.replace_all(&c[0], "0").into_owned()
+            // `%3A` is the escaped `:`, no digits to mask.
+            DIGIT.replace_all(&c[0], "0").replace("%0A", "%3A")
         }
     })
     .into_owned()
@@ -522,7 +542,8 @@ impl RawJson<'_> {
 
     /// The `CreateIndex` of an object whose `ID` is a UUID, and its `Name`
     /// (empty without one): allocations placed by one plan share a
-    /// `CreateIndex` (Q18).
+    /// `CreateIndex` (Q18). Without a `CreateIndex`, 0 and the ID: the
+    /// raft configuration's servers, listed in a different order per run.
     fn list_key(&self) -> Option<(u64, String)> {
         let Self::Object(members) = self else {
             return None;
@@ -538,8 +559,11 @@ impl RawJson<'_> {
         };
         let id = serde_json::from_str::<String>(member("ID")?).ok()?;
         UUID.is_match(&id).then_some(())?;
+        let Some(index) = member("CreateIndex") else {
+            return Some((0, id));
+        };
         let name = member("Name").map(decoded).unwrap_or_default();
-        Some((member("CreateIndex")?.parse().ok()?, name))
+        Some((index.parse().ok()?, name))
     }
 
     /// Writes the value compact (`indent` = `None`) or as Go's
@@ -723,10 +747,23 @@ pub fn plan(scenario: &CliScenario, address: &str) -> String {
             }
         }
         let _ = writeln!(out, "mark {}", shell_quote(name));
+        if let Some(side) = &step.alongside {
+            let args: Vec<String> = side.args.iter().map(|a| shell_quote(a)).collect();
+            let _ = writeln!(
+                out,
+                "(sleep {}; podman exec \"$CONTAINER\" nomad {} >\"$RAW/{name}.alongside\" 2>&1) & alongside=$!",
+                side.after,
+                args.join(" ")
+            );
+        }
         let _ = writeln!(
             out,
             "if {cmd} >\"$RAW/{name}.stdout\" 2>\"$RAW/{name}.stderr\"; then echo 0; else echo $?; fi >\"$RAW/{name}.exit\""
         );
+        // Its own PID: the caller's shell runs the proxy in the background too.
+        if step.alongside.is_some() {
+            let _ = writeln!(out, "wait \"$alongside\"");
+        }
     }
     out
 }
@@ -1194,11 +1231,10 @@ pub fn assemble(scenario: &CliScenario, log: &str, raw: &Path, address: &str) ->
             for (k, v) in &step.env {
                 env.insert(k.clone(), Value::String(v.clone()));
             }
-            // Resolved arguments hold the agent's IDs: normalised like output.
-            let args = match resolved.get(&step.name) {
-                Some(args) => args.iter().map(|a| normalize_cli(a, &mut map)).collect(),
-                None => step.args.clone(),
-            };
+            // Arguments hold the agent's IDs (resolved, or fixed ones written
+            // out) and addresses: normalised like output.
+            let args = resolved.get(&step.name).unwrap_or(&step.args);
+            let args: Vec<String> = args.iter().map(|a| normalize_cli(a, &mut map)).collect();
             steps.push(json!({
                 "name": step.name,
                 "args": args,
@@ -1499,10 +1535,10 @@ mod tests {
         let mut map = IdMap::default();
         assert_eq!(
             normalize_cli(
-                "http://127.0.0.1:4646/ui and 10.89.5.2 v2.0.7 10.89.5.12:4647",
+                "http://127.0.0.1:4646/ui and 10.89.5.2 v2.0.7 10.89.5.12:4647 address=10.89.5.2%3A4647",
                 &mut map
             ),
-            "http://127.0.0.1:4646/ui and 00.00.0.0 v2.0.7 00.00.0.00:0000"
+            "http://127.0.0.1:4646/ui and 00.00.0.0 v2.0.7 00.00.0.00:0000 address=00.00.0.0%3A0000"
         );
     }
 
@@ -1598,6 +1634,17 @@ mod tests {
         assert_eq!(
             sort_json(text, &maps),
             "Full = JSON Job:\n{\n    \"Config\": {\n        \"a\": 2,\n        \"b\": 1\n    }\n}\n\nVersion = 0\n{\nnot json\n}\n{"
+        );
+    }
+
+    #[test]
+    fn lists_without_create_index_sort_by_id() {
+        // The raft configuration's servers come in a different order per
+        // run; their IDs are fixed (the `reference-cluster` profile).
+        let body = r#"{"Servers":[{"ID":"5e000003-0000-4000-8000-000000000003","Node":"a"},{"ID":"5e000001-0000-4000-8000-000000000001","Node":"b"}]}"#;
+        assert_eq!(
+            canonical_json(body, &[], &[], true),
+            r#"{"Servers":[{"ID":"5e000001-0000-4000-8000-000000000001","Node":"b"},{"ID":"5e000003-0000-4000-8000-000000000003","Node":"a"}]}"#
         );
     }
 
@@ -1840,6 +1887,29 @@ args = ["alloc", "status", "${id:8}"]
     }
 
     #[test]
+    fn plan_runs_alongside_commands() {
+        let scenario: CliScenario = toml::from_str(
+            r#"
+name = "s"
+profile = "reference-cluster"
+[[step]]
+name = "a"
+args = ["node", "drain", "-enable", "-yes", "cc"]
+alongside = { after = 5, args = ["node", "drain", "-disable", "-yes", "cc"] }
+"#,
+        )
+        .unwrap();
+        assert_eq!(scenario.profile.as_deref(), Some("reference-cluster"));
+        assert_eq!(
+            plan(&scenario, "http://proxy:4747"),
+            "mark 'a'\n\
+             (sleep 5; podman exec \"$CONTAINER\" nomad 'node' 'drain' '-disable' '-yes' 'cc' >\"$RAW/a.alongside\" 2>&1) & alongside=$!\n\
+             if podman exec -e 'NOMAD_ADDR=http://proxy:4747' \"$CONTAINER\" nomad 'node' 'drain' '-enable' '-yes' 'cc' >\"$RAW/a.stdout\" 2>\"$RAW/a.stderr\"; then echo 0; else echo $?; fi >\"$RAW/a.exit\"\n\
+             wait \"$alongside\"\n"
+        );
+    }
+
+    #[test]
     fn resolve_fills_captured_values() {
         let vars = BTreeMap::from([("id".to_owned(), "70d5e321-aaaa".to_owned())]);
         assert_eq!(resolve("${id}", &vars).unwrap(), "70d5e321-aaaa");
@@ -1910,7 +1980,7 @@ name = "two"
 volatile_keys = ["stats"]
 [[step]]
 name = "first"
-args = ["eval", "list"]
+args = ["eval", "list", "-peer-address=10.89.240.11:4647", "70d5e321"]
 env = { NOMAD_CLI_SHOW_HINTS = "0" }
 address_override = true
 [[step]]
@@ -1952,7 +2022,9 @@ usage = true
         assert_eq!(
             rec,
             json!({"name": "two", "steps": [
-                {"name": "first", "args": ["eval", "list"], "env": {"NOMAD_CLI_SHOW_HINTS": "0"},
+                // Literal arguments are normalised too (fixed IDs, addresses).
+                {"name": "first", "args": ["eval", "list", "-peer-address=00.00.000.00:0000", "<id8:1>"],
+                 "env": {"NOMAD_CLI_SHOW_HINTS": "0"},
                  "usage": false,
                  "exchanges": [{"method": "GET", "path": "/v1/evaluations", "query": "",
                     "request_headers": {"user-agent": "Go-http-client/1.1", "accept-encoding": "gzip"},

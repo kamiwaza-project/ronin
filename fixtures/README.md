@@ -90,6 +90,27 @@ stream = { frames = 2, timeout_ms = 1500 }   # frames is optional
 The same scenarios replayed against ronin and compared with `fixtures diff` form the `compat-api`
 suite (`docs/spec/08-testing.md` §5).
 
+## Network isolation
+
+The user's LAN runs a production Nomad cluster. A reference server once
+joined it: a join hostname that was not yet in podman's DNS fell through to
+the host's search domains. Every reference profile with more than one agent
+(today `reference-cluster` in `devenv/compose.yaml`) must therefore:
+
+- put its agents on their own network with `internal: true` (no route out
+  of the host), at static addresses, and on no second network;
+- join by static IP only, never by a name;
+- clear search domains with `dns_search: ["."]` (podman-compose drops an
+  empty list and inherits the host's domains);
+- gossip with a key of its own, used nowhere else;
+- publish no agent port: a separate container on a second network forwards
+  the API inbound;
+- prove there is no egress before any agent starts. `fixtures/cli/record.sh`
+  runs a container on the network, expects no search domain, no default
+  route, no DNS answer for `example.com` and no TCP connection to
+  `1.1.1.1:53`, and aborts otherwise (output in
+  `target/cli-record/<scenario>/egress-probe.txt`).
+
 ## CLI recordings
 
 ```sh
@@ -99,7 +120,9 @@ fixtures/cli/record.sh /work/target/cli-rec2 cli-lists.toml   # one scenario int
 ```
 
 `record.sh` runs on the host (podman, curl, free port 4747). For each scenario it restarts the
-`reference` profile and starts the recording proxy in the dev container:
+`reference` profile (or the scenario's `profile`: `reference-cluster`, after the egress probe above;
+it waits for a leader, three voters, two ready nodes and 30 s without a node write, and the CLI runs in the
+`nomad-cluster-cli` container) and starts the recording proxy in the dev container:
 
 ```sh
 PUBLISH=4747:4747 ./dev cargo xtask fixtures cli-proxy --listen 0.0.0.0:4747 \
@@ -111,8 +134,8 @@ The proxy forwards every request unchanged and logs each exchange as a JSON line
 recorded), keeps the values the calls capture, and then starts the step in the log. It answers the
 step's arguments with those values filled in, one per line, which `record.sh` saves as
 `<raw>/<step>.args` for the step's command. A step whose arguments hold a captured value is logged
-with them, and the recording keeps them normalised like stdout (`<uuid:N>`, `<id8:N>`); a replay
-restores them. `GET /__ping` answers once it listens, and `PUT
+with them, and the recording keeps every argument normalised like stdout (`<uuid:N>`, `<id8:N>`,
+addresses); a replay restores them. `GET /__ping` answers once it listens, and `PUT
 /__stop` ends it. The commands `cargo xtask fixtures cli-plan <scenario.toml>` prints run each step
 as `podman exec` in the reference container with `NOMAD_ADDR` pointing at the proxy, saving
 `<raw>/<step>.stdout`, `.stderr` and `.exit`. `cargo xtask fixtures cli-assemble <scenario.toml>
@@ -124,6 +147,7 @@ raw files stay in `target/cli-record/<scenario>/`.
 
 ```toml
 name = "cli-lists"                      # output file name; the same as the file's
+profile = "reference"                   # the compose profile record.sh starts (default)
 map_keys = ["Drivers"]                  # keys whose values are Go maps: their members are sorted
 measured_keys = ["RSS"]                 # numbers that differ between runs: become 0 in bodies and
                                         # -json stdout (the text derived from them: <measured>)
@@ -140,6 +164,10 @@ args = ["eval", "list", "-json"]        # after `nomad`; "${alloc}" / "${alloc:8
 env = { NOMAD_CLI_SHOW_HINTS = "0" }    # extra environment
 usage = false                           # true: stdout is help text, outside compatibility (CR-6)
 address_override = false                # true: no NOMAD_ADDR; the step brings its own address
+alongside = { after = 5, args = ["node", "drain", "-address=http://10.89.240.12:4646", "-disable", "-yes", "cc000001"] }
+                                        # a second CLI call, `after` seconds into the step, in
+                                        # the background, past the proxy (unrecorded; literal
+                                        # arguments; output in <raw>/<step>.alongside)
 
 [[step.setup]]                          # an API scenario step, with `wait` and all
 name = "settled"
@@ -168,7 +196,7 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | A UUID; an 8-character prefix of a known UUID | `<uuid:N>`; `<id8:N>` (same N) |
 | An RFC 3339 time other than `0001-01-01T00:00:00…` | `2000-01-01T00:00:00`, then `.999999999` if it had a fraction, then its offset as it was |
 | Unix nanoseconds (19 digits starting with 1) | `1000000000000000000` |
-| An IPv4 address outside 127.0.0.0/8, with or without port | every digit `0` (`00.00.0.0:0000`) |
+| An IPv4 address outside 127.0.0.0/8, with or without port (after `:`, or `%3A` in a query) | every digit `0` (`00.00.0.0:0000`, `00.00.0.0%3A0000`) |
 | `15s ago`, `1m5s ago`, … | `<ago>` |
 | The members of an object under a key in `map_keys` (Go maps) | sorted by key; struct objects keep their order |
 | A number under a key in `measured_keys`, in a body or `-json` stdout | `0` |
@@ -178,7 +206,7 @@ the same rules as stdout and stderr, which keep widths and formats and leave the
 | `status`'s `Multiple matches found for id …` answer: its context blocks (`Jobs:` and its IDs, …), printed in Go map order | sorted |
 | In a step's exchanges, a blocking node read (`GET /v1/node/<id>?index=…`), which races the allocation reads of `node drain`'s monitor | moved to the end of the step (recorder only: the replay compares ronin's requests in the order sent) |
 | Runs of two or more spaces in a block (lines between blank lines) with an `<ago>` or a `<measured>` | two spaces |
-| In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name` |
+| In a body, an array of objects whose `ID` is a UUID (listed by random ID) | sorted by `CreateIndex`, then `Name`; without `CreateIndex` by `ID` (raft servers) |
 | With `index_keys`: a raft index in a response body member under those keys (and in `-json` stdout), the `x-nomad-index` header, an `index=` query value, `job plan`'s `Job Modify Index: <n>` and `-check-index <n>`, and the `conflicting job modify index: <n>` of a mismatched `-check-index` (body and stderr) | its ascending rank among the recording's indexes, a number (0 stays 0; request bodies are left alone) |
 | A periodic or dispatched child job's launch time and random suffix (`periodic-1797800109`, `dispatch-1797800109-f4a2a04a`) | `periodic-1000000000`, `dispatch-1000000000-00000000` |
 | A JSON block in text output (a line `{` to the next line `}`) | its Go maps sorted like `-json` output |

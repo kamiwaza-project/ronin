@@ -80,10 +80,10 @@ pub use node_eligibility::{
 pub use node_status::{
     ERR_NO_CLIENT, ERR_NODE_ARGS, ERR_QUERYING_NODES, HINT_NODE, HINT_NODES, NO_ALLOCS, node_status,
 };
-pub(crate) use node_status::{live, node_table};
+pub(crate) use node_status::{live, or_none};
 pub use operator_raft::{
-    ERR_LEADERSHIP, ERR_LISTING_PEERS, ERR_PEER_BOTH, ERR_PEER_REMOVE, ERR_TRANSFER_NO_PEER,
-    FOLLOWER, LEADER, LEADERSHIP_TRANSFERRED, MISSING_PEER, PEER_REMOVED, list_peers, remove_peer,
+    BOTH_PEERS, ERR_LEADERSHIP, ERR_LISTING_PEERS, ERR_PEER_REMOVE, ERR_TRANSFER_NO_PEER, FOLLOWER,
+    LEADER, LEADERSHIP_TRANSFERRED, MISSING_PEER, PEER_REMOVED, list_peers, remove_peer,
     transfer_leadership,
 };
 pub use status::{ERR_SEARCHING, ERR_UNRESOLVED, MULTIPLE_MATCHES, status};
@@ -695,7 +695,19 @@ pub struct ListPeersArgs {
     pub stale: Option<bool>,
 }
 
-/// `operator raft remove-peer` and `transfer-leadership`.
+/// `operator raft remove-peer`: no `-peer-address`
+/// (`cli-cluster/remove-peer-address`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct RemovePeerArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// The server's ID.
+    #[arg(long, value_name = "id")]
+    pub peer_id: Option<String>,
+}
+
+/// `operator raft transfer-leadership`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct PeerArgs {
     #[command(flatten)]
@@ -923,7 +935,7 @@ fn node_lookup(
         Some(p) => p.to_owned(),
         None => node_status::self_id(&conn.0, &conn.1).map_err(CliError::Failed)?,
     };
-    let id = conn.0.block_on(lookup::node_id(&conn.1, &prefix))?;
+    let id = conn.0.block_on(lookup::node_id(&conn.1, &prefix, true))?;
     let path = format!("/v1/node/{id}");
     let node =
         get_value(&conn.0, &conn.1, &path, &[], ERR_QUERYING_NODES).map_err(CliError::Failed)?;

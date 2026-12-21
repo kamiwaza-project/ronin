@@ -18,6 +18,10 @@ pub const FLAG_NOT_DEFINED: &str = "flag provided but not defined:";
 /// quoting (`cli-basics/unknown-flag`).
 pub const ERROR_PARSING_ARGUMENTS: &str = "Error parsing arguments:";
 
+/// Second line of `operator raft remove-peer`'s flag errors, followed by
+/// the first line unquoted (`cli-cluster/remove-peer-address`).
+pub const FAILED_TO_PARSE_ARGS: &str = "Failed to parse args:";
+
 /// Rewrites the arguments after a command's name (`status -verbose`,
 /// `eval list -per-page 1`) into clap's form:
 ///
@@ -113,6 +117,12 @@ pub const INVALID_BOOLEAN: &str = "invalid boolean value";
 #[must_use]
 pub fn usage_error(text: &str) -> String {
     format!("{text}\n{ERROR_PARSING_ARGUMENTS} {text:?}\n")
+}
+
+/// [`usage_error`] in `remove-peer`'s words ([`FAILED_TO_PARSE_ARGS`]).
+#[must_use]
+pub fn args_error(text: &str) -> String {
+    format!("{text}\n{FAILED_TO_PARSE_ARGS} {text}\n")
 }
 
 /// The first line of a flag error for a clap error: the recorded unknown

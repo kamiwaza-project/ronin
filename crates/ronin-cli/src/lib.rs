@@ -403,7 +403,7 @@ fn dispatch(
                 .map_or_else(|c| c, |a| commands::list_peers(&a, env, out, err)),
         ),
         Leaf::RemovePeer => exit(
-            parse(name, about, args, out, err)
+            parse_framed(name, about, args, out, err, flags::args_error)
                 .map_or_else(|c| c, |a| commands::remove_peer(&a, env, out, err)),
         ),
         Leaf::TransferLeadership => exit(
@@ -431,6 +431,18 @@ fn parse<T: Args + FromArgMatches>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<T, u8> {
+    parse_framed(name, about, args, out, err, flags::usage_error)
+}
+
+/// [`parse`] with the flag error's lines from `frame`.
+fn parse_framed<T: Args + FromArgMatches>(
+    name: &str,
+    about: &str,
+    args: Vec<OsString>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    frame: fn(&str) -> String,
+) -> Result<T, u8> {
     let mut cmd = T::augment_args(
         Command::new("ronin")
             .bin_name(format!("ronin {name}"))
@@ -448,7 +460,7 @@ fn parse<T: Args + FromArgMatches>(
             Err(usage(out, err, &cmd.render_help().to_string(), 0))
         }
         Err(e) => {
-            let _ = write!(err, "{}", flags::usage_error(&flags::flag_error_text(&e)));
+            let _ = write!(err, "{}", frame(&flags::flag_error_text(&e)));
             Err(usage(out, err, &cmd.render_help().to_string(), 1))
         }
     }
@@ -569,6 +581,20 @@ mod tests {
             "flag provided but not defined: -nope\nError parsing arguments: \"flag provided but not defined: -nope\"\n"
         );
         assert!(out.contains("Usage: ronin status"), "{out}");
+        // remove-peer frames it otherwise, and takes no -peer-address
+        // (cli-cluster/remove-peer-address).
+        let (code, _, err) = run_args(&[
+            "ronin",
+            "operator",
+            "raft",
+            "remove-peer",
+            "-peer-address=a:1",
+        ]);
+        assert_eq!(code, Outcome::Exit(1));
+        assert_eq!(
+            err,
+            "flag provided but not defined: -peer-address\nFailed to parse args: flag provided but not defined: -peer-address\n"
+        );
     }
 
     // req: CLI-005 (parsing stops at the first positional argument,

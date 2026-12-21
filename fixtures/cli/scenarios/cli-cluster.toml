@@ -1,0 +1,266 @@
+# What one dev agent cannot show (CLI core plan C6, Task 24), on the
+# `reference-cluster` profile: three servers and two raw_exec clients with
+# fixed node IDs (devenv/compose.yaml). The clients are cc000001 (nomad-client1,
+# registered first) and cc000002 (nomad-client2): `cc` is an ambiguous
+# prefix. The servers are nomad-server1 (ID 5e000003…, 10.89.240.12, the
+# one the proxy reaches), nomad-server2 (5e000001…, .13) and nomad-server3
+# (5e000002…, .11).
+#
+# Which server wins the election differs per run, and with it the
+# `X-Nomad-LastContact` of every stale read a follower answers. So each
+# step that needs it first hands leadership to nomad-server1 and waits for
+# `/v1/status/leader` to name it (settled state): no step compares an
+# election's outcome.
+#
+# The steps run in order. The node steps come first; `drain-migrate` moves
+# the service job `svc` from cc000001 to cc000002 (registered while
+# cc000002 is ineligible, so it lands on cc000001); `drain-cancelled` drains
+# cc000001 while a batch allocation runs there (a drain stops batch
+# allocations at its deadline only, here an hour), and a second CLI call
+# (`alongside`, past the proxy) cancels the drain 5 s in; the allocation
+# ends on its own 30 s after its start. The raft steps come last.
+# A successful `remove-peer` is left out: the agent answers it with an empty
+# 200 body, which schema-check cannot take yet (docs/protocol/cli.md, Open).
+# See docs/protocol/cli.md.
+name = "cli-cluster"
+description = "node status with two nodes (list, -quiet, -json, ambiguous and one-character prefixes, each client), ambiguous node drain and eligibility, node drain migrating to the other client, a drain cancelled by a second CLI call; operator raft list-peers with followers, transfer-leadership (-peer-id, -peer-address, both), remove-peer -peer-address"
+profile = "reference-cluster"
+
+# Go maps: their keys come in random order, so the recording sorts them.
+map_keys = ["Drivers", "Attributes", "Options", "Tags", "Meta", "Links", "HostVolumes", "HostNetworks", "CSIControllerPlugins", "CSINodePlugins", "Details", "TaskStates", "Config", "QueuedAllocations", "DesiredTGUpdates", "Summary", "TaskGroups", "Scores", "FailedTGAllocs", "ClassFiltered", "ConstraintFiltered", "DimensionExhausted", "ClassExhausted", "ResourcesExhausted", "Tasks"]
+
+# Measured and different in every run (Q20), as in cli-nodes.
+measured_keys = ["StatusUpdatedAt", "AllocationTime", "RSS", "Uptime", "CPUTicksConsumed", "Idle", "System", "User", "TotalPercent", "TotalTicks", "Used", "Free", "Available", "UsedPercent", "InodesUsedPercent"]
+
+[normalize]
+# As in cli-nodes: `ComputedClass` hashes the node's attributes, `Pids` is
+# keyed by process ID. `stats` of `/v1/agent/self` (read for hints only
+# here) holds the server's raft and leader state. `SnapshotIndex` as in
+# cli-phase1-flags.
+volatile_keys = ["ComputedClass", "Pids", "SnapshotIndex", "stats"]
+# Raft indexes differ between runs: they become their rank (fixtures/README.md).
+index_keys = ["Index", "CreateIndex", "ModifyIndex", "JobModifyIndex", "JobCreateIndex", "JobSpecModifyIndex", "EvalCreateIndex", "AllocModifyIndex", "NodeModifyIndex", "LastAllocUpdateIndex"]
+
+[[step]]
+name = "node-status-list"
+args = ['node', 'status']
+
+[[step.setup]]
+name = "leader-server1"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=5e000003-0000-4000-8000-000000000003"
+
+[[step.setup]]
+name = "led-by-server1"
+path = "/v1/status/leader"
+wait = { pointer = "", equals = "10.89.240.12:4647" }
+
+[[step]]
+name = "node-status-quiet"
+args = ['node', 'status', '-quiet']
+
+[[step]]
+name = "node-status-json"
+args = ['node', 'status', '-json']
+
+[[step]]
+name = "node-status-ambiguous"
+args = ['node', 'status', 'cc']
+
+[[step]]
+name = "node-status-one-char"
+args = ['node', 'status', 'c']
+
+[[step]]
+name = "eligibility-ambiguous"
+args = ['node', 'eligibility', '-disable', 'cc']
+
+[[step]]
+name = "drain-ambiguous"
+args = ['node', 'drain', '-enable', '-yes', 'cc']
+
+[[step]]
+name = "drain-migrate"
+args = ['node', 'drain', '-enable', '-yes', '-deadline', '1m', 'cc000001']
+
+[[step.setup]]
+name = "client2-ineligible"
+method = "PUT"
+path = "/v1/node/cc000002-0000-4000-8000-000000000002/eligibility"
+body = '{"NodeID": "cc000002-0000-4000-8000-000000000002", "Eligibility": "ineligible"}'
+expect_status = 200
+
+[[step.setup]]
+name = "register-svc"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "svc", "Name": "svc", "Type": "service", "Datacenters": ["*"],
+  "Update": {"MaxParallel": 1, "MinHealthyTime": 1000000000, "HealthyDeadline": 60000000000,
+    "ProgressDeadline": 120000000000, "HealthCheck": "task_states"},
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["3600"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "deployed-svc"
+path = "/v1/job/svc/deployment"
+expect_status = 200
+wait = { pointer = "/Status", equals = "successful" }
+
+[[step.setup]]
+name = "client2-eligible"
+method = "PUT"
+path = "/v1/node/cc000002-0000-4000-8000-000000000002/eligibility"
+body = '{"NodeID": "cc000002-0000-4000-8000-000000000002", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+# Both clients after the migration: cc000001 with the stopped allocation,
+# cc000002 with its replacement running.
+[[step]]
+name = "node-status-client1"
+args = ['node', 'status', 'cc000001']
+
+[[step.setup]]
+name = "drained"
+path = "/v1/node/cc000001-0000-4000-8000-000000000001"
+expect_status = 200
+wait = { pointer = "/LastDrain/Status", equals = "complete" }
+
+[[step.setup]]
+name = "running-svc"
+path = "/v1/allocations?filter=JobID%20%3D%3D%20%22svc%22%20and%20ClientStatus%20%3D%3D%20%22running%22"
+expect_status = 200
+wait = { pointer = "/0/NodeID", equals = "cc000002-0000-4000-8000-000000000002" }
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step.setup]]
+name = "settled-allocs"
+path = "/v1/allocations?filter=ClientStatus%20%3D%3D%20%22pending%22%20or%20%28DesiredStatus%20%21%3D%20%22run%22%20and%20ClientStatus%20%3D%3D%20%22running%22%29"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "node-status-client2"
+args = ['node', 'status', 'cc000002']
+
+[[step]]
+name = "drain-cancelled"
+args = ['node', 'drain', '-enable', '-yes', '-deadline', '1h', 'cc000001']
+alongside = { after = 5, args = ['node', 'drain', '-address=http://10.89.240.12:4646', '-disable', '-yes', 'cc000001'] }
+
+[[step.setup]]
+name = "drain-off"
+method = "PUT"
+path = "/v1/node/cc000001-0000-4000-8000-000000000001/drain"
+body = '{"DrainSpec": null, "MarkEligible": true}'
+expect_status = 200
+
+[[step.setup]]
+name = "client2-ineligible"
+method = "PUT"
+path = "/v1/node/cc000002-0000-4000-8000-000000000002/eligibility"
+body = '{"NodeID": "cc000002-0000-4000-8000-000000000002", "Eligibility": "ineligible"}'
+expect_status = 200
+
+[[step.setup]]
+name = "register-short"
+method = "PUT"
+path = "/v1/jobs"
+body = '''
+{"Job": {"ID": "short", "Name": "short", "Type": "batch", "Datacenters": ["*"],
+  "TaskGroups": [{"Name": "g", "Count": 1, "Tasks": [{"Name": "t", "Driver": "raw_exec",
+    "Config": {"command": "/bin/sleep", "args": ["30"]}, "Resources": {"CPU": 50, "MemoryMB": 32}}]}]}}
+'''
+expect_status = 200
+
+[[step.setup]]
+name = "running-short"
+path = "/v1/job/short/allocations"
+expect_status = 200
+wait = { pointer = "/0/ClientStatus", equals = "running" }
+
+[[step.setup]]
+name = "client2-eligible"
+method = "PUT"
+path = "/v1/node/cc000002-0000-4000-8000-000000000002/eligibility"
+body = '{"NodeID": "cc000002-0000-4000-8000-000000000002", "Eligibility": "eligible"}'
+expect_status = 200
+
+[[step.setup]]
+name = "no-pending-evals"
+path = "/v1/evaluations?filter=Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [] }
+
+[[step]]
+name = "list-peers"
+args = ['operator', 'raft', 'list-peers']
+
+[[step.setup]]
+name = "leader-server1"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=5e000003-0000-4000-8000-000000000003"
+
+[[step.setup]]
+name = "led-by-server1"
+path = "/v1/status/leader"
+wait = { pointer = "", equals = "10.89.240.12:4647" }
+
+# To nomad-server2.
+[[step]]
+name = "transfer-leadership-id"
+args = ['operator', 'raft', 'transfer-leadership', '-peer-id=5e000001-0000-4000-8000-000000000001']
+
+# To nomad-server3, after leadership is back on nomad-server1.
+[[step]]
+name = "transfer-leadership-address"
+args = ['operator', 'raft', 'transfer-leadership', '-peer-address=10.89.240.11:4647']
+
+[[step.setup]]
+name = "leader-server1"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=5e000003-0000-4000-8000-000000000003"
+
+[[step.setup]]
+name = "led-by-server1"
+path = "/v1/status/leader"
+wait = { pointer = "", equals = "10.89.240.12:4647" }
+
+[[step]]
+name = "transfer-leadership-both"
+args = ['operator', 'raft', 'transfer-leadership', '-peer-id=nope', '-peer-address=nope']
+
+[[step.setup]]
+name = "leader-server1"
+method = "PUT"
+path = "/v1/operator/raft/transfer-leadership?id=5e000003-0000-4000-8000-000000000003"
+
+[[step.setup]]
+name = "led-by-server1"
+path = "/v1/status/leader"
+wait = { pointer = "", equals = "10.89.240.12:4647" }
+
+# The flag is refused (probe 2026-12-21): its usage goes to stdout.
+[[step]]
+name = "remove-peer-address"
+args = ['operator', 'raft', 'remove-peer', '-peer-address=10.89.240.11:4647']
+usage = true
