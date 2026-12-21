@@ -14,8 +14,8 @@
 
 ## 2. FSM
 
-- **FSM-1** One apply function per Nomad message type, with matching type IDs, so snapshots and the internal log interoperate. The function is pure over `(StateWriteTxn, Msg) → Result<Response>`.
-- **FSM-2** Unknown message types with the "ignore-unknown" flag are skipped, as in Nomad. Otherwise apply fails loudly (halt and log, never silently diverge).
+- **FSM-1** One apply function per message type. The function is pure over `(StateWriteTxn, Msg) → Result<Response>`. The Raft log layout and the message type IDs are ronin-internal, stable and versioned (ADR-0017): Go and Rust servers never share a Raft group (D-03), so only snapshot records must match Nomad (FSM-3, SNAP-001).
+- **FSM-2** Unknown message types with the "ignore-unknown" flag are skipped, as in Nomad. Otherwise apply fails loudly (halt and log, never silently diverge). Since the IDs are ronin-internal (ADR-0017), this serves rolling upgrades between ronin versions.
 - **FSM-3** Snapshot persist/restore covers every table. A property test checks that `restore(persist(s)) == s` for random states.
 
 ## 3. Leader subsystems

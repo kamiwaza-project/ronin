@@ -22,6 +22,7 @@ ADRs live in `docs/adr/NNNN-title.md` (MADR format).
 | 014 | Domain types generated from the wire schema (MPL v1.6.5 base + 2.0.7 overlay) | Accepted |
 | 015 | Project and binary renamed from `rsmad` to `ronin` (D-07) | Accepted |
 | 016 | Protocol-neutral crates, `xtask`, dev image and `./dev` shared with unsu in kiyome-crates (adopts unsu ADR-0006) | Accepted |
+| 017 | The Raft log layout and FSM message type IDs are ronin-internal; only snapshot records match Nomad (D-03) | Accepted |
 
 ## Open questions
 

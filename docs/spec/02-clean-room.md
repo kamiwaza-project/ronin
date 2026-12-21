@@ -35,7 +35,7 @@ Rules:
 | `protocol/http-api.md` + `fixtures/api/**` | Every `/v1` route: method, params, headers, request/response JSON (field names, casing, nullability, omitempty behaviour, zero values), status codes, error bodies, blocking-query semantics. |
 | `protocol/rpc.md` | Connection preamble bytes, multiplexing (yamux), TLS upgrade, msgpack codec settings (struct-as-map, time encoding, raw/str handling, nil vs empty), RPC method names, request/response structs per method, streaming RPCs, forwarding and region routing headers. |
 | `protocol/gossip.md` | Serf/memberlist usage: tags Nomad puts on members, keyring/encryption, event types, protocol versions. |
-| `protocol/snapshot.md` | `operator snapshot save` archive layout, metadata, FSM message type IDs and payload structs, checksums. |
+| `protocol/snapshot.md` | `operator snapshot save` archive layout, metadata, snapshot record types and payload structs, checksums. (The Raft log and FSM message type IDs are ronin-internal, ADR-0017.) |
 | `protocol/plugins.md` | go-plugin handshake, magic cookie, gRPC services for driver/device/base plugins (message definitions written as fresh `.proto` files from observation and public docs). |
 | `protocol/jobspec.md` | HCL2 grammar surface, block/attribute schema, defaults, the function library, JSON jobspec mapping. |
 | `protocol/cli.md` + `fixtures/cli/**` | Every command, flag, env var, exit code, and text/`-json`/`-t` output format. |
