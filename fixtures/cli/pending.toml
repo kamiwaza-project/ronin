@@ -4,14 +4,6 @@
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
 
 [cli-operator-status]
-list-peers = "C5 Task 19"
-list-peers-stale = "C5 Task 19"
-remove-peer-unknown = "C5 Task 19"
-remove-peer-no-flag = "C5 Task 19"
-transfer-leadership-unknown = "C5 Task 19"
-transfer-leadership-no-flag = "C5 Task 19"
-operator-raft = "C5 Task 19"
-operator = "C5 Task 19"
 status-job = "C5 Task 20"
 status-job-prefix = "C5 Task 20"
 status-node = "C5 Task 20"

@@ -101,6 +101,9 @@ enum Leaf {
     NodeStatus,
     NodeEligibility,
     NodeDrain,
+    ListPeers,
+    RemovePeer,
+    TransferLeadership,
 }
 
 /// The commands without a group: name, command, summary (ronin's words).
@@ -193,6 +196,23 @@ const GROUPS: &[Group] = &[
             ("status", Leaf::NodeStatus, "List the nodes or show one"),
         ],
     ),
+    (
+        "operator",
+        "Cluster-level tools",
+        &[
+            ("raft list-peers", Leaf::ListPeers, "List the Raft servers"),
+            (
+                "raft remove-peer",
+                Leaf::RemovePeer,
+                "Remove a server from the Raft configuration",
+            ),
+            (
+                "raft transfer-leadership",
+                Leaf::TransferLeadership,
+                "Hand leadership to another server",
+            ),
+        ],
+    ),
 ];
 
 /// Runs the CLI: runs a command and says how to exit, or says to run an
@@ -274,6 +294,7 @@ fn is_help(word: &str) -> bool {
 }
 
 /// Parses a command's flags and runs it.
+#[allow(clippy::too_many_lines)] // one arm per command
 #[allow(clippy::too_many_arguments)] // the command line, its environment and its three streams
 fn dispatch(
     leaf: Leaf,
@@ -376,6 +397,18 @@ fn dispatch(
         Leaf::NodeEligibility => exit(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::node_eligibility(&a, env, out, err)),
+        ),
+        Leaf::ListPeers => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::list_peers(&a, env, out, err)),
+        ),
+        Leaf::RemovePeer => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::remove_peer(&a, env, out, err)),
+        ),
+        Leaf::TransferLeadership => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::transfer_leadership(&a, env, out, err)),
         ),
         Leaf::NodeDrain => exit(
             parse(name, about, args, out, err)
@@ -596,6 +629,21 @@ mod tests {
         }
         let (code, _, _) = run_args(&["ronin", "job", "periodic", "nope"]);
         assert_eq!(code, Outcome::Exit(1));
+    }
+
+    // req: CLI-002 (`operator raft -h` is help, exit 0; without a
+    // subcommand the usage, exit 1; cli-operator-status/operator-raft)
+    #[test]
+    fn operator_raft_group_help() {
+        for (args, want) in [
+            (&["ronin", "operator", "raft", "-h"][..], 0),
+            (&["ronin", "operator", "raft"], 1),
+            (&["ronin", "operator"], 1),
+        ] {
+            let (code, out, _) = run_args(args);
+            assert_eq!(code, Outcome::Exit(want), "{args:?}");
+            assert!(out.contains("raft list-peers"), "{out}");
+        }
     }
 
     #[test]

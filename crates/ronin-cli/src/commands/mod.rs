@@ -27,6 +27,7 @@ mod jobspec;
 mod node_drain;
 mod node_eligibility;
 mod node_status;
+mod operator_raft;
 pub(crate) mod status;
 
 use std::io::Write;
@@ -76,6 +77,11 @@ pub use node_status::{
     ERR_NO_CLIENT, ERR_NODE_ARGS, ERR_QUERYING_NODES, HINT_NODE, HINT_NODES, NO_ALLOCS, node_status,
 };
 pub(crate) use node_status::{live, node_table};
+pub use operator_raft::{
+    ERR_LEADERSHIP, ERR_LISTING_PEERS, ERR_PEER_BOTH, ERR_PEER_REMOVE, ERR_TRANSFER_NO_PEER,
+    LEADERSHIP_TRANSFERRED, MISSING_PEER, PEER_REMOVED, list_peers, remove_peer,
+    transfer_leadership,
+};
 pub use status::status;
 pub(crate) use status::{date, job_table};
 
@@ -555,6 +561,32 @@ pub struct NodeEligibilityArgs {
     /// The node, by ID or prefix.
     #[arg(value_name = "node")]
     pub args: Vec<String>,
+}
+
+/// `operator raft list-peers [options]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct ListPeersArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Let any server answer, not only the leader.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub stale: Option<bool>,
+}
+
+/// `operator raft remove-peer` and `transfer-leadership`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct PeerArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// The server's ID.
+    #[arg(long, value_name = "id")]
+    pub peer_id: Option<String>,
+    /// The server's address, `IP:port`.
+    #[arg(long, value_name = "address")]
+    pub peer_address: Option<String>,
 }
 
 /// `node drain [options] <node>`.
