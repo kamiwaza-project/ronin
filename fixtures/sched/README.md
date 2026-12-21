@@ -21,7 +21,8 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
     "runs": [ { "evaluation": Evaluation, "allocations": [Allocation] } ] } ] }
 ```
 
-- `deterministic` is required. A random (`false`) recording has exactly one step.
+- `deterministic` is required. Deterministic: runs ≥ 1, and all runs must agree on nodes.
+  A random (`false`) recording has exactly one step.
 - `before` is the state before the step as the reference API returns it: every node, every
   allocation of every job (they hold capacity), the stored jobs, the job's deployments, the
   scheduler configuration and the node pools. Each step is judged on its own pre-state, with
@@ -30,7 +31,8 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
 - `runs` holds one entry per repetition: the evaluation the registration created, read once it
   is `complete` or `failed`, and the job's allocations after it, without their copy of the
   job (`Job`: the step's `job` holds it; the only field dropped). `runs` at the top says how
-  many there are: 1 for deterministic scenarios, 1000 where node choice is random.
+  many there are: 5 for one-step deterministic scenarios, 1 for multi-step ones, 1000 where node
+  choice is random.
 - UUIDs become `<uuid:N>` consistently within a file; a node and every allocation that exists
   before the step keep their symbol across runs. Node names, times and indexes stay as they
   are (times must stay numeric: the evaluation's `CreateTime` is the scheduler's `now`).
@@ -48,7 +50,8 @@ queued ones; for failed groups the metric fields `NodesEvaluated`, `NodesFiltere
 test over runs, one observation per run (its sorted node names), against ronin runs with seeds
 1…N, passing at p ≥ 0.01.
 
-A step whose reference runs disagree on counts is unstable: printed, not judged; a recording
+A step whose reference runs disagree on counts or metrics, or in a deterministic recording on
+nodes, is unstable: printed, not judged; a recording
 with no judged step fails the suite. A deviation whose scenario has no recording fails it too.
 
 Difference fields, for `deviations.toml`: `groups.<group>.<placed|stopped|preempted|queued>`,

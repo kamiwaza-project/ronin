@@ -493,6 +493,19 @@ fn the_harness_catches_differences() {
     assert_eq!(fields(&compare(&odd, &[]).failed), ["error"]);
 }
 
+// req: SCH-004 (deterministic means proven stable: runs on other nodes are unstable)
+#[test]
+fn a_deterministic_step_whose_runs_disagree_on_nodes_is_unstable() {
+    let mut rec = load(&data("binpack.json")).unwrap();
+    let mut other = rec.steps[0].runs[0].clone();
+    other.allocations[1].node_id = "<uuid:2>".into();
+    rec.steps[0].runs.push(other);
+    let r = compare(&rec, &[]);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert_eq!(r.unstable, ["register"]);
+    assert!(r.passed.is_empty());
+}
+
 // req: SCH-004 (the scenario corpus at parity)
 #[test]
 fn compat_sched_corpus() {

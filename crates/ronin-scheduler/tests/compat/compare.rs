@@ -1,7 +1,8 @@
 //! Comparing ronin with the reference (SCH-004; scheduler plan Q43–Q46).
 //!
 //! Per step, the reference's runs must agree with each other on counts and
-//! metrics (else the recording is unstable and the step is not judged).
+//! metrics, and in a deterministic scenario on nodes too (else the
+//! recording is unstable and the step is not judged).
 //! ronin must then match them: per group the placed, stopped, preempted and
 //! queued counts, the failed groups' metrics, and the nodes: exactly when
 //! the scenario is deterministic, else as a distribution over as many
@@ -136,7 +137,7 @@ pub fn compare(rec: &Recording, deviations: &[Deviation]) -> Report {
 }
 
 /// The differences of one step as (field, reference, ronin); `None` when
-/// the reference's runs disagree.
+/// the reference's runs disagree (on nodes too when deterministic).
 fn judge(rec: &Recording, step: &Step) -> Option<Vec<(String, String, String)>> {
     let runs: Vec<Observed> = step
         .runs
@@ -144,10 +145,10 @@ fn judge(rec: &Recording, step: &Step) -> Option<Vec<(String, String, String)>> 
         .map(|r| observe_reference(step, r))
         .collect();
     let first = runs.first()?;
-    if runs
-        .iter()
-        .any(|o| (&o.groups, &o.failed) != (&first.groups, &first.failed))
-    {
+    if runs.iter().any(|o| {
+        (&o.groups, &o.failed) != (&first.groups, &first.failed)
+            || (rec.deterministic && o.nodes != first.nodes)
+    }) {
         return None;
     }
     let ours = match observe_ronin(step, 1) {
