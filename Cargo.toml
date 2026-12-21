@@ -61,6 +61,8 @@ uuid = { version = "1.28.0", features = ["v4"] }
 assert_cmd = "2.2.2"
 predicates = "3.1.4"
 proptest = "1.12.0"
+# the TLS test server of ronin-api (spec 09 DEP-5; already locked through reqwest)
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std"] }
 tempfile = "3.27.0"
 
 [workspace.lints.rust]

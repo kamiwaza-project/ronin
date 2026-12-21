@@ -77,7 +77,17 @@ impl Client {
             // Provisional: proxy variables are ignored; no recording sets one.
             .no_proxy()
             .timeout(cfg.timeout);
-        let builder = apply_tls(builder, &cfg.tls)?;
+        let mut builder = apply_tls(builder, &cfg.tls)?;
+        // R4: the server name's connections go to the address's sockets.
+        if let Ok(url) = Url::parse(&cfg.address)
+            && let Some(named) = server_name_url(&url, cfg.tls.server_name.as_deref())
+        {
+            let addrs = url
+                .socket_addrs(|| None)
+                .map_err(|e| config_error(&cfg.address, &e))?;
+            // The host as the URL normalised it (lower case), so it matches.
+            builder = builder.resolve_to_addrs(named.host_str().unwrap_or_default(), &addrs);
+        }
         let http = builder
             .build()
             .map_err(|e| ApiError::Config(error_chain(&e)))?;
@@ -173,7 +183,14 @@ impl Client {
                 url.scheme()
             )));
         }
-        let mut req = self.http.request(method, url.clone());
+        let mut req = match server_name_url(&url, self.cfg.tls.server_name.as_deref()) {
+            // The Host header keeps the address, as without the name.
+            Some(named) => self
+                .http
+                .request(method, named)
+                .header("Host", authority(&url)),
+            None => self.http.request(method, url.clone()),
+        };
         if let Some(body) = body {
             let mut bytes = body.to_string().into_bytes();
             bytes.push(b'\n');
@@ -258,6 +275,24 @@ impl Client {
         }
         url
     }
+}
+
+/// `url` with its host replaced by `-tls-server-name`, so the certificate
+/// is verified against that name; [`Client::new`] pins the name to the
+/// address's sockets (R4, `docs/protocol/cli.md`, "TLS server name"). Only
+/// for `https` and a name that is a domain.
+// shortcut: an IP literal or invalid name is not applied, so the address's host is verified (fails closed); pin IPs with a custom verifier if one is needed.
+fn server_name_url(url: &Url, name: Option<&str>) -> Option<Url> {
+    let mut named = url.clone();
+    (url.scheme() == "https" && named.set_host(name).is_ok() && named.domain().is_some())
+        .then_some(named)
+}
+
+/// The URL's `host[:port]`, as Go's Host header carries it.
+fn authority(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    url.port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
 }
 
 /// The method as [`ApiError::Transport`] carries it; only the client's

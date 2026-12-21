@@ -19,3 +19,4 @@ thiserror.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
 flate2.workspace = true
+rustls.workspace = true

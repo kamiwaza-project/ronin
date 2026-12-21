@@ -1874,6 +1874,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "reqwest",
+ "rustls",
  "serde_json",
  "thiserror",
  "tokio",

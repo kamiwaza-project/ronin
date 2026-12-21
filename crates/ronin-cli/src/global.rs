@@ -39,8 +39,8 @@ pub struct Global {
     /// PEM client key [env: NOMAD_CLIENT_KEY].
     #[arg(long)]
     pub client_key: Option<String>,
-    /// Server name to expect in the agent's certificate (read, not applied
-    /// yet) [env: NOMAD_TLS_SERVER_NAME].
+    /// Server name to expect in the agent's certificate, in place of the
+    /// address's host [env: NOMAD_TLS_SERVER_NAME].
     #[arg(long)]
     pub tls_server_name: Option<String>,
     /// Accept any server certificate [env: NOMAD_SKIP_VERIFY].

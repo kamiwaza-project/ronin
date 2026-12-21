@@ -46,8 +46,8 @@ pub struct TlsConfig {
     /// PEM client key (`NOMAD_CLIENT_KEY`); needs `client_cert`.
     pub client_key: Option<String>,
     /// Name to verify the server certificate against
-    /// (`NOMAD_TLS_SERVER_NAME`). Carried, but not applied yet: the HTTP
-    /// client has no override for it, so the URL's host is verified.
+    /// (`NOMAD_TLS_SERVER_NAME`) in place of the address's host; the
+    /// connection still goes to the address (R4).
     pub server_name: Option<String>,
     /// Accept any server certificate (`NOMAD_SKIP_VERIFY`).
     pub skip_verify: bool,

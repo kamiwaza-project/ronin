@@ -10,9 +10,9 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -30,7 +30,7 @@ struct Seen {
 }
 
 /// Reads one request (head and `Content-Length` body) from `stream`.
-fn read_head(stream: &mut TcpStream) -> Seen {
+fn read_head(stream: &mut impl Read) -> Seen {
     let mut buf = Vec::new();
     let mut byte = [0_u8; 1];
     while !buf.ends_with(b"\r\n\r\n") {
@@ -98,6 +98,56 @@ fn tls_file(name: &str) -> String {
     p.push("tests/tls");
     p.push(name);
     p.to_string_lossy().into_owned()
+}
+
+/// Serves one request over TLS with `server-cert.pem`, whose only name is
+/// `server.test`; a failed handshake serves nothing.
+fn serve_tls_once(response: Vec<u8>) -> (String, mpsc::Receiver<Seen>) {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs = CertificateDer::pem_file_iter(tls_file("server-cert.pem"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_file(tls_file("server-key.pem")).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("https://{}", listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        let mut stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls).unwrap(), tcp);
+        if stream.conn.complete_io(&mut stream.sock).is_err() {
+            return;
+        }
+        let seen = read_head(&mut stream);
+        stream.write_all(&response).unwrap();
+        stream.flush().unwrap();
+        tx.send(seen).unwrap();
+    });
+    (addr, rx)
+}
+
+/// A client trusting `server-ca.pem` and verifying against `server_name`.
+fn tls_client(address: &str, server_name: Option<&str>) -> Client {
+    let tls = TlsConfig {
+        ca_cert: Some(tls_file("server-ca.pem")),
+        server_name: server_name.map(str::to_owned),
+        ..TlsConfig::default()
+    };
+    Client::new(Config {
+        tls,
+        ..config(address)
+    })
+    .unwrap()
 }
 
 // req: CLI-002 (the reference's request headers; no region, namespace or token unless set)
@@ -750,4 +800,79 @@ fn blocking_timeout_covers_wait_and_jitter() {
         Duration::from_millis(300_000 + 18_750 + 10_000)
     );
     assert_eq!(blocking_timeout(Duration::ZERO), BLOCKING_MARGIN);
+}
+
+// req: CLI-002 (-tls-server-name: the certificate is verified against the name, the connection goes to the address, Host stays the address)
+#[tokio::test]
+async fn tls_server_name_verifies_the_name_at_the_address() {
+    // Host names are case-insensitive; the pin must match the URL's lower case.
+    for name in ["server.test", "Server.TEST"] {
+        let (addr, rx) = serve_tls_once(ok_response("", b"[]"));
+        let client = tls_client(&addr, Some(name));
+        let resp = client.get("/v1/jobs", &[]).await.unwrap();
+        assert_eq!(resp.body, b"[]");
+        let seen = rx.recv().unwrap();
+        assert_eq!(seen.request_line, "GET /v1/jobs HTTP/1.1");
+        assert_eq!(seen.headers["host"], addr.trim_start_matches("https://"));
+    }
+}
+
+// req: CLI-002 (-tls-server-name: a name the certificate does not hold fails; without the name the address's IP is verified; never unverified)
+#[tokio::test]
+async fn wrong_or_missing_tls_server_name_fails() {
+    // An IP literal is not applied: 127.0.0.2 would be refused, not verified.
+    for name in [Some("wrong.test"), Some("127.0.0.2"), None] {
+        let (addr, rx) = serve_tls_once(ok_response("", b"[]"));
+        let client = tls_client(&addr, name);
+        let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+        let ApiError::Transport { method, url, text } = err else {
+            panic!("{name:?}: not a transport error: {err:?}");
+        };
+        assert_eq!(method, "GET");
+        assert_eq!(url, format!("{addr}/v1/jobs"), "{name:?}");
+        assert!(text.contains("certificate"), "{name:?}: {text}");
+        assert!(
+            rx.recv_timeout(Duration::from_secs(1)).is_err(),
+            "{name:?}: served"
+        );
+    }
+}
+
+// req: CLI-002 (-tls-server-name only applies to https: a plain address is used as given)
+#[tokio::test]
+async fn tls_server_name_leaves_http_alone() {
+    let (addr, rx) = serve_once(ok_response("", b"[]"));
+    let client = tls_client(&addr, Some("server.test"));
+    client.get("/v1/jobs", &[]).await.unwrap();
+    let seen = rx.recv().unwrap();
+    assert_eq!(seen.headers["host"], addr.trim_start_matches("http://"));
+}
+
+// req: CLI-002 (-tls-server-name: an address host that does not resolve is a configuration error, provisional)
+#[test]
+fn tls_server_name_needs_a_resolvable_address() {
+    // The trailing dot keeps resolver search domains out.
+    let address = "https://nowhere.invalid.:4646";
+    let cfg = Config {
+        tls: TlsConfig {
+            server_name: Some("server.test".to_owned()),
+            ..TlsConfig::default()
+        },
+        ..config(address)
+    };
+    match Client::new(cfg) {
+        Err(ApiError::Config(text)) => assert!(text.starts_with(&format!("{address}: ")), "{text}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+// req: CLI-002 (-tls-server-name: the connection and its errors name the address, its port defaulted by scheme)
+#[tokio::test]
+async fn tls_server_name_errors_name_the_address() {
+    let client = tls_client("https://127.0.0.1", Some("server.test"));
+    let err = client.get("/v1/jobs", &[]).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Get \"https://127.0.0.1/v1/jobs\": dial tcp 127.0.0.1:443: connect: connection refused"
+    );
 }
