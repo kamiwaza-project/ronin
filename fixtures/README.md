@@ -118,9 +118,12 @@ the host's search domains. Every reference profile with more than one agent
   (must not resolve) or `host:port` (must not connect) per line, `#`
   comments allowed; record.sh and the test pass them in. Output in
   `target/cli-record/<scenario>/egress-probe.txt`.
-  `fixtures/cli/egress-probe-test.sh` (on the host, no agent) shows it
-  aborting on a normal network and without its tools, and passing with the
-  agents' settings;
+  The step (`fixtures/cli/egress-probe-step.sh`) also aborts when the
+  profile has no agent to probe or `up -d` would start one it did not
+  probe. `fixtures/cli/egress-probe-test.sh` (on the host, no agent) shows
+  the probe aborting on a normal network and without its tools, passing
+  with the agents' settings, and the step aborting for a profile without
+  agents;
 - start the profile only through `record.sh`, never with a bare
   `compose up`;
 - keep the forwarding container off the agents' route: it publishes on

@@ -36,38 +36,9 @@ wait_for() {
     done
 }
 
-# The local probe targets (fixtures/README.md, "Network isolation"), one
-# per line, without comments and blanks; none without the file.
-egress_targets() {
-    local_file="$ROOT/fixtures/cli/egress-targets.local"
-    [ -f "$local_file" ] || return 0
-    sed -e 's/#.*//' -e 's/[[:space:]]//g' "$local_file" | grep . || true
-}
-
-# Network isolation (fixtures/README.md): before any cluster agent starts,
-# egress-probe.sh runs in place of each agent, with the agent's own compose
-# settings (network, DNS), and must prove there is no way out. Anything
-# else aborts the recording.
-egress_probe() {
-    probe=$(cat "$ROOT/fixtures/cli/egress-probe.sh")
-    targets=$(egress_targets)
-    services=$("$ROOT/dev" compose --profile reference-cluster config --services 2>/dev/null) || {
-        echo "ABORT: cannot list the reference-cluster services; no agent was started" >&2
-        exit 1
-    }
-    for service in $services; do
-        # The relay has a second network by design; it runs no agent.
-        [ "$service" != nomad-cluster-cli ] || continue
-        echo "== $service" >>"$RAW/egress-probe.txt"
-        if ! "$ROOT/dev" compose --profile reference-cluster run --rm --no-deps \
-            -e EGRESS_TARGETS="$targets" --entrypoint /bin/sh "$service" -c "$probe" \
-            >>"$RAW/egress-probe.txt" 2>&1; then
-            cat "$RAW/egress-probe.txt" >&2
-            echo "ABORT: $service would reach outside the host; no agent was started" >&2
-            exit 1
-        fi
-    done
-}
+# egress_probe (fixtures/README.md, "Network isolation").
+# shellcheck source=fixtures/cli/egress-probe-step.sh
+. "$ROOT/fixtures/cli/egress-probe-step.sh"
 
 # Announces a step to the proxy, which runs the step's setup calls first
 # and answers the step's arguments with captured values filled in.
@@ -98,7 +69,7 @@ for scenario in "$@"; do
         # The CLI container (no agent) creates the networks, and is the
         # probe's control target.
         "$ROOT/dev" compose --profile "$profile" up -d nomad-cluster-cli >/dev/null
-        egress_probe
+        egress_probe "$profile"
         "$ROOT/dev" compose --profile "$profile" up -d >/dev/null
         wait_for http://localhost:4646/v1/status/leader 1 ':4647'
         wait_for http://localhost:4646/v1/operator/raft/configuration 3 '"Voter":true'

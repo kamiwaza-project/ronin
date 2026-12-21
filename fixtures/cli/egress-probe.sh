@@ -25,11 +25,14 @@ esac
 routes=$(ip -4 route) || fail "ip -4 route failed"
 echo "$routes"
 [ -n "$routes" ] || fail "no IPv4 route at all"
+# grep: 1 is no match, 2 or more an error.
 other=$(echo "$routes" | grep -v '^10\.89\.240\.0/24 dev [^ ]* .*scope link')
+[ $? -le 1 ] || fail "grep failed on the IPv4 routes"
 [ -z "$other" ] || fail "a route out: $other"
 routes6=$(ip -6 route) || fail "ip -6 route failed"
 echo "$routes6"
 other6=$(echo "$routes6" | grep -v '^fe80::/64 \|^multicast \|^$')
+[ $? -le 1 ] || fail "grep failed on the IPv6 routes"
 [ -z "$other6" ] || fail "an IPv6 route out: $other6"
 
 # Controls: both tools work here (the relay container is on the network).
