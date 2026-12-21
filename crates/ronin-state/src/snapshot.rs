@@ -44,6 +44,11 @@ mod kind {
 /// The header Nomad 2.0.7 writes: an empty msgpack map.
 const HEADER: u8 = 0x80;
 
+/// The fewest bytes a record of `state.bin` takes, for the record budget
+/// (restore hardening R2): a record is a type byte and a map with at least
+/// an ID. Provisional; the smallest recorded Nomad 2.0.7 record takes 18.
+pub(crate) const MIN_RECORD_BYTES: usize = 16;
+
 /// A snapshot read or write failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
@@ -63,6 +68,11 @@ pub enum SnapshotError {
         #[source]
         source: kiyome_codec::Error,
     },
+    /// `state.bin` holds more records than its length allows
+    /// (`MIN_RECORD_BYTES` per record; restore hardening R2). The text is
+    /// provisional.
+    #[error("snapshot state.bin holds more records than the limit of {0}")]
+    TooManyRecords(usize),
     /// A restore must be at a Raft index above 0.
     #[error("snapshot restore at index 0")]
     ZeroIndex,

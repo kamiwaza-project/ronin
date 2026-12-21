@@ -107,6 +107,42 @@ fn unknown_record_types_are_kept_in_order() {
     );
 }
 
+// req: SNAP-001 (restore hardening R2: a state.bin holds at most one
+// record per MIN_RECORD_BYTES of its length, so tiny records cannot expand
+// into a flood of default-filled structs)
+#[test]
+fn empty_record_bomb_is_refused() {
+    // 100 000 empty maps, each a default node: 200 001 bytes.
+    let mut bomb = vec![0x80];
+    for _ in 0..100_000 {
+        bomb.extend([0, 0x80]);
+    }
+    let err = StateStore::decode_snapshot(&bomb).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::TooManyRecords(12_500)),
+        "{err}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "snapshot state.bin holds more records than the limit of 12500"
+    );
+
+    // At the budget: 64 bytes hold 4 records, the last one padding.
+    let mut bin = vec![0x80];
+    for _ in 0..3 {
+        bin.extend([120, 0x80]);
+    }
+    rec(&mut bin, 120, &"x".repeat(53));
+    assert_eq!(bin.len(), 64);
+    StateStore::decode_snapshot(&bin).unwrap();
+    // One more record is over it.
+    bin.extend([120, 0x80]);
+    assert!(matches!(
+        StateStore::decode_snapshot(&bin),
+        Err(SnapshotError::TooManyRecords(4))
+    ));
+}
+
 // req: SNAP-001
 #[test]
 fn malformed_input_fails_and_leaves_the_store_unchanged() {

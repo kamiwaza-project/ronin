@@ -12,7 +12,7 @@ use ronin_structs::{
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 
-use crate::snapshot::{Record, Records, SnapshotError};
+use crate::snapshot::{MIN_RECORD_BYTES, Record, Records, SnapshotError};
 use crate::state::{Data, Index, NsKey};
 use crate::table::Table;
 use crate::watch::WatchKey;
@@ -147,13 +147,19 @@ impl StateStore {
     ///
     /// # Errors
     /// [`SnapshotError::Header`] or [`SnapshotError::Record`] for malformed
-    /// input.
+    /// input; [`SnapshotError::TooManyRecords`] for more records than its
+    /// length allows (restore hardening R2).
     pub fn decode_snapshot(state_bin: &[u8]) -> Result<Decoded, SnapshotError> {
         let mut scratch = StateStore::new();
         let mut txn = scratch.next_txn();
         let mut table_index = Vec::new();
-        for rec in Records::new(state_bin)? {
-            txn.apply(rec?, &mut table_index);
+        let budget = state_bin.len() / MIN_RECORD_BYTES;
+        for (n, rec) in Records::new(state_bin)?.enumerate() {
+            let rec = rec?;
+            if n >= budget {
+                return Err(SnapshotError::TooManyRecords(budget));
+            }
+            txn.apply(rec, &mut table_index);
         }
         // The tables written so far have data; their index records, if any,
         // follow.
