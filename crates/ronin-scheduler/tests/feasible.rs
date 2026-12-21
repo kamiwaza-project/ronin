@@ -335,6 +335,28 @@ fn a_node_outside_the_datacenters_is_not_counted() {
     assert_eq!(*f.metric(), fresh());
 }
 
+// req: SCH-004 (a missing driver counts as the constraint `missing drivers`: fixtures/sched/recorded/pools-and-datacenters.json, step edge)
+#[test]
+fn a_missing_driver_is_counted_as_a_constraint() {
+    let v = MemView::new("global");
+    let (j, g) = (job(vec![]), group());
+    let mut f = Feasibility::new(&v, &j, &g, &[]);
+    let bare = Node {
+        drivers: None,
+        ..node("n1")
+    };
+    assert_eq!(f.check(&bare), Err(Filtered::Driver("docker".into())));
+    let m = f.metric();
+    assert_eq!(
+        m.class_filtered,
+        Some(IndexMap::from([("large".to_string(), 1)]))
+    );
+    assert_eq!(
+        m.constraint_filtered,
+        Some(IndexMap::from([("missing drivers".to_string(), 1)]))
+    );
+}
+
 // req: SCH-002 (node class caching)
 #[test]
 fn driver_health_is_checked_per_node() {

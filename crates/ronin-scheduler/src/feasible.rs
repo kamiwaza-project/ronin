@@ -20,7 +20,8 @@
 //! [`AllocMetric`]: the job's node pool, nodes evaluated and filtered,
 //! nodes in the pool, nodes available per datacenter (an empty map, not
 //! null, when there are none), nodes filtered per node class by the
-//! cached checks, and nodes filtered per constraint. A node outside the
+//! cached checks and the drivers, and nodes filtered per constraint, a
+//! missing driver as `missing drivers`. A node outside the
 //! job's pool or datacenters is not a candidate: it is neither evaluated
 //! nor filtered, nor counted in the pool (recorded: `events.json`,
 //! `FailedTGAllocs.g` of a job in a pool without nodes, against a dev agent
@@ -42,6 +43,11 @@ use crate::filters::{
 };
 use crate::interp::is_unique;
 use crate::view::ClusterView;
+
+/// The `ConstraintFiltered` key of a node without a task's driver
+/// (recorded: `fixtures/sched/recorded/pools-and-datacenters.json`, step
+/// `edge`).
+const MISSING_DRIVERS: &str = "missing drivers";
 
 /// Why a node is not feasible.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,8 +141,12 @@ impl<'a> Feasibility<'a> {
         let result = self.run(node);
         if let Err(why) = &result {
             self.metric.nodes_filtered += 1;
-            if let Filtered::Constraint(key) = why {
-                bump(&mut self.metric.constraint_filtered, key);
+            match why {
+                Filtered::Constraint(key) => bump(&mut self.metric.constraint_filtered, key),
+                Filtered::Driver(_) => {
+                    bump(&mut self.metric.constraint_filtered, MISSING_DRIVERS);
+                }
+                _ => {}
             }
         }
         result
