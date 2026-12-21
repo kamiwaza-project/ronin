@@ -46,7 +46,7 @@ ronin/
 ./dev cov                     # coverage with gates (as in CI)
 ./dev cargo clippy --all-targets
 ./dev e2e                     # Playwright UI suite against instrumented ronin
-./dev compose --profile reference up -d   # Nomad 2.0.7 reference agent for compat suites
+fixtures/api/record.sh        # records against Nomad 2.0.7, after the egress probe
 ./dev --privileged test -p ronin-drivers --features system-tests
 ./dev shell                   # interactive shell in the container
 ```

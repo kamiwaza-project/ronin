@@ -33,9 +33,14 @@ mkdir -p "$OUT"
     cargo xtask fixtures record --target http://127.0.0.1:4646 --out "$out/ronin" '"$SCENARIO"'
 '
 
-# Nomad: restore ronin's save, record the same reads.
+# Nomad: restore ronin's save, record the same reads; the server starts
+# only after the egress probe (fixtures/README.md, "Network isolation").
 ./dev compose --profile reference-server down >/dev/null 2>&1 || true
-./dev compose --profile reference-server up -d >/dev/null
+RAW="$ROOT/$OUT"
+rm -f "$RAW/egress-probe.txt"
+# shellcheck source=fixtures/cli/egress-probe-step.sh
+. "$ROOT/fixtures/cli/egress-probe-step.sh"
+egress_start reference-server
 trap './dev compose --profile reference-server down >/dev/null 2>&1 || true' EXIT
 tries=0
 until curl -fsS http://localhost:4646/v1/status/leader 2>/dev/null | grep -q ':4647'; do

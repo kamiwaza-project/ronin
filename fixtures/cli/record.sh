@@ -3,8 +3,8 @@
 # container and reaches its agent through the recording proxy
 # (`cargo xtask fixtures cli-proxy`), which runs in the dev container.
 # Each scenario gets a fresh reference agent, or with `profile =
-# "reference-cluster"` a fresh cluster (three servers, two clients), whose
-# CLI runs in its own container.
+# "reference-cluster"` a fresh cluster (three servers, two clients); the
+# CLI runs in the profile's relay container.
 #   fixtures/cli/record.sh [OUTDIR] [SCENARIO.toml ...]
 # OUTDIR defaults to fixtures/cli/recorded; scenarios default to all.
 # Runs on the host; needs podman, curl and port 4747 free.
@@ -36,7 +36,7 @@ wait_for() {
     done
 }
 
-# egress_probe (fixtures/README.md, "Network isolation").
+# egress_start (fixtures/README.md, "Network isolation").
 # shellcheck source=fixtures/cli/egress-probe-step.sh
 . "$ROOT/fixtures/cli/egress-probe-step.sh"
 
@@ -63,14 +63,11 @@ for scenario in "$@"; do
     for p in reference reference-server reference-cluster; do
         "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
     done
+    rm -f "$RAW/egress-probe.txt"
+    egress_start "$profile"
+    # The CLI runs in the profile's relay (no agent, on the default network).
+    CONTAINER=ronin_$(egress_relay "$profile")_1
     if [ "$profile" = reference-cluster ]; then
-        CONTAINER=ronin_nomad-cluster-cli_1
-        rm -f "$RAW/egress-probe.txt"
-        # The CLI container (no agent) creates the networks, and is the
-        # probe's control target.
-        "$ROOT/dev" compose --profile "$profile" up -d nomad-cluster-cli >/dev/null
-        egress_probe "$profile"
-        "$ROOT/dev" compose --profile "$profile" up -d >/dev/null
         wait_for http://localhost:4646/v1/status/leader 1 ':4647'
         wait_for http://localhost:4646/v1/operator/raft/configuration 3 '"Voter":true'
         wait_for http://localhost:4646/v1/nodes 2 '"Status":"ready"'
@@ -85,8 +82,6 @@ for scenario in "$@"; do
             sleep 1
         done
     else
-        CONTAINER=ronin_nomad-reference_1
-        "$ROOT/dev" compose --profile "$profile" up -d >/dev/null
         wait_for http://localhost:4646/v1/nodes 1 '"Status":"ready"'
     fi
     # Job files the steps name as /jobs/<file> (`job run -json /jobs/web.json`).

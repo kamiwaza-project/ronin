@@ -10,14 +10,21 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-fixtures/api/recorded}
 [ $# -gt 0 ] && shift
 [ $# -gt 0 ] || set -- "$ROOT"/fixtures/api/scenarios/*.toml
+# egress_start: no agent starts before the egress probe has passed
+# (fixtures/README.md, "Network isolation").
+RAW="$ROOT/target/api-record"
+mkdir -p "$RAW"
+# shellcheck source=fixtures/cli/egress-probe-step.sh
+. "$ROOT/fixtures/cli/egress-probe-step.sh"
 for scenario in "$@"; do
     file="fixtures/api/scenarios/$(basename "$scenario")"
     profile=$(sed -n 's/^profile *= *"\(.*\)"$/\1/p' "$ROOT/$file")
     profile=${profile:-reference}
-    for p in reference reference-server; do
+    for p in reference reference-server reference-cluster; do
         "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
     done
-    "$ROOT/dev" compose --profile "$profile" up -d >/dev/null
+    rm -f "$RAW/egress-probe.txt"
+    egress_start "$profile"
     tries=0
     if [ "$profile" = reference ]; then
         until curl -fsS http://localhost:4646/v1/nodes 2>/dev/null | grep -q '"Status":"ready"'; do

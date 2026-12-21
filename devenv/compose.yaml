@@ -5,8 +5,8 @@
 # they are run to observe behaviour and record fixtures; their source is never consulted.
 #
 # Profiles:
-#   reference   Nomad 2.0.7 dev agent (server + client) on :4646
-#   reference-server  Nomad 2.0.7 server without -dev on :4646 (snapshots)
+#   reference   Nomad 2.0.7 dev agent (server + client), API on 127.0.0.1:4646
+#   reference-server  Nomad 2.0.7 server without -dev, API on 127.0.0.1:4646 (snapshots)
 #   reference-cluster Nomad 2.0.7: three servers (nomad-server1 on :4646) and two raw_exec clients
 #   consul      Consul dev agent on :8500
 #   vault       Vault dev server on :8200 (root token "root")
@@ -32,8 +32,12 @@ services:
     volumes:
       - ./reference/nomad.hcl:/etc/nomad.d/nomad.hcl:ro,Z
       - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
-    ports:
-      - "4646:4646"
+    # Isolated like the cluster below (RULE there), at the address every
+    # recording shows; the API through nomad-reference-cli.
+    dns_search: ["."]
+    networks:
+      reference:
+        ipv4_address: 10.89.5.2
     healthcheck:
       test: ["CMD", "nomad", "status"]
       interval: 5s
@@ -48,8 +52,10 @@ services:
     hostname: nomad-reference-server
     entrypoint: ["nomad"]
     command: ["agent", "-server", "-bootstrap-expect=1", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO"]
-    ports:
-      - "4646:4646"
+    dns_search: ["."]
+    networks:
+      reference:
+        ipv4_address: 10.89.5.2
     healthcheck:
       test: ["CMD", "nomad", "status"]
       interval: 5s
@@ -69,10 +75,11 @@ services:
   #   drops an empty list and inherits the host's domains);
   # - gossips with a key (a test value used nowhere else), so it cannot
   #   merge with any other cluster.
-  # fixtures/cli/record.sh proves there is no egress before it starts any
-  # agent (fixtures/cli/egress-probe.sh, run with each agent's own settings
-  # here); start this profile only through record.sh. No agent publishes a
-  # port; only the CLI container below has a second network.
+  # The record scripts prove there is no egress before they start any agent
+  # (egress_start in fixtures/cli/egress-probe-step.sh: the probe with each
+  # agent's own settings here, then a check of the created containers);
+  # start the reference profiles only through them. No agent publishes a
+  # port; only the relays have a second network.
   nomad-server1: &cluster-server
     profiles: ["reference-cluster"]
     image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
@@ -172,6 +179,24 @@ services:
         ipv4_address: 10.89.240.5
       default: {}
 
+  # The relay of the two single-agent profiles, like nomad-cluster-cli: no
+  # agent, it forwards 127.0.0.1:4646 to the agent and runs the recorded
+  # CLI (fixtures/cli/record.sh).
+  nomad-reference-cli:
+    profiles: ["reference", "reference-server"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: nomad-reference-cli
+    entrypoint: ["tcpsvd", "0.0.0.0", "4646", "nc", "10.89.5.2", "4646"]
+    ports:
+      - "127.0.0.1:4646:4646"
+    sysctls:
+      net.ipv4.ip_forward: 0
+    dns_search: ["."]
+    networks:
+      reference:
+        ipv4_address: 10.89.5.5
+      default: {}
+
   consul:
     profiles: ["consul"]
     image: docker.io/hashicorp/consul:2.0.4@sha256:8cd2d9759b25a90e2416e80b46e196a04f3ce11e8c4f6f9b90f843c7e6e4e975
@@ -191,7 +216,17 @@ services:
       - "8200:8200"
 
 networks:
-  default: {}
+  # Pinned, so that it never takes `reference`'s subnet.
+  default:
+    ipam:
+      config:
+        - subnet: 10.89.6.0/24
+  # The single agents' network: internal, no route out (as `cluster`).
+  reference:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.5.0/24
   # `reference-cluster`'s own network: internal, no route out (above).
   cluster:
     internal: true

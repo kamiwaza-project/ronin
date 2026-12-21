@@ -11,7 +11,7 @@ Nomad source code.
 | `cli/scenarios/*.toml` | CLI invocations of the reference `nomad` binary, with setup calls |
 | `cli/recorded/*.json` | Normalised CLI recordings: each step's HTTP exchanges, stdout, stderr and exit code (`docs/protocol/cli.md`) |
 | `cli/pending.toml` | Recorded CLI steps `compat-cli` waits on, each with the milestone that builds it; the list only shrinks |
-| `cli/jobs/*` | JSON job files (and `payload.txt`, a dispatch payload) the CLI steps name as `/jobs/<file>`; `cli/record.sh` copies them into the reference container |
+| `cli/jobs/*` | JSON job files (and `payload.txt`, a dispatch payload) the CLI steps name as `/jobs/<file>`; `cli/record.sh` copies them into the relay container the CLI runs in |
 | `sched/recorded/*.json` | Recorded scheduler scenarios for `compat-sched` (`sched/README.md`) |
 | `wire/gossip/*.json` | Serf/memberlist facts observed from the reference agent (`docs/protocol/gossip.md`) |
 | `wire/rpc/nomad-2.0.7/` | Raw client↔server RPC recording (`conns/NNN.c2s`, `.s2c`), a snapshot and the workload log (`docs/protocol/rpc.md`, `snapshot.md`); recorded with `spikes/codec-msgpack/capture/capture.sh` |
@@ -94,19 +94,24 @@ suite (`docs/spec/08-testing.md` §5).
 
 The user's LAN runs a production Nomad cluster. A reference server once
 joined it: a join hostname that was not yet in podman's DNS fell through to
-the host's search domains. Every reference profile with more than one agent
-(today `reference-cluster` in `devenv/compose.yaml`) must therefore:
+the host's search domains. Every reference profile in `devenv/compose.yaml`
+(`reference`, `reference-server`, `reference-cluster`) must therefore:
 
 - put its agents on their own network with `internal: true` (no route out
-  of the host), at static addresses, and on no second network;
-- join by static IP only, never by a name;
+  of the host), at static addresses, and on no second network (`reference`
+  for the single agents, at `10.89.5.2`, the address the recordings show;
+  `cluster` for the cluster);
+- join by static IP only, never by a name (a single agent joins nothing);
 - clear search domains with `dns_search: ["."]` (podman-compose drops an
   empty list and inherits the host's domains);
-- gossip with a key of its own, used nowhere else;
-- publish no agent port: a separate container on a second network forwards
-  the API inbound;
-- prove there is no egress before any agent starts. `fixtures/cli/record.sh`
-  runs `fixtures/cli/egress-probe.sh` in place of each agent, with the
+- gossip with a key of its own, used nowhere else (the cluster);
+- publish no agent port: a relay container with no agent
+  (`nomad-reference-cli`, `nomad-cluster-cli`) on a second network forwards
+  the API inbound, and the recorded CLI runs in it;
+- prove there is no egress before any agent starts. `fixtures/cli/record.sh`,
+  `fixtures/api/record.sh` and `devenv/scripts/snapshot-roundtrip.sh` start
+  a profile only through `egress_start` (`fixtures/cli/egress-probe-step.sh`):
+  the relay alone, then `fixtures/cli/egress-probe.sh` in place of each agent, with the
   agent's own compose settings (`compose run --no-deps --entrypoint
   /bin/sh <agent>`), and aborts unless every check passes: its tools exist,
   `resolv.conf` names no search domain, the only IPv4 route is the
@@ -116,18 +121,25 @@ the host's search domains. Every reference profile with more than one agent
   production cluster's hosts) belong in the untracked
   `fixtures/cli/egress-targets.local`, never in a tracked file: one `host`
   (must not resolve) or `host:port` (must not connect) per line, `#`
-  comments allowed; record.sh and the test pass them in. Output in
-  `target/cli-record/<scenario>/egress-probe.txt`.
-  The step (`fixtures/cli/egress-probe-step.sh`) also aborts when the
-  profile has no agent to probe, `up -d` would start one it did not
-  probe, a probe exits 0 without its exact success line
-  `egress probe: no way out` (an empty or broken probe), or `egress-targets.local` is there but
-  cannot be read. `fixtures/cli/egress-probe-test.sh` (on the host, no
+  comments allowed; the step and the test pass them in. Output in
+  `target/cli-record/<scenario>/egress-probe.txt` (`target/api-record/`,
+  `target/snapshot-roundtrip/`). Then it creates every container with
+  `up --no-start`, checks each created agent with `podman container
+  inspect` (exactly one network, `ronin_reference` or `ronin_cluster`; DNS
+  search `.`; no published port), and only then starts them with
+  `up -d --no-recreate`, which starts exactly the containers it checked.
+  The step also aborts when the
+  profile has no agent to probe, a probe exits 0 without its exact success line
+  `egress probe: no way out` (an empty or broken probe), `egress-targets.local` is there but
+  cannot be read, or an agent was not created or was created with a way
+  out. `fixtures/cli/egress-probe-test.sh` (on the host, no
   agent) shows the probe aborting on a normal network and without its
-  tools, passing with the agents' settings, and the step aborting for a
-  profile without agents, and, against a stub `dev`, for a probe without
-  its exact success line and an unreadable targets file;
-- start the profile only through `record.sh`, never with a bare
+  tools, passing with the agents' settings in every profile, the created
+  agents of every profile passing the check, and the step aborting for a
+  profile without agents, and, against a stub `dev` and `podman`, for a
+  probe without its exact success line, an unreadable targets file and
+  each way out of a created agent;
+- start a profile only through those scripts, never with a bare
   `compose up`;
 - keep the forwarding container off the agents' route: it publishes on
   `127.0.0.1` only and has `net.ipv4.ip_forward=0`.
@@ -141,9 +153,9 @@ fixtures/cli/record.sh /work/target/cli-rec2 cli-lists.toml   # one scenario int
 ```
 
 `record.sh` runs on the host (podman, curl, free port 4747). For each scenario it restarts the
-`reference` profile (or the scenario's `profile`: `reference-cluster`, after the egress probe above;
-it waits for a leader, three voters, two ready nodes and 30 s without a node write, and the CLI runs in the
-`nomad-cluster-cli` container) and starts the recording proxy in the dev container:
+`reference` profile (or the scenario's `profile`: `reference-cluster`), after the egress probe above
+(for the cluster it waits for a leader, three voters, two ready nodes and 30 s without a node write); the CLI runs in the
+profile's relay container (`nomad-reference-cli`, `nomad-cluster-cli`) and starts the recording proxy in the dev container:
 
 ```sh
 PUBLISH=4747:4747 ./dev cargo xtask fixtures cli-proxy --listen 0.0.0.0:4747 \
@@ -158,7 +170,7 @@ step's arguments with those values filled in, one per line, which `record.sh` sa
 with them, and the recording keeps every argument normalised like stdout (`<uuid:N>`, `<id8:N>`,
 addresses); a replay restores them. `GET /__ping` answers once it listens, and `PUT
 /__stop` ends it. The commands `cargo xtask fixtures cli-plan <scenario.toml>` prints run each step
-as `podman exec` in the reference container with `NOMAD_ADDR` pointing at the proxy, saving
+as `podman exec` in the relay container with `NOMAD_ADDR` pointing at the proxy, saving
 `<raw>/<step>.stdout`, `.stderr` and `.exit`. `cargo xtask fixtures cli-assemble <scenario.toml>
 <raw> <out.json>` joins them and normalises (`normalize_cli` in `xtask/src/cli_fixtures.rs`). It stops when the
 proxy's own call to the agent failed (a logged 502 whose body starts with `cli-proxy: `, or that

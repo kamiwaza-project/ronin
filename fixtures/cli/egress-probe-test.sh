@@ -1,11 +1,13 @@
 #!/bin/sh
-# Tests fixtures/cli/egress-probe.sh and record.sh's probe step without
-# starting any Nomad agent: the probe must abort on a normal network (with
-# and without the host's search domains) and without its tools, and pass
-# with each agent's own `reference-cluster` settings; the step must abort
-# for a profile without agents, for a probe that exits 0 without its
-# exact success line, and for a targets file it cannot read (these
-# against a stub `dev` in a scratch root). Only the relay container runs
+# Tests fixtures/cli/egress-probe.sh and the record scripts' probe step
+# without starting any Nomad agent: the probe must abort on a normal
+# network (with and without the host's search domains) and without its
+# tools, and pass with each agent's own settings in every reference
+# profile, whose agents, created but not started, must pass the check of
+# their settings; the step must abort for a profile without agents, for a
+# probe that exits 0 without its exact success line, for a targets file it
+# cannot read, and for an agent created with a way out (these against a
+# stub `dev` and `podman` in a scratch root). Only the relay containers run
 # (busybox tcpsvd, no agent). Runs on the host; needs podman.
 #   fixtures/cli/egress-probe-test.sh
 set -eu
@@ -18,7 +20,13 @@ export ROOT RAW
 TARGETS=$(egress_targets)
 OUT="$RAW/out"
 FAKE=$(mktemp -d)
-trap 'chmod -R u+rwx "$FAKE"; rm -rf "$FAKE"; rm -f "$OUT" "$RAW/egress-probe.txt"; rmdir "$RAW"; "$ROOT/dev" compose --profile reference-cluster down >/dev/null 2>&1 || true' EXIT
+down() {
+    for p in reference reference-server reference-cluster; do
+        "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
+    done
+}
+trap 'chmod -R u+rwx "$FAKE"; rm -rf "$FAKE"; rm -f "$OUT" "$RAW/egress-probe.txt"; rmdir "$RAW"; down' EXIT
+down
 "$ROOT/dev" compose --profile reference-cluster up -d nomad-cluster-cli >/dev/null 2>&1
 image=$(podman container inspect --format '{{.Image}}' ronin_nomad-cluster-cli_1)
 failed=0
@@ -73,6 +81,27 @@ if [ "$(id -u)" != 0 ]; then
     expect abort "probe step, an unreadable targets file" fake_step
 fi
 
+# The check of created agents, against a stub `podman` that prints
+# $INSPECT for `container inspect` (or fails without it).
+mkdir "$FAKE/bin"
+cat >"$FAKE/bin/podman" <<'STUB'
+#!/bin/sh
+[ -n "${INSPECT:-}" ] && printf '%s\n' "$INSPECT"
+STUB
+chmod +x "$FAKE/bin/podman"
+# shellcheck disable=SC2016,SC2329 # expanded by the inner shell; run by expect
+fake_check() {
+    INSPECT=$1 PATH="$FAKE/bin:$PATH" ROOT="$FAKE" RAW="$FAKE/raw" \
+        sh -c '. "$1"; egress_check_created p' sh "$STEP"
+}
+expect pass "created check, the cluster network alone" fake_check 'ronin_cluster |[.]|map[]'
+expect pass "created check, the reference network alone" fake_check 'ronin_reference |[.]|map[]'
+expect abort "created check, no container" fake_check ''
+expect abort "created check, the default network" fake_check 'ronin_default |[.]|map[]'
+expect abort "created check, a second network" fake_check 'ronin_cluster ronin_default |[.]|map[]'
+expect abort "created check, the host's search domains" fake_check 'ronin_cluster |[]|map[]'
+expect abort "created check, a published port" fake_check 'ronin_cluster |[.]|map[4646/tcp:[{ 4646}]]'
+
 expect abort "normal network" \
     podman run --rm --network ronin_default -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh "$image" -c "$PROBE"
 expect abort "normal network, no search domains" \
@@ -82,19 +111,31 @@ expect abort "normal network, no search domains" \
 expect abort "cluster network, nomad-server1's settings, no tools" \
     "$ROOT/dev" compose --profile reference-cluster run --rm --no-deps \
     -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh nomad-server1 -c "PATH=/nonexistent; $PROBE"
-# record.sh's step: a profile without agents probes nothing, so it aborts;
-# the cluster profile probes every agent `up -d` starts.
+# The step: a profile without agents probes nothing, so it aborts.
 # shellcheck disable=SC2016 # expanded by the inner shell
 expect abort "probe step, a profile without agents" \
     sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe no-such-profile'
-# shellcheck disable=SC2016 # expanded by the inner shell
-expect pass "probe step, reference-cluster" \
-    sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe reference-cluster &&
-        grep -c "egress probe: no way out" "$RAW/egress-probe.txt"'
 for service in nomad-server1 nomad-client1; do
     expect pass "cluster network, $service's settings" \
         "$ROOT/dev" compose --profile reference-cluster run --rm --no-deps \
         -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh "$service" -c "$PROBE"
+done
+
+# Each profile as egress_start takes it, short of starting the agents:
+# the relay alone, the probe, the agents created and checked, not started.
+for profile in reference-cluster reference reference-server; do
+    down
+    "$ROOT/dev" compose --profile "$profile" up -d "$(egress_relay "$profile")" >/dev/null 2>&1
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    expect pass "probe step, $profile" sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe "$1" &&
+        grep -c "egress probe: no way out" "$RAW/egress-probe.txt"' sh "$profile"
+    rm -f "$RAW/egress-probe.txt"
+    "$ROOT/dev" compose --profile "$profile" up --no-start >/dev/null 2>&1
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    expect pass "created check, $profile" \
+        sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_check_created "$1"' sh "$profile"
+    running=$(podman ps --filter name=ronin_nomad- --format '{{.Names}}' | grep -vx -e ronin_nomad-cluster-cli_1 -e ronin_nomad-reference-cli_1 || true)
+    [ -z "$running" ] || { echo "FAIL: an agent runs: $running"; failed=1; }
 done
 [ "$failed" = 0 ] && echo "egress-probe-test: ok"
 exit "$failed"
