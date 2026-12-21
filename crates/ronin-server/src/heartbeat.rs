@@ -34,6 +34,7 @@ use std::time::Duration;
 
 use kiyome_core::{Clock, Rng, rng};
 use ronin_state::State;
+use serde::{Deserialize, Serialize};
 
 /// Heartbeat settings from the agent's `server` block.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +63,7 @@ impl Default for HeartbeatConfig {
 }
 
 /// A timer that ran out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expired {
     /// The node did not heartbeat in time. Decide its status with
     /// [`missed_heartbeat`].

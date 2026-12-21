@@ -97,6 +97,7 @@ use kiyome_core::{Clock, IdGen};
 use ronin_state::State;
 use ronin_structs::go::GoTime;
 use ronin_structs::{Allocation, Deployment, DeploymentState, Evaluation, Job};
+use serde::{Deserialize, Serialize};
 
 use crate::leader::{EVAL_PENDING, wall_deadline};
 
@@ -127,7 +128,7 @@ pub const TERMINAL: [&str; 3] = [DEPLOYMENT_SUCCESSFUL, DEPLOYMENT_FAILED, "canc
 
 /// A change to a deployment, to apply only if it is still at
 /// `modify_index`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentUpdate {
     /// The deployment.
     pub id: String,
@@ -149,7 +150,7 @@ pub struct DeploymentUpdate {
 }
 
 /// A group to mark promoted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Promotion {
     /// The task group.
     pub group: String,
@@ -159,7 +160,7 @@ pub struct Promotion {
 }
 
 /// Health set by hand (allocation-health API).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllocHealth {
     /// The allocation.
     pub alloc_id: String,
@@ -170,7 +171,7 @@ pub struct AllocHealth {
 }
 
 /// Raft writes the watcher wants applied.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentWrites {
     /// Deployment changes.
     pub updates: Vec<DeploymentUpdate>,

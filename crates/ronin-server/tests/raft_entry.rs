@@ -1,0 +1,455 @@
+//! Raft log entries: every write round-trips, kinds are fixed (spec 05 §2,
+//! FSM-1, FSM-2; ADR-0017).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use indexmap::IndexMap;
+use jiff::Timestamp;
+use ronin_server::applier::{PlanResult, Ticket};
+use ronin_server::commit::{Submission, VarOp, VersionRef, Write};
+use ronin_server::dispatch::DispatchRequest;
+use ronin_server::eval_writes::EvalWrites;
+use ronin_server::plan_request::PlanRequest;
+use ronin_server::raft::{Entry, Proposal, decode, encode};
+use ronin_server::variables::LockLapse;
+use ronin_server::{
+    AllocHealth, DeploymentUpdate, DeploymentWrites, DrainCompletion, DrainWrites, Expired, GcPlan,
+    JobTarget, Launch, Promotion, Target,
+};
+use ronin_structs::autopilot::AutopilotConfig;
+use ronin_structs::go::GoTime;
+use ronin_structs::variable::{Items, VariableLock};
+use ronin_structs::{
+    Allocation, Deployment, DrainSpec, Evaluation, Job, JobSubmission, Namespace, Node, NodePool,
+    SchedulerConfiguration,
+};
+
+fn job() -> Job {
+    Job {
+        id: "web".into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        priority: 50,
+        version: 3,
+        ..Default::default()
+    }
+}
+
+fn eval(id: &str) -> Evaluation {
+    Evaluation {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        status: "pending".into(),
+        priority: 50,
+        create_index: 4,
+        ..Default::default()
+    }
+}
+
+fn alloc(id: &str) -> Allocation {
+    Allocation {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: "web".into(),
+        node_id: "n1".into(),
+        desired_status: "run".into(),
+        job: Some(Box::new(job())),
+        ..Default::default()
+    }
+}
+
+fn at(secs: i64) -> Timestamp {
+    Timestamp::new(secs, 123).unwrap()
+}
+
+fn s(text: &str) -> String {
+    text.to_owned()
+}
+
+/// One write of every variant, in declaration order, with non-default
+/// fields.
+#[allow(clippy::too_many_lines)] // one literal per variant
+fn every_write() -> Vec<Write> {
+    vec![
+        Write::Plan(
+            Ticket(9),
+            PlanResult {
+                committed: PlanRequest {
+                    eval_id: s("e1"),
+                    eval_token: s("t"),
+                    priority: 50,
+                    job: Some(Arc::new(job())),
+                    all_at_once: true,
+                    snapshot_index: 7,
+                    upsert: IndexMap::from([(s("n1"), vec![alloc("a1")])]),
+                    stop: IndexMap::from([(s("n2"), vec![alloc("a2")])]),
+                    deployment: Some(Deployment {
+                        id: s("d1"),
+                        job_id: s("web"),
+                        ..Default::default()
+                    }),
+                    cancel_deployment: Some(s("d0")),
+                    evals: vec![eval("e2")],
+                },
+                rejected: vec![(s("n3"), s("node is not ready"))],
+                refresh_index: Some(8),
+            },
+        ),
+        Write::Evals(
+            Ticket(10),
+            EvalWrites {
+                update: Some(eval("e1")),
+                create: vec![eval("e2")],
+            },
+        ),
+        Write::Cancel(vec![Arc::new(eval("e3"))]),
+        Write::Failed(vec![Arc::new(eval("e4"))]),
+        Write::Expired(vec![Expired::Missed(s("n1")), Expired::LostAfter(s("n2"))]),
+        Write::Drain(DrainWrites {
+            migrate: vec![s("a1")],
+            evals: vec![Arc::new(eval("e5"))],
+            complete: vec![DrainCompletion {
+                node_id: s("n1"),
+                started_at: GoTime::from_unix(1_767_225_600, 5),
+                deadline_reached: true,
+            }],
+        }),
+        Write::Launches(vec![(
+            Launch {
+                child: Arc::new(job()),
+                launch_time: at(1_767_225_600),
+                forced: false,
+            },
+            s("e6"),
+        )]),
+        Write::Forced {
+            launch: Launch {
+                child: Arc::new(job()),
+                launch_time: at(1_767_225_601),
+                forced: true,
+            },
+            eval_id: s("e7"),
+        },
+        Write::Gc(GcPlan {
+            jobs: vec![JobTarget {
+                namespace: s("default"),
+                id: s("old"),
+                modify_index: 3,
+            }],
+            evals: vec![Target {
+                id: s("e8"),
+                modify_index: 4,
+            }],
+            allocs: vec![Target {
+                id: s("a3"),
+                modify_index: 5,
+            }],
+            deployments: vec![Target {
+                id: s("d2"),
+                modify_index: 6,
+            }],
+            nodes: vec![Target {
+                id: s("n4"),
+                modify_index: 7,
+            }],
+        }),
+        Write::Deployments(DeploymentWrites {
+            updates: vec![DeploymentUpdate {
+                id: s("d1"),
+                modify_index: 8,
+                status: s("running"),
+                status_description: s("Deployment is running"),
+                promote: vec![Promotion {
+                    group: s("g"),
+                    require_progress_by: Some(at(1_767_225_602)),
+                }],
+                restarted: vec![Promotion {
+                    group: s("h"),
+                    require_progress_by: None,
+                }],
+                revert_to: Some(2),
+                stable: true,
+            }],
+            alloc_health: vec![AllocHealth {
+                alloc_id: s("a1"),
+                healthy: true,
+                at: at(1_767_225_603),
+            }],
+            evals: vec![Arc::new(eval("e9"))],
+        }),
+        Write::Register {
+            job: Box::new(job()),
+            eval_id: Some(s("e10")),
+            submission: Submission::Sent(Box::new(JobSubmission {
+                source: s("{}"),
+                format: s("json"),
+                variable_flags: Some(IndexMap::from([(s("k"), s("v"))])),
+                ..Default::default()
+            })),
+        },
+        Write::UpsertNode(Box::new(Node {
+            id: s("n1"),
+            name: s("node-1"),
+            status: s("ready"),
+            ..Default::default()
+        })),
+        Write::Deregister {
+            namespace: s("default"),
+            job_id: s("web"),
+            purge: true,
+            eval_id: s("e11"),
+        },
+        Write::UpsertNamespace(Box::new(Namespace {
+            name: s("prod"),
+            description: s("production"),
+            ..Default::default()
+        })),
+        Write::SetVariable {
+            namespace: s("default"),
+            path: s("app/db"),
+            items: Items::from(BTreeMap::from([(s("password"), s("secret"))])),
+            cas: Some(0),
+            op: VarOp::Acquire(VariableLock {
+                id: s("l1"),
+                ttl: Duration::from_millis(15_500),
+                lock_delay: Duration::from_nanos(1),
+            }),
+        },
+        Write::SchedulerConfig {
+            config: Box::new(SchedulerConfiguration {
+                memory_oversubscription_enabled: true,
+                node_limit_for_feasibility_checks: 100,
+                modify_index: 4,
+                ..Default::default()
+            }),
+            cas: Some(4),
+        },
+        Write::AutopilotConfig {
+            config: Box::new(AutopilotConfig {
+                last_contact_threshold: -1_500_000_001,
+                min_quorum: 3,
+                ..AutopilotConfig::default()
+            }),
+            cas: None,
+        },
+        Write::LapseLocks(vec![LockLapse {
+            namespace: s("default"),
+            path: s("app/db"),
+            id: s("l1"),
+            modify_index: 12,
+        }]),
+        Write::DeleteVariable {
+            namespace: s("default"),
+            path: s("app/db"),
+            cas: Some(13),
+        },
+        Write::DeleteNamespace {
+            name: s("prod"),
+            region: s("global"),
+        },
+        Write::UpsertNodePool(Box::new(NodePool {
+            name: s("gpu"),
+            description: s("GPUs"),
+            meta: Some(IndexMap::from([(s("k"), s("v"))])),
+            ..Default::default()
+        })),
+        Write::DeleteNodePool {
+            name: s("gpu"),
+            region: s("global"),
+        },
+        Write::NodeDrain {
+            node_id: s("n1"),
+            strategy: Some(DrainSpec {
+                deadline: 3_600_000_000_000,
+                ignore_system_jobs: true,
+            }),
+            mark_eligible: true,
+            meta: Some(IndexMap::from([(s("message"), s("drain"))])),
+        },
+        Write::NodePurge { node_id: s("n1") },
+        Write::Evaluations(vec![Arc::new(eval("e12"))]),
+        Write::Eligibility {
+            node_id: s("n1"),
+            eligibility: s("ineligible"),
+        },
+        Write::StopAlloc {
+            alloc_id: s("a1"),
+            eval_id: s("e13"),
+        },
+        Write::Evaluate {
+            namespace: s("default"),
+            job_id: s("web"),
+            eval_id: s("e14"),
+            force_reschedule: true,
+        },
+        Write::Revert {
+            namespace: s("default"),
+            job_id: s("web"),
+            target: VersionRef::Tag(s("golden")),
+            enforce_prior: Some(3),
+            eval_id: s("e15"),
+        },
+        Write::Scale {
+            namespace: s("default"),
+            job_id: s("web"),
+            group: s("g"),
+            count: -1,
+            enforce_index: Some(20),
+        },
+        Write::ScalingEval {
+            namespace: s("default"),
+            job_id: s("web"),
+            eval_id: s("e16"),
+        },
+        Write::ScalingEvent {
+            namespace: s("default"),
+            job_id: s("web"),
+        },
+        Write::Dispatch {
+            namespace: s("default"),
+            parent_id: s("batch"),
+            request: DispatchRequest {
+                payload: vec![0, 1, 0xff],
+                meta: BTreeMap::from([(s("k"), s("v"))]),
+                id_prefix_template: s("p"),
+                idempotency_token: s("tok"),
+            },
+            now_unix: 1_767_225_600,
+            suffix: s("abcd1234"),
+            eval_id: s("e17"),
+        },
+        Write::ReconcileSummaries,
+        Write::DeleteEvals {
+            ids: vec![s("e1"), s("e2")],
+            by_filter: true,
+        },
+        Write::Stability {
+            namespace: s("default"),
+            job_id: s("web"),
+            version: 2,
+            stable: true,
+        },
+    ]
+}
+
+#[test]
+fn every_write_round_trips() {
+    // req: FSM-1
+    for w in every_write() {
+        let entry = encode(&w, 7, None).unwrap();
+        assert_eq!(entry.now, 7);
+        assert_eq!(entry.kind, w.kind());
+        assert!(!entry.ignore_unknown);
+        assert_eq!(decode(&entry).unwrap(), Some(w.clone()), "{w:?}");
+    }
+    // The other variants of the enums inside a write.
+    for (submission, op, target) in [
+        (
+            Submission::Carried,
+            VarOp::Set { lock: Some(s("l")) },
+            VersionRef::Number(4),
+        ),
+        (
+            Submission::Discarded,
+            VarOp::Release { id: s("l") },
+            VersionRef::Number(0),
+        ),
+    ] {
+        for w in [
+            Write::Register {
+                job: Box::new(job()),
+                eval_id: None,
+                submission: submission.clone(),
+            },
+            Write::SetVariable {
+                namespace: s("default"),
+                path: s("p"),
+                items: Items::default(),
+                cas: None,
+                op: op.clone(),
+            },
+            Write::Revert {
+                namespace: s("default"),
+                job_id: s("web"),
+                target: target.clone(),
+                enforce_prior: None,
+                eval_id: s("e"),
+            },
+        ] {
+            let entry = encode(&w, 7, Some(Proposal { node: 1, seq: 2 })).unwrap();
+            assert_eq!(decode(&entry).unwrap(), Some(w));
+        }
+    }
+}
+
+#[test]
+fn kind_table_is_pinned() {
+    // req: FSM-1
+    let kinds: Vec<u8> = every_write().iter().map(Write::kind).collect();
+    assert_eq!(kinds, (1..=36).collect::<Vec<u8>>());
+}
+
+#[test]
+fn entry_bytes_are_pinned() {
+    // req: FSM-1
+    let entry = Entry {
+        kind: 1,
+        ignore_unknown: false,
+        now: 1,
+        proposer: Some(Proposal { node: 1, seq: 2 }),
+        payload: vec![0xc0],
+    };
+    let bytes = postcard::to_stdvec(&entry).unwrap();
+    // kind, false, zigzag 1, Some, node, seq, payload length, payload.
+    assert_eq!(bytes, [1, 0, 2, 1, 1, 2, 1, 0xc0]);
+    assert_eq!(postcard::from_bytes::<Entry>(&bytes).unwrap(), entry);
+}
+
+fn unknown(ignore_unknown: bool) -> Entry {
+    Entry {
+        kind: 250,
+        ignore_unknown,
+        now: 1,
+        proposer: None,
+        payload: vec![0xc0],
+    }
+}
+
+#[test]
+fn unknown_kinds() {
+    // req: FSM-2
+    assert_eq!(decode(&unknown(true)).unwrap(), None);
+    let err = decode(&unknown(false)).unwrap_err();
+    assert_eq!(err.to_string(), "unknown log entry kind 250");
+    // 0 is reserved: no write has it.
+    let zero = Entry {
+        kind: 0,
+        ..unknown(false)
+    };
+    assert!(decode(&zero).is_err());
+    let last = Entry {
+        kind: 37,
+        ..unknown(true)
+    };
+    assert_eq!(decode(&last).unwrap(), None);
+}
+
+#[test]
+fn a_kind_mismatch_is_an_error() {
+    // req: FSM-2
+    let mut entry = encode(&Write::ReconcileSummaries, 1, None).unwrap();
+    entry.kind = 36;
+    let err = decode(&entry).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "log entry of kind 36 holds a write of kind 34"
+    );
+    // A known kind whose payload is no write.
+    entry.payload = vec![0xc1];
+    assert!(decode(&entry).is_err());
+}

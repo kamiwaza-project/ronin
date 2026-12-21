@@ -41,6 +41,7 @@ use ronin_scheduler::alloc::is_live;
 use ronin_scheduler::verify::node_takes;
 use ronin_state::State;
 use ronin_structs::Allocation;
+use serde::{Deserialize, Serialize};
 
 use crate::eval_writes::TRIGGER_PREEMPTION;
 use crate::leader::NODE_READY;
@@ -54,11 +55,11 @@ pub const REJECT_NOT_READY: &str = "node is not ready";
 pub const REJECT_JOB_STOPPED: &str = "job is stopped";
 
 /// A submitted plan's place in the queue and its commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Ticket(pub u64);
 
 /// What the applier lets through.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlanResult {
     /// The part of the plan to commit.
     pub committed: PlanRequest,

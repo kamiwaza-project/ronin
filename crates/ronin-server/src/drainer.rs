@@ -48,6 +48,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kiyome_core::{Clock, IdGen};
+use serde::{Deserialize, Serialize};
 
 use crate::leader::wall_deadline;
 use ronin_state::State;
@@ -62,7 +63,7 @@ const JOB_SYSTEM: &str = "system";
 const JOB_BATCH: [&str; 2] = ["batch", "sysbatch"];
 
 /// Raft writes the drainer wants applied.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DrainWrites {
     /// Allocations to mark with `DesiredTransition.Migrate = true`.
     pub migrate: Vec<String>,
@@ -75,7 +76,7 @@ pub struct DrainWrites {
 }
 
 /// A drain found complete (plan Q75).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrainCompletion {
     /// The node.
     pub node_id: String,

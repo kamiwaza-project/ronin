@@ -10,11 +10,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use serde::de::Error as _;
 use serde::ser::SerializeStruct;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::VariableMetadata;
-use crate::duration::format_go;
+use crate::duration::{format_go, parse_go};
 
 /// A stored variable.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -37,15 +38,25 @@ pub struct Variable {
     pub modify_time: i64,
 }
 
-/// A lock on a variable.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A lock on a variable. The derived `Deserialize` reads what `Serialize`
+/// writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct VariableLock {
     /// The lock's ID: the holder names it to renew or release.
+    #[serde(rename = "ID")]
     pub id: String,
     /// How long the lock lives without a renew.
+    #[serde(rename = "TTL", deserialize_with = "go_duration")]
     pub ttl: Duration,
     /// How long it is kept after it lapses.
+    #[serde(rename = "LockDelay", deserialize_with = "go_duration")]
     pub lock_delay: Duration,
+}
+
+/// A Go duration from its text, as [`format_go`] writes it.
+fn go_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(d)?;
+    parse_go(&text).ok_or_else(|| D::Error::custom(format!("invalid duration {text:?}")))
 }
 
 impl Variable {
@@ -135,7 +146,7 @@ impl Serialize for VariableLock {
 
 /// A variable's items on their way to the state, with a `Debug` that
 /// prints the keys only (SEC-004).
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Items(pub BTreeMap<String, String>);
 
 impl fmt::Debug for Items {

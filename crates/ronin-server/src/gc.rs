@@ -72,6 +72,7 @@ use jiff::Timestamp;
 use kiyome_core::Clock;
 use ronin_state::State;
 use ronin_structs::{Allocation, Deployment, Evaluation, Job};
+use serde::{Deserialize, Serialize};
 
 /// The shortest collection interval.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -121,7 +122,7 @@ impl Default for GcConfig {
 }
 
 /// An object to delete if it is still at `modify_index`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Target {
     /// The object's ID.
     pub id: String,
@@ -131,7 +132,7 @@ pub struct Target {
 
 /// A job to delete, with its versions and summary, if it is still at
 /// `modify_index`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct JobTarget {
     /// The job's namespace.
     pub namespace: String,
@@ -142,7 +143,7 @@ pub struct JobTarget {
 }
 
 /// What to delete. Every list is sorted by ID, one entry per object.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcPlan {
     /// Jobs.
     pub jobs: Vec<JobTarget>,

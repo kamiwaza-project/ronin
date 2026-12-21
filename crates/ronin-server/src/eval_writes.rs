@@ -27,6 +27,7 @@ use ronin_scheduler::plan::{Outcome, Plan};
 use ronin_state::State;
 use ronin_structs::go::GoTime;
 use ronin_structs::{AllocMetric, Evaluation};
+use serde::{Deserialize, Serialize};
 
 use crate::commit::EVAL_CANCELED;
 use crate::leader::{EVAL_BLOCKED, EVAL_PENDING};
@@ -68,7 +69,7 @@ const NANOS: i64 = 1_000_000_000;
 
 /// One evaluation write of a run (jobs HTTP API plan Q117): its blocked
 /// evaluation on its own (`update` is `None`), or its completion.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EvalWrites {
     /// The run's evaluation, with its outcome.
     pub update: Option<Evaluation>,

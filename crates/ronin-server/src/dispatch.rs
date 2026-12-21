@@ -26,12 +26,13 @@ use std::collections::BTreeMap;
 
 use ronin_structs::Job;
 use ronin_structs::go::Bytes;
+use serde::{Deserialize, Serialize};
 
 /// The most payload bytes a dispatch may carry (public API docs).
 pub const MAX_PAYLOAD: usize = 16384;
 
 /// A dispatch: what the request asks for.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchRequest {
     /// The payload, decoded.
     pub payload: Vec<u8>,

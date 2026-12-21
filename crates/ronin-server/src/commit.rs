@@ -27,6 +27,7 @@ use ronin_structs::{
     AllocDeploymentStatus, Allocation, Deployment, DrainMetadata, DrainSpec, DrainStrategy,
     Evaluation, Job, JobSubmission, Namespace, Node, NodeEvent, NodePool, SchedulerConfiguration,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::Leader;
 use crate::applier::{PlanResult, Ticket};
@@ -80,7 +81,7 @@ pub const DESC_DEPLOYMENT_JOB_STOPPED: &str = "Cancelled because job is stopped"
 pub const JOB_TRACKED_VERSIONS: usize = 6;
 
 /// The source sent with a registration (plan Q124).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Submission {
     /// None sent: a new version carries the previous version's forward.
     Carried,
@@ -92,7 +93,7 @@ pub enum Submission {
 }
 
 /// One write: the unit the log applies at one index.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Write {
     /// An applied plan.
     Plan(Ticket, PlanResult),
@@ -352,7 +353,7 @@ pub enum Write {
 }
 
 /// A job version, by number or by its tag's name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VersionRef {
     /// The version with this number.
     Number(u64),

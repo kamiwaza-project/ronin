@@ -60,6 +60,7 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 use kiyome_core::Clock;
 use ronin_state::State;
 use ronin_structs::{Job, PeriodicConfig};
+use serde::{Deserialize, Serialize};
 
 use crate::leader::wall_deadline;
 
@@ -208,7 +209,7 @@ impl Schedule {
 }
 
 /// A child job to register.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Launch {
     /// The child job, derived from its parent.
     pub child: Arc<Job>,

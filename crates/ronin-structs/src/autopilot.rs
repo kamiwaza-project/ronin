@@ -3,23 +3,29 @@
 //! the public API docs
 //! (<https://developer.hashicorp.com/nomad/api-docs/operator/autopilot>)
 //! and the recorded scenario `raft.toml`. It is never in a snapshot (the
-//! reference's restore writes it anew), so it has no msgpack form.
+//! reference's restore writes it anew); its msgpack form, in ronin's Raft
+//! log entries only, is its JSON form.
 
+use serde::de::{Deserialize, Deserializer, Error as _};
 use serde::ser::{Serialize, SerializeStruct as _, Serializer};
 
-use crate::duration::format_go_signed;
+use crate::duration::{format_go_signed, parse_go_signed};
 
 /// How the servers' autopilot runs. Durations are signed nanoseconds; JSON
 /// writes them as Go durations (`200ms`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The derived `Deserialize` reads what `Serialize` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the recorded configuration has four independent switches"
 )]
 pub struct AutopilotConfig {
     /// `LastContactThreshold`.
+    #[serde(deserialize_with = "go_signed")]
     pub last_contact_threshold: i64,
     /// `ServerStabilizationTime`.
+    #[serde(deserialize_with = "go_signed")]
     pub server_stabilization_time: i64,
     /// `CleanupDeadServers`.
     pub cleanup_dead_servers: bool,
@@ -56,6 +62,11 @@ impl Default for AutopilotConfig {
             modify_index: 0,
         }
     }
+}
+
+/// A signed Go duration from its text, as [`format_go_signed`] writes it.
+fn go_signed<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    parse_go_signed(&String::deserialize(d)?).map_err(D::Error::custom)
 }
 
 impl Serialize for AutopilotConfig {

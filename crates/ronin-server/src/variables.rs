@@ -8,6 +8,7 @@ use std::time::Duration;
 use ronin_state::{State, Txn};
 use ronin_structs::go::quote;
 use ronin_structs::variable::{Items, Variable, VariableLock};
+use serde::{Deserialize, Serialize};
 
 use crate::commit::CommitError;
 
@@ -64,7 +65,7 @@ pub fn check_size(v: &Variable) -> Result<(), &'static str> {
 }
 
 /// What a variable write does (plan Q88, Q90).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VarOp {
     /// Writes the items. With `lock`, the body named a lock: the holder's
     /// ID, or a new one for an unlocked variable; the lock then takes the
@@ -281,7 +282,7 @@ pub fn delete(
 }
 
 /// A lock that lapsed: the leader clears it with `Write::LapseLocks`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockLapse {
     /// The variable's namespace.
     pub namespace: String,

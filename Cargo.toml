@@ -22,6 +22,7 @@ kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag 
 kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.5.0" }
 kiyome-state = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.5.0" }
 kiyome-snapshot = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.5.0" }
+kiyome-raft = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.5.0" }
 kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.5.0" }
 
 # workspace crates
@@ -44,11 +45,11 @@ flate2 = "1.1.10"
 getrandom = "0.4.3"
 imbl = "7.0.2"
 indexmap = { version = "2.14.2", features = ["serde"] }
-jiff = "0.2.38"
+jiff = { version = "0.2.38", features = ["serde"] }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip"] }
 semver = "1.0.28"
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 tar = "0.4.46"
@@ -60,6 +61,8 @@ uuid = { version = "1.28.0", features = ["v4"] }
 
 # test
 assert_cmd = "2.2.2"
+# postcard bytes of the Raft log entry, at the version kiyome-raft uses (its log store encodes with it)
+postcard = { version = "1.2.0", features = ["use-std"] }
 predicates = "3.1.4"
 proptest = "1.12.0"
 # the TLS test server of ronin-api (spec 09 DEP-5; already locked through reqwest)

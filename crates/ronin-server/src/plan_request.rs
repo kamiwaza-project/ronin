@@ -39,6 +39,7 @@ use ronin_structs::{
     AllocatedSharedResources, AllocatedTaskResources, Allocation, Deployment, Evaluation, Job,
     RescheduleEvent, RescheduleTracker, TaskGroup,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::deployments::DEPLOYMENT_RUNNING;
 
@@ -58,7 +59,7 @@ pub const CLIENT_UNKNOWN: &str = "unknown";
 pub const DEPLOYMENT_DESC_RUNNING: &str = "Deployment is running";
 
 /// What a worker asks the leader to commit for one evaluation.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlanRequest {
     /// The evaluation.
     pub eval_id: String,
