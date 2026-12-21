@@ -7,23 +7,38 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-NOMAD_IMAGE=$(sed -n 's/^ *image: \(docker.io\/hashicorp\/nomad:.*\)$/\1/p' "$ROOT/devenv/compose.yaml")
+NOMAD_IMAGE=$(sed -n 's/^ *image: \(docker\.io\/hashicorp\/nomad:2\.0\.7@sha256:[0-9a-f]*\)$/\1/p' "$ROOT/devenv/compose.yaml" | sort -u)
+[[ $NOMAD_IMAGE =~ ^docker\.io/hashicorp/nomad:2\.0\.7@sha256:[0-9a-f]{64}$ ]] || { echo "no single pinned Nomad 2.0.7 image" >&2; exit 1; }
 DEV_IMAGE="$(sed -n 's/^image = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")@$(sed -n 's/^digest = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")"
 NET=ronin-gossip-spike
+# RULE (fixtures/README.md, "Network isolation"): every container here sits
+# on an internal network alone, with no search domain, joins by IP, and no
+# agent starts before the egress probe has passed.
+ISOLATED=(--network "$NET" --dns-search .)
+NOMAD_IP=10.89.78.10
 
-podman network create "$NET" >/dev/null 2>&1 || true
-podman rm -f gossip-nomad gossip-rust >/dev/null 2>&1 || true
-trap 'podman logs gossip-nomad 2>&1 | tail -5; podman rm -f gossip-nomad gossip-rust >/dev/null 2>&1 || true' EXIT
+cleanup() {
+  podman rm -f gossip-nomad gossip-rust gossip-control >/dev/null 2>&1 || true
+  podman network rm -f "$NET" >/dev/null 2>&1 || true
+}
+cleanup
+trap 'podman logs gossip-nomad 2>&1 | tail -5; cleanup' EXIT
+podman network create --internal --subnet 10.89.78.0/24 "$NET" >/dev/null
+podman run -d --name gossip-control "${ISOLATED[@]}" --ip 10.89.78.5 --entrypoint tcpsvd "$NOMAD_IMAGE" \
+  0.0.0.0 4646 true >/dev/null
+RAW=$(mktemp -d)
+# shellcheck source=fixtures/cli/egress-probe-step.sh
+. "$ROOT/fixtures/cli/egress-probe-step.sh"
+egress_probe_podman gossip-nomad -e EGRESS_RELAY=gossip-control -e EGRESS_SUBNETS=78 "${ISOLATED[@]}" "$NOMAD_IMAGE"
 
-podman run -d --name gossip-nomad --network "$NET" --entrypoint nomad "$NOMAD_IMAGE" \
+podman run -d --name gossip-nomad "${ISOLATED[@]}" --ip "$NOMAD_IP" --entrypoint nomad "$NOMAD_IMAGE" \
   agent -server -bootstrap-expect=1 -data-dir=/tmp/nomad -bind=0.0.0.0 -log-level=DEBUG >/dev/null
 for _ in $(seq 1 30); do
   podman exec gossip-nomad nomad server members >/dev/null 2>&1 && break
   sleep 1
 done
-NOMAD_IP=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' gossip-nomad)
 
-podman run -d --name gossip-rust --network "$NET" -v rsmad-target:/cache/target --entrypoint sh "$DEV_IMAGE" -c \
+podman run -d --name gossip-rust "${ISOLATED[@]}" -v rsmad-target:/cache/target --entrypoint sh "$DEV_IMAGE" -c \
   'ip=$(hostname -i | cut -d" " -f1); exec /cache/target/spike-gossip/debug/ronin_node --name rust1.global \
      --bind 0.0.0.0:4648 --advertise "$ip:4648" --join '"$NOMAD_IP"':4648 --serf --secs 20 \
      --tag role=nomad --tag region=global --tag dc=dc1 --tag build=2.0.7 \

@@ -8,11 +8,19 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 HERE="$ROOT/spikes/codec-msgpack/capture"
 OUT="$ROOT/fixtures/wire/rpc/nomad-2.0.7"
-NOMAD_IMAGE=$(sed -n 's/^ *image: \(docker.io\/hashicorp\/nomad:.*\)$/\1/p' "$ROOT/devenv/compose.yaml")
+NOMAD_IMAGE=$(sed -n 's/^ *image: \(docker\.io\/hashicorp\/nomad:2\.0\.7@sha256:[0-9a-f]*\)$/\1/p' "$ROOT/devenv/compose.yaml" | sort -u)
+[[ $NOMAD_IMAGE =~ ^docker\.io/hashicorp/nomad:2\.0\.7@sha256:[0-9a-f]{64}$ ]] || { echo "no single pinned Nomad 2.0.7 image" >&2; exit 1; }
 DEV_IMAGE="$(sed -n 's/^image = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")@$(sed -n 's/^digest = "\(.*\)"$/\1/p' "$ROOT/devenv/image.lock")"
 NET=ronin-codec-capture
+# RULE (fixtures/README.md, "Network isolation"): every container here sits
+# on an internal network alone, with no search domain, joins by IP, and no
+# agent starts before the egress probe has passed.
+ISOLATED=(--network "$NET" --dns-search .)
 
-cleanup() { podman rm -f codec-server codec-proxy codec-client >/dev/null 2>&1 || true; }
+cleanup() {
+  podman rm -f codec-server codec-proxy codec-client codec-control >/dev/null 2>&1 || true
+  podman network rm -f "$NET" >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 cleanup
 
@@ -20,15 +28,21 @@ cleanup
 rm -rf "$OUT/conns" "$OUT/snapshot.snap"
 mkdir -p "$OUT/conns"
 
-podman network exists "$NET" || podman network create --subnet 10.89.77.0/24 "$NET" >/dev/null
+podman network create --internal --subnet 10.89.77.0/24 "$NET" >/dev/null
+podman run -d --name codec-control "${ISOLATED[@]}" --ip 10.89.77.5 --entrypoint tcpsvd "$NOMAD_IMAGE" \
+  0.0.0.0 4646 true >/dev/null
+RAW=$(mktemp -d)
+# shellcheck source=fixtures/cli/egress-probe-step.sh
+. "$ROOT/fixtures/cli/egress-probe-step.sh"
+egress_probe_podman codec-capture -e EGRESS_RELAY=codec-control -e EGRESS_SUBNETS=77 "${ISOLATED[@]}" "$NOMAD_IMAGE"
 
-podman run -d --name codec-server --network "$NET" --ip 10.89.77.10 \
+podman run -d --name codec-server "${ISOLATED[@]}" --ip 10.89.77.10 \
   -v "$HERE:/capture:ro,Z" -v "$OUT:/out:Z" --entrypoint nomad "$NOMAD_IMAGE" \
   agent -config /capture/server.hcl >/dev/null
-podman run -d --name codec-proxy --network "$NET" --ip 10.89.77.20 \
+podman run -d --name codec-proxy "${ISOLATED[@]}" --ip 10.89.77.20 \
   -v rsmad-target:/cache/target -v "$OUT:/out:Z" --entrypoint /cache/target/spike-codec/debug/proxy "$DEV_IMAGE" \
   0.0.0.0:4647 10.89.77.10:4647 /out/conns >/dev/null
-podman run -d --name codec-client --network "$NET" --ip 10.89.77.30 --privileged \
+podman run -d --name codec-client "${ISOLATED[@]}" --ip 10.89.77.30 --privileged \
   -v "$HERE:/capture:ro,Z" -v "$ROOT/devenv/reference/entrypoint.sh:/entrypoint.sh:ro,Z" \
   --entrypoint /entrypoint.sh "$NOMAD_IMAGE" agent -config /capture/client.hcl >/dev/null
 

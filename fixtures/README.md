@@ -144,6 +144,16 @@ the host's search domains. Every reference profile in `devenv/compose.yaml`
 - keep the forwarding container off the agents' route: it publishes on
   `127.0.0.1` only and has `net.ipv4.ip_forward=0`.
 
+The `consul` profile follows the same rule (network `consul`, relay
+`consul-cli`); `vault` runs no agent and publishes on `127.0.0.1` only. The
+spike scripts that start agents with a plain `podman run`
+(`spikes/codec-msgpack/capture/capture.sh`,
+`spikes/gossip-memberlist/reference.sh`,
+`spikes/consul-vault-clients/run.sh`) create their own `--internal`
+network, pass `--dns-search .` to every container, join by IP, and run the
+probe first through `egress_probe_podman`, against a control container
+and with `EGRESS_SUBNETS` naming their subnet.
+
 ## CLI recordings
 
 ```sh

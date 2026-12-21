@@ -7,7 +7,8 @@
 # EGRESS_TARGETS adds targets, one `host` (must not resolve) or
 # `host:port` (must not connect) per line: the callers read them from the
 # untracked fixtures/cli/egress-targets.local (LAN hosts stay out of git).
-# EGRESS_RELAY names the profile's relay, the control target.
+# EGRESS_RELAY names the profile's relay, the control target (it answers
+# on 4646).
 fail() {
     echo "EGRESS PROBE FAILED: $*"
     exit 1
@@ -22,13 +23,15 @@ case $resolv in
     *search* | *domain*) fail "resolv.conf names search domains" ;;
 esac
 
-# Only an internal network's own subnet (`reference` or `cluster`); IPv6
-# may hold link-local routes alone.
+# Only an internal network's own subnet (`reference` or `cluster`; the
+# spike scripts name theirs in EGRESS_SUBNETS, third octets as a grep
+# `\|` alternation); IPv6 may hold link-local routes alone.
 routes=$(ip -4 route) || fail "ip -4 route failed"
 echo "$routes"
 [ -n "$routes" ] || fail "no IPv4 route at all"
+subnets=${EGRESS_SUBNETS:-'5\|240'}
 # grep: 1 is no match, 2 or more an error.
-other=$(echo "$routes" | grep -v '^10\.89\.\(5\|240\)\.0/24 dev [^ ]* .*scope link')
+other=$(echo "$routes" | grep -v "^10\.89\.\($subnets\)\.0/24 dev [^ ]* .*scope link")
 [ $? -le 1 ] || fail "grep failed on the IPv4 routes"
 [ -z "$other" ] || fail "a route out: $other"
 routes6=$(ip -6 route) || fail "ip -6 route failed"

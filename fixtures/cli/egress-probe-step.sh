@@ -44,16 +44,35 @@ egress_probe() {
     services=$(agent_services "$1") || egress_abort "cannot list the services of profile $1"
     [ -n "$services" ] || egress_abort "profile $1 has no agent to probe"
     for service in $services; do
-        echo "== $service" >>"$RAW/egress-probe.txt"
-        out=$("$ROOT/dev" compose --profile "$1" run --rm --no-deps -e EGRESS_TARGETS="$targets" \
-            -e EGRESS_RELAY="$(egress_relay "$1")" --entrypoint /bin/sh "$service" -c "$probe" 2>&1) ||
-            { echo "$out" >>"$RAW/egress-probe.txt"; egress_abort "$service would reach outside the host"; }
-        echo "$out" >>"$RAW/egress-probe.txt"
-        # An empty or broken probe exits 0 too; only the exact success line
-        # proves it ran through (a tty's CR stripped).
-        printf '%s\n' "$out" | tr -d '\r' | grep -qx 'egress probe: no way out' ||
-            egress_abort "$service: the probe did not print its success line"
+        egress_run "$service" "$ROOT/dev" compose --profile "$1" run --rm --no-deps -e EGRESS_TARGETS="$targets" \
+            -e EGRESS_RELAY="$(egress_relay "$1")" --entrypoint /bin/sh "$service"
     done
+}
+
+# Runs the probe ($probe) as `"$@" -c "$probe"` in place of agent $1.
+egress_run() {
+    label=$1
+    shift
+    echo "== $label" >>"$RAW/egress-probe.txt"
+    out=$("$@" -c "$probe" 2>&1) ||
+        { echo "$out" >>"$RAW/egress-probe.txt"; egress_abort "$label would reach outside the host"; }
+    echo "$out" >>"$RAW/egress-probe.txt"
+    # An empty or broken probe exits 0 too; only the exact success line
+    # proves it ran through (a tty's CR stripped).
+    printf '%s\n' "$out" | tr -d '\r' | grep -qx 'egress probe: no way out' ||
+        egress_abort "$label: the probe did not print its success line"
+}
+
+# The probe of the spike scripts, which start agents with a plain `podman
+# run`: $1 names them, the rest is their own `podman run` network and DNS
+# flags, EGRESS_RELAY (a control container on that network answering on
+# 4646) and EGRESS_SUBNETS (the network's third octet), the image last.
+egress_probe_podman() {
+    probe=$(cat "$ROOT/fixtures/cli/egress-probe.sh") || egress_abort "no egress-probe.sh"
+    targets=$(egress_targets) || egress_abort "cannot read fixtures/cli/egress-targets.local"
+    label=$1
+    shift
+    egress_run "$label" podman run --rm -e EGRESS_TARGETS="$targets" --entrypoint /bin/sh "$@"
 }
 
 # Checks the created, not yet started, container of every agent of

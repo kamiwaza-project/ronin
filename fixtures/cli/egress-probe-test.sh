@@ -7,8 +7,10 @@
 # their settings; the step must abort for a profile without agents, for a
 # probe that exits 0 without its exact success line, for a targets file it
 # cannot read, and for an agent created with a way out (these against a
-# stub `dev` and `podman` in a scratch root). Only the relay containers run
-# (busybox tcpsvd, no agent). Runs on the host; needs podman.
+# stub `dev` and `podman` in a scratch root). The spike scripts' probe must
+# pass on an internal network of their own and abort with search domains,
+# an unnamed subnet or a normal network. Only the relay and control
+# containers run (busybox tcpsvd, no agent). Runs on the host; needs podman.
 #   fixtures/cli/egress-probe-test.sh
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,7 +27,11 @@ down() {
         "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
     done
 }
-trap 'chmod -R u+rwx "$FAKE"; rm -rf "$FAKE"; rm -f "$OUT" "$RAW/egress-probe.txt"; rmdir "$RAW"; down' EXIT
+trap 'chmod -R u+rwx "$FAKE"; rm -rf "$FAKE"; rm -f "$OUT" "$RAW/egress-probe.txt"; rmdir "$RAW"; down; spike_down' EXIT
+spike_down() {
+    podman rm -f ronin-probe-control >/dev/null 2>&1 || true
+    podman network rm -f ronin-probe-spike >/dev/null 2>&1 || true
+}
 down
 "$ROOT/dev" compose --profile reference-cluster up -d nomad-cluster-cli >/dev/null 2>&1
 image=$(podman container inspect --format '{{.Image}}' ronin_nomad-cluster-cli_1)
@@ -120,6 +126,28 @@ for service in nomad-server1 nomad-client1; do
         "$ROOT/dev" compose --profile reference-cluster run --rm --no-deps \
         -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh "$service" -c "$PROBE"
 done
+
+# The spike scripts' path (egress_probe_podman): their own internal
+# network, a control container, the probe with their flags.
+spike_down
+podman network create --internal --subnet 10.89.76.0/24 ronin-probe-spike >/dev/null
+podman run -d --name ronin-probe-control --network ronin-probe-spike --dns-search . \
+    --entrypoint tcpsvd "$image" 0.0.0.0 4646 true >/dev/null
+# shellcheck disable=SC2016,SC2329 # expanded by the inner shell; run by expect
+spike_probe() {
+    sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe_podman spike \
+        -e EGRESS_RELAY=ronin-probe-control "$@"' sh "$@"
+}
+expect pass "spike probe, internal network, no search domains" \
+    spike_probe -e EGRESS_SUBNETS=76 --network ronin-probe-spike --dns-search . "$image"
+expect abort "spike probe, the host's search domains" \
+    spike_probe -e EGRESS_SUBNETS=76 --network ronin-probe-spike "$image"
+expect abort "spike probe, its subnet not named" \
+    spike_probe --network ronin-probe-spike --dns-search . "$image"
+expect abort "spike probe, a normal network named in EGRESS_SUBNETS" \
+    spike_probe -e EGRESS_SUBNETS=6 --network ronin_default --dns-search . "$image"
+spike_down
+rm -f "$RAW/egress-probe.txt"
 
 # Each profile as egress_start takes it, short of starting the agents:
 # the relay alone, the probe, the agents created and checked, not started.
