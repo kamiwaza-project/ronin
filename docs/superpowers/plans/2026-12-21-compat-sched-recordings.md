@@ -1,5 +1,7 @@
 # Scheduler recordings (`compat-sched` corpus) Implementation Plan
 
+**Status:** complete 2026-12-21 (Tasks 1–5). 11 scenarios, 23 steps at parity, `deviations.toml` empty; random scenarios at 200 runs, provisional against SCH-004's 1000 (Q3). Open: scheduler plan Q1, `reschedule`. Coverage: `docs/protocol/scheduler.md`, "SCH-004 coverage".
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** close the SCH-004 gap "scheduler scenario corpus at parity" as far as an isolated reference cluster allows. Today `fixtures/sched/recorded/` does not exist, so `compat_sched_corpus` passes without judging anything. After this plan it holds ten recorded scenarios. Every difference is either fixed in `ronin-scheduler` or listed in `deviations.toml` with a reason, and the suite fails when the corpus is missing.
@@ -45,25 +47,25 @@
 
 ## Open Questions (provisional decisions)
 
-- **Q1 Recorder (needs a ruling):** the stocktake proposed API TOMLs recorded through `fixtures/api/record.sh` plus a converter. This plan uses a direct recorder (`fixtures sched-record`) instead.
+- **Q1 Recorder (ruled 2026-12-21: accepted):** the stocktake proposed API TOMLs recorded through `fixtures/api/record.sh` plus a converter. This plan uses a direct recorder (`fixtures sched-record`) instead.
   - API scenarios cannot iterate over a list. Full nodes, allocations and jobs would each need a capture by index and a read by ID in hand-written TOML: about 25 steps per scheduler step, whose counts must match the cluster.
   - API scenarios cannot repeat runs either, so the random scenarios would need about 1,400 generated steps.
   - The API recorder normalises per file, but the sched schema needs numeric times and node symbols that stay stable across runs. A converter would have to undo that.
   - The direct recorder reuses `IdMap` and the ureq agent from `cli_fixtures.rs`. It writes no API recordings, so schema-check's sample map is unaffected.
-- **Q2 Profile (needs a ruling):** this plan adds a new profile, `reference-sched`, and leaves `reference-cluster` unchanged.
+- **Q2 Profile (ruled 2026-12-21: accepted):** this plan adds a new profile, `reference-sched`, and leaves `reference-cluster` unchanged.
   - Extending `reference-cluster` would change what its clients report (class, pool, datacenter, memory, a third node in `node status`). `cli-cluster` would then have to be re-recorded, `compat-cli` could break, and the kiyome-state plan relies on that profile.
   - One server is enough: there is no raft scenario, and it settles faster.
   - The server reuses `10.89.240.12`, so `nomad-cluster-cli` serves both profiles. The record scripts take every profile down before they start one.
-- **Q3 Runs for random scenarios (needs a ruling; SCH-004 says "χ² over 1k runs"):** N = 200. The arguments:
+- **Q3 Runs for random scenarios (ruled 2026-12-21: N = 200, provisional; SCH-004 says "χ² over 1k runs"):** N = 200. The arguments:
   - The README's test is χ² homogeneity at α = 0.01, with one observation per run and bins below 5 expected merged. At N = 200 per side, any outcome with a frequency of 2.5 % or more keeps its own bin.
   - A 50/50 split against 70/30 gives χ² ≈ 16.7 (p ≈ 4·10⁻⁵), so power is above 0.9. Sampling noise such as 50/50 against 57/43 passes (p ≈ 0.13).
-  - The cost: N = 200 cannot see shifts of about 10 points or outcomes rarer than 2.5 %. N = 1000 could, but at about 70 minutes and roughly 15 MB per scenario.
+  - The cost: N = 200 cannot see shifts of about 10 points or outcomes rarer than 2.5 %. N = 1000 could, but at about 70 minutes and roughly 15 MB per scenario. Measured in Task 4: about 1 s and up to 8 KB per run, so about 16 minutes per scenario and about 11.5 MB for the whole corpus even as compact JSON, against the 5 MB budget.
   - ronin's side uses fixed seeds 1…N, so the verdict is deterministic in CI. Two things remain. At recording time there is a one-off 1 % chance of a false failure. And a ronin change that alters RNG use can flip the verdict, which then needs investigation, not re-seeding.
   - If the user rules 1k, only `runs` in two scenario files changes.
 - **Q4 Deterministic means proven stable:** a one-step deterministic scenario records 5 runs. The harness then marks a deterministic step whose runs disagree on nodes as unstable (today only counts are checked), and a scenario with no judged step fails the suite. Five runs miss a 50/50 coin with odds of 1 in 16.
   - Multi-step scenarios (`constraints`, `pools-and-datacenters`, `destructive-update`) record 1 run. They are deterministic by construction, with exactly one feasible node set per step.
   - Every scenario is recorded twice. The second copy must give the same report.
-- **Q5 Size (needs a ruling, small):** `runs[].allocations[].Job` is dropped. The step's `job` holds the same job, and the harness never reads that field in runs. `before.allocations` keep it, because the reconciler and preemption read `Allocation.job`. The README's "nothing else is dropped" gets this one exception.
+- **Q5 Size (ruled 2026-12-21: accepted):** `runs[].allocations[].Job` is dropped. The step's `job` holds the same job, and the harness never reads that field in runs. `before.allocations` keep it, because the reconciler and preemption read `Allocation.job`. The README's "nothing else is dropped" gets this one exception.
 - **Q6 Client layout.** All clients run `cpu_total_compute = 4000` and `memory_total_mb = 2048`. Every job sets `Datacenters` explicitly (`["*"]` unless a step says otherwise).
 
   | Node (hostname, fixed ID) | Datacenter | Pool | Class | Meta | `raw_exec` |
@@ -73,18 +75,20 @@
   | `sched-client3` (`5c000003…`, .43) | dc2 | edge | edge | rack=r3 | no |
 
   - Scenarios in pool `default` see two clients that are equal in resources. Client 3 serves the pool `all`, `edge` and missing-driver cases.
-  - Provisional until Task 1's smoke test: a client creates its pool `edge` when it registers. If 2.0.7 refuses that, stop and ask.
+  - Provisional until Task 1's smoke test: a client creates its pool `edge` when it registers. If 2.0.7 refuses that, stop and ask. Confirmed by the smoke test.
   - Disk is not pinned. Jobs ask for little disk, and the free space the client reports varies.
 - **Q7 Deviations from the request's scenario list:**
   - `equal-nodes` runs on 2 equal nodes, not 3.
   - `spread-algorithm` is random: count 3 on 2 nodes, with the cluster algorithm set to `spread`. The request had it deterministic on 3 nodes.
   - `constraints` uses meta and class instead of `kernel.name` and versions, which are the same in every container.
   - `destructive-update` pins its job to `sched-client1` with a constraint, so the replacement's node does not depend on scores.
-  - `reschedule` is left out: it needs a capture sequence nobody has specified.
+  - `reschedule` is left out: it needs a capture sequence nobody has specified. Still open.
+  - Added in Task 4: `spread-preloaded`, a deterministic step where spread and binpack choose different nodes, because in `spread-algorithm` job anti-affinity decides the shape, not the algorithm.
+  - `destructive-update` uses `MinHealthyTime` 1s, not 10m: settling waits for the job's deployments, and at count 1 there is no next batch to hold back.
 - **Q8 Between steps and runs:**
   - Before each step's pre-state, the cluster must settle: no evaluation `pending` and no allocation with client status `pending` (polled, with a bound).
   - After a step, the recorder stops and purges the step's job unless the next step registers the same ID. Then it runs `PUT /v1/system/gc` and waits until the cluster's allocation IDs equal those of the pre-state again. A run that cannot restore the pre-state aborts the recording, and no file is written.
-- **Q9 Scores (scheduler plan Q1):** recordings do not settle score formulas. A node difference in a scenario that depends on ranking goes to `deviations.toml` with the reason `Q1: …`.
+- **Q9 Scores (scheduler plan Q1):** recordings do not settle score formulas. No step needed a `Q1:` deviation. A node difference in a scenario that depends on ranking goes to `deviations.toml` with the reason `Q1: …`.
   - Count and metric differences are fixed, or brought to the user. They are never listed without a ruling.
   - Facts the recordings do show, such as the `ConstraintFiltered` key format (scheduler plan Q3) and the order of filter metrics, go into a new `docs/protocol/scheduler.md` under "Observed (nomad 2.0.7)", each citing its recording (CR-1).
 - **Q10 Stale README:** `fixtures/sched/README.md` still says "ronin has no preemption before M6". M6 is built, and `observe_ronin` counts preemptions. Delete the remark.

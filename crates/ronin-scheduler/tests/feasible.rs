@@ -321,7 +321,7 @@ fn metrics_count_evaluated_filtered_and_reasons() {
     );
 }
 
-// req: SCH-004 (a node outside the job's datacenters is not a candidate: fixtures/sched/recorded/pools-and-datacenters.json, step dc3)
+// req: SCH-004 (a node outside the job's datacenters is not a candidate: fixtures/sched/recorded/pools-and-datacenters.json, NodesInPool 1, 1 and 2 in steps dc1, dc-glob and all-dc2, every count 0 in step dc3)
 #[test]
 fn a_node_outside_the_datacenters_is_not_counted() {
     let v = MemView::new("global");

@@ -1,5 +1,18 @@
 # Request: scheduler recordings for `compat-sched`
 
+**Status:** answered on 2026-12-21 by plan `docs/superpowers/plans/2026-12-21-compat-sched-recordings.md`.
+`fixtures/sched/recorded/` holds 11 scenarios, all at parity (coverage: `docs/protocol/scheduler.md`,
+"SCH-004 coverage"). Departures from this request (plan Q3, Q7):
+- Random scenarios run 200 times, not 1000 (provisional, `fixtures/sched/README.md`).
+- `equal-nodes` runs on 2 equal nodes, not 3.
+- `spread-algorithm` is random (count 3 on 2 nodes); `spread-preloaded` is the deterministic step
+  that tells spread from binpack.
+- `constraints` uses meta and node class instead of `kernel.name` and versions, which are the same
+  in every container.
+- `destructive-update` pins its job to `sched-client1` and uses `min_healthy_time = "1s"` (reason
+  in its scenario file).
+- `reschedule` is still open: it needs a capture sequence for failed allocations.
+
 **To:** the protocol team (clean-room "dirty" side, spec 02 §2).
 **From:** the scheduler implementation (plan `docs/superpowers/plans/2026-12-04-scheduler.md`, M8).
 **Why:** SCH-004 asks that ronin and Nomad 2.0.7 produce plans with the same metrics for a

@@ -1,5 +1,9 @@
 # A job pinned to sched-client1, then the same job with new args: a
 # destructive update stops the old allocation and places one new one.
+# MinHealthyTime is 1s, not the request's 10m: the recorder settles on the
+# job's deployments before each step, and a 10m deployment does not finish
+# within its 2-minute bound. The 10m was meant to stop the deployment
+# watcher placing a next batch; at count 1 there is none.
 name = "destructive-update"
 deterministic = true
 runs = 1

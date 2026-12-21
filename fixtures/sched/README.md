@@ -10,6 +10,27 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
 | `recorded/*.json` | One scenario per file (schema below), recorded by `record.sh` from `scenarios/*.toml` and `jobs/`. The suite fails when a scenario it expects is missing. |
 | `deviations.toml` | Accepted differences. Unlisted differences fail the suite, and so do listed ones that no longer happen. |
 
+## Recording
+
+- **Cluster:** the compose profile `reference-sched` runs one 2.0.7 server and three clients,
+  `sched-client1` to `sched-client3`, with pinned CPU and memory. Their datacenter, node pool,
+  class, meta and drivers come from `devenv/reference/sched-client*.hcl`. The profile starts only
+  through `egress_start` and sits on the internal `cluster` network (`fixtures/README.md`,
+  "Network isolation").
+- **Scenarios:** one TOML file per scenario in `scenarios/`, with JSON jobs in `jobs/`. Keys:
+  - `name`, `deterministic`, `runs` and `source` (the public docs page the scenario follows);
+  - an optional `[scheduler_configuration]`, merged into the cluster's before the setup;
+  - `[[setup]] job = "<file>"`: registered first, and waited on until its allocations run;
+  - `[[step]] name, job`: the recorded steps.
+
+  A random scenario has one step, and a multi-step one has one run. Unknown keys are refused.
+- **`record.sh [SCENARIO.toml …]`** (default: all of `scenarios/`) starts a fresh cluster per
+  scenario and runs `cargo xtask fixtures sched-record` into `target/sched-record/`. Before each
+  step it waits until no evaluation or allocation is pending and the job's deployments are
+  terminal. Between runs it purges the job, runs a system GC, and checks that the cluster's
+  allocations are those of the pre-state again. A recording that names a local egress target is
+  refused before anything is copied here.
+
 ## Recording schema
 
 ```json
@@ -37,8 +58,8 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
   70/30 fails at p ≈ 4·10⁻⁵, while 50/50 against 57/43 passes (p ≈ 0.13). Shifts of about 10
   points and outcomes rarer than 2.5 % go unseen. 1000 runs would see such shifts and lower
   the bin floor to 0.5 %, at about 16 minutes and up to 8 MB per scenario (measured at 200:
-  about 1 s and 8 KB per run of count 3). Raising the count changes `runs` in the scenario
-  file, and needs the 5 MB budget of `recorded/` revisited. Random recordings are written as
+  about 1 s and 8 KB per run of count 3), about 11.5 MB for `recorded/` in all. Raising the
+  count changes `runs` in the scenario file, and needs the 5 MB budget of `recorded/` revisited. Random recordings are written as
   compact JSON, deterministic ones pretty, to keep `recorded/` under 5 MB.
 - UUIDs become `<uuid:N>` consistently within a file; a node and every allocation that exists
   before the step keep their symbol across runs. Node names, times and indexes stay as they

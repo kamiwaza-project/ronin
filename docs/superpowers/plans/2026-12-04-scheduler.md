@@ -33,7 +33,7 @@ Each milestone ends in working, tested code and gets its own detailed plan when 
 | M5 | System schedulers | `system` and `sysbatch` | public docs | — |
 | M6 | Preemption | priority-based preemption and its score, `SchedulerConfiguration.PreemptionConfig` (SCH-003) | **protocol doc** | Q1 |
 | M7 | Server wiring | `Processor` implementation for the worker pool, plan queue and applier re-checking feasibility (STS-4), `job plan` annotations (SCH-006) | M1–M6, plan types | FSM message types (memory: protocol gaps) for committing plans |
-| M8 | Equivalence | `compat-sched` harness and the scenario corpus at parity (SCH-004), χ² comparison where Nomad is non-deterministic | **recorded corpus** | Q2 |
+| M8 | Equivalence | `compat-sched` harness and the scenario corpus at parity (SCH-004), χ² comparison where Nomad is non-deterministic | **recorded corpus** | — (Q2 answered; status in M8) |
 | M9 | `job plan` diff | `JobDiff` of the stored and the submitted job with field annotations and the groups' `Updates` (SCH-006) | recorded `plan-scale-up` fixture, public job plan API and CLI docs | — (rules beyond the samples provisional, Q55–Q60) |
 
 Shared interfaces fixed now (later milestones build on them):
@@ -44,9 +44,9 @@ Shared interfaces fixed now (later milestones build on them):
 
 ## Open Questions (decisions or protocol work needed)
 
-- **Q1 (blocks M2 scoring, M6):** the public docs give no scoring formulas, no limit-iterator semantics beyond "two, or log2 of the nodes", and no seeding hook. SCH-004 asks for the same nodes when randomness is seeded. This needs a protocol doc (`docs/protocol/scheduler.md`) from the protocol team, who may read MPL-2.0 Nomad ≤ 1.6.5 and observe the 2.0.7 binary. Without it, M2 can implement documented behaviour, but node choice will not match.
-- **Q2 (blocks M8):** the `compat-sched` corpus (cluster state + job → plan metrics) must be recorded against the reference binary; no scenarios exist yet in `fixtures/`.
-- **Q3:** the key format of `AllocMetric.ConstraintFiltered` (for example `${attr.kernel.name} = linux`) is not in any fixture. M1 isolates it in one function, `constraint_key`, and uses `"{LTarget} {Operand} {RTarget}"` until a fixture pins it.
+- **Q1 (blocks M2 scoring, M6):** the public docs give no scoring formulas, no limit-iterator semantics beyond "two, or log2 of the nodes", and no seeding hook. SCH-004 asks for the same nodes when randomness is seeded. This needs a protocol doc (`docs/protocol/scheduler.md`) from the protocol team, who may read MPL-2.0 Nomad ≤ 1.6.5 and observe the 2.0.7 binary. Without it, M2 can implement documented behaviour, but node choice will not match. Still open: the `compat-sched` recordings settle no score formula; what they do show is in `docs/protocol/scheduler.md` ("Observed (nomad 2.0.7)", "SCH-004 coverage").
+- **Q2 (answered 2026-12-21):** the `compat-sched` corpus (cluster state + job → plan metrics) must be recorded against the reference binary. It is: `fixtures/sched/recorded/` holds 11 scenarios (plan `docs/superpowers/plans/2026-12-21-compat-sched-recordings.md`).
+- **Q3:** the key format of `AllocMetric.ConstraintFiltered` (for example `${attr.kernel.name} = linux`) is not in any fixture. M1 isolates it in one function, `constraint_key`, and uses `"{LTarget} {Operand} {RTarget}"` until a fixture pins it. Pinned by `constraints.json`, step `unsatisfiable` (`docs/protocol/scheduler.md`, "Constraint keys").
 - **Q4:** the docs do not say what a plain operator does on a missing attribute. M1 decides: `!=` and `is_not_set` match, every other operator fails (from the `!=` note on the constraint page).
 - **Q5:** the docs do not say whether `set_contains*` trims whitespace around list items, or how `version` handles the pessimistic operator in detail. M1 trims items and reads `~> X.Y` as `>= X.Y, < (X+1).0` and `~> X.Y.Z` as `>= X.Y.Z, < X.(Y+1).0`; confirm with the protocol team.
 
@@ -708,7 +708,9 @@ Shared interfaces fixed now (later milestones build on them):
 
 **Goal:** A `compat-sched` suite (spec 08) that replays recorded scheduler scenarios of the reference binary against ronin's scheduler and reports parity per SCH-004: the same counts of placed, stopped and preempted allocations per group, the same filter and exhaustion metrics, the same nodes where the outcome does not depend on randomness, and the same node distribution (χ² over 1000 runs) where it does.
 
-**What stays blocked:** parity itself. No scheduler recordings exist (Q2), recording is the protocol team's work (spec 02, CR-2), and node choice among equal candidates depends on scores and the limit iterator (Q1). M8 builds the format, the harness, the comparison and the statistics, tested on hand-made data; the suite reports "no recordings" until `fixtures/sched/recorded/` has files.
+**Status (2026-12-21):** the corpus is recorded and at parity: 11 scenarios, 23 steps, no deviations. The two random scenarios run 200 times, not 1000, so their χ² verdict is provisional. Q1 stays open, `reschedule` is not recorded, and preemption, devices, host volumes, CSI and `spread` blocks are not covered. Details: `docs/protocol/scheduler.md`, "SCH-004 coverage".
+
+**What stayed blocked when M8 was planned:** parity itself. No scheduler recordings exist (Q2), recording is the protocol team's work (spec 02, CR-2), and node choice among equal candidates depends on scores and the limit iterator (Q1). M8 builds the format, the harness, the comparison and the statistics, tested on hand-made data; the suite reports "no recordings" until `fixtures/sched/recorded/` has files.
 
 **Architecture:** a recording is self-contained: for each step it holds the state *before* the step as the reference returned it (nodes from `GET /v1/node/:id`, allocations, the stored job and its versions, deployments), the job as stored after registration, and what the reference did (the evaluation and the allocations it created or stopped). The harness builds a `MemView` from the pre-state, runs `generic::process`, and compares observations. Steps are independent, so a difference in step 1 does not cascade. Everything lives in `crates/ronin-scheduler/tests/` (test-only code; `serde` and `serde_json` become dev-dependencies).
 

@@ -27,8 +27,10 @@
 //! nor filtered, nor counted in the pool (recorded: `events.json`,
 //! `FailedTGAllocs.g` of a job in a pool without nodes, against a dev agent
 //! whose node is in `default`: `NodePool` `"empty"`, `NodesAvailable: {}`,
-//! every count 0; `fixtures/sched/recorded/pools-and-datacenters.json`,
-//! step `dc3`: a job in `dc3` and pool `default`, every count 0).
+//! every count 0; `fixtures/sched/recorded/pools-and-datacenters.json`:
+//! the placed allocations' metrics in steps `dc1`, `dc-glob` and `all-dc2`
+//! show `NodesInPool` 1, 1 and 2, only the nodes of the job's datacenters,
+//! and step `dc3`, a job in `dc3` and pool `default`, has every count 0).
 
 use std::collections::HashMap;
 
@@ -47,7 +49,8 @@ use crate::view::ClusterView;
 
 /// The `ConstraintFiltered` key of a node without a task's driver
 /// (recorded: `fixtures/sched/recorded/pools-and-datacenters.json`, step
-/// `edge`).
+/// `edge`). A detected but unhealthy driver is counted the same way:
+/// provisional, no recording shows it.
 const MISSING_DRIVERS: &str = "missing drivers";
 
 /// The `ConstraintFiltered` key of a node `distinct_hosts` rules out; it
