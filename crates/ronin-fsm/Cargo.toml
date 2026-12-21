@@ -1,6 +1,6 @@
 [package]
 name = "ronin-fsm"
-description = "Replicated state machine: log apply and snapshot encoding."
+description = "Snapshot encoding of the replicated state."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,18 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kiyome-codec.workspace = true
 kiyome-snapshot.workspace = true
 ronin-state.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
-proptest.workspace = true
 sha2.workspace = true
 tar.workspace = true
-ronin-structs.workspace = true
 kiyome-testkit.workspace = true
 
 [lints]

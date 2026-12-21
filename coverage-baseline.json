@@ -41,8 +41,8 @@
       "branch": null
     },
     "ronin-fsm": {
-      "line": 100.0,
-      "branch": 100.0
+      "line": null,
+      "branch": null
     },
     "ronin-gossip": {
       "line": null,
@@ -81,8 +81,8 @@
       "branch": 100.0
     },
     "ronin-server": {
-      "line": 99.71,
-      "branch": 98.65
+      "line": 99.7,
+      "branch": 98.68
     },
     "ronin-state": {
       "line": 100.0,

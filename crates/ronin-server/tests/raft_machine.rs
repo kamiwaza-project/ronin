@@ -1,0 +1,682 @@
+//! The replicated state machine: committed Raft entries applied to the
+//! state store, results handed to the proposer, snapshots as the Nomad
+//! archive (spec 05 §1, §2; FSM-1, FSM-2, FSM-3, RFT-003).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::Arc;
+
+use kiyome_core::Env;
+use kiyome_raft::openraft::storage::{RaftStateMachine, SnapshotMeta};
+use kiyome_raft::openraft::{
+    BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, Membership,
+    RaftSnapshotBuilder, StoredMembership,
+};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
+use proptest::prelude::*;
+use ronin_fsm::{Configuration, SnapshotMeta as ArchiveMeta};
+use ronin_server::commit::{CommitError, VarOp, Write};
+use ronin_server::deployments::DeploymentWrites;
+use ronin_server::events::{BUFFER_FRAMES, EventBroker};
+use ronin_server::log::{LocalLog, Log, LogError};
+use ronin_server::raft::{Entry, Machine, Outcome, Proposal, TypeConfig, Waiters, encode};
+use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
+use ronin_state::{StateExt, StateStore};
+use ronin_structs::variable::Items;
+use ronin_structs::{Evaluation, Namespace, Node};
+use tokio::sync::{oneshot, watch};
+
+/// This server's Raft node ID.
+const NODE: u64 = 1;
+
+/// A machine with what it reports to.
+struct Fixture {
+    machine: Machine,
+    waiters: Waiters,
+    leader: LeaderHandle,
+    leadership: watch::Sender<Leadership>,
+    events: Arc<EventBroker>,
+}
+
+fn leader_handle() -> LeaderHandle {
+    let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+    let env = Env::new(
+        clock.clone(),
+        Arc::new(SeededRng::new(1)),
+        Arc::new(SeqIdGen::default()),
+    );
+    LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock)
+}
+
+/// A machine keeping its snapshots in `dir`.
+fn open(dir: &Path) -> Fixture {
+    let waiters = Waiters::default();
+    let leader = leader_handle();
+    let (leadership, watching) = watch::channel(None);
+    let events = Arc::new(EventBroker::new(BUFFER_FRAMES));
+    let machine = Machine::open(
+        dir.to_path_buf(),
+        NODE,
+        StateStore::new(),
+        waiters.clone(),
+        leader.clone(),
+        watching,
+        Arc::clone(&events),
+    )
+    .unwrap();
+    Fixture {
+        machine,
+        waiters,
+        leader,
+        leadership,
+        events,
+    }
+}
+
+fn log_id(index: u64) -> LogId<u64> {
+    LogId::new(CommittedLeaderId::new(1, NODE), index)
+}
+
+fn at(index: u64, payload: EntryPayload<TypeConfig>) -> RaftEntry<TypeConfig> {
+    RaftEntry {
+        log_id: log_id(index),
+        payload,
+    }
+}
+
+/// `write` proposed at `now` by `proposer`, as the entry at `index`.
+fn write_at(
+    index: u64,
+    write: &Write,
+    now: i64,
+    proposer: Option<Proposal>,
+) -> RaftEntry<TypeConfig> {
+    at(
+        index,
+        EntryPayload::Normal(encode(write, now, proposer).unwrap()),
+    )
+}
+
+fn mine(seq: u64) -> Proposal {
+    Proposal { node: NODE, seq }
+}
+
+fn eval(id: &str) -> Evaluation {
+    Evaluation {
+        id: id.into(),
+        namespace: "default".into(),
+        job_id: format!("job-{id}"),
+        r#type: "service".into(),
+        status: "pending".into(),
+        ..Default::default()
+    }
+}
+
+/// A write that stamps its evaluation with the write's time.
+fn eval_write(id: &str) -> Write {
+    Write::Deployments(DeploymentWrites {
+        evals: vec![Arc::new(eval(id))],
+        ..Default::default()
+    })
+}
+
+fn refused_variable() -> Write {
+    Write::SetVariable {
+        namespace: "default".into(),
+        path: "p".into(),
+        items: Items::default(),
+        cas: Some(7),
+        op: VarOp::Set { lock: None },
+    }
+}
+
+fn unknown(kind: u8, ignore_unknown: bool, proposer: Option<Proposal>) -> EntryPayload<TypeConfig> {
+    EntryPayload::Normal(Entry {
+        kind,
+        ignore_unknown,
+        now: 0,
+        proposer,
+        payload: vec![0xc0],
+    })
+}
+
+fn received(rx: &mut oneshot::Receiver<Outcome>) -> Outcome {
+    rx.try_recv().expect("an outcome")
+}
+
+fn state_index(f: &Fixture) -> u64 {
+    f.machine.reader().snapshot().index()
+}
+
+fn state_bytes(m: &Machine) -> Vec<u8> {
+    let mut out = Vec::new();
+    m.reader().snapshot().write_snapshot(&mut out).unwrap();
+    out
+}
+
+// req: FSM-1
+#[tokio::test]
+async fn applies_at_raft_index_plus_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let mut sub = f.events.subscribe(0);
+
+    // `now` means what the local log stamps a write with at that time.
+    let at_time = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+    let clock = Arc::new(FakeClock::new(at_time));
+    let local = LocalLog::new(
+        StateStore::new(),
+        leader_handle(),
+        clock,
+        Arc::new(SeqIdGen::default()),
+    );
+    local.write(eval_write("e1")).await.unwrap();
+    let local_time = local.reader().snapshot().eval("e1").unwrap().create_time;
+    let now = i64::try_from(at_time.as_nanosecond()).unwrap();
+    assert_eq!(local_time, now);
+
+    let (seq, mut rx) = f.waiters.register();
+    f.machine
+        .apply([write_at(5, &eval_write("e1"), now, Some(mine(seq)))])
+        .await
+        .unwrap();
+    let stored = f.machine.reader().snapshot().eval("e1").unwrap().clone();
+    assert_eq!((stored.create_index, stored.modify_index), (5, 5));
+    assert_eq!(stored.create_time, local_time);
+    assert_eq!(state_index(&f), 5);
+    let (index, applied) = received(&mut rx).unwrap();
+    assert_eq!((index, applied.evals[0].id.as_str()), (5, "e1"));
+    assert_eq!(sub.next().await.unwrap().index, 5);
+    assert_eq!(f.machine.base(), 0);
+    let (last, _) = f.machine.applied_state().await.unwrap();
+    assert_eq!(last, Some(log_id(5)));
+}
+
+// req: RFT-003
+#[tokio::test]
+async fn blank_and_membership_entries_change_no_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let membership = Membership::new(vec![[NODE].into()], None);
+    f.machine
+        .apply([
+            at(1, EntryPayload::Blank),
+            at(2, EntryPayload::Membership(membership.clone())),
+            at(3, EntryPayload::Blank),
+        ])
+        .await
+        .unwrap();
+    let (last, stored) = f.machine.applied_state().await.unwrap();
+    assert_eq!(last, Some(log_id(3)));
+    assert_eq!(stored.membership(), &membership);
+    assert_eq!(stored.log_id(), &Some(log_id(2)));
+    assert_eq!(state_index(&f), 0);
+}
+
+// req: FSM-2
+#[tokio::test]
+async fn unknown_ignorable_kinds_are_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let (seq, mut rx) = f.waiters.register();
+    f.machine
+        .apply([
+            at(1, unknown(200, true, Some(mine(seq)))),
+            write_at(2, &eval_write("e1"), 0, None),
+        ])
+        .await
+        .unwrap();
+    // The skipped entry has no outcome: its writer is let go.
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert_eq!(f.machine.halted(), None);
+    assert_eq!(state_index(&f), 2);
+}
+
+// req: FSM-2
+#[tokio::test]
+async fn unknown_kinds_halt() {
+    let bad_payload = EntryPayload::Normal(Entry {
+        kind: eval_write("x").kind(),
+        ignore_unknown: false,
+        now: 0,
+        proposer: None,
+        payload: b"\xa3abc".to_vec(),
+    });
+    let cases = [
+        (
+            unknown(200, false, None),
+            "log entry 1: unknown log entry kind 200",
+        ),
+        (bad_payload, "log entry 1: decoding a log entry: "),
+    ];
+    for (payload, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = open(dir.path());
+        let (first, mut first_rx) = f.waiters.register();
+        let (later, mut later_rx) = f.waiters.register();
+        let payload = match payload {
+            EntryPayload::Normal(e) => EntryPayload::Normal(Entry {
+                proposer: Some(mine(first)),
+                ..e
+            }),
+            other => other,
+        };
+        let membership = Membership::new(vec![[NODE].into()], None);
+        f.machine
+            .apply([
+                at(1, payload),
+                write_at(2, &eval_write("e1"), 0, Some(mine(later))),
+                at(3, EntryPayload::Membership(membership)),
+            ])
+            .await
+            .unwrap();
+        let reason = f.machine.halted().unwrap();
+        assert!(reason.starts_with(want), "{reason}");
+        let halted = LogError::Halted(reason);
+        assert_eq!(received(&mut first_rx).unwrap_err(), halted);
+        assert_eq!(received(&mut later_rx).unwrap_err(), halted);
+        // Nothing after the halt is applied, not even membership.
+        assert_eq!(state_index(&f), 0);
+        let (last, stored) = f.machine.applied_state().await.unwrap();
+        assert_eq!((last, stored.log_id()), (None, &None));
+    }
+}
+
+// req: FSM-1
+#[tokio::test]
+async fn a_refused_write_reaches_its_proposer_and_the_machine_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let (refused, mut refused_rx) = f.waiters.register();
+    let (next, mut next_rx) = f.waiters.register();
+    f.machine
+        .apply([
+            write_at(1, &refused_variable(), 0, Some(mine(refused))),
+            write_at(2, &eval_write("e1"), 0, Some(mine(next))),
+        ])
+        .await
+        .unwrap();
+    assert!(matches!(
+        received(&mut refused_rx),
+        Err(LogError::Commit(CommitError::Variable(_)))
+    ));
+    assert_eq!(received(&mut next_rx).unwrap().0, 2);
+    assert_eq!(f.machine.halted(), None);
+    assert!(
+        f.machine
+            .reader()
+            .snapshot()
+            .variable("default", "p")
+            .is_none()
+    );
+    assert_eq!(state_index(&f), 2);
+}
+
+// req: FSM-1
+#[tokio::test]
+async fn results_go_only_to_this_servers_proposals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let (seq, mut rx) = f.waiters.register();
+    f.machine
+        .apply([
+            write_at(1, &eval_write("e1"), 0, Some(Proposal { node: 2, seq })),
+            write_at(2, &eval_write("e2"), 0, None),
+        ])
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    f.machine
+        .apply([
+            write_at(3, &eval_write("e3"), 0, Some(mine(seq))),
+            // One of this server's, from before a restart: nobody waits.
+            write_at(4, &eval_write("e4"), 0, Some(mine(seq))),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(received(&mut rx).unwrap().0, 3);
+    assert_eq!(state_index(&f), 4);
+}
+
+// req: FSM-2 (an entry the state is already past halts)
+#[tokio::test]
+async fn an_entry_below_the_state_halts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = StateStore::new();
+    store.txn(5).unwrap().commit();
+    let (_leadership, watching) = watch::channel(None);
+    let mut machine = Machine::open(
+        dir.path().to_path_buf(),
+        NODE,
+        store,
+        Waiters::default(),
+        leader_handle(),
+        watching,
+        Arc::new(EventBroker::new(BUFFER_FRAMES)),
+    )
+    .unwrap();
+    machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    let reason = machine.halted().unwrap();
+    assert!(reason.starts_with("log entry 1: "), "{reason}");
+}
+
+// req: RFT-003
+#[tokio::test]
+async fn a_snapshot_that_cannot_be_kept_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(&dir.path().join("snapshots"));
+    let (meta, data) = sent_snapshot(9, 2);
+    std::fs::remove_dir_all(dir.path().join("snapshots")).unwrap();
+    assert!(f.machine.install_snapshot(&meta, data).await.is_err());
+    let built = f
+        .machine
+        .get_snapshot_builder()
+        .await
+        .build_snapshot()
+        .await;
+    assert!(built.is_err());
+    assert!(f.machine.get_current_snapshot().await.is_err());
+}
+
+#[tokio::test]
+async fn failing_all_waiters_answers_each_with_the_error() {
+    let waiters = Waiters::default();
+    let (_, mut a) = waiters.register();
+    let (_, mut b) = waiters.register();
+    let halted = LogError::Halted("stop".into());
+    waiters.fail_all(&halted);
+    assert_eq!(received(&mut a).unwrap_err(), halted);
+    assert_eq!(received(&mut b).unwrap_err(), halted);
+}
+
+/// A restarted server's writers do not take the numbers of the writes it
+/// proposed before, which it may apply again from its log.
+#[test]
+fn a_new_set_of_waiters_numbers_after_the_last() {
+    let before = Waiters::default();
+    let (first, _rx) = before.register();
+    let (last, _rx) = before.register();
+    assert_eq!(last, first + 1);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let (after, _rx) = Waiters::default().register();
+    assert!(after > last, "{after} > {last}");
+}
+
+// req: STS-4 (Q4: the leader hears of commits only while it leads)
+#[tokio::test]
+async fn reports_only_while_leading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let empty = f.machine.reader().snapshot();
+    f.leader.with(|l| l.establish(&empty));
+    let ready = |f: &Fixture| f.leader.read(|l| l.broker().stats().total_ready);
+
+    f.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    assert_eq!(ready(&f), 0);
+
+    f.leadership.send_replace(Some(1));
+    f.machine
+        .apply([write_at(2, &eval_write("e2"), 0, None)])
+        .await
+        .unwrap();
+    assert_eq!(ready(&f), 1);
+}
+
+async fn snapshot_of(m: &mut Machine) -> kiyome_raft::openraft::storage::Snapshot<TypeConfig> {
+    m.get_snapshot_builder()
+        .await
+        .build_snapshot()
+        .await
+        .unwrap()
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Node(String, String),
+    Namespace(String),
+    Refused,
+    Blank,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        ("[a-e]{1,2}", "[xy]").prop_map(|(id, pool)| Op::Node(id, pool)),
+        "[a-e]{1,2}".prop_map(Op::Namespace),
+        Just(Op::Refused),
+        Just(Op::Blank),
+    ]
+}
+
+fn payload(op: &Op) -> EntryPayload<TypeConfig> {
+    let write = match op {
+        Op::Node(id, pool) => Write::UpsertNode(Box::new(Node {
+            id: id.clone(),
+            node_pool: pool.clone(),
+            status: "ready".into(),
+            ..Default::default()
+        })),
+        Op::Namespace(name) => Write::UpsertNamespace(Box::new(Namespace {
+            name: name.clone(),
+            ..Default::default()
+        })),
+        Op::Refused => refused_variable(),
+        Op::Blank => return EntryPayload::Blank,
+    };
+    EntryPayload::Normal(encode(&write, 0, None).unwrap())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    // req: FSM-3
+    #[test]
+    fn restore_of_save_is_the_same_state(ops in prop::collection::vec(op(), 1..30)) {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let mut source = open(a.path()).machine;
+            let entries = ops.iter().enumerate().map(|(i, op)| at(i as u64 + 1, payload(op)));
+            source.apply(entries.collect::<Vec<_>>()).await.unwrap();
+            let snapshot = snapshot_of(&mut source).await;
+
+            let mut copy = open(b.path()).machine;
+            let mut buffer = copy.begin_receiving_snapshot().await.unwrap();
+            buffer.get_mut().extend_from_slice(snapshot.snapshot.get_ref());
+            copy.install_snapshot(&snapshot.meta, buffer).await.unwrap();
+
+            // The copy is at the index of the source's last entry.
+            let last = ops.len() as u64;
+            assert_eq!(copy.reader().snapshot().index(), last.max(source.reader().snapshot().index()));
+            assert_eq!(state_bytes(&copy), state_bytes(&source));
+            assert_eq!(copy.applied_state().await.unwrap(), source.applied_state().await.unwrap());
+            assert_eq!(copy.get_current_snapshot().await.unwrap().unwrap().meta, snapshot.meta);
+        });
+    }
+}
+
+/// An archive of a state at `meta_index`, sent under raft log index
+/// `log_index`.
+fn sent_snapshot(
+    meta_index: u64,
+    log_index: u64,
+) -> (SnapshotMeta<u64, BasicNode>, Box<Cursor<Vec<u8>>>) {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(meta_index).unwrap();
+    txn.upsert_node(Node {
+        id: "restored".into(),
+        ..Default::default()
+    });
+    let state = txn.commit();
+    let archive = ronin_server::snapshot::save(
+        &state,
+        &ArchiveMeta::new(1, meta_index, 0, Configuration::default(), 1),
+        0,
+    )
+    .unwrap();
+    let meta = SnapshotMeta {
+        last_log_id: Some(log_id(log_index)),
+        last_membership: StoredMembership::new(
+            Some(log_id(1)),
+            Membership::new(vec![[NODE].into()], None),
+        ),
+        snapshot_id: "leaders".into(),
+    };
+    (meta, Box::new(Cursor::new(archive)))
+}
+
+// req: STS-3 (index rule: a snapshot install sets base)
+#[tokio::test]
+async fn a_snapshot_install_sets_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let (meta, data) = sent_snapshot(900, 10);
+    f.machine.install_snapshot(&meta, data).await.unwrap();
+    assert_eq!((state_index(&f), f.machine.base()), (900, 890));
+    assert!(f.machine.reader().snapshot().node("restored").is_some());
+    assert_eq!(
+        f.machine.applied_state().await.unwrap(),
+        (meta.last_log_id, meta.last_membership.clone())
+    );
+
+    f.machine
+        .apply([write_at(11, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    assert_eq!(state_index(&f), 901);
+
+    // An archive below its log index, and one that is no archive, are
+    // refused and change nothing.
+    let (low, data) = sent_snapshot(5, 20);
+    assert!(f.machine.install_snapshot(&low, data).await.is_err());
+    let garbage = Box::new(Cursor::new(b"not gzip".to_vec()));
+    assert!(f.machine.install_snapshot(&meta, garbage).await.is_err());
+    assert_eq!((state_index(&f), f.machine.base()), (901, 890));
+}
+
+// req: RFT-003
+#[tokio::test]
+async fn open_loads_the_newest_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    assert!(f.machine.get_current_snapshot().await.unwrap().is_none());
+    f.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    snapshot_of(&mut f.machine).await;
+    f.machine
+        .apply([
+            write_at(2, &eval_write("e2"), 0, None),
+            at(3, EntryPayload::Blank),
+        ])
+        .await
+        .unwrap();
+    let newer = snapshot_of(&mut f.machine).await;
+
+    let mut reopened = open(dir.path()).machine;
+    assert_eq!(state_bytes(&reopened), state_bytes(&f.machine));
+    assert_eq!(reopened.reader().snapshot().index(), 3);
+    assert!(reopened.reader().snapshot().eval("e2").is_some());
+    assert_eq!(
+        reopened.applied_state().await.unwrap().0,
+        newer.meta.last_log_id
+    );
+    let current = reopened.get_current_snapshot().await.unwrap().unwrap();
+    assert_eq!(current.meta, newer.meta);
+    assert_eq!(current.snapshot.get_ref(), newer.snapshot.get_ref());
+
+    // A third snapshot, from the reopened machine: two pairs are kept, the
+    // newest is its own.
+    reopened
+        .apply([write_at(4, &eval_write("e4"), 0, None)])
+        .await
+        .unwrap();
+    let third = snapshot_of(&mut reopened).await;
+    let mut files: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    // Pair 1 is gone; the reopened machine went on after pair 2.
+    let pair = |n: u64, ext: &str| format!("{n:020}.{ext}");
+    assert_eq!(
+        files,
+        [
+            pair(2, "json"),
+            pair(2, "snap"),
+            pair(3, "json"),
+            pair(3, "snap")
+        ]
+    );
+    assert_eq!(
+        open(dir.path())
+            .machine
+            .get_current_snapshot()
+            .await
+            .unwrap()
+            .unwrap()
+            .meta,
+        third.meta
+    );
+}
+
+/// A restore (Q5) installs above the state and the log, and the next entry
+/// lands above it.
+// req: STS-3
+#[tokio::test]
+async fn a_local_restore_lands_above_the_state_and_moves_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    f.machine
+        .apply([
+            write_at(1, &eval_write("e1"), 0, None),
+            at(2, EntryPayload::Blank),
+        ])
+        .await
+        .unwrap();
+    let decoded = |f: &Fixture| {
+        let mut bin = Vec::new();
+        f.machine
+            .reader()
+            .snapshot()
+            .write_snapshot(&mut bin)
+            .unwrap();
+        StateStore::decode_snapshot(&bin).unwrap()
+    };
+    // Below the log: above its index (2), not the state's (1).
+    assert_eq!(f.machine.install_restore(decoded(&f), 1).unwrap(), 3);
+    assert_eq!((state_index(&f), f.machine.base()), (3, 1));
+    // Above the log: above the archive's index.
+    f.leader
+        .with(|l| l.establish(&StateStore::new().snapshot()));
+    assert_eq!(f.machine.install_restore(decoded(&f), 50).unwrap(), 51);
+    assert_eq!((state_index(&f), f.machine.base()), (51, 49));
+    // Below the log again: above the log's index plus base (2 + 49).
+    assert_eq!(f.machine.install_restore(decoded(&f), 1).unwrap(), 52);
+    assert_eq!((state_index(&f), f.machine.base()), (52, 50));
+    // The leader started over on the restored state: e1 is ready again.
+    assert_eq!(f.leader.read(|l| l.broker().stats().total_ready), 1);
+    f.machine
+        .apply([write_at(3, &eval_write("e3"), 0, None)])
+        .await
+        .unwrap();
+    assert_eq!(state_index(&f), 53);
+}

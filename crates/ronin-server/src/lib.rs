@@ -13,7 +13,7 @@
 //! - [`job_plan`]: `job plan` without writing.
 //! - [`periodic`]: the periodic dispatcher.
 //! - [`plan_request`]: allocations from the scheduler's plan.
-//! - [`raft`]: the replicated log's entries.
+//! - [`raft`]: the replicated log: its entries and its state machine.
 //! - [`leader`]: the broker and tracker while this server leads.
 //! - [`log`]: the log writes go through; the dev agent's in-memory one.
 //! - [`runtime`]: runs the leader on tokio.
