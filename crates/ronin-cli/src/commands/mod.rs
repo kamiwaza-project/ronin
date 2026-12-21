@@ -630,6 +630,31 @@ pub struct NodeStatusArgs {
     #[arg(long = "self", num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub this: Option<bool>,
+    /// Show one node's CPU, memory and disk statistics.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub stats: Option<bool>,
+    /// Add each node's running allocation count to the list.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub allocs: Option<bool>,
+    /// Add each node's operating system to the list.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub os: Option<bool>,
+    /// List the node IDs alone.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub quiet: Option<bool>,
+    /// A filter expression on the nodes.
+    #[arg(long, value_name = "expression")]
+    pub filter: Option<String>,
+    /// How many nodes to list per page.
+    #[arg(long, value_name = "n")]
+    pub per_page: Option<i32>,
+    /// Where the page starts.
+    #[arg(long, value_name = "token")]
+    pub page_token: Option<String>,
     /// The node, by ID or prefix.
     #[arg(value_name = "node")]
     pub args: Vec<String>,
@@ -649,6 +674,10 @@ pub struct NodeEligibilityArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub disable: Option<bool>,
+    /// Change the node of the agent asked.
+    #[arg(long = "self", num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub this: Option<bool>,
     /// The node, by ID or prefix.
     #[arg(value_name = "node")]
     pub args: Vec<String>,
@@ -706,6 +735,36 @@ pub struct NodeDrainArgs {
     /// (a Go duration; one hour when not given).
     #[arg(long, value_name = "duration", value_parser = parse_go_signed)]
     pub deadline: Option<i64>,
+    /// Stop the allocations at once, without a deadline to move.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub force: Option<bool>,
+    /// Let the allocations take as long as they need to move.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub no_deadline: Option<bool>,
+    /// Leave the allocations of system jobs running.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub ignore_system: Option<bool>,
+    /// Keep the node ineligible once the drain is done.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub keep_ineligible: Option<bool>,
+    /// A message stored with the drain.
+    #[arg(long = "m", value_name = "message")]
+    pub message: Option<String>,
+    /// Metadata stored with the drain, `key=value`; repeatable.
+    #[arg(long, value_name = "key=value")]
+    pub meta: Vec<String>,
+    /// Follow a drain already set instead of changing it.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub monitor: Option<bool>,
+    /// Drain the node of the agent asked.
+    #[arg(long = "self", num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub this: Option<bool>,
     /// The node, by ID or prefix.
     #[arg(value_name = "node")]
     pub args: Vec<String>,
@@ -851,18 +910,52 @@ fn job_lookup(
 
 /// Connects, looks the node `prefix` up ([`lookup::node_id`]) and reads it,
 /// as `node eligibility` and `node drain` do before they write
-/// (`cli-nodes/eligibility-enable`, `drain-detach`): the connection and
-/// the node's ID.
+/// (`cli-nodes/eligibility-enable`, `drain-detach`): the connection, the
+/// node's ID and the node. With `None` (`-self`) the prefix is the agent's
+/// own node ID (`cli-phase1-flags/eligibility-self`, `drain-self`).
 fn node_lookup(
     global: &Global,
-    prefix: &str,
+    prefix: Option<&str>,
     env: Env<'_>,
-) -> Result<((Runtime, Client), String), CliError> {
+) -> Result<((Runtime, Client), String, Value), CliError> {
     let conn = connect(global, env).map_err(CliError::Failed)?;
-    let id = conn.0.block_on(lookup::node_id(&conn.1, prefix))?;
+    let prefix = match prefix {
+        Some(p) => p.to_owned(),
+        None => node_status::self_id(&conn.0, &conn.1).map_err(CliError::Failed)?,
+    };
+    let id = conn.0.block_on(lookup::node_id(&conn.1, &prefix))?;
     let path = format!("/v1/node/{id}");
-    get_value(&conn.0, &conn.1, &path, &[], ERR_QUERYING_NODES).map_err(CliError::Failed)?;
-    Ok((conn, id))
+    let node =
+        get_value(&conn.0, &conn.1, &path, &[], ERR_QUERYING_NODES).map_err(CliError::Failed)?;
+    Ok((conn, id, node))
+}
+
+/// The node a node write names: its one argument, or with `-self` (`this`)
+/// none, which [`node_lookup`] reads as the agent's own node. Any other
+/// argument count prints [`ERR_ONE_ARG`] `<node>`; the error is the exit
+/// code.
+fn node_arg<'a>(
+    args: &'a [String],
+    this: Option<bool>,
+    err: &mut dyn Write,
+) -> Result<Option<&'a str>, u8> {
+    match (args, this == Some(true)) {
+        ([prefix], false) => Ok(Some(prefix)),
+        ([], true) => Ok(None),
+        _ => Err(report(err, &format!("{ERR_ONE_ARG} <node>"))),
+    }
+}
+
+/// `-meta key=value` pairs as a map; a pair without `=` gets an empty
+/// value (provisional, Q24).
+fn meta_map(pairs: &[String]) -> serde_json::Map<String, Value> {
+    pairs
+        .iter()
+        .map(|m| {
+            let (k, v) = m.split_once('=').unwrap_or((m, ""));
+            (k.to_owned(), v.into())
+        })
+        .collect()
 }
 
 /// Prints `text` on stdout, then, with hints on, the hint `hint` names:
@@ -1108,6 +1201,20 @@ pub(crate) mod tests {
             (
                 &["node", "status"],
                 "Error querying nodes: Get \"nope://x/v1/nodes\": ",
+            ),
+            (
+                &[
+                    "node",
+                    "status",
+                    "-os",
+                    "-filter",
+                    "a==b",
+                    "-page-token",
+                    "t",
+                    "-per-page",
+                    "2",
+                ],
+                "Error querying nodes: Get \"nope://x/v1/nodes?filter=a%3D%3Db&next_token=t&os=true&per_page=2\": ",
             ),
             (
                 &["job", "status", "web"],
@@ -1580,6 +1687,67 @@ pub(crate) mod tests {
             err.starts_with("Error: the agent runs no client node: Unexpected response code: 500"),
             "{err}"
         );
+    }
+
+    const NODE_LIST: &str = r#"[{"ID":"aaaaaaaa-1","NodePool":"default","Datacenter":"dc1","Name":"one","NodeClass":"","Drain":false,"SchedulingEligibility":"eligible","Status":"ready","Attributes":{"os.name":"ubuntu"}},{"ID":"bbbbbbbb-2","NodePool":"default","Datacenter":"dc1","Name":"two","NodeClass":"c","Drain":true,"SchedulingEligibility":"ineligible","Status":"down"}]"#;
+
+    // req: CLI-003 (node status -allocs, -os and -quiet: the added columns
+    // and the bare IDs; cli-phase1-flags/node-status-allocs, node-status-os,
+    // node-status-quiet; running allocations alone count, Q24)
+    #[test]
+    fn node_list_flags() {
+        let allocs = r#"[{"ClientStatus":"running"},{"ClientStatus":"pending"},{"ClientStatus":"complete"}]"#;
+        let (code, out, err) = node(&["-allocs"], vec![NODE_LIST, allocs, "[]", "{}"]);
+        assert_eq!(code, Exit(0), "{err}");
+        assert_eq!(
+            out,
+            "ID        Node Pool  DC   Name  Class   Drain  Eligibility  Status  Running Allocs\n\
+             aaaaaaaa  default    dc1  one   <none>  false  eligible     ready   1\n\
+             bbbbbbbb  default    dc1  two   c       true   ineligible   down    0\n"
+        );
+        assert!(err.ends_with("/ui/clients\n"), "{err}");
+        let (code, out, _) = node(&["-os"], vec![NODE_LIST, "{}"]);
+        assert_eq!(code, Exit(0));
+        assert_eq!(
+            out,
+            "ID        Node Pool  DC   Name  Class   OS      Drain  Eligibility  Status\n\
+             aaaaaaaa  default    dc1  one   <none>  ubuntu  false  eligible     ready\n\
+             bbbbbbbb  default    dc1  two   c       <none>  true   ineligible   down\n"
+        );
+        let (code, out, err) = node(&["-quiet"], vec![NODE_LIST, "{}"]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Exit(0), "aaaaaaaa-1\nbbbbbbbb-2\n", "")
+        );
+        let (code, out, _) = node(&["-allocs"], vec![NODE_LIST, "HTTP/1.1 500 x\r\nno"]);
+        assert_eq!((code, out.as_str()), (Exit(1), ""));
+    }
+
+    // req: CLI-003 (node status -stats: one key block per CPU, then memory
+    // and disk, after the host section; none without the client's stats;
+    // cli-phase1-flags/node-status-stats)
+    #[test]
+    fn node_status_stats() {
+        let stats = r#"{"Uptime":5,"CPUTicksConsumed":12,"CPU":[{"CPU":"cpu0","User":1.25,"System":0.5,"Idle":98.25},{"CPU":"cpu1","User":0,"System":0,"Idle":100}],"Memory":{"Used":536870912,"Total":1073741824,"Available":536870912,"Free":268435456},"DiskStats":null}"#;
+        let (code, out, err) = node(
+            &["-stats", "0123"],
+            vec![NODE_STUB, NODE, "[]", stats, "{}"],
+        );
+        assert_eq!(code, Exit(0), "{err}");
+        assert!(
+            out.ends_with(
+                "(overlay)\n\nCPU Stats\nCPU    = cpu0\nUser   = 1.25%\nSystem = 0.50%\nIdle   = 98.25%\n\n\
+                 CPU    = cpu1\nUser   = 0.00%\nSystem = 0.00%\nIdle   = 100.00%\n\n\
+                 Memory Stats\nTotal     = 1.0 GiB\nAvailable = 512 MiB\nUsed      = 512 MiB\nFree      = 256 MiB\n\n\
+                 Disk Stats\n\nAllocations\nNo allocations placed\n"
+            ),
+            "{out}"
+        );
+        let (_, out, _) = node(&["0123"], vec![NODE_STUB, NODE, "[]", stats, "{}"]);
+        assert!(!out.contains("CPU Stats"), "{out}");
+        let fail = "HTTP/1.1 500 x\r\nno client";
+        let (_, out, _) = node(&["-stats", "0123"], vec![NODE_STUB, NODE, "[]", fail, "{}"]);
+        assert!(!out.contains("CPU Stats"), "{out}");
     }
 
     // req: CLI-002 (node status <id>: argument count, format flags, failed

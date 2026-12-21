@@ -2,20 +2,3 @@
 # skips until the named milestone of the CLI core plan builds what they need.
 # The replay still runs them and fails once one passes, so this list only
 # shrinks. Format: [<scenario>] <step> = "<milestone>".
-
-[cli-phase1-flags]
-node-status-stats = "C6 Task 23"
-node-status-allocs = "C6 Task 23"
-node-status-os = "C6 Task 23"
-node-status-quiet = "C6 Task 23"
-node-status-filter = "C6 Task 23"
-node-status-per-page = "C6 Task 23"
-drain-monitor = "C6 Task 23"
-eligibility-self-neither = "C6 Task 23"
-eligibility-self = "C6 Task 23"
-drain-self = "C6 Task 23"
-drain-force = "C6 Task 23"
-drain-no-deadline = "C6 Task 23"
-drain-ignore-system = "C6 Task 23"
-drain-keep-ineligible = "C6 Task 23"
-drain-message = "C6 Task 23"

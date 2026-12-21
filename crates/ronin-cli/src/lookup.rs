@@ -150,7 +150,10 @@ pub async fn eval_id(client: &Client, prefix: &str) -> Result<(String, String), 
 pub async fn node_id(client: &Client, prefix: &str) -> Result<String, CliError> {
     let nodes = list(client, "/v1/nodes", &[], prefix, ERR_QUERYING_NODES).await?;
     pick(&nodes, prefix, ERR_NO_NODE, |nodes| {
-        CliError::Failed(format!("{MULTIPLE_NODES}\n\n{}", node_table(nodes, false)))
+        CliError::Failed(format!(
+            "{MULTIPLE_NODES}\n\n{}",
+            node_table(nodes, false, false, None)
+        ))
     })
     .map(|(id, _)| id)
 }

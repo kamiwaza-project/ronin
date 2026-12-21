@@ -22,8 +22,8 @@ use crate::report;
 /// unknown.
 pub const DRAIN_UNSET: &str = "drain strategy unset while allocations run";
 
-/// Follows the drain of the node `id`, set at the Raft index `index`, and
-/// returns the exit code: 0 once the drain is complete
+/// Follows the drain of the node `id`, set at the Raft index `index`,
+/// after the lines `first`, and returns the exit code: 0 once the drain is complete
 /// (`cli-nodes/drain-monitor-alloc`, `drain-monitor-empty`). Each line
 /// starts with the local time in the `TZ` of `env`.
 ///
@@ -42,11 +42,12 @@ pub async fn drain_monitor(
     client: &Client,
     id: &str,
     index: u64,
+    first: &[String],
     out: &mut dyn Write,
     err: &mut dyn Write,
     env: Env<'_>,
 ) -> u8 {
-    match follow(client, id, index, out, env).await {
+    match follow(client, id, index, first, out, env).await {
         Ok(()) => 0,
         Err(e) => report(err, &e),
     }
@@ -56,6 +57,7 @@ async fn follow(
     client: &Client,
     id: &str,
     index: u64,
+    first: &[String],
     out: &mut dyn Write,
     env: Env<'_>,
 ) -> Result<(), String> {
@@ -63,8 +65,9 @@ async fn follow(
     let mut emit = |line: String| {
         writeln!(out, "{}: {line}", date(Some(Timestamp::now()), &tz)).map_err(|e| e.to_string())
     };
-    emit("Ctrl-C to stop monitoring: will not cancel the node drain".to_owned())?;
-    emit(format!("Node \"{id}\" drain strategy set"))?;
+    for line in first {
+        emit(line.clone())?;
+    }
 
     let stale = [("stale", String::new())];
     let what = ERR_QUERYING_NODES;
@@ -113,7 +116,7 @@ async fn follow(
 }
 
 /// Whether `node` still has a `DrainStrategy`.
-fn draining(node: &Value) -> bool {
+pub(crate) fn draining(node: &Value) -> bool {
     node.get("DrainStrategy").is_some_and(|d| !d.is_null())
 }
 

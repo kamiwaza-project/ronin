@@ -5,8 +5,8 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
-use super::{ERR_ONE_ARG, Env, NodeDrainArgs, node_lookup, put};
-use crate::drain::drain_monitor;
+use super::{Env, NodeDrainArgs, meta_map, node_arg, node_lookup, put};
+use crate::drain::{drain_monitor, draining};
 use crate::report;
 
 /// Neither or both of `-enable` and `-disable`, before [`HELP_HINT_DRAIN`]
@@ -26,6 +26,12 @@ pub const ERR_PARSE_ANSWER: &str = "Failed to parse answer:";
 /// Provisional (CLI core plan Q21): only a closed input is recorded.
 pub const DRAIN_NOT_CONFIRMED: &str = "Drain not confirmed; the node is unchanged";
 
+/// `-monitor` on a node without a drain; exit 0.
+///
+/// Provisional (CLI core plan Q24): the text of a probe (`docs/protocol/cli.md`,
+/// "Open"), unrecorded; printed on stdout without a time.
+pub const NO_DRAIN: &str = "No drain strategy set";
+
 /// Prefix of a failed drain write, followed by the error.
 ///
 /// Provisional (Q21): unrecorded.
@@ -35,16 +41,26 @@ pub const ERR_DRAINING: &str = "Error setting the node's drain strategy:";
 /// (`cli-nodes/drain-detach`).
 const DEFAULT_DEADLINE: i64 = 3_600_000_000_000;
 
+/// `-force`'s deadline: minus one second, in nanoseconds
+/// (`cli-phase1-flags/drain-force`).
+const FORCE_DEADLINE: i64 = -1_000_000_000;
+
 /// `node drain -enable|-disable <node>`: the lookup, the node, without
 /// `-yes` the confirmation read from `input`, then `PUT
 /// /v1/node/<id>/drain`; `-enable` follows the drain with
 /// [`drain_monitor`] unless `-detach` (`cli-nodes/drain-detach`,
 /// `drain-disable`, `drain-no-yes`, `drain-monitor-alloc`). No hint.
+/// `-self` in place of the node reads the agent's node first
+/// (`cli-phase1-flags/drain-self`); `-monitor` without `-enable` or
+/// `-disable` follows the node's drain from its `ModifyIndex`, without
+/// asking or writing (`cli-phase1-flags/drain-monitor`).
 ///
-/// Provisional (Q21): the flags are checked before the argument count,
-/// which reads `This command takes one argument: <node>`; `-disable`
-/// without `-yes` asks the recorded question with `disable`; `-deadline`
-/// is sent as given, zero and negative values included.
+/// Provisional (Q21, Q24): the flags are checked before the argument
+/// count, which reads `This command takes one argument: <node>`, also for
+/// `-self` with a node; `-disable` without `-yes` asks the recorded
+/// question with `disable`; `-deadline` is sent as given, zero and
+/// negative values included; `-monitor` with `-enable` or `-disable` is a
+/// plain drain.
 pub fn node_drain(
     a: &NodeDrainArgs,
     env: Env<'_>,
@@ -52,17 +68,33 @@ pub fn node_drain(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let enable = a.enable == Some(true);
-    if enable == (a.disable == Some(true)) {
+    let (enable, disable) = (a.enable == Some(true), a.disable == Some(true));
+    let watch = a.monitor == Some(true) && !enable && !disable;
+    if !watch && enable == disable {
         return report(err, &format!("{ERR_DRAIN_FLAGS}\n{HELP_HINT_DRAIN}"));
     }
-    let [prefix] = a.args.as_slice() else {
-        return report(err, &format!("{ERR_ONE_ARG} <node>"));
+    let prefix = match node_arg(&a.args, a.this, err) {
+        Ok(p) => p,
+        Err(code) => return code,
     };
-    let (conn, id) = match node_lookup(&a.global, prefix, env) {
+    let (conn, id, node) = match node_lookup(&a.global, prefix, env) {
         Ok(found) => found,
         Err(e) => return e.print(out, err),
     };
+    let (rt, client) = &conn;
+    if watch {
+        if !draining(&node) {
+            return match writeln!(out, "{NO_DRAIN}") {
+                Ok(()) => 0,
+                Err(e) => report(err, &e.to_string()),
+            };
+        }
+        let index = node.get("ModifyIndex").and_then(Value::as_u64).unwrap_or(0);
+        let first = [format!(
+            "Monitoring node \"{id}\": Ctrl-C to detach monitoring"
+        )];
+        return rt.block_on(drain_monitor(client, &id, index, &first, out, err, env));
+    }
     if a.yes != Some(true) {
         let verb = if enable { "enable" } else { "disable" };
         let prompt =
@@ -71,10 +103,7 @@ pub fn node_drain(
             return code;
         }
     }
-    let spec = enable.then(
-        || json!({"Deadline": a.deadline.unwrap_or(DEFAULT_DEADLINE), "IgnoreSystemJobs": false}),
-    );
-    let body = json!({"NodeID": id, "DrainSpec": spec, "MarkEligible": true, "Meta": {}});
+    let body = drain_body(a, &id);
     let path = format!("/v1/node/{id}/drain");
     let drained = match put(&conn, &path, "", Some(&body), ERR_DRAINING) {
         Ok(answer) => answer,
@@ -88,8 +117,34 @@ pub fn node_drain(
         };
     }
     let index = drained.get("Index").and_then(Value::as_u64).unwrap_or(0);
-    let (rt, client) = &conn;
-    rt.block_on(drain_monitor(client, &id, index, out, err, env))
+    let first = [
+        "Ctrl-C to stop monitoring: will not cancel the node drain".to_owned(),
+        format!("Node \"{id}\" drain strategy set"),
+    ];
+    rt.block_on(drain_monitor(client, &id, index, &first, out, err, env))
+}
+
+/// The body of `PUT /v1/node/<id>/drain`: `-force`, `-no-deadline`,
+/// `-ignore-system`, `-keep-ineligible` and `-m` as recorded
+/// (`cli-phase1-flags/drain-force`, …, `drain-message`).
+///
+/// Provisional (Q24): `-force` wins over `-no-deadline`, which wins over
+/// `-deadline`; `-meta` pairs join `Meta`, where `-m` wins its `message`.
+fn drain_body(a: &NodeDrainArgs, id: &str) -> Value {
+    let deadline = if a.force == Some(true) {
+        FORCE_DEADLINE
+    } else if a.no_deadline == Some(true) {
+        0
+    } else {
+        a.deadline.unwrap_or(DEFAULT_DEADLINE)
+    };
+    let spec = (a.enable == Some(true))
+        .then(|| json!({"Deadline": deadline, "IgnoreSystemJobs": a.ignore_system == Some(true)}));
+    let mut meta = meta_map(&a.meta);
+    if let Some(m) = &a.message {
+        meta.insert("message".to_owned(), m.as_str().into());
+    }
+    json!({"NodeID": id, "DrainSpec": spec, "MarkEligible": a.keep_ineligible != Some(true), "Meta": meta})
 }
 
 /// Prints `prompt` and reads one line of `input`: `y` or `yes` (any case)
@@ -119,7 +174,7 @@ mod tests {
     use super::*;
     use crate::commands::node_eligibility::node_eligibility;
     use crate::commands::tests::{Broken, serve};
-    use crate::commands::{NodeDrainArgs, NodeEligibilityArgs};
+    use crate::commands::{ERR_ONE_ARG, NodeDrainArgs, NodeEligibilityArgs};
 
     const NODE: &str = r#"[{"ID": "n1"}]"#;
 
@@ -182,6 +237,227 @@ mod tests {
         assert!(String::from_utf8(err).unwrap().starts_with(&format!(
             "{ERR_PARSE_ANSWER} stream did not contain valid UTF-8"
         )),);
+    }
+
+    // req: CLI-002 (the drain flags shape the request body as recorded:
+    // cli-phase1-flags/drain-force, drain-no-deadline, drain-ignore-system,
+    // drain-keep-ineligible, drain-message; their combinations and -meta
+    // are provisional, Q24)
+    #[test]
+    fn drain_body_follows_the_flags() {
+        const HOUR: i64 = 3_600_000_000_000;
+        let body = |f: &dyn Fn(&mut NodeDrainArgs)| {
+            let mut a = NodeDrainArgs {
+                enable: Some(true),
+                ..NodeDrainArgs::default()
+            };
+            f(&mut a);
+            drain_body(&a, "n1")
+        };
+        let spec = |deadline: i64, ignore: bool, eligible: bool, meta: Value| {
+            json!({"NodeID": "n1", "DrainSpec": {"Deadline": deadline, "IgnoreSystemJobs": ignore},
+                   "MarkEligible": eligible, "Meta": meta})
+        };
+        assert_eq!(body(&|_| {}), spec(HOUR, false, true, json!({})));
+        assert_eq!(
+            body(&|a| a.deadline = Some(5)),
+            spec(5, false, true, json!({}))
+        );
+        let force = |a: &mut NodeDrainArgs| {
+            a.force = Some(true);
+            a.no_deadline = Some(true);
+            a.deadline = Some(5);
+        };
+        assert_eq!(body(&force), spec(-1_000_000_000, false, true, json!({})));
+        let forever = |a: &mut NodeDrainArgs| {
+            a.no_deadline = Some(true);
+            a.deadline = Some(5);
+        };
+        assert_eq!(body(&forever), spec(0, false, true, json!({})));
+        assert_eq!(
+            body(&|a| a.ignore_system = Some(true)),
+            spec(HOUR, true, true, json!({}))
+        );
+        assert_eq!(
+            body(&|a| a.keep_ineligible = Some(true)),
+            spec(HOUR, false, false, json!({}))
+        );
+        let meta = |a: &mut NodeDrainArgs| {
+            a.message = Some("maint".into());
+            a.meta = vec!["k=v=w".into(), "message=x".into(), "bare".into()];
+        };
+        assert_eq!(
+            body(&meta),
+            spec(
+                HOUR,
+                false,
+                true,
+                json!({"k": "v=w", "message": "maint", "bare": ""})
+            )
+        );
+        let off = drain_body(
+            &NodeDrainArgs {
+                disable: Some(true),
+                keep_ineligible: Some(true),
+                ..NodeDrainArgs::default()
+            },
+            "n1",
+        );
+        assert_eq!(
+            off,
+            json!({"NodeID": "n1", "DrainSpec": null, "MarkEligible": false, "Meta": {}})
+        );
+    }
+
+    const AGENT: &str = r#"{"stats":{"client":{"node_id":"n1"}}}"#;
+
+    /// `node drain` with `a` against `bodies`, in UTC: exit code, stdout,
+    /// stderr.
+    fn run(a: &NodeDrainArgs, bodies: Vec<&'static str>) -> (u8, String, String) {
+        let addr = serve(bodies);
+        let env = |k: &str| match k {
+            "NOMAD_ADDR" => Some(addr.clone()),
+            "TZ" => Some(String::new()),
+            _ => None,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = node_drain(a, &env, &mut "".as_bytes(), &mut out, &mut err);
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (code, text(out), text(err))
+    }
+
+    // req: CLI-001 (node drain -self and node eligibility -self change the
+    // agent's own node, cli-phase1-flags/drain-self, eligibility-self,
+    // eligibility-self-neither; -self with a node or without a client,
+    // Q24)
+    #[test]
+    fn node_writes_on_self() {
+        let a = NodeDrainArgs {
+            enable: Some(true),
+            yes: Some(true),
+            detach: Some(true),
+            this: Some(true),
+            ..NodeDrainArgs::default()
+        };
+        assert_eq!(
+            run(&a, vec![AGENT, NODE, "{}", r#"{"Index": 5}"#]),
+            (
+                0,
+                "Node \"n1\" drain strategy set\n".to_owned(),
+                String::new()
+            )
+        );
+        let (code, _, err) = run(&a, vec![r#"{"stats":{}}"#]);
+        assert_eq!(
+            (code, err),
+            (1, format!("{}\n", crate::commands::ERR_NO_CLIENT))
+        );
+        let both = NodeDrainArgs {
+            args: vec!["n1".into()],
+            ..a
+        };
+        assert_eq!(
+            run(&both, vec![]),
+            (1, String::new(), format!("{ERR_ONE_ARG} <node>\n"))
+        );
+
+        let eligibility = |a: &NodeEligibilityArgs, bodies| {
+            let addr = serve(bodies);
+            let env = |k: &str| (k == "NOMAD_ADDR").then(|| addr.clone());
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = node_eligibility(a, &env, &mut out, &mut err);
+            (
+                code,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
+        };
+        let a = NodeEligibilityArgs {
+            disable: Some(true),
+            this: Some(true),
+            ..NodeEligibilityArgs::default()
+        };
+        let set = "Node \"n1\" scheduling eligibility set: ineligible for scheduling\n";
+        assert_eq!(
+            eligibility(&a, vec![AGENT, NODE, "{}", "{}"]),
+            (0, set.to_owned(), String::new())
+        );
+        let both = NodeEligibilityArgs {
+            args: vec!["n1".into()],
+            ..a.clone()
+        };
+        assert_eq!(
+            eligibility(&both, vec![]),
+            (1, String::new(), format!("{ERR_ONE_ARG} <node>\n"))
+        );
+        let neither = NodeEligibilityArgs { disable: None, ..a };
+        let flags = format!(
+            "{}\n{}\n",
+            crate::commands::ERR_ELIGIBILITY_FLAGS,
+            crate::commands::HELP_HINT_ELIGIBILITY
+        );
+        assert_eq!(eligibility(&neither, vec![]), (1, String::new(), flags));
+    }
+
+    // req: CLI-004 (node drain -monitor follows a drain already set,
+    // without asking or writing, from the node's ModifyIndex;
+    // cli-phase1-flags/drain-monitor; a node without a drain, probe in
+    // docs/protocol/cli.md, Q24)
+    #[test]
+    fn drain_monitor_only() {
+        let a = NodeDrainArgs {
+            monitor: Some(true),
+            args: vec!["n1".into()],
+            ..NodeDrainArgs::default()
+        };
+        let draining = r#"{"ID": "n1", "ModifyIndex": 7, "DrainStrategy": {"Deadline": 0}}"#;
+        let (code, out, err) = run(&a, vec![NODE, draining, "[]", r#"{"DrainStrategy": null}"#]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        let lines: Vec<&str> = out.lines().map(|l| l.split_once(": ").unwrap().1).collect();
+        assert_eq!(
+            lines,
+            [
+                "Monitoring node \"n1\": Ctrl-C to detach monitoring",
+                "All allocations on node \"n1\" have stopped",
+                "Drain complete for node n1"
+            ]
+        );
+        assert_eq!(
+            run(&a, vec![NODE, r#"{"ID": "n1"}"#]),
+            (0, format!("{NO_DRAIN}\n"), String::new())
+        );
+        let addr = serve(vec![NODE, r#"{"ID": "n1"}"#]);
+        let env = |k: &str| (k == "NOMAD_ADDR").then(|| addr.clone());
+        let mut err = Vec::new();
+        let code = node_drain(&a, &env, &mut "".as_bytes(), &mut Broken, &mut err);
+        assert_eq!((code, err.as_slice()), (1, &b"closed\n"[..]));
+        // With -enable or -disable, -monitor drains as without it.
+        for (enable, set) in [(true, "set"), (false, "unset")] {
+            let write = NodeDrainArgs {
+                enable: Some(enable),
+                disable: Some(!enable),
+                yes: Some(true),
+                detach: Some(true),
+                ..a.clone()
+            };
+            assert_eq!(
+                run(&write, vec![NODE, "{}", "{}"]),
+                (
+                    0,
+                    format!("Node \"n1\" drain strategy {set}\n"),
+                    String::new()
+                )
+            );
+        }
+        let unset = NodeDrainArgs {
+            monitor: Some(false),
+            ..a
+        };
+        let (code, _, err) = run(&unset, vec![]);
+        assert_eq!(
+            (code, err),
+            (1, format!("{ERR_DRAIN_FLAGS}\n{HELP_HINT_DRAIN}\n"))
+        );
     }
 
     // req: CLI-002 (failed node writes print their provisional prefix and

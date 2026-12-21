@@ -4,10 +4,10 @@ use std::io::Write;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::job_run::job_page;
-use super::{Env, HINT_RUN, JobDispatchArgs, cell, follow, job_lookup, put};
+use super::{Env, HINT_RUN, JobDispatchArgs, cell, follow, job_lookup, meta_map, put};
 use crate::output::{self, kv, short_id};
 use crate::report;
 
@@ -58,14 +58,7 @@ pub fn job_dispatch(
         },
         _ => return report(err, ERR_DISPATCH_ARGS),
     };
-    let meta: Map<String, Value> = a
-        .meta
-        .iter()
-        .map(|m| {
-            let (k, v) = m.split_once('=').unwrap_or((m, ""));
-            (k.to_owned(), v.into())
-        })
-        .collect();
+    let meta = meta_map(&a.meta);
     let (conn, id, ns) = match job_lookup(&f.global, prefix, Some(DISPATCH_FILTER), env) {
         Ok(found) => found,
         Err(e) => return e.print(out, err),

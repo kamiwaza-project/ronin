@@ -1170,7 +1170,9 @@ fn drain_monitor_reports_failures() {
     let client = client("http://127.0.0.1:1".into());
     let mut err = Vec::new();
     let mut out = Broken;
-    let monitor = ronin_cli::drain::drain_monitor(&client, "n", 1, &mut out, &mut err, &utc);
+    let first = ["first".to_owned()];
+    let monitor =
+        ronin_cli::drain::drain_monitor(&client, "n", 1, &first, &mut out, &mut err, &utc);
     let exit = runtime().block_on(monitor);
     assert_eq!(
         (exit, String::from_utf8(err).unwrap()),

@@ -5,7 +5,7 @@ use std::io::Write;
 
 use serde_json::json;
 
-use super::{ERR_ONE_ARG, Env, NodeEligibilityArgs, node_lookup, put};
+use super::{Env, NodeEligibilityArgs, node_arg, node_lookup, put};
 use crate::report;
 
 /// Neither or both of `-enable` and `-disable`, before
@@ -24,10 +24,12 @@ pub const ERR_ELIGIBILITY: &str = "Error setting the node's eligibility:";
 
 /// `node eligibility -enable|-disable <node>`: the lookup, the node, then
 /// `PUT /v1/node/<id>/eligibility` (`cli-nodes/eligibility-enable`,
-/// `eligibility-disable`). No hint.
+/// `eligibility-disable`). No hint. `-self` in place of the node reads the
+/// agent's node first (`cli-phase1-flags/eligibility-self`).
 ///
-/// Provisional (Q21): the flags are checked before the argument count,
-/// which reads `This command takes one argument: <node>`.
+/// Provisional (Q21, Q24): the flags are checked before the argument
+/// count, which reads `This command takes one argument: <node>`, also for
+/// `-self` with a node.
 pub fn node_eligibility(
     a: &NodeEligibilityArgs,
     env: Env<'_>,
@@ -41,10 +43,11 @@ pub fn node_eligibility(
             &format!("{ERR_ELIGIBILITY_FLAGS}\n{HELP_HINT_ELIGIBILITY}"),
         );
     }
-    let [prefix] = a.args.as_slice() else {
-        return report(err, &format!("{ERR_ONE_ARG} <node>"));
+    let prefix = match node_arg(&a.args, a.this, err) {
+        Ok(p) => p,
+        Err(code) => return code,
     };
-    let (conn, id) = match node_lookup(&a.global, prefix, env) {
+    let (conn, id, _) = match node_lookup(&a.global, prefix, env) {
         Ok(found) => found,
         Err(e) => return e.print(out, err),
     };

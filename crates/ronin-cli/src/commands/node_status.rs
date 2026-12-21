@@ -5,7 +5,9 @@ use std::io::Write;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use ronin_api::Client;
 use serde_json::Value;
+use tokio::runtime::Runtime;
 
 use super::alloc_status::ibytes;
 use super::status::{date, time_zone};
@@ -59,13 +61,25 @@ pub fn node_status(
 }
 
 /// The node list; `-verbose` adds `Address` and `Version`
-/// (`cli-lists/node-status-verbose`).
+/// (`cli-lists/node-status-verbose`), `-os` an `OS` column and `-allocs`
+/// `Running Allocs`; `-quiet` prints the IDs alone, without the hint;
+/// `-filter`, `-per-page` and `-page-token` go into the query
+/// (`cli-phase1-flags/node-status-*`).
+// shortcut: no pagination footer, unrecorded for nodes (one node); add it once a recording pages.
 fn list(a: &NodeStatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let conn = match connect(&a.global, env) {
         Ok(c) => c,
         Err(e) => return report(err, &e),
     };
-    let nodes = match get_list(&conn.0, &conn.1, "/v1/nodes", &[], ERR_QUERYING_NODES) {
+    let os = a.os == Some(true);
+    let query: Vec<(&str, String)> = [("filter", &a.filter), ("next_token", &a.page_token)]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v.clone()?)))
+        .chain(os.then(|| ("os", "true".to_owned())))
+        .chain(a.per_page.map(|n| ("per_page", n.to_string())))
+        .collect();
+    let (rt, client) = &conn;
+    let nodes = match get_list(rt, client, "/v1/nodes", &query, ERR_QUERYING_NODES) {
         Ok((nodes, _)) => nodes,
         Err(e) => return report(err, &e),
     };
@@ -80,20 +94,63 @@ fn list(a: &NodeStatusArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Wri
             Err(e) => report(err, &e),
         };
     }
-    let table = node_table(&nodes, a.verbose == Some(true));
+    if a.quiet == Some(true) {
+        let ids: String = nodes.iter().map(|n| cell(n, "ID") + "\n").collect();
+        return finish(&ids, None, &conn, env, out, err);
+    }
+    // Each node's allocations, read in list order.
+    let running = if a.allocs == Some(true) {
+        let counts: Result<Vec<usize>, String> = nodes
+            .iter()
+            .map(|n| {
+                let path = format!("/v1/node/{}/allocations", cell(n, "ID"));
+                let allocs = get_value(rt, client, &path, &[], ERR_QUERYING_NODES)?;
+                Ok(allocs.as_array().map_or(0, |l| {
+                    l.iter()
+                        .filter(|al| cell(al, "ClientStatus") == "running")
+                        .count()
+                }))
+            })
+            .collect();
+        match counts {
+            Ok(c) => Some(c),
+            Err(e) => return report(err, &e),
+        }
+    } else {
+        None
+    };
+    let table = node_table(&nodes, a.verbose == Some(true), os, running.as_deref());
     finish(&table, Some((HINT_NODES, "clients")), &conn, env, out, err)
 }
 
-/// The node table of `node status` (`cli-lists/node-status`).
+/// The node table of `node status` (`cli-lists/node-status`); `os` adds
+/// `OS` after `Class` (the node's `os.name` attribute), `running` a last
+/// column `Running Allocs` (`cli-phase1-flags/node-status-os`,
+/// `node-status-allocs`).
+///
+/// Provisional (Q24): `Running Allocs` counts the allocations whose client
+/// status is `running` (recorded with none); with `-verbose`, `OS` comes
+/// before `Address`.
 // shortcut: an empty list prints the header alone, unrecorded; fix once a recording has no node.
-pub(crate) fn node_table(nodes: &[Value], verbose: bool) -> String {
+pub(crate) fn node_table(
+    nodes: &[Value],
+    verbose: bool,
+    os: bool,
+    running: Option<&[usize]>,
+) -> String {
     let mut header = vec!["ID", "Node Pool", "DC", "Name", "Class"];
+    if os {
+        header.push("OS");
+    }
     if verbose {
         header.extend(["Address", "Version"]);
     }
     header.extend(["Drain", "Eligibility", "Status"]);
+    if running.is_some() {
+        header.push("Running Allocs");
+    }
     let mut rows = vec![header.into_iter().map(str::to_owned).collect()];
-    rows.extend(nodes.iter().map(|n| {
+    rows.extend(nodes.iter().enumerate().map(|(i, n)| {
         let mut row = vec![
             short_id(&cell(n, "ID"), verbose).to_owned(),
             cell(n, "NodePool"),
@@ -101,6 +158,10 @@ pub(crate) fn node_table(nodes: &[Value], verbose: bool) -> String {
             cell(n, "Name"),
             or_none(cell(n, "NodeClass")),
         ];
+        if os {
+            let name = n.pointer("/Attributes/os.name").and_then(Value::as_str);
+            row.push(or_none(name.unwrap_or_default().to_owned()));
+        }
         if verbose {
             row.extend([cell(n, "Address"), cell(n, "Version")]);
         }
@@ -109,9 +170,29 @@ pub(crate) fn node_table(nodes: &[Value], verbose: bool) -> String {
             cell(n, "SchedulingEligibility"),
             cell(n, "Status"),
         ]);
+        row.extend(running.and_then(|r| r.get(i)).map(ToString::to_string));
         row
     }));
     columns(&rows)
+}
+
+/// The agent's own node ID, `stats.client.node_id` of `GET
+/// /v1/agent/self` (`-self`); the error is the line to print,
+/// [`ERR_NO_CLIENT`] and with a failed read the error.
+pub(crate) fn self_id(rt: &Runtime, client: &Client) -> Result<String, String> {
+    let agent = get_value(
+        rt,
+        client,
+        "/v1/agent/self",
+        &[],
+        &format!("{ERR_NO_CLIENT}:"),
+    )?;
+    agent
+        .pointer("/stats/client/node_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| ERR_NO_CLIENT.to_owned())
 }
 
 /// One node, the one `prefix` names or with `None` the agent's own
@@ -137,21 +218,8 @@ fn one(
     let (rt, client) = &conn;
     let prefix = match prefix {
         Some(p) => p.clone(),
-        None => match get_value(
-            rt,
-            client,
-            "/v1/agent/self",
-            &[],
-            &format!("{ERR_NO_CLIENT}:"),
-        ) {
-            Ok(agent) => match agent
-                .pointer("/stats/client/node_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                Some(id) => id.to_owned(),
-                None => return report(err, ERR_NO_CLIENT),
-            },
+        None => match self_id(rt, client) {
+            Ok(id) => id,
             Err(e) => return report(err, &e),
         },
     };
@@ -181,6 +249,7 @@ fn one(
         node: &node,
         allocs: &allocs,
         verbose: a.verbose == Some(true),
+        stats: a.stats == Some(true),
         now: Timestamp::now(),
         tz: time_zone(env),
     };
@@ -255,6 +324,7 @@ struct View<'a> {
     node: &'a Value,
     allocs: &'a [Value],
     verbose: bool,
+    stats: bool,
     now: Timestamp,
     tz: TimeZone,
 }
@@ -357,6 +427,9 @@ impl View<'_> {
         }
         blocks.push(self.events());
         blocks.extend(self.resources(host, usage));
+        if let Some(h) = host.filter(|_| self.stats) {
+            blocks.extend(host_stats(h));
+        }
         blocks.push(self.allocations());
         if self.verbose {
             for key in ["Attributes", "Meta"] {
@@ -498,6 +571,40 @@ impl View<'_> {
         }
         blocks
     }
+}
+
+/// `-stats` after `Host Resource Utilization`: a key block per CPU (its
+/// `User`, `System` and `Idle` in percent), then the host's memory and
+/// disk (`cli-phase1-flags/node-status-stats`).
+// shortcut: Disk Stats prints its heading alone, as recorded with DiskStats null; set disk stats are unrecorded.
+fn host_stats(h: &Value) -> [String; 3] {
+    let cpus: Vec<String> = h
+        .get("CPU")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let pct = |k: &str| format!("{:.2}%", number(c, &format!("/{k}")));
+            kv(&[
+                ("CPU", cell(c, "CPU")),
+                ("User", pct("User")),
+                ("System", pct("System")),
+                ("Idle", pct("Idle")),
+            ])
+        })
+        .collect();
+    let mem = |k: &str| ibytes(number(h, &format!("/Memory/{k}")));
+    let memory = kv(&[
+        ("Total", mem("Total")),
+        ("Available", mem("Available")),
+        ("Used", mem("Used")),
+        ("Free", mem("Free")),
+    ]);
+    [
+        format!("CPU Stats\n{}", cpus.join("\n")),
+        format!("Memory Stats\n{memory}"),
+        "Disk Stats\n".to_owned(),
+    ]
 }
 
 /// A titled table of one row.
