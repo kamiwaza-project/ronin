@@ -1,0 +1,56 @@
+#!/bin/sh
+# Egress probe of the `reference-cluster` profile (fixtures/README.md,
+# "Network isolation"). record.sh runs it with each agent's own compose
+# settings (network, DNS) in place of the agent, before any agent starts.
+# It exits 0 only when every check has proved there is no way out: a
+# missing tool, an unreadable file or a failing control aborts too.
+# EGRESS_TARGETS adds targets, one `host` (must not resolve) or
+# `host:port` (must not connect) per line: the callers read them from the
+# untracked fixtures/cli/egress-targets.local (LAN hosts stay out of git).
+fail() {
+    echo "EGRESS PROBE FAILED: $*"
+    exit 1
+}
+for tool in cat grep ip nslookup nc; do
+    command -v "$tool" >/dev/null || fail "no $tool"
+done
+
+resolv=$(cat /etc/resolv.conf) || fail "no /etc/resolv.conf"
+echo "$resolv"
+case $resolv in
+    *search* | *domain*) fail "resolv.conf names search domains" ;;
+esac
+
+# Only the cluster's own subnet; IPv6 may hold link-local routes alone.
+routes=$(ip -4 route) || fail "ip -4 route failed"
+echo "$routes"
+[ -n "$routes" ] || fail "no IPv4 route at all"
+other=$(echo "$routes" | grep -v '^10\.89\.240\.0/24 dev [^ ]* .*scope link')
+[ -z "$other" ] || fail "a route out: $other"
+routes6=$(ip -6 route) || fail "ip -6 route failed"
+echo "$routes6"
+other6=$(echo "$routes6" | grep -v '^fe80::/64 \|^multicast \|^$')
+[ -z "$other6" ] || fail "an IPv6 route out: $other6"
+
+# Controls: both tools work here (the relay container is on the network).
+nslookup nomad-cluster-cli >/dev/null 2>&1 || fail "nslookup cannot resolve the relay"
+nc -w 3 nomad-cluster-cli 4646 </dev/null >/dev/null 2>&1 || fail "nc cannot reach the relay"
+
+for target in example.com 1.1.1.1:53 ${EGRESS_TARGETS:-}; do
+    case $target in
+        *:*)
+            # shellcheck disable=SC2086 # host and port as two words
+            if nc -w 3 ${target%:*} ${target#*:} </dev/null >/dev/null 2>&1; then
+                fail "connected to $target"
+            fi
+            echo "no connection to $target"
+            ;;
+        *)
+            if nslookup "$target" >/dev/null 2>&1; then
+                fail "$target resolves"
+            fi
+            echo "no answer for $target"
+            ;;
+    esac
+done
+echo "egress probe: no way out"

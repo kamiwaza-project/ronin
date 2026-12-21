@@ -146,6 +146,10 @@ pub async fn eval_id(client: &Client, prefix: &str) -> Result<(String, String), 
 /// `Class`, `Drain`, `Eligibility`, `Status` (`cli-cluster/node-status-ambiguous`,
 /// `eligibility-ambiguous`, `drain-ambiguous`).
 ///
+/// Provisional (CLI core plan Q24): the full IDs of `node status -verbose`
+/// (a probe) and the one-character refusal for `node drain` and `node
+/// eligibility` (recorded for `node status`).
+///
 /// # Errors
 ///
 /// No match, several, one character, or a failed request: [`CliError::Failed`].

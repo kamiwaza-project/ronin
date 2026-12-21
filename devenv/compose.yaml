@@ -70,8 +70,9 @@ services:
   # - gossips with a key (a test value used nowhere else), so it cannot
   #   merge with any other cluster.
   # fixtures/cli/record.sh proves there is no egress before it starts any
-  # agent. No agent publishes a port; only the CLI container below has a
-  # second network.
+  # agent (fixtures/cli/egress-probe.sh, run with each agent's own settings
+  # here); start this profile only through record.sh. No agent publishes a
+  # port; only the CLI container below has a second network.
   nomad-server1: &cluster-server
     profiles: ["reference-cluster"]
     image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
@@ -160,8 +161,11 @@ services:
     image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
     hostname: nomad-cluster-cli
     entrypoint: ["tcpsvd", "0.0.0.0", "4646", "nc", "10.89.240.12", "4646"]
+    # Loopback only, and no forwarding between its two networks.
     ports:
-      - "4646:4646"
+      - "127.0.0.1:4646:4646"
+    sysctls:
+      net.ipv4.ip_forward: 0
     dns_search: ["."]
     networks:
       cluster:

@@ -106,10 +106,25 @@ the host's search domains. Every reference profile with more than one agent
 - publish no agent port: a separate container on a second network forwards
   the API inbound;
 - prove there is no egress before any agent starts. `fixtures/cli/record.sh`
-  runs a container on the network, expects no search domain, no default
-  route, no DNS answer for `example.com` and no TCP connection to
-  `1.1.1.1:53`, and aborts otherwise (output in
-  `target/cli-record/<scenario>/egress-probe.txt`).
+  runs `fixtures/cli/egress-probe.sh` in place of each agent, with the
+  agent's own compose settings (`compose run --no-deps --entrypoint
+  /bin/sh <agent>`), and aborts unless every check passes: its tools exist,
+  `resolv.conf` names no search domain, the only IPv4 route is the
+  network's own subnet (IPv6: link-local and multicast alone), the relay
+  resolves and answers (so the tools work), and neither `example.com` nor
+  `1.1.1.1:53` answers, nor any local target. Local LAN targets (the
+  production cluster's hosts) belong in the untracked
+  `fixtures/cli/egress-targets.local`, never in a tracked file: one `host`
+  (must not resolve) or `host:port` (must not connect) per line, `#`
+  comments allowed; record.sh and the test pass them in. Output in
+  `target/cli-record/<scenario>/egress-probe.txt`.
+  `fixtures/cli/egress-probe-test.sh` (on the host, no agent) shows it
+  aborting on a normal network and without its tools, and passing with the
+  agents' settings;
+- start the profile only through `record.sh`, never with a bare
+  `compose up`;
+- keep the forwarding container off the agents' route: it publishes on
+  `127.0.0.1` only and has `net.ipv4.ip_forward=0`.
 
 ## CLI recordings
 

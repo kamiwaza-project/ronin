@@ -24,11 +24,15 @@ use crate::report;
 /// runs, then blocks on the node from `index` until its `DrainStrategy` is
 /// gone. So `Drain complete` is the last line, as recorded.
 ///
-/// A drain cancelled while allocations run prints `Drain complete` then,
-/// and the monitor goes on until they stop (`cli-cluster/drain-cancelled`;
-/// the reference's node watcher prints it at once). Sequentially, a
-/// blocking allocation read that changed nothing reads the node
-/// (`?stale=`) to see that.
+/// A drain cancelled while allocations run prints `Drain complete`, and
+/// the monitor goes on until they stop (`cli-cluster/drain-cancelled`).
+/// Known difference (Q21): the reference's node watcher prints the line at
+/// the cancel; this sequential monitor sees the cancel only when a blocking
+/// allocation read changed nothing (the agent holds one up to
+/// `ronin_api::BLOCKING_WAIT`, 300 s) and then reads the node (`?stale=`).
+/// In the recorded case the allocation ended first, so ronin printed the
+/// line after the allocation lines; the normaliser hides the order. A
+/// service allocation keeps it waiting after a cancel (unrecorded).
 ///
 /// Provisional (Q21), unrecorded: an allocation's first read is its
 /// baseline, so only later changes print; the node read after a blocking

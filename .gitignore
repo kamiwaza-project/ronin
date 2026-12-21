@@ -6,3 +6,6 @@
 /ui/playwright-report
 /ui/test-results
 lcov.info
+
+# Local egress-probe targets (fixtures/README.md, "Network isolation"): LAN hosts stay out of git.
+fixtures/cli/egress-targets.local

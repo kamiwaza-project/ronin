@@ -36,24 +36,37 @@ wait_for() {
     done
 }
 
+# The local probe targets (fixtures/README.md, "Network isolation"), one
+# per line, without comments and blanks; none without the file.
+egress_targets() {
+    local_file="$ROOT/fixtures/cli/egress-targets.local"
+    [ -f "$local_file" ] || return 0
+    sed -e 's/#.*//' -e 's/[[:space:]]//g' "$local_file" | grep . || true
+}
+
 # Network isolation (fixtures/README.md): before any cluster agent starts,
-# a container on the cluster network must find no way out: no search
-# domain, no default route, no DNS answer for an outside name, no TCP
-# connection to an outside address. Anything else aborts the recording.
+# egress-probe.sh runs in place of each agent, with the agent's own compose
+# settings (network, DNS), and must prove there is no way out. Anything
+# else aborts the recording.
 egress_probe() {
-    image=$(podman container inspect --format '{{.Image}}' "$CONTAINER")
-    if ! podman run --rm --network ronin_cluster --dns-search . --entrypoint /bin/sh "$image" -c '
-        set -x
-        cat /etc/resolv.conf; ip route
-        ! grep -q "^search" /etc/resolv.conf || exit 1
-        ! ip route | grep -q "^default" || exit 1
-        ! nslookup example.com || exit 1
-        ! nc -w 3 1.1.1.1 53 </dev/null || exit 1
-    ' >"$RAW/egress-probe.txt" 2>&1; then
-        cat "$RAW/egress-probe.txt" >&2
-        echo "ABORT: the reference-cluster network reaches outside the host; no agent was started" >&2
+    probe=$(cat "$ROOT/fixtures/cli/egress-probe.sh")
+    targets=$(egress_targets)
+    services=$("$ROOT/dev" compose --profile reference-cluster config --services 2>/dev/null) || {
+        echo "ABORT: cannot list the reference-cluster services; no agent was started" >&2
         exit 1
-    fi
+    }
+    for service in $services; do
+        # The relay has a second network by design; it runs no agent.
+        [ "$service" != nomad-cluster-cli ] || continue
+        echo "== $service" >>"$RAW/egress-probe.txt"
+        if ! "$ROOT/dev" compose --profile reference-cluster run --rm --no-deps \
+            -e EGRESS_TARGETS="$targets" --entrypoint /bin/sh "$service" -c "$probe" \
+            >>"$RAW/egress-probe.txt" 2>&1; then
+            cat "$RAW/egress-probe.txt" >&2
+            echo "ABORT: $service would reach outside the host; no agent was started" >&2
+            exit 1
+        fi
+    done
 }
 
 # Announces a step to the proxy, which runs the step's setup calls first
@@ -81,7 +94,9 @@ for scenario in "$@"; do
     done
     if [ "$profile" = reference-cluster ]; then
         CONTAINER=ronin_nomad-cluster-cli_1
-        # The CLI container (no agent) creates the networks for the probe.
+        rm -f "$RAW/egress-probe.txt"
+        # The CLI container (no agent) creates the networks, and is the
+        # probe's control target.
         "$ROOT/dev" compose --profile "$profile" up -d nomad-cluster-cli >/dev/null
         egress_probe
         "$ROOT/dev" compose --profile "$profile" up -d >/dev/null
