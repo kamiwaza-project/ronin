@@ -786,8 +786,8 @@ fn hcl_file_refused_without_request() {
 }
 
 // req: JS-003 (the HCL-only flags -var, -var-file and -hcl2-strict of job
-// run, and job inspect's -hcl and -with-vars, answer ERR_HCL with exit 1
-// before any request; CLI core plan R2)
+// run, job plan and job validate, and job inspect's -hcl and -with-vars,
+// answer ERR_HCL before any request; CLI core plan R2)
 #[test]
 fn hcl_only_flags_refused_without_request() {
     for args in [
@@ -804,11 +804,43 @@ fn hcl_only_flags_refused_without_request() {
         &["run", "-json", "-detach", "-var=a=b", "/jobs/web.json"],
         &["job", "inspect", "-hcl", "web"],
         &["job", "inspect", "-with-vars", "web"],
+        &["job", "plan", "-json", "-var", "a=b", "/jobs/web.json"],
+        &[
+            "job",
+            "plan",
+            "-json",
+            "-var-file",
+            "v.hcl",
+            "/jobs/web.json",
+        ],
+        &[
+            "job",
+            "plan",
+            "-json",
+            "-hcl2-strict=false",
+            "/jobs/web.json",
+        ],
+        &["job", "validate", "-json", "-var=a=b", "/jobs/web.json"],
+        &[
+            "job",
+            "validate",
+            "-json",
+            "-var-file",
+            "v.hcl",
+            "/jobs/web.json",
+        ],
+        &["job", "validate", "-json", "-hcl2-strict", "/jobs/web.json"],
     ] {
+        // `job plan` exits with its error code, as for an HCL file.
+        let code = if args[1] == "plan" {
+            ronin_cli::commands::EXIT_PLAN_ERROR
+        } else {
+            1
+        };
         assert_eq!(
             without_agent(args),
             (
-                ronin_cli::Outcome::Exit(1),
+                ronin_cli::Outcome::Exit(code),
                 String::new(),
                 format!("{}\n", ronin_cli::ERR_HCL),
                 0

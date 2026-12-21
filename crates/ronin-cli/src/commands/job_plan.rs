@@ -47,25 +47,30 @@ pub const ERR_PLANNING: &str = "Error planning the job:";
 ///
 /// `-verbose` prints the same, as recorded for a `Meta` and a `Config`
 /// change (`plan-meta-verbose`, `cli-job-plan/plan-config-verbose`). Provisional (Q17): `-policy-override` sends
-/// `"PolicyOverride": true`.
+/// `"PolicyOverride": true`. The HCL-only flags answer
+/// [`ERR_HCL`](crate::ERR_HCL) before any request (CLI core plan R2).
 pub fn job_plan(a: &JobPlanArgs, env: Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let answer = jobspec::read(a.json, &a.args).and_then(|(path, _, job)| {
-        let (rt, client) = connect(&a.global, env)?;
-        let body = json!({
-            "Job": job, "Diff": true, "PolicyOverride": a.policy_override == Some(true),
-            "Region": "", "Namespace": "", "SecretID": "",
+    let answer = a
+        .hcl
+        .refuse()
+        .and_then(|()| jobspec::read(a.json, &a.args))
+        .and_then(|(path, _, job)| {
+            let (rt, client) = connect(&a.global, env)?;
+            let body = json!({
+                "Job": job, "Diff": true, "PolicyOverride": a.policy_override == Some(true),
+                "Region": "", "Namespace": "", "SecretID": "",
+            });
+            let resp = rt
+                .block_on(client.put(
+                    &format!("/v1/job/{}/plan", cell(&job, "ID")),
+                    &[],
+                    Some(&body),
+                ))
+                .map_err(|e| format!("{ERR_PLANNING} {e}"))?;
+            let answer: Value =
+                serde_json::from_slice(&resp.body).map_err(|e| format!("{ERR_PLANNING} {e}"))?;
+            Ok((path, answer))
         });
-        let resp = rt
-            .block_on(client.put(
-                &format!("/v1/job/{}/plan", cell(&job, "ID")),
-                &[],
-                Some(&body),
-            ))
-            .map_err(|e| format!("{ERR_PLANNING} {e}"))?;
-        let answer: Value =
-            serde_json::from_slice(&resp.body).map_err(|e| format!("{ERR_PLANNING} {e}"))?;
-        Ok((path, answer))
-    });
     let (path, answer) = match answer {
         Ok(found) => found,
         Err(e) => {

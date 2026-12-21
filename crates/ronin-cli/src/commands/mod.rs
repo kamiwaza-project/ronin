@@ -319,9 +319,43 @@ pub struct JobValidateArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub json: Option<bool>,
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub hcl: HclFlags,
     /// The job file.
     #[arg(value_name = "path")]
     pub args: Vec<String>,
+}
+
+/// The HCL-only flags of `job run`, `job plan` and `job validate`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct HclFlags {
+    /// An HCL variable (refused: HCL is not supported yet).
+    #[arg(long, value_name = "key=value")]
+    pub var: Vec<String>,
+    /// A file of HCL variables (refused: HCL is not supported yet).
+    #[arg(long, value_name = "path")]
+    pub var_file: Vec<String>,
+    /// Strict HCL2 parsing (refused: HCL is not supported yet).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub hcl2_strict: Option<bool>,
+}
+
+impl HclFlags {
+    /// [`ERR_HCL`](crate::ERR_HCL) when any of them is given, with any
+    /// value (CLI core plan R2).
+    ///
+    /// # Errors
+    ///
+    /// The HCL refusal.
+    pub fn refuse(&self) -> Result<(), String> {
+        if self.var.is_empty() && self.var_file.is_empty() && self.hcl2_strict.is_none() {
+            Ok(())
+        } else {
+            Err(crate::ERR_HCL.to_owned())
+        }
+    }
 }
 
 /// `job plan [options] <path>`.
@@ -346,6 +380,9 @@ pub struct JobPlanArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub policy_override: Option<bool>,
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub hcl: HclFlags,
     /// The job file.
     #[arg(value_name = "path")]
     pub args: Vec<String>,
@@ -398,16 +435,9 @@ pub struct JobRunArgs {
     #[arg(long, num_args = 0..=1, require_equals = true,
           default_missing_value = "true", value_parser = go_bool)]
     pub preserve_resources: Option<bool>,
-    /// An HCL variable (refused: HCL is not supported yet).
-    #[arg(long, value_name = "key=value")]
-    pub var: Vec<String>,
-    /// A file of HCL variables (refused: HCL is not supported yet).
-    #[arg(long, value_name = "path")]
-    pub var_file: Vec<String>,
-    /// Strict HCL2 parsing (refused: HCL is not supported yet).
-    #[arg(long, num_args = 0..=1, require_equals = true,
-          default_missing_value = "true", value_parser = go_bool)]
-    pub hcl2_strict: Option<bool>,
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub hcl: HclFlags,
     /// The job file.
     #[arg(value_name = "path")]
     pub args: Vec<String>,
@@ -2500,7 +2530,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A stdout whose writes fail.
     // req: CLI-002 (the C6 job flags' unrecorded edges: a scale without a
     // group on a job with several, an unreadable payload, a -meta without
     // `=`, a version -version does not name, -json with -t, and -detach on
@@ -2693,6 +2722,7 @@ pub(crate) mod tests {
         assert!(out.contains("Monitoring evaluation \"e1\""), "{out}");
     }
 
+    /// A stdout whose writes fail.
     pub(crate) struct Broken;
 
     impl Write for Broken {

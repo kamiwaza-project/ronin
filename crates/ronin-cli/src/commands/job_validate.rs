@@ -20,21 +20,27 @@ pub const VALIDATION_ERRORS: &str = "Job validation errors:";
 pub const ERR_VALIDATING: &str = "Error validating the job:";
 
 /// `job validate -json <file>`: `PUT /v1/validate/job` with the job; exit 1
-/// with the agent's `Error` text when it is not empty. No hint.
+/// with the agent's `Error` text when it is not empty. No hint. The HCL-only
+/// flags answer [`ERR_HCL`](crate::ERR_HCL) before any request (CLI core
+/// plan R2).
 pub fn job_validate(
     a: &JobValidateArgs,
     env: Env<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let answer = jobspec::read(a.json, &a.args).and_then(|(_, _, job)| {
-        let (rt, client) = connect(&a.global, env)?;
-        let body = json!({"Job": job, "Region": "", "Namespace": "", "SecretID": ""});
-        let resp = rt
-            .block_on(client.put("/v1/validate/job", &[], Some(&body)))
-            .map_err(|e| format!("{ERR_VALIDATING} {e}"))?;
-        serde_json::from_slice::<Value>(&resp.body).map_err(|e| format!("{ERR_VALIDATING} {e}"))
-    });
+    let answer = a
+        .hcl
+        .refuse()
+        .and_then(|()| jobspec::read(a.json, &a.args))
+        .and_then(|(_, _, job)| {
+            let (rt, client) = connect(&a.global, env)?;
+            let body = json!({"Job": job, "Region": "", "Namespace": "", "SecretID": ""});
+            let resp = rt
+                .block_on(client.put("/v1/validate/job", &[], Some(&body)))
+                .map_err(|e| format!("{ERR_VALIDATING} {e}"))?;
+            serde_json::from_slice::<Value>(&resp.body).map_err(|e| format!("{ERR_VALIDATING} {e}"))
+        });
     let answer = match answer {
         Ok(answer) => answer,
         Err(e) => return report(err, &e),
