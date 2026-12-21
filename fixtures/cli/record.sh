@@ -26,16 +26,6 @@ stop_proxy() {
 trap stop_proxy EXIT
 trap 'stop_proxy; exit 1' INT TERM
 
-# Waits until `curl $1` prints at least $2 matches of $3.
-wait_for() {
-    tries=0
-    until [ "$(curl -fsS "$1" 2>/dev/null | grep -o "$3" | wc -l)" -ge "$2" ]; do
-        tries=$((tries + 1))
-        [ "$tries" -lt 90 ] || { echo "reference: no $2 x $3 in $1" >&2; exit 1; }
-        sleep 1
-    done
-}
-
 # egress_start (fixtures/README.md, "Network isolation").
 # shellcheck source=fixtures/cli/egress-probe-step.sh
 . "$ROOT/fixtures/cli/egress-probe-step.sh"
@@ -60,30 +50,12 @@ for scenario in "$@"; do
 
     profile=$(sed -n 's/^profile = "\(.*\)"$/\1/p' "$ROOT/$file")
     profile=${profile:-reference}
-    for p in reference reference-server reference-cluster; do
-        "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
-    done
+    down_all
     rm -f "$RAW/egress-probe.txt"
     egress_start "$profile"
     # The CLI runs in the profile's relay (no agent, on the default network).
     CONTAINER=ronin_$(egress_relay "$profile")_1
-    if [ "$profile" = reference-cluster ]; then
-        wait_for http://localhost:4646/v1/status/leader 1 ':4647'
-        wait_for http://localhost:4646/v1/operator/raft/configuration 3 '"Voter":true'
-        wait_for http://localhost:4646/v1/nodes 2 '"Status":"ready"'
-        # Each client writes its node once more some seconds after it is
-        # ready; settled means no node write for 30 s in a row.
-        last='' quiet=0 tries=0
-        while [ "$quiet" -lt 30 ]; do
-            now=$(curl -fsS http://localhost:4646/v1/nodes | grep -o '"ModifyIndex":[0-9]*' | tr '\n' ' ')
-            if [ "$now" = "$last" ]; then quiet=$((quiet + 1)); else quiet=0 last=$now; fi
-            tries=$((tries + 1))
-            [ "$tries" -lt 180 ] || { echo "reference-cluster: the nodes never settled" >&2; exit 1; }
-            sleep 1
-        done
-    else
-        wait_for http://localhost:4646/v1/nodes 1 '"Status":"ready"'
-    fi
+    reference_wait "$profile"
     # Job files the steps name as /jobs/<file> (`job run -json /jobs/web.json`).
     podman cp "$ROOT/fixtures/cli/jobs" "$CONTAINER:/jobs"
 

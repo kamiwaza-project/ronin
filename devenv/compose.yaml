@@ -10,6 +10,8 @@
 #   reference   Nomad 2.0.7 dev agent (server + client), API on 127.0.0.1:4646
 #   reference-server  Nomad 2.0.7 server without -dev, API on 127.0.0.1:4646 (snapshots)
 #   reference-cluster Nomad 2.0.7: three servers (nomad-server1 on :4646) and two raw_exec clients
+#   reference-sched   Nomad 2.0.7: one server (on :4646) and three clients of distinct
+#                     datacenter, pool, class and meta (scheduler recordings)
 #   vault       Vault dev server on 127.0.0.1:8200 (root token "root")
 #   mixed       Go servers + ronin clients and vice versa      (Phase 2; needs `ronin agent`)
 #   federation  Go region <-> ronin region                     (Phase 4; needs `ronin agent`)
@@ -160,12 +162,77 @@ services:
       cluster:
         ipv4_address: 10.89.240.22
 
+  # One 2.0.7 server and three clients for the scheduler recordings
+  # (fixtures/sched/README.md), isolated like the cluster above (RULE
+  # there): the network `cluster` alone, static IPs, joins by IP, no search
+  # domain, the cluster's test gossip key, no port. The server takes
+  # nomad-server1's address, so nomad-cluster-cli relays both profiles.
+  nomad-sched-server:
+    profiles: ["reference-sched"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: sched-server
+    entrypoint: ["nomad"]
+    command: ["agent", "-server", "-bootstrap-expect=1", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO",
+              "-encrypt=oV30ZklhyjIXWnCWA6sSCrgnGv/W29g9h9sYrTqRAy4="]
+    dns_search: ["."]
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.12
+
+  # Common settings in sched-client.hcl, the node's own (datacenter, pool,
+  # class, meta, drivers) in sched-clientN.hcl; a fixed node ID each.
+  nomad-sched-client1: &sched-client
+    profiles: ["reference-sched"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: sched-client1
+    environment:
+      CLIENT_ID: 5c000001-0000-4000-8000-000000000001
+    entrypoint: ["/etc/nomad.d/entrypoint.sh"]
+    command: ["agent", "-client", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO",
+              "-config=/etc/nomad.d/client.hcl", "-config=/etc/nomad.d/node.hcl"]
+    privileged: true
+    volumes:
+      - ./reference/sched-client.hcl:/etc/nomad.d/client.hcl:ro,Z
+      - ./reference/sched-client1.hcl:/etc/nomad.d/node.hcl:ro,Z
+      - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
+    dns_search: ["."]
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.41
+
+  nomad-sched-client2:
+    <<: *sched-client
+    hostname: sched-client2
+    environment:
+      CLIENT_ID: 5c000002-0000-4000-8000-000000000002
+    volumes:
+      - ./reference/sched-client.hcl:/etc/nomad.d/client.hcl:ro,Z
+      - ./reference/sched-client2.hcl:/etc/nomad.d/node.hcl:ro,Z
+      - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.42
+
+  nomad-sched-client3:
+    <<: *sched-client
+    hostname: sched-client3
+    environment:
+      CLIENT_ID: 5c000003-0000-4000-8000-000000000003
+    volumes:
+      - ./reference/sched-client.hcl:/etc/nomad.d/client.hcl:ro,Z
+      - ./reference/sched-client3.hcl:/etc/nomad.d/node.hcl:ro,Z
+      - ./reference/entrypoint.sh:/etc/nomad.d/entrypoint.sh:ro,Z
+    networks:
+      cluster:
+        ipv4_address: 10.89.240.43
+
   # Runs the recorded `nomad` CLI (fixtures/cli/record.sh), which reaches
   # the recording proxy on the host through the default network. Inbound
   # only, it forwards :4646 to nomad-server1's API (busybox `tcpsvd` and
   # `nc`), so the proxy and record.sh reach the cluster on the host's :4646.
+  # In `reference-sched`, the same address is nomad-sched-server's.
   nomad-cluster-cli:
-    profiles: ["reference-cluster"]
+    profiles: ["reference-cluster", "reference-sched"]
     image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
     hostname: nomad-cluster-cli
     entrypoint: ["tcpsvd", "0.0.0.0", "4646", "nc", "10.89.240.12", "4646"]
@@ -221,7 +288,8 @@ networks:
     ipam:
       config:
         - subnet: 10.89.5.0/24
-  # `reference-cluster`'s own network: internal, no route out (above).
+  # `reference-cluster`'s and `reference-sched`'s network: internal, no
+  # route out (above).
   cluster:
     internal: true
     ipam:

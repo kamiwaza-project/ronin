@@ -17,8 +17,56 @@ egress_targets() {
 # publishes the agent API on 127.0.0.1:4646 and is the probe's control.
 egress_relay() {
     case $1 in
-        reference-cluster) echo nomad-cluster-cli ;;
+        reference-cluster | reference-sched) echo nomad-cluster-cli ;;
         *) echo nomad-reference-cli ;;
+    esac
+}
+
+# Takes every reference profile down: they share addresses and :4646.
+down_all() {
+    for p in reference reference-server reference-cluster reference-sched; do
+        "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
+    done
+}
+
+# Waits until `curl $1` prints at least $2 matches of $3.
+reference_wait_for() {
+    tries=0
+    until [ "$(curl -fsS "$1" 2>/dev/null | grep -o "$3" | wc -l)" -ge "$2" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 90 ] || { echo "reference: no $2 x $3 in $1" >&2; exit 1; }
+        sleep 1
+    done
+}
+
+# Waits until profile $1, started by egress_start, can be recorded: the
+# dev agent's node ready; the server a leader; a cluster's leader, voters
+# and ready nodes, then settled.
+reference_wait() {
+    api=http://localhost:4646
+    case $1 in
+        reference) reference_wait_for "$api/v1/nodes" 1 '"Status":"ready"' ;;
+        reference-server) reference_wait_for "$api/v1/status/leader" 1 ':4647' ;;
+        reference-cluster | reference-sched)
+            reference_wait_for "$api/v1/status/leader" 1 ':4647'
+            nodes=3
+            if [ "$1" = reference-cluster ]; then
+                reference_wait_for "$api/v1/operator/raft/configuration" 3 '"Voter":true'
+                nodes=2
+            fi
+            reference_wait_for "$api/v1/nodes" "$nodes" '"Status":"ready"'
+            # Each client writes its node once more some seconds after it
+            # is ready; settled means no node write for 30 s in a row.
+            last='' quiet=0 tries=0
+            while [ "$quiet" -lt 30 ]; do
+                now=$(curl -fsS "$api/v1/nodes" | grep -o '"ModifyIndex":[0-9]*' | tr '\n' ' ')
+                if [ "$now" = "$last" ]; then quiet=$((quiet + 1)); else quiet=0 last=$now; fi
+                tries=$((tries + 1))
+                [ "$tries" -lt 180 ] || { echo "$1: the nodes never settled" >&2; exit 1; }
+                sleep 1
+            done
+            ;;
+        *) echo "reference_wait: no such profile: $1" >&2; exit 1 ;;
     esac
 }
 

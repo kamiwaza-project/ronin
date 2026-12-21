@@ -39,7 +39,7 @@ how is `docs/superpowers/specs/2026-12-09-compat-sched-recording.md`.
 
 Only the step's job is observed. Per step and group: placed allocations (new ones of the step's
 evaluation with desired status `run`), stopped ones (desired status turned `stop` or `evict`),
-preempted ones (the placements' `PreemptedAllocations`; ronin has no preemption before M6) and
+preempted ones (the placements' `PreemptedAllocations`) and
 queued ones; for failed groups the metric fields `NodesEvaluated`, `NodesFiltered`,
 `NodesInPool`, `NodesAvailable`, `ClassFiltered`, `ConstraintFiltered`, `NodesExhausted`,
 `ClassExhausted`, `DimensionExhausted`, `QuotaExhausted` and `CoalescedFailures` (no scores, no

@@ -3,7 +3,7 @@
 # without starting any Nomad agent: the probe must abort on a normal
 # network (with and without the host's search domains) and without its
 # tools, and pass with each agent's own settings in every reference
-# profile, whose agents, created but not started, must pass the check of
+# profile, once per agent service, whose agents, created but not started, must pass the check of
 # their settings; the step must abort for a profile without agents, for a
 # probe that exits 0 without its exact success line, for a targets file it
 # cannot read, and for an agent created with a way out (these against a
@@ -22,17 +22,12 @@ export ROOT RAW
 TARGETS=$(egress_targets)
 OUT="$RAW/out"
 FAKE=$(mktemp -d)
-down() {
-    for p in reference reference-server reference-cluster; do
-        "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
-    done
-}
-trap 'chmod -R u+rwx "$FAKE"; rm -rf "$FAKE"; rm -f "$OUT" "$RAW/egress-probe.txt"; rmdir "$RAW"; down; spike_down' EXIT
+trap 'chmod -R u+rwx "$FAKE"; rm -rf "$FAKE"; rm -f "$OUT" "$RAW/egress-probe.txt"; rmdir "$RAW"; down_all; spike_down' EXIT
 spike_down() {
     podman rm -f ronin-probe-control >/dev/null 2>&1 || true
     podman network rm -f ronin-probe-spike >/dev/null 2>&1 || true
 }
-down
+down_all
 "$ROOT/dev" compose --profile reference-cluster up -d nomad-cluster-cli >/dev/null 2>&1
 image=$(podman container inspect --format '{{.Image}}' ronin_nomad-cluster-cli_1)
 failed=0
@@ -125,10 +120,10 @@ expect abort "cluster network, nomad-server1's settings, no tools" \
 # shellcheck disable=SC2016 # expanded by the inner shell
 expect abort "probe step, a profile without agents" \
     sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe no-such-profile'
-for service in nomad-server1 nomad-client1; do
-    expect pass "cluster network, $service's settings" \
-        "$ROOT/dev" compose --profile reference-cluster run --rm --no-deps \
-        -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh "$service" -c "$PROBE"
+for service in reference-cluster:nomad-server1 reference-cluster:nomad-client1 reference-sched:nomad-sched-client3; do
+    expect pass "cluster network, ${service#*:}'s settings" \
+        "$ROOT/dev" compose --profile "${service%%:*}" run --rm --no-deps \
+        -e EGRESS_TARGETS="$TARGETS" --entrypoint /bin/sh "${service#*:}" -c "$PROBE"
 done
 
 # The spike scripts' path (egress_probe_podman): their own internal
@@ -155,12 +150,15 @@ rm -f "$RAW/egress-probe.txt"
 
 # Each profile as egress_start takes it, short of starting the agents:
 # the relay alone, the probe, the agents created and checked, not started.
-for profile in reference-cluster reference reference-server; do
-    down
+# The probe must print its success line once per agent service, none
+# skipped.
+for profile in reference-cluster reference reference-server reference-sched; do
+    down_all
     "$ROOT/dev" compose --profile "$profile" up -d "$(egress_relay "$profile")" >/dev/null 2>&1
     # shellcheck disable=SC2016 # expanded by the inner shell
     expect pass "probe step, $profile" sh -c '. "$ROOT/fixtures/cli/egress-probe-step.sh"; egress_probe "$1" &&
-        grep -c "egress probe: no way out" "$RAW/egress-probe.txt"' sh "$profile"
+        n=$(tr -d "\r" <"$RAW/egress-probe.txt" | grep -cx "egress probe: no way out") && want=$(agent_services "$1" | wc -l) &&
+        echo "$n success lines for $want agent services" && [ "$n" -eq "$want" ] && [ "$want" -gt 0 ]' sh "$profile"
     rm -f "$RAW/egress-probe.txt"
     "$ROOT/dev" compose --profile "$profile" up --no-start >/dev/null 2>&1
     # shellcheck disable=SC2016 # expanded by the inner shell

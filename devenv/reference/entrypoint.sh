@@ -24,7 +24,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     fi
     sleep 0.2
 done
-# A fixed client node ID (profile `reference-cluster`), where the agent keeps its own.
+# A fixed client node ID (`reference-cluster`, `reference-sched`), where the agent keeps its own.
 if [ -n "${CLIENT_ID:-}" ]; then
     mkdir -p /tmp/nomad/client
     printf %s "$CLIENT_ID" >/tmp/nomad/client/client-id

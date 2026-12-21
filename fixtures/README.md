@@ -95,22 +95,27 @@ suite (`docs/spec/08-testing.md` §5).
 The user's LAN runs a production Nomad cluster. A reference server once
 joined it: a join hostname that was not yet in podman's DNS fell through to
 the host's search domains. Every reference profile in `devenv/compose.yaml`
-(`reference`, `reference-server`, `reference-cluster`) must therefore:
+(`reference`, `reference-server`, `reference-cluster`, `reference-sched`)
+must therefore:
 
 - put its agents on their own network with `internal: true` (no route out
   of the host), at static addresses, and on no second network (`reference`
   for the single agents, at `10.89.5.2`, the address the recordings show;
-  `cluster` for the cluster);
+  `cluster` for the cluster and `reference-sched`, whose server takes
+  `nomad-server1`'s address);
 - join by static IP only, never by a name (a single agent joins nothing);
 - clear search domains with `dns_search: ["."]` (podman-compose drops an
   empty list and inherits the host's domains);
-- gossip with a key of its own, used nowhere else (the cluster);
+- gossip with a key of its own, used nowhere else (the cluster and
+  `reference-sched`);
 - publish no agent port: a relay container with no agent
   (`nomad-reference-cli`, `nomad-cluster-cli`) on a second network forwards
   the API inbound, and the recorded CLI runs in it;
 - prove there is no egress before any agent starts. `fixtures/cli/record.sh`,
   `fixtures/api/record.sh` and `devenv/scripts/snapshot-roundtrip.sh` start
-  a profile only through `egress_start` (`fixtures/cli/egress-probe-step.sh`):
+  a profile only through `egress_start` (`fixtures/cli/egress-probe-step.sh`,
+  which also holds the shared `down_all`, every profile down, and
+  `reference_wait`, until a started profile can be recorded):
   the relay alone, then `fixtures/cli/egress-probe.sh` in place of each agent, with the
   agent's own compose settings (`compose run --no-deps --entrypoint
   /bin/sh <agent>`), and aborts unless every check passes: its tools exist,
@@ -134,7 +139,8 @@ the host's search domains. Every reference profile in `devenv/compose.yaml`
   cannot be read, or an agent was not created or was created with a way
   out. `fixtures/cli/egress-probe-test.sh` (on the host, no
   agent) shows the probe aborting on a normal network and without its
-  tools, passing with the agents' settings in every profile, the created
+  tools, passing with the agents' settings in every profile (its success
+  line once per agent service, none skipped), the created
   agents of every profile passing the check, and the step aborting for a
   profile without agents, and, against a stub `dev` and `podman`, for a
   probe without its exact success line, an unreadable targets file and

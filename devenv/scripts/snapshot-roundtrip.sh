@@ -37,24 +37,14 @@ mkdir -p "$OUT"
 # only after the egress probe (fixtures/README.md, "Network isolation").
 # Every reference profile down (they share 10.89.5.2 and :4646), before
 # the start and on any exit, an abort in egress_start included.
-down() {
-    for p in reference reference-server reference-cluster; do
-        ./dev compose --profile "$p" down >/dev/null 2>&1 || true
-    done
-}
-down
-trap down EXIT
 RAW="$ROOT/$OUT"
 rm -f "$RAW/egress-probe.txt"
 # shellcheck source=fixtures/cli/egress-probe-step.sh
 . "$ROOT/fixtures/cli/egress-probe-step.sh"
+down_all
+trap down_all EXIT
 egress_start reference-server
-tries=0
-until curl -fsS http://localhost:4646/v1/status/leader 2>/dev/null | grep -q ':4647'; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 60 ] || { echo "the reference server did not elect itself" >&2; exit 1; }
-    sleep 1
-done
+reference_wait reference-server
 curl -fsS -X PUT --data-binary @"$OUT/ronin.snap" http://localhost:4646/v1/operator/snapshot
 mkdir -p "$OUT/nomad"
 ./dev cargo xtask fixtures record --target http://host.containers.internal:4646 \
