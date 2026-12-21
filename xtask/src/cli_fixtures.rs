@@ -180,10 +180,13 @@ static HOST_CPU: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
 /// The node attribute `os.signals`: a Go set, joined in random order.
 static SIGNALS: LazyLock<Regex> = LazyLock::new(|| compile(r"\bSIG[A-Z0-9]+(?:,SIG[A-Z0-9]+)+\b"));
-/// `node drain`'s last line from its node watcher, which races the
-/// allocation watcher's lines.
-static DRAIN_DONE: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?m)^\S+: Drain complete for node \S+\n"));
+/// `node drain`'s line from its node watcher, which races the allocation
+/// watcher's lines right after it: the line moves after them.
+static DRAIN_DONE: LazyLock<Regex> = LazyLock::new(|| {
+    compile(
+        r#"(?m)^(\S+: Drain complete for node \S+\n)((?:\S+: (?:Alloc "|All allocations on node ).*\n)+)"#,
+    )
+});
 static NODE_PATH: LazyLock<Regex> = LazyLock::new(|| compile(r"^/v1/node/[^/]+$"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
@@ -242,13 +245,14 @@ impl IdMap {
 /// with or without a port, has every digit replaced by `0`
 /// (`10.89.5.2:4647` → `00.00.0.0:0000`). Relative times (`15s ago`)
 /// become `<ago>`; measured values, an `Allocation Time` or `Uptime`
-/// line's value, a memory amount before `/` and the CPU use under `Host
-/// Resource Utilization`, become `<measured>`. In a block (lines between
-/// blank lines) with either, every run of spaces is cut to two. A periodic
-/// or dispatched child job's launch time shows `1000000000` and a
-/// dispatched one's random suffix `00000000`. A comma list of signals
-/// (`os.signals`, a Go set) is sorted, and `node drain`'s `Drain complete`
-/// line moves to the end.
+/// line's value, a memory amount before `/` (not in `node status`'s
+/// `Allocated Resources` block: sums) and the CPU use under `Host Resource
+/// Utilization`, become `<measured>`. In a block (lines between blank
+/// lines) with either, every run of spaces is cut to two. A periodic or
+/// dispatched child job's launch time shows `1000000000` and a dispatched
+/// one's random suffix `00000000`. A comma list of signals (`os.signals`, a
+/// Go set) is sorted, and `node drain`'s `Drain complete` line moves after
+/// the allocation lines right after it.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = CHILD_JOB.replace_all(text, |c: &regex::Captures<'_>| {
         let suffix = if c.get(2).is_some() { "-00000000" } else { "" };
@@ -278,31 +282,28 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
     let out = AGO.replace_all(&out, "<ago>");
     let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
-    let out = MEMORY_USED.replace_all(&out, "<measured>/");
     let out = HOST_CPU.replace_all(&out, "${1}<measured>/");
     let out = SIGNALS.replace_all(&out, |c: &regex::Captures<'_>| {
         let mut signals: Vec<&str> = c[0].split(',').collect();
         signals.sort_unstable();
         signals.join(",")
     });
-    let out = match DRAIN_DONE.find(&out) {
-        Some(done) => format!(
-            "{}{}{}",
-            &out[..done.start()],
-            &out[done.end()..],
-            done.as_str()
-        ),
-        None => out.into_owned(),
-    };
+    let out = DRAIN_DONE.replace_all(&out, "$2$1");
     // A relative time's or measured value's width varies, and with it the
     // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
         .split("\n\n")
         .map(|block| {
-            if block.contains("<ago>") || block.contains("<measured>") {
-                SPACES.replace_all(block, "  ").into_owned()
-            } else {
+            // `node status`'s allocated resources are sums, not measured.
+            let block = if block.starts_with("Allocated Resources\n") {
                 block.to_owned()
+            } else {
+                MEMORY_USED.replace_all(block, "<measured>/").into_owned()
+            };
+            if block.contains("<ago>") || block.contains("<measured>") {
+                SPACES.replace_all(&block, "  ").into_owned()
+            } else {
+                block
             }
         })
         .collect::<Vec<_>>()
@@ -1254,10 +1255,9 @@ fn split_log<'a>(
         }
     }
     for step in &scenario.steps {
-        let list = by_step
+        let mut list = by_step
             .remove(&step.name)
             .with_context(|| format!("the log never started step {:?}", step.name))?;
-        let mut list = list;
         node_watch_last(&mut list);
         exchanges.insert(step.name.as_str(), list);
     }
@@ -1647,16 +1647,18 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
     #[test]
     fn node_measures_are_normalised() {
         // cli-nodes/node-status: the host's uptime and CPU use are
-        // measured; allocated CPU is not.
+        // measured; the allocated resources are sums, kept with their padding.
         let mut map = IdMap::default();
         let text = "Status          = ready\nUptime          = 8h59m39s\n\n\
-                    Allocated Resources\nCPU          Memory\n50/4000 MHz  0 B/12 GiB\n\n\
+                    Allocated Resources\nCPU          Memory         Disk\n\
+                    50/4000 MHz  32 MiB/12 GiB  300 MiB/92 GiB\n\n\
                     Host Resource Utilization\nCPU           Memory          Disk\n\
                     379/4000 MHz  857 MiB/12 GiB  (overlay)\n";
         assert_eq!(
             normalize_cli(text, &mut map),
             "Status  = ready\nUptime  = <measured>\n\n\
-             Allocated Resources\nCPU  Memory\n50/4000 MHz  <measured>/12 GiB\n\n\
+             Allocated Resources\nCPU          Memory         Disk\n\
+             50/4000 MHz  32 MiB/12 GiB  300 MiB/92 GiB\n\n\
              Host Resource Utilization\nCPU  Memory  Disk\n<measured>/4000 MHz  <measured>/12 GiB  (overlay)\n"
         );
     }
@@ -1684,6 +1686,13 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
         );
         let done = "t: Drain complete for node n\n";
         assert_eq!(normalize_cli(done, &mut map), done);
+        // It moves past the allocation watcher's lines only.
+        let early =
+            "t: Drain complete for node n\nt: Ctrl-C to stop monitoring\nt: Alloc \"a\" draining\n";
+        assert_eq!(
+            normalize_cli(early, &mut map),
+            "t: Drain complete for node n\nt: Ctrl-C to stop monitoring\nt: Alloc \"a\" draining\n"
+        );
     }
 
     #[test]

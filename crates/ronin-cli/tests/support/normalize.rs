@@ -39,9 +39,12 @@ static HOST_CPU: LazyLock<Regex> =
 /// The node attribute `os.signals`: a Go set, joined in random order.
 static SIGNALS: LazyLock<Regex> = LazyLock::new(|| compile(r"\bSIG[A-Z0-9]+(?:,SIG[A-Z0-9]+)+\b"));
 /// `node drain`'s line from its node watcher, which races the allocation
-/// watcher's lines: moved to the end.
-static DRAIN_DONE: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"(?m)^\S+: Drain complete for node \S+\n"));
+/// watcher's lines right after it: the line moves after them.
+static DRAIN_DONE: LazyLock<Regex> = LazyLock::new(|| {
+    compile(
+        r#"(?m)^(\S+: Drain complete for node \S+\n)((?:\S+: (?:Alloc "|All allocations on node ).*\n)+)"#,
+    )
+});
 static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(r" {2,}"));
 static MEMORY_USED: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\b\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/"));
@@ -120,31 +123,28 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
     let out = UNIX_NANOS.replace_all(&out, MASKED_NANOS);
     let out = AGO.replace_all(&out, "<ago>");
     let out = ALLOC_TIME.replace_all(&out, "$1 <measured>");
-    let out = MEMORY_USED.replace_all(&out, "<measured>/");
     let out = HOST_CPU.replace_all(&out, "${1}<measured>/");
     let out = SIGNALS.replace_all(&out, |c: &Captures<'_>| {
         let mut signals: Vec<&str> = c[0].split(',').collect();
         signals.sort_unstable();
         signals.join(",")
     });
-    let out = match DRAIN_DONE.find(&out) {
-        Some(done) => format!(
-            "{}{}{}",
-            &out[..done.start()],
-            &out[done.end()..],
-            done.as_str()
-        ),
-        None => out.into_owned(),
-    };
+    let out = DRAIN_DONE.replace_all(&out, "$2$1");
     // A relative time's or measured value's width varies, and with it the
     // padding of its table or key block: there, runs of spaces are cut to two.
     let out = out
         .split("\n\n")
         .map(|block| {
-            if block.contains("<ago>") || block.contains("<measured>") {
-                SPACES.replace_all(block, "  ").into_owned()
-            } else {
+            // `node status`'s allocated resources are sums, not measured.
+            let block = if block.starts_with("Allocated Resources\n") {
                 block.to_owned()
+            } else {
+                MEMORY_USED.replace_all(block, "<measured>/").into_owned()
+            };
+            if block.contains("<ago>") || block.contains("<measured>") {
+                SPACES.replace_all(&block, "  ").into_owned()
+            } else {
+                block
             }
         })
         .collect::<Vec<_>>()
@@ -284,12 +284,14 @@ mod tests {
                     Host Resource Utilization\nCPU         Memory      Disk\n\
                     0/4000 MHz  0 B/12 GiB  (overlay)\n\n\
                     Allocated Resources\nCPU          Memory\n50/4000 MHz  32 MiB/12 GiB\n\n\
+                    Allocation Resource Utilization\nCPU         Memory\n0/4000 MHz  1.4 MiB/12 GiB\n\n\
                     os.signals = SIGTSTP,SIGABRT\n";
         assert_eq!(
             normalize_cli(text, &mut map),
             "Uptime  = <measured>\n\n\
              Host Resource Utilization\nCPU  Memory  Disk\n<measured>/4000 MHz  <measured>/12 GiB  (overlay)\n\n\
-             Allocated Resources\nCPU  Memory\n50/4000 MHz  <measured>/12 GiB\n\n\
+             Allocated Resources\nCPU          Memory\n50/4000 MHz  32 MiB/12 GiB\n\n\
+             Allocation Resource Utilization\nCPU  Memory\n0/4000 MHz  <measured>/12 GiB\n\n\
              os.signals = SIGABRT,SIGTSTP\n"
         );
         let text = "t: Drain complete for node n\nt: Alloc \"a\" status running -> complete\n";
@@ -297,6 +299,8 @@ mod tests {
             normalize_cli(text, &mut map),
             "t: Alloc \"a\" status running -> complete\nt: Drain complete for node n\n"
         );
+        let early = "t: Drain complete for node n\nt: Ctrl-C to stop monitoring\n";
+        assert_eq!(normalize_cli(early, &mut map), early);
     }
 
     #[test]
