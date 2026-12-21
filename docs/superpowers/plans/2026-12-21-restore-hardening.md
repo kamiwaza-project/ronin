@@ -1,10 +1,14 @@
 # Snapshot restore hardening Implementation Plan
 
-**Status: complete.**
+**Status: complete for the record budget and the streamed body; decoded memory is not fully bounded (see Residual).**
+
+**Residual:**
+- The R2 budget stops top-level record floods only. Nested expansion (empty maps inside one record, such as `TaskGroups: [{},{},…]`) and 16-byte records with distinct IDs still decode into default-filled objects. The planned fix is a real decode-size bound: an element budget in the msgpack decoder, in kiyome-codec (shared with unsu). Tracked as a follow-up in `docs/protocol/http-api.md`.
+- `restores_are_serialised` catches a missing lock only when the timing allows: its 100 `yield_now` calls may end before the second reader starts. It cannot fail falsely.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** a snapshot restore (`PUT|POST /v1/operator/snapshot`) can no longer exhaust the server's memory. Two gaps get closed:
+**Goal:** a snapshot restore (`PUT|POST /v1/operator/snapshot`) no longer buffers its body whole, and decoding refuses a `state.bin` with too many top-level records. Decoded memory is not fully bounded (see Residual). Two gaps get closed:
 - The request body is currently buffered whole and unbounded. Stream it instead.
 - A small `state.bin` can expand enormously when decoded, because each tiny record (an empty msgpack map is one byte) becomes a default-filled struct. Decoding gets a budget.
 
