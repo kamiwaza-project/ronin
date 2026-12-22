@@ -438,7 +438,7 @@ async fn assets_are_served_immutable_under_hashed_names() {
         reply.header(header::CACHE_CONTROL),
         "public, max-age=31536000, immutable"
     );
-    assert!(reply.body.contains("Tabler v1.6.1"));
+    assert!(reply.body.contains("Tabler v"));
 
     let missing = send(
         &app,

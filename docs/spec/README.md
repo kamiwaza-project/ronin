@@ -41,7 +41,7 @@
 | D-07 | **Naming:** The binary is `ronin` with no `nomad` alias. `NOMAD_*` environment variables, flags and config keys are still honoured. |
 | D-08 | **Platforms:** Linux client is the reference. Server/CLI build for Linux, macOS, Windows. macOS/Windows clients come in a later phase. |
 | D-09 | **Quality gate:** ≥90 % line / ≥80 % branch coverage per crate, enforced in CI, plus mutation testing on critical crates. |
-| D-10 | **UI:** Tabler 1.6 + htmx 4.0, server-rendered, keeping the Ember UI's `/ui/*` URL structure. |
+| D-10 | **UI:** Tabler (latest) + htmx 4 (latest 4.x), server-rendered, keeping the Ember UI's `/ui/*` URL structure. |
 | D-11 | **Dependencies:** Use the latest stable versions. Pre-release crates are allowed only with an ADR. |
 | D-12 | **Dev tooling:** All dev tools run in a pinned Podman image (used by `./dev`, devcontainer and CI). The host needs only Podman. |
 | D-13 | **Task isolation:** The `exec` driver uses youki's `libcontainer`; client binaries link libseccomp dynamically (no fully static clients). |
