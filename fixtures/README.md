@@ -95,8 +95,8 @@ suite (`docs/spec/08-testing.md` §5).
 The user's LAN runs a production Nomad cluster. A reference server once
 joined it: a join hostname that was not yet in podman's DNS fell through to
 the host's search domains. Every reference profile in `devenv/compose.yaml`
-(`reference`, `reference-server`, `reference-cluster`, `reference-sched`)
-must therefore:
+(`reference`, `reference-server`, `reference-gossip`, `reference-cluster`,
+`reference-sched`) must therefore:
 
 - put its agents on their own network with `internal: true` (no route out
   of the host), at static addresses, and on no second network (`reference`
@@ -107,13 +107,15 @@ must therefore:
 - clear search domains with `dns_search: ["."]` (podman-compose drops an
   empty list and inherits the host's domains);
 - gossip with a key of its own, used nowhere else (the cluster and
-  `reference-sched`);
+  `reference-sched`; `reference-gossip` takes a fresh one per run in
+  `GOSSIP_KEY` and refuses to start without it);
 - publish no agent port: a relay container with no agent
   (`nomad-reference-cli`, `nomad-cluster-cli`) on a second network forwards
   the API inbound, and the recorded CLI runs in it;
 - prove there is no egress before any agent starts. `fixtures/cli/record.sh`,
   `fixtures/api/record.sh`, `fixtures/sched/record.sh` and
-  `devenv/scripts/snapshot-roundtrip.sh` start
+  `devenv/scripts/snapshot-roundtrip.sh` and
+  `devenv/scripts/gossip-interop.sh` start
   a profile only through `egress_start` (`fixtures/cli/egress-probe-step.sh`,
   which also holds the shared `down_all`, every profile down, and
   `reference_wait`, until a started profile can be recorded):
@@ -129,7 +131,8 @@ must therefore:
   (must not resolve) or `host:port` (must not connect) per line, `#`
   comments allowed; the step and the test pass them in. Output in
   `target/cli-record/<scenario>/egress-probe.txt` (`target/api-record/`,
-  `target/sched-record/`, `target/snapshot-roundtrip/`). Then it creates every
+  `target/sched-record/`, `target/snapshot-roundtrip/`,
+  `target/gossip-interop/`). Then it creates every
   container with `up --no-start`, checks each created agent with `podman container
   inspect` (exactly one network, `ronin_reference` or `ronin_cluster`; DNS
   search `.`; no published port), and only then starts them with
@@ -154,6 +157,16 @@ must therefore:
   `compose up`;
 - keep the forwarding container off the agents' route: it publishes on
   `127.0.0.1` only and has `net.ipv4.ip_forward=0`.
+
+`devenv/scripts/gossip-interop.sh` also runs a ronin agent, in the dev
+image through `./dev` on `ronin_reference` (`NETWORK=`, `IP=10.89.5.3`,
+`./dev`'s podman wrapped to add `--dns-search .`), with the run's key, and
+joins Nomad by IP. Before the agent starts it runs the probe with those
+network settings through `egress_probe_podman` (the dev image lacks the
+probe's tools), and checks the agent's container like a created agent: on
+an internal network alone, at its address, DNS search `.`, no published
+port, no search domain in its `resolv.conf`. The agent waits for that
+check before it starts.
 
 `vault` runs no agent and publishes on `127.0.0.1` only; there is no `consul`
 profile (`spikes/consul-vault-clients/run.sh` covers Consul, with the probe). The

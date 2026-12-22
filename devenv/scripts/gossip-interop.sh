@@ -1,0 +1,136 @@
+#!/bin/sh
+# WIRE-003 by hand (server gossip plan G1): a ronin agent and a Nomad 2.0.7
+# server share one encrypted server gossip pool. Nomad (region `global`,
+# profile `reference-gossip`) and ronin (region `ronin-interop`, so Nomad
+# never takes it into its Raft, ADR-0017) gossip with a key generated for
+# this run; ronin joins Nomad's serf address by IP; each lists the other
+# `alive`, and Nomad lists ronin `left` once ronin stops. Runs on the host:
+# it starts containers. Prints `gossip interop: PASS` or `FAIL <reason>`;
+# output in target/gossip-interop/.
+#   devenv/scripts/gossip-interop.sh
+#
+# Network isolation (fixtures/README.md): Nomad starts only through
+# egress_start; ronin runs in the dev image through ./dev on the same
+# internal network (NETWORK=, IP=), with no search domain (./dev's podman
+# is wrapped to add `--dns-search .`), after the egress probe passed with
+# its exact network settings and its created container passed the check.
+set -eu
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT"
+OUT=target/gossip-interop
+RAW="$ROOT/$OUT"
+NET=ronin_reference
+NOMAD=ronin_nomad-gossip-server_1
+NOMAD_SERF=10.89.5.2:4648
+RONIN=gossip-interop-ronin
+RONIN_IP=10.89.5.3
+mkdir -p "$OUT"
+rm -f "$OUT"/*.txt "$OUT"/*.log "$OUT/go"
+
+failed=''
+fail() {
+    failed=1
+    echo "gossip interop: FAIL $*"
+    exit 1
+}
+
+# shellcheck source=fixtures/cli/egress-probe-step.sh
+. "$ROOT/fixtures/cli/egress-probe-step.sh"
+cleanup() {
+    rc=$?
+    # A second INT or TERM must not cut the teardown short.
+    trap '' INT TERM
+    podman rm -f "$RONIN" >/dev/null 2>&1 || true
+    down_all
+    [ "$rc" -eq 0 ] || [ -n "$failed" ] || echo "gossip interop: FAIL exit $rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+podman rm -f "$RONIN" >/dev/null 2>&1 || true
+down_all
+
+./dev cargo build --quiet --locked --package ronin || fail "cannot build ronin"
+
+GOSSIP_KEY=$(head -c 32 /dev/urandom | base64)
+[ "${#GOSSIP_KEY}" -eq 44 ] || fail "no gossip key"
+export GOSSIP_KEY
+
+egress_start reference-gossip
+reference_wait reference-gossip
+
+# The probe in place of ronin, with its network settings, in the Nomad
+# image (the dev image has no `ip`, `nslookup` or `nc`).
+image=$(podman container inspect --format '{{.Image}}' ronin_nomad-reference-cli_1) || fail "no relay"
+egress_probe_podman ronin --network "$NET" --ip "$RONIN_IP" --dns-search . \
+    -e EGRESS_RELAY=nomad-reference-cli -e EGRESS_SUBNETS=5 "$image"
+
+# ./dev's podman: the agent's container named, and no search domain.
+cat >"$RAW/podman" <<EOF
+#!/bin/sh
+[ "\$1" = run ] || exec podman "\$@"
+shift
+exec podman run --name $RONIN --dns-search . "\$@"
+EOF
+chmod +x "$RAW/podman"
+
+# The agent waits for `go`, written once its container passed the check.
+# shellcheck disable=SC2016 # the container's shell expands these
+PODMAN="$RAW/podman" NETWORK=$NET IP=$RONIN_IP ./dev sh -c '
+    until [ -f target/gossip-interop/go ]; do sleep 0.2; done
+    exec "$CARGO_TARGET_DIR/debug/ronin" agent -dev -bind="$1" -region=ronin-interop -node=ronin -encrypt="$2"
+' sh "$RONIN_IP" "$GOSSIP_KEY" >"$OUT/ronin.log" 2>&1 &
+agent=$!
+
+# wait_for <seconds> <reason> <command...>: until the command succeeds.
+wait_for() {
+    n=$1 why=$2
+    shift 2
+    until "$@"; do
+        n=$((n - 1))
+        [ "$n" -gt 0 ] || fail "$why"
+        sleep 1
+    done
+}
+wait_for 60 "the ronin container never came up" \
+    podman container inspect "$RONIN" >/dev/null 2>&1
+[ "$(podman network inspect --format '{{.Internal}}' "$NET")" = true ] || fail "$NET is not internal"
+got=$(podman container inspect --format \
+    '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}|{{.HostConfig.DnsSearch}}|{{.HostConfig.PortBindings}}' \
+    "$RONIN")
+[ "$got" = "$NET=$RONIN_IP |[.]|map[]" ] || fail "the ronin container has a way out: $got"
+resolv=$(podman exec "$RONIN" cat /etc/resolv.conf) || fail "no resolv.conf in the ronin container"
+case $resolv in *search* | *domain*) fail "the ronin container has search domains" ;; esac
+touch "$OUT/go"
+
+ronin() {
+    podman exec -e NOMAD_ADDR="http://$RONIN_IP:4646" "$RONIN" \
+        sh -c 'exec "$CARGO_TARGET_DIR/debug/ronin" "$@"' sh "$@"
+}
+nomad() {
+    podman exec "$NOMAD" nomad "$@"
+}
+# lists <file> <member> <status>: `server members` in <file> shows it so.
+lists() {
+    awk -v n="$2" -v s="$3" '$1 == n && $4 == s { f = 1 } END { exit !f }' "$1"
+}
+# shows <cli> <member> <status>: that CLI's `server members` shows it so.
+# Its exit status is not checked: Nomad's exits 1 when it cannot ask the
+# leader of ronin's region over RPC (ronin has no RPC listener yet).
+shows() {
+    "$1" server members >"$OUT/$1-members.txt" 2>&1 || true
+    lists "$OUT/$1-members.txt" "$2" "$3"
+}
+
+wait_for 30 "the ronin agent never answered" ronin server members >/dev/null 2>&1
+ronin server join "$NOMAD_SERF" >"$OUT/join.txt" 2>&1 || fail "ronin server join: $(cat "$OUT/join.txt")"
+wait_for 30 "nomad server members never listed ronin alive" shows nomad ronin.ronin-interop alive
+wait_for 30 "ronin server members never listed Nomad alive" shows ronin nomad-gossip-server.global alive
+nomad server members -detailed >"$OUT/nomad-members-detailed.txt" 2>&1 || true
+ronin server members -detailed >"$OUT/ronin-members-detailed.txt" 2>&1 || true
+
+podman stop -t 10 "$RONIN" >/dev/null || fail "cannot stop ronin"
+wait "$agent" || true
+wait_for 30 "nomad server members never listed ronin left" shows nomad ronin.ronin-interop left
+cat "$OUT/nomad-members.txt"
+echo "gossip interop: PASS"

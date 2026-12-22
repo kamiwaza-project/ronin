@@ -1,6 +1,6 @@
 # Server gossip (G1: the Nomad server Serf pool) Implementation Plan
 
-**Status:** planned 2026-12-22. It comes before Raft R2. R2's `server_join` and `bootstrap_expect` find servers through this pool, as Nomad's do, so R2 needs no join protocol of its own that gossip would later replace.
+**Status:** done 2026-12-22 (Tasks 1–4; ronin and a Nomad 2.0.7 server share one encrypted pool, `devenv/scripts/gossip-interop.sh`). Planned 2026-12-22. It comes before Raft R2. R2's `server_join` and `bootstrap_expect` find servers through this pool, as Nomad's do, so R2 needs no join protocol of its own that gossip would later replace.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -83,7 +83,7 @@
 2. **The serf port is taken.** Agent start must fail with an error naming the address, and must not hang or start half an agent. Tested in Task 2 by `a_taken_serf_port_fails_the_start`.
 3. **Join to an unreachable address.** The route must answer with the recorded error shape within the pool's TCP timeout, and the member list must stay unchanged. Tested in Task 3 by `joining_nowhere_reports_the_error`.
 4. **Two pools with different keys.** They must not merge, and the join must report an error. Tested in Task 1 by `pools_with_different_keys_do_not_merge`.
-5. **A member leaves.** The other pool must report it `left`. Force-leave of an unknown node must return the recorded error. Tested in Task 1 by `a_leaving_member_shows_left` and in Task 3 by `force_leave_of_an_unknown_node`.
+5. **A member leaves.** The other pool must report it `left`. Force-leave of an unknown node must return the recorded answer, which is 200 with an empty body, not an error (corrected after the Task 3 recording). Tested in Task 1 by `a_leaving_member_shows_left` and in Task 3 by `force_leave_of_an_unknown_node`.
 
 ---
 

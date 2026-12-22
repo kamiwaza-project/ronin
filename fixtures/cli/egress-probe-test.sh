@@ -221,7 +221,7 @@ rm -f "$RAW/egress-probe.txt"
 # the relay alone, the probe, the agents created and checked, not started.
 # The probe must print its success line once per Nomad service, none
 # skipped (probe_counted).
-for profile in reference-cluster reference reference-server reference-sched; do
+for profile in reference-cluster reference reference-server reference-gossip reference-sched; do
     down_all
     "$ROOT/dev" compose --profile "$profile" up -d "$(egress_relay "$profile")" >/dev/null 2>&1
     expect pass "probe step, $profile" probe_counted "$profile"

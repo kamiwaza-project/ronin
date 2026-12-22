@@ -24,7 +24,7 @@ egress_relay() {
 
 # Takes every reference profile down: they share addresses and :4646.
 down_all() {
-    for p in reference reference-server reference-cluster reference-sched; do
+    for p in reference reference-server reference-gossip reference-cluster reference-sched; do
         "$ROOT/dev" compose --profile "$p" down >/dev/null 2>&1 || true
     done
 }
@@ -46,7 +46,7 @@ reference_wait() {
     api=http://localhost:4646
     case $1 in
         reference) reference_wait_for "$api/v1/nodes" 1 '"Status":"ready"' ;;
-        reference-server) reference_wait_for "$api/v1/status/leader" 1 ':4647' ;;
+        reference-server | reference-gossip) reference_wait_for "$api/v1/status/leader" 1 ':4647' ;;
         reference-cluster | reference-sched)
             reference_wait_for "$api/v1/status/leader" 1 ':4647'
             nodes=3

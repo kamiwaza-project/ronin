@@ -1,6 +1,6 @@
 # ADR-0004: Serf/memberlist implementation
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [ADR-0016](0016-shared-crates.md): implemented on kiyome-gossip, not in-house in `ronin-gossip` (see the note below)
 - Date: 2026-10-15
 - Spec: [04-compatibility.md](../spec/04-compatibility.md) (WIRE-003, WIRE-006, WIRE-008), [12-decisions.md](../spec/12-decisions.md)
 - Protocol: [docs/protocol/gossip.md](../protocol/gossip.md)
@@ -14,6 +14,8 @@ The candidate was the `memberlist` crate 0.8.5 (with `serf` 0.5.2), a Rust port 
 ## Decision
 
 Implement memberlist and Serf in-house in `ronin-gossip`, from `docs/protocol/gossip.md`. Do not use the `memberlist`/`serf` crates.
+
+**Superseded in part (2026-12-22).** The protocol is implemented once in kiyome-gossip, shared with unsu (ADR-0016), not in `ronin-gossip`. `ronin-gossip` holds the Nomad layer only: the server tags, the member name, the protocol versions, the timings and limits, and the merge check. Its interop with a Nomad 2.0.7 server pool is verified by `devenv/scripts/gossip-interop.sh` (`docs/protocol/gossip.md` §6). The rest of this ADR stands.
 
 ## Evidence
 

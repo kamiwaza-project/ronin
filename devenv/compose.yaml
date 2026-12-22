@@ -12,6 +12,8 @@
 #   reference-cluster Nomad 2.0.7: three servers (nomad-server1 on :4646) and two raw_exec clients
 #   reference-sched   Nomad 2.0.7: one server (on :4646) and three clients of distinct
 #                     datacenter, pool, class and meta (scheduler recordings)
+#   reference-gossip  Nomad 2.0.7 server with a gossip key of the run's own
+#                     (devenv/scripts/gossip-interop.sh), API on 127.0.0.1:4646
 #   vault       Vault dev server on 127.0.0.1:8200 (root token "root")
 #   mixed       Go servers + ronin clients and vice versa      (Phase 2; needs `ronin agent`)
 #   federation  Go region <-> ronin region                     (Phase 4; needs `ronin agent`)
@@ -63,6 +65,23 @@ services:
       test: ["CMD", "nomad", "status"]
       interval: 5s
       retries: 12
+
+  # The server a ronin agent shares its gossip pool with
+  # (devenv/scripts/gossip-interop.sh): isolated like `reference`, with the
+  # key the script generates for each run in GOSSIP_KEY; without one it
+  # refuses to start, so it never gossips in plaintext.
+  nomad-gossip-server:
+    profiles: ["reference-gossip"]
+    image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
+    hostname: nomad-gossip-server
+    entrypoint: ["/bin/sh", "-c", "[ -n \"$$GOSSIP_KEY\" ] || { echo 'no GOSSIP_KEY' >&2; exit 1; }; exec nomad \"$$@\" -encrypt=\"$$GOSSIP_KEY\"", "sh"]
+    environment:
+      GOSSIP_KEY: ${GOSSIP_KEY:-}
+    command: ["agent", "-server", "-bootstrap-expect=1", "-data-dir=/tmp/nomad", "-bind=0.0.0.0", "-log-level=INFO"]
+    dns_search: ["."]
+    networks:
+      reference:
+        ipv4_address: 10.89.5.2
 
   # Three 2.0.7 servers and two clients (CLI core plan C6): what one dev
   # agent cannot show (raft followers, migrations, several nodes).
@@ -247,11 +266,11 @@ services:
         ipv4_address: 10.89.240.5
       default: {}
 
-  # The relay of the two single-agent profiles, like nomad-cluster-cli: no
+  # The relay of the single-agent profiles, like nomad-cluster-cli: no
   # agent, it forwards 127.0.0.1:4646 to the agent and runs the recorded
   # CLI (fixtures/cli/record.sh).
   nomad-reference-cli:
-    profiles: ["reference", "reference-server"]
+    profiles: ["reference", "reference-server", "reference-gossip"]
     image: docker.io/hashicorp/nomad:2.0.7@sha256:efa1767419bd0397269e243f8722bb0c5f1497b6d93b598970a99b3688adb7de
     hostname: nomad-reference-cli
     entrypoint: ["tcpsvd", "0.0.0.0", "4646", "nc", "10.89.5.2", "4646"]
