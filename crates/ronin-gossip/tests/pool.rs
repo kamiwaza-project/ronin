@@ -407,3 +407,52 @@ fn status_names_are_serfs() {
     .map(|s| status_name(&s));
     assert_eq!(names, ["none", "alive", "leaving", "left", "failed"]);
 }
+
+// req: WIRE-003 (a join nobody answers reports each address in Go's
+// multierror frame, as Nomad's `agent/join` does: recorded `join-nowhere`)
+#[tokio::test]
+async fn a_failed_join_names_each_address() {
+    let pool = start("a", None).await;
+    let one = pool
+        .join(&["127.0.0.1:1".into()])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        one.starts_with("1 error occurred:\n\t* failed to join 127.0.0.1:1: "),
+        "{one:?}"
+    );
+    assert!(one.ends_with("\n\n") && !one.ends_with("\n\n\n"), "{one:?}");
+    let two = pool
+        .join(&["127.0.0.1:1".into(), "127.0.0.1:2".into()])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        two.starts_with("2 errors occurred:\n\t* failed to join 127.0.0.1:1: "),
+        "{two:?}"
+    );
+    assert!(
+        two.contains("\n\t* failed to join 127.0.0.1:2: "),
+        "{two:?}"
+    );
+    pool.shutdown().await;
+}
+
+// req: WIRE-003 (a join on a stopped pool reports kiyome's own text)
+#[tokio::test]
+async fn a_join_on_a_stopped_pool_is_refused() {
+    let stop = CancellationToken::new();
+    let (pool, _events) =
+        ServerPool::start(config("a", None), Env::system().unwrap(), stop.clone())
+            .await
+            .unwrap();
+    stop.cancel();
+    let err = pool
+        .join(&["127.0.0.1:1".into()])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "the member stopped");
+    pool.shutdown().await;
+}

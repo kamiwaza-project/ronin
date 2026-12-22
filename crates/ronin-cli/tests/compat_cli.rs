@@ -33,7 +33,7 @@ use ronin_api::{Client, Config};
 use ronin_cli::monitor::monitor;
 use serde_json::Value;
 use support::fake_server::{Exchange, FakeServer, NO_EXCHANGE, Seen};
-use support::normalize::{CLI_ADDR, IdMap, normalize_cli, restore, uuid_count};
+use support::normalize::{CLI_ADDR, IdMap, normalize_cli, restore, restore_body, uuid_count};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cli")
@@ -145,7 +145,7 @@ fn exchange(e: &Value) -> Exchange {
             .iter()
             .map(|(k, v)| (k.clone(), restore(v.as_str().unwrap())))
             .collect(),
-        body: restore(text(e, "body")),
+        body: restore_body(text(e, "body")),
     }
 }
 

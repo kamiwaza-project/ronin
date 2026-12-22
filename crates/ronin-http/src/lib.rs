@@ -442,6 +442,11 @@ fn operator_and_agent_routes() -> Router<Api> {
         .route("/v1/agent/health", get(agent::health))
         .route("/v1/agent/servers", get(agent::servers))
         .route("/v1/agent/members", get(agent::members))
+        .route("/v1/agent/join", put(agent::join).post(agent::join))
+        .route(
+            "/v1/agent/force-leave",
+            put(agent::force_leave).post(agent::force_leave),
+        )
         .route("/v1/agent/self", get(agent::agent_self))
         .route("/v1/agent/schedulers", get(schedulers::workers))
         .route(

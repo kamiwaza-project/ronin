@@ -717,6 +717,72 @@
         },
         "status": 200
       }
+    },
+    {
+      "name": "join-nowhere",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/agent/join?address=<addr>"
+      },
+      "response": {
+        "body": {
+          "error": "1 error occurred:\n\t* failed to join <addr>: dial tcp <addr>: connect: connection refused\n\n",
+          "num_joined": 0,
+          "warning": ""
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "force-leave-unknown",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/agent/force-leave?node=nope"
+      },
+      "response": {
+        "body": null,
+        "headers": {},
+        "status": 200
+      }
+    },
+    {
+      "name": "force-leave-no-node",
+      "request": {
+        "body": null,
+        "method": "PUT",
+        "path": "/v1/agent/force-leave"
+      },
+      "response": {
+        "body": {
+          "text": "missing node to force leave"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 400
+      }
+    },
+    {
+      "name": "join-get",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/agent/join"
+      },
+      "response": {
+        "body": {
+          "text": "Invalid method"
+        },
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "status": 405
+      }
     }
   ]
 }

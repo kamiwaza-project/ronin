@@ -1,0 +1,43 @@
+# `server members`, `server join` and `server force-leave` of the reference
+# CLI on a fresh dev agent, the only member of its pool (server gossip plan
+# G1, Task 3). 127.0.0.1:1 answers nothing: the join fails. See
+# docs/protocol/cli.md.
+name = "cli-server"
+description = "server members (plain, -detailed, -verbose, -json), server join to an address that answers nothing, server force-leave of an unknown node (plain, -prune)"
+
+# Go maps: their keys come in random order, so the recording sorts them
+# (`/v1/agent/self`, read for the hint, as in cli-operator-status).
+map_keys = ["Tags", "Options", "stats", "client", "nomad", "raft", "runtime", "serf"]
+
+[normalize]
+# `stats` of `/v1/agent/self` (read for the hint only) holds the server's
+# raft state, as in cli-cluster.
+volatile_keys = ["stats"]
+
+[[step]]
+name = "members"
+args = ['server', 'members']
+
+[[step]]
+name = "members-detailed"
+args = ['server', 'members', '-detailed']
+
+[[step]]
+name = "members-verbose"
+args = ['server', 'members', '-verbose']
+
+[[step]]
+name = "members-json"
+args = ['server', 'members', '-json']
+
+[[step]]
+name = "join-nowhere"
+args = ['server', 'join', '127.0.0.1:1']
+
+[[step]]
+name = "force-leave-unknown"
+args = ['server', 'force-leave', 'nope']
+
+[[step]]
+name = "force-leave-prune"
+args = ['server', 'force-leave', '-prune', 'nope']

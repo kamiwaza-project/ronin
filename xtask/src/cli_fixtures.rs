@@ -202,6 +202,9 @@ static HOST_CPU: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
 /// The node attribute `os.signals`: a Go set, joined in random order.
 static SIGNALS: LazyLock<Regex> = LazyLock::new(|| compile(r"\bSIG[A-Z0-9]+(?:,SIG[A-Z0-9]+)+\b"));
+/// `server members -verbose`'s Tags cell: a Go map joined in random order.
+static TAGS: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)\b[a-z_]+=[^,\s]*(?:,[a-z_]+=[^,\s]*)+$"));
 /// `node drain`'s line from its node watcher, which races the allocation
 /// watcher's lines right after it: the line moves after them.
 static DRAIN_DONE: LazyLock<Regex> = LazyLock::new(|| {
@@ -280,7 +283,8 @@ impl IdMap {
 /// lines) with either, every run of spaces is cut to two. A periodic or
 /// dispatched child job's launch time shows `1000000000` and a dispatched
 /// one's random suffix `00000000`. A comma list of signals (`os.signals`, a
-/// Go set) is sorted, `node drain`'s `Drain complete` line moves after
+/// Go set) is sorted, and so is a comma list of `key=value` pairs ending a
+/// line (`server members -verbose`'s tags, a Go map), `node drain`'s `Drain complete` line moves after
 /// the allocation lines right after it, and the context blocks of
 /// `status`'s `Multiple matches found` are sorted.
 pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
@@ -317,6 +321,11 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         let mut signals: Vec<&str> = c[0].split(',').collect();
         signals.sort_unstable();
         signals.join(",")
+    });
+    let out = TAGS.replace_all(&out, |c: &regex::Captures<'_>| {
+        let mut tags: Vec<&str> = c[0].split(',').collect();
+        tags.sort_unstable();
+        tags.join(",")
     });
     let out = DRAIN_DONE.replace_all(&out, "$2$1");
     let out = CONTEXT_MATCHES.replace_all(&out, |c: &regex::Captures<'_>| {
@@ -1772,6 +1781,17 @@ index_keys = ["CreateIndex", "ModifyIndex", "JobModifyIndex", "Index"]
             r#""os.signals": "SIGABRT,SIGINT,SIGTSTP","#
         );
         assert_eq!(normalize_cli("SIGINT", &mut map), "SIGINT");
+    }
+
+    #[test]
+    fn tag_lists_are_sorted() {
+        // server members -verbose prints a member's tags, a Go map, in random order.
+        let mut map = IdMap::default();
+        assert_eq!(
+            normalize_cli("dc1  global  vsn=1,dc=dc1,build=2.0.7\n", &mut map),
+            "dc1  global  build=2.0.7,dc=dc1,vsn=1\n"
+        );
+        assert_eq!(normalize_cli("a=1\n", &mut map), "a=1\n");
     }
 
     #[test]

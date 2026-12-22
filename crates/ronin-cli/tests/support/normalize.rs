@@ -41,6 +41,9 @@ static HOST_CPU: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?m)^(Host Resource Utilization\nCPU +Memory +Disk\n)\d+/"));
 /// The node attribute `os.signals`: a Go set, joined in random order.
 static SIGNALS: LazyLock<Regex> = LazyLock::new(|| compile(r"\bSIG[A-Z0-9]+(?:,SIG[A-Z0-9]+)+\b"));
+/// `server members -verbose`'s Tags cell: a Go map joined in random order.
+static TAGS: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"(?m)\b[a-z_]+=[^,\s]*(?:,[a-z_]+=[^,\s]*)+$"));
 /// `node drain`'s line from its node watcher, which races the allocation
 /// watcher's lines right after it: the line moves after them.
 static DRAIN_DONE: LazyLock<Regex> = LazyLock::new(|| {
@@ -137,6 +140,11 @@ pub fn normalize_cli(text: &str, map: &mut IdMap) -> String {
         signals.sort_unstable();
         signals.join(",")
     });
+    let out = TAGS.replace_all(&out, |c: &Captures<'_>| {
+        let mut tags: Vec<&str> = c[0].split(',').collect();
+        tags.sort_unstable();
+        tags.join(",")
+    });
     let out = DRAIN_DONE.replace_all(&out, "$2$1");
     let out = CONTEXT_MATCHES.replace_all(&out, |c: &Captures<'_>| {
         let mut blocks: Vec<&str> = c[2].trim_matches('\n').split("\n\n").collect();
@@ -191,6 +199,9 @@ static MASKED_ID: LazyLock<Regex> = LazyLock::new(|| compile(r"<(uuid|id8):(\d+)
 static MASKED_RFC3339: LazyLock<Regex> =
     LazyLock::new(|| compile(r"2000-01-01T00:00:00(\.999999999)?(Z|[+-]\d{2}:\d{2})"));
 static MASKED_UNIX_NANOS: LazyLock<Regex> = LazyLock::new(|| compile(r"\b1000000000000000000\b"));
+/// A masked IPv4 address with a masked four-digit port (`00.00.0.0:0000`).
+static MASKED_ADDR_PORT: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\b(0{1,3}(?:\.0{1,3}){3}):0000\b"));
 
 /// Puts concrete values in place of the masks in recorded text: UUIDs and
 /// their prefixes, times (keeping fraction and offset) and Unix
@@ -214,6 +225,17 @@ pub fn restore(text: &str) -> String {
     });
     MASKED_UNIX_NANOS
         .replace_all(&out, RESTORED_NANOS)
+        .into_owned()
+}
+
+/// [`restore`] for a served body; there a masked four-digit port after a
+/// masked address becomes 4647, the RPC port of every recorded server, so
+/// that `server members` finds its leader (`/v1/status/leader` against the
+/// tags `rpc_addr` and `port`, `cli-server/members`). ronin's output and
+/// requests mask it again.
+pub fn restore_body(text: &str) -> String {
+    MASKED_ADDR_PORT
+        .replace_all(&restore(text), "$1:4647")
         .into_owned()
 }
 

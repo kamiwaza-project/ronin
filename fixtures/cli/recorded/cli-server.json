@@ -1,0 +1,302 @@
+{
+  "name": "cli-server",
+  "steps": [
+    {
+      "args": [
+        "server",
+        "members"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Members\":[{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}}],\"ServerDC\":\"dc1\",\"ServerName\":\"nomad-reference\",\"ServerRegion\":\"global\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/members",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "\"00.00.0.0:0000\"",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/status/leader",
+          "query": "region=global",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":\"<volatile>\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "members",
+      "stderr": "\n\n==> View and manage Nomad servers in the Web UI: <cli-addr>/ui/servers\n",
+      "stdout": "Name                    Address    Port  Status  Leader  Raft Version  Build  Datacenter  Region\nnomad-reference.global  00.00.0.0  4648  alive   true    3             2.0.7  dc1         global\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "server",
+        "members",
+        "-detailed"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Members\":[{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}}],\"ServerDC\":\"dc1\",\"ServerName\":\"nomad-reference\",\"ServerRegion\":\"global\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/members",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "\"00.00.0.0:0000\"",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/status/leader",
+          "query": "region=global",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":\"<volatile>\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "members-detailed",
+      "stderr": "\n\n==> View and manage Nomad servers in the Web UI: <cli-addr>/ui/servers\n",
+      "stdout": "Name                    Address    Port  Status  Leader  Protocol  Raft Version  Build  Datacenter  Region  Tags\nnomad-reference.global  00.00.0.0  4648  alive   true    2         3             2.0.7  dc1         global  bootstrap=1,build=2.0.7,dc=dc1,expect=1,id=<uuid:1>,port=4647,raft_vsn=3,region=global,revision=9dcbdc5e64ecc4ec63e42b225af729c87c87cf83,role=nomad,rpc_addr=00.00.0.0,vsn=1\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "server",
+        "members",
+        "-verbose"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Members\":[{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}}],\"ServerDC\":\"dc1\",\"ServerName\":\"nomad-reference\",\"ServerRegion\":\"global\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/members",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "\"00.00.0.0:0000\"",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/status/leader",
+          "query": "region=global",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "{\"config\":{\"ACL\":{\"Enabled\":false,\"PolicyTTL\":30000000000,\"ReplicationToken\":\"\",\"RoleTTL\":30000000000,\"TokenMaxExpirationTTL\":0,\"TokenMinExpirationTTL\":0,\"TokenTTL\":30000000000},\"Addresses\":{\"HTTP\":\"0.0.0.0\",\"RPC\":\"0.0.0.0\",\"Serf\":\"0.0.0.0\"},\"AdvertiseAddrs\":{\"HTTP\":\"00.00.0.0:0000\",\"RPC\":\"00.00.0.0:0000\",\"Serf\":\"00.00.0.0:0000\"},\"Audit\":{\"Enabled\":null,\"Filters\":null,\"Sinks\":null},\"Autopilot\":{\"CleanupDeadServers\":null,\"DisableUpgradeMigration\":null,\"EnableCustomUpgrades\":null,\"EnableRedundancyZones\":null,\"LastContactThreshold\":200000000,\"MaxTrailingLogs\":250,\"MinQuorum\":0,\"ServerStabilizationTime\":10000000000},\"BindAddr\":\"0.0.0.0\",\"Client\":{\"AllocDir\":\"\",\"AllocMountsDir\":\"\",\"Artifact\":{\"DecompressionFileCountLimit\":4096,\"DecompressionSizeLimit\":\"100GB\",\"DisableArtifactInspection\":false,\"DisableFilesystemIsolation\":false,\"FilesystemIsolationExtraPaths\":null,\"GCSTimeout\":\"30m\",\"GitTimeout\":\"30m\",\"HTTPMaxSize\":\"100GB\",\"HTTPReadTimeout\":\"30m\",\"HgTimeout\":\"30m\",\"S3Timeout\":\"30m\",\"SetEnvironmentVariables\":\"\"},\"BindWildcardDefaultHostNetwork\":true,\"BridgeNetworkHairpinMode\":false,\"BridgeNetworkName\":\"\",\"BridgeNetworkSubnet\":\"\",\"BridgeNetworkSubnetIPv6\":\"\",\"CNIConfigDir\":\"/opt/cni/config\",\"CNIPath\":\"/opt/cni/bin:/usr/libexec/cni\",\"CgroupParent\":\"\",\"ChrootEnv\":{},\"ClientMaxPort\":14512,\"ClientMinPort\":14000,\"CommonPluginDir\":\"\",\"CpuCompute\":4000,\"CpuDisableDmidecode\":false,\"DefaultIneligible\":false,\"DisableRemoteExec\":false,\"DiskFreeMB\":0,\"DiskTotalMB\":0,\"Drain\":null,\"Enabled\":true,\"Fingerprinters\":[],\"GCDiskUsageThreshold\":99.0,\"GCInodeUsageThreshold\":99.0,\"GCInterval\":600000000000,\"GCMaxAllocs\":50,\"GCParallelDestroys\":2,\"GCVolumesOnNodeGC\":false,\"HostNetworks\":null,\"HostVolumePluginDir\":\"\",\"HostVolumes\":null,\"HostVolumesDir\":\"\",\"IntroToken\":\"\",\"LogFile\":\"\",\"MaxDynamicPort\":32000,\"MaxKillTimeout\":\"30s\",\"MemoryMB\":0,\"Meta\":{},\"MinDynamicPort\":20000,\"NetworkInterface\":\"lo\",\"NetworkSpeed\":0,\"NoHostUUID\":true,\"NodeClass\":\"\",\"NodeMaxAllocs\":0,\"NodePool\":\"default\",\"NomadServiceDiscovery\":true,\"Options\":{\"driver.docker.volumes\":\"true\",\"driver.raw_exec.enable\":\"true\",\"test.tighten_network_timeouts\":\"true\"},\"PreferredAddressFamily\":\"\",\"ReservableCores\":\"\",\"Reserved\":{\"CPU\":0,\"Cores\":\"\",\"DiskMB\":0,\"MemoryMB\":0,\"ReservedPorts\":\"\"},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"Servers\":null,\"StateDir\":\"\",\"TemplateConfig\":{\"BlockQueryWaitTime\":300000000000,\"BlockQueryWaitTimeHCL\":\"\",\"ConsulRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"DisableSandbox\":false,\"FunctionBlacklist\":null,\"FunctionDenylist\":[\"executeTemplate\",\"plugin\",\"writeToFile\"],\"MaxStale\":315360000000000000,\"MaxStaleHCL\":\"\",\"NomadRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"UseClientConsulToken\":false,\"VaultDefaultLeaseDuration\":300000000000,\"VaultDefaultLeaseDurationHCL\":\"\",\"VaultRetry\":{\"Attempts\":12,\"Backoff\":250000000,\"BackoffHCL\":\"\",\"MaxBackoff\":60000000000,\"MaxBackoffHCL\":\"\"},\"Wait\":{\"Max\":240000000000,\"MaxHCL\":\"\",\"Min\":5000000000,\"MinHCL\":\"\"},\"WaitBounds\":null},\"Users\":{\"MaxDynamicUser\":89999,\"MinDynamicUser\":80000}},\"ConfigPaths\":[\"/etc/nomad.d/nomad.hcl\"],\"Consuls\":[{\"Addr\":\"localhost:8500\",\"Auth\":\"\",\"AutoAdvertise\":true,\"CAFile\":\"\",\"CertFile\":\"\",\"ChecksUseAdvertise\":false,\"ClientAutoJoin\":true,\"ClientFailuresBeforeCritical\":0,\"ClientFailuresBeforeWarning\":0,\"ClientHTTPCheckName\":\"Nomad Client HTTP Check\",\"ClientServiceName\":\"nomad-client\",\"EnableSSL\":false,\"GRPCAddr\":\"\",\"GRPCCAFile\":\"\",\"KeyFile\":\"\",\"Name\":\"default\",\"Namespace\":\"\",\"ServerAutoJoin\":true,\"ServerFailuresBeforeCritical\":0,\"ServerFailuresBeforeWarning\":0,\"ServerHTTPCheckName\":\"Nomad Server HTTP Check\",\"ServerRPCCheckName\":\"Nomad Server RPC Check\",\"ServerSerfCheckName\":\"Nomad Server Serf Check\",\"ServerServiceName\":\"nomad\",\"ServiceIdentity\":null,\"ServiceIdentityAuthMethod\":\"nomad-workloads\",\"ShareSSL\":null,\"Tags\":null,\"TaskIdentity\":null,\"TaskIdentityAuthMethod\":\"nomad-workloads\",\"Timeout\":5000000000,\"Token\":\"\",\"VerifySSL\":true}],\"DataDir\":\"\",\"Datacenter\":\"dc1\",\"DevMode\":true,\"DisableAnonymousSignature\":true,\"DisableUpdateCheck\":false,\"EnableDebug\":true,\"EnableSyslog\":false,\"Eventlog\":{\"Enabled\":false,\"Level\":\"error\"},\"Files\":[\"/etc/nomad.d/nomad.hcl\"],\"HTTPAPIResponseHeaders\":{},\"HTTPDisableHTTP2\":false,\"HTTPDisableWebSocketOriginCheck\":null,\"KEKProviders\":null,\"LeaveOnInt\":false,\"LeaveOnTerm\":false,\"Limits\":{\"HTTPMaxConnsPerClient\":100,\"HTTPSHandshakeTimeout\":\"5s\",\"RPCHandshakeTimeout\":\"5s\",\"RPCMaxConnsPerClient\":100},\"LogFile\":\"\",\"LogIncludeLocation\":false,\"LogJson\":false,\"LogLevel\":\"INFO\",\"LogRotateBytes\":0,\"LogRotateDuration\":\"\",\"LogRotateMaxFiles\":0,\"NodeName\":\"\",\"PluginDir\":\"\",\"Plugins\":null,\"Ports\":{\"HTTP\":4646,\"RPC\":4647,\"Serf\":4648},\"RPC\":{\"AcceptBacklog\":256,\"ConnectionWriteTimeout\":10000000000,\"ConnectionWriteTimeoutHCL\":\"10s\",\"DialTimeout\":10000000000,\"DialTimeoutHCL\":\"10s\",\"KeepAliveInterval\":30000000000,\"KeepAliveIntervalHCL\":\"30s\",\"StreamCloseTimeout\":300000000000,\"StreamCloseTimeoutHCL\":\"5m\",\"StreamOpenTimeout\":75000000000,\"StreamOpenTimeoutHCL\":\"75s\"},\"Region\":\"global\",\"Reporting\":{\"DisableUsageReporting\":null,\"ExportInterval\":0,\"License\":{\"Enabled\":null},\"NonProduction\":false,\"SnapshotRetentionTime\":0,\"SnapshotRetentionTimeHCL\":\"\"},\"Sentinel\":{\"AdditionalEnabledModules\":null,\"Imports\":null},\"Server\":{\"ACLTokenGCThreshold\":\"\",\"AuthoritativeRegion\":\"\",\"BatchEvalGCThreshold\":\"\",\"BootstrapExpect\":1,\"CSIPluginGCThreshold\":\"\",\"CSIVolumeClaimGCInterval\":\"\",\"CSIVolumeClaimGCThreshold\":\"\",\"ClientIntroduction\":{\"DefaultIdentityTTL\":0,\"Enforcement\":\"\",\"MaxIdentityTTL\":0},\"DataDir\":\"\",\"DefaultSchedulerConfig\":null,\"DeploymentGCThreshold\":\"\",\"DeploymentQueryRateLimit\":0.0,\"EnableEventBroker\":true,\"Enabled\":true,\"EnabledSchedulers\":null,\"EvalGCThreshold\":\"\",\"EventBufferSize\":100,\"FailoverHeartbeatTTL\":0,\"HeartbeatGrace\":0,\"JobDefaultPriority\":null,\"JobGCInterval\":\"\",\"JobGCThreshold\":\"\",\"JobMaxCount\":null,\"JobMaxPriority\":null,\"JobMaxSourceSize\":\"1M\",\"JobTrackedVersions\":6,\"LicenseEnv\":\"\",\"LicensePath\":\"\",\"LogFile\":\"\",\"MaxHeartbeatsPerSecond\":0.0,\"MinHeartbeatTTL\":0,\"NodeGCThreshold\":\"\",\"NonProduction\":false,\"NonVotingServer\":false,\"NumSchedulers\":null,\"OIDCIssuer\":\"\",\"PlanApplyPipeline\":1,\"PlanRejectionTracker\":{\"Enabled\":false,\"NodeThreshold\":100,\"NodeWindow\":300000000000},\"RaftBoltConfig\":null,\"RaftLogStoreConfig\":null,\"RaftMultiplier\":null,\"RaftProtocol\":3,\"RaftSnapshotInterval\":null,\"RaftSnapshotThreshold\":null,\"RaftTrailingLogs\":null,\"RedundancyZone\":\"\",\"RejoinAfterLeave\":false,\"RetryInterval\":0,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"RootKeyGCInterval\":\"\",\"RootKeyGCThreshold\":\"\",\"RootKeyRotationThreshold\":\"\",\"Search\":{\"FuzzyEnabled\":true,\"LimitQuery\":20,\"LimitResults\":100,\"MinTermLength\":2},\"ServerJoin\":{\"RetryInterval\":30000000000,\"RetryJoin\":[],\"RetryMaxAttempts\":0,\"StartJoin\":null},\"StartJoin\":[],\"StartTimeout\":\"\",\"UpgradeVersion\":\"\"},\"SyslogFacility\":\"LOCAL0\",\"TLSConfig\":{\"CAFile\":\"\",\"CertFile\":\"\",\"Checksum\":\"\",\"EnableHTTP\":false,\"EnableRPC\":false,\"KeyFile\":\"\",\"KeyLoader\":{},\"RPCUpgradeMode\":false,\"TLSCipherSuites\":\"\",\"TLSMinVersion\":\"\",\"VerifyHTTPSClient\":false,\"VerifyServerHostname\":false},\"Telemetry\":{\"AllowedMetadataKeysInMetrics\":[],\"CirconusAPIApp\":\"\",\"CirconusAPIToken\":\"\",\"CirconusAPIURL\":\"\",\"CirconusBrokerID\":\"\",\"CirconusBrokerSelectTag\":\"\",\"CirconusCheckDisplayName\":\"\",\"CirconusCheckForceMetricActivation\":\"\",\"CirconusCheckID\":\"\",\"CirconusCheckInstanceID\":\"\",\"CirconusCheckSearchTag\":\"\",\"CirconusCheckSubmissionURL\":\"\",\"CirconusCheckTags\":\"\",\"CirconusSubmissionInterval\":\"\",\"CollectionInterval\":\"1s\",\"DataDogAddr\":\"\",\"DataDogTags\":null,\"DisableAllocationHookMetrics\":false,\"DisableDispatchedJobSummaryMetrics\":false,\"DisableHostname\":false,\"DisableQuotaUtilizationMetrics\":false,\"DisableRPCRateMetricsLabels\":false,\"FilterDefault\":null,\"InMemoryCollectionInterval\":\"10s\",\"InMemoryRetentionPeriod\":\"1m\",\"IncludeAllocMetadataInMetrics\":true,\"PrefixFilter\":null,\"PrometheusMetrics\":true,\"PublishAllocationMetrics\":true,\"PublishNodeMetrics\":true,\"StatsdAddr\":\"\",\"StatsiteAddr\":\"\",\"UseNodeName\":false},\"UI\":{\"Consul\":{\"BaseUIURL\":\"\"},\"ContentSecurityPolicy\":{\"ConnectSrc\":[\"*\"],\"DefaultSrc\":[\"'none'\"],\"FormAction\":[\"'none'\"],\"FrameAncestors\":[\"'none'\"],\"ImgSrc\":[\"'self'\",\"data:\"],\"ScriptSrc\":[\"'self'\"],\"StyleSrc\":[\"'self'\",\"'unsafe-inline'\"]},\"Enabled\":true,\"Label\":{\"BackgroundColor\":\"\",\"Text\":\"\",\"TextColor\":\"\"},\"ShowCLIHints\":true,\"Vault\":{\"BaseUIURL\":\"\"}},\"Vaults\":[{\"Addr\":\"https://vault.service.consul:8200\",\"ConnectionRetryIntv\":30000000000,\"DefaultIdentity\":null,\"Enabled\":null,\"JWTAuthBackendPath\":\"jwt-nomad\",\"Name\":\"default\",\"Namespace\":\"\",\"Role\":\"\",\"TLSCaFile\":\"\",\"TLSCaPath\":\"\",\"TLSCertFile\":\"\",\"TLSKeyFile\":\"\",\"TLSServerName\":\"\",\"TLSSkipVerify\":null,\"Token\":\"\"}],\"Version\":{\"BuildDate\":\"2000-01-01T00:00:00Z\",\"Revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"Version\":\"2.0.7\",\"VersionMetadata\":\"\",\"VersionPrerelease\":\"\"}},\"member\":{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}},\"stats\":\"<volatile>\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "members-verbose",
+      "stderr": "\n\n==> View and manage Nomad servers in the Web UI: <cli-addr>/ui/servers\n",
+      "stdout": "Name                    Address    Port  Status  Leader  Protocol  Raft Version  Build  Datacenter  Region  Tags\nnomad-reference.global  00.00.0.0  4648  alive   true    2         3             2.0.7  dc1         global  bootstrap=1,build=2.0.7,dc=dc1,expect=1,id=<uuid:1>,port=4647,raft_vsn=3,region=global,revision=9dcbdc5e64ecc4ec63e42b225af729c87c87cf83,role=nomad,rpc_addr=00.00.0.0,vsn=1\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "server",
+        "members",
+        "-json"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"Members\":[{\"Addr\":\"00.00.0.0\",\"DelegateCur\":4,\"DelegateMax\":5,\"DelegateMin\":2,\"Name\":\"nomad-reference.global\",\"Port\":4648,\"ProtocolCur\":2,\"ProtocolMax\":5,\"ProtocolMin\":1,\"Status\":\"alive\",\"Tags\":{\"bootstrap\":\"1\",\"build\":\"2.0.7\",\"dc\":\"dc1\",\"expect\":\"1\",\"id\":\"<uuid:1>\",\"port\":\"4647\",\"raft_vsn\":\"3\",\"region\":\"global\",\"revision\":\"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\"role\":\"nomad\",\"rpc_addr\":\"00.00.0.0\",\"vsn\":\"1\"}}],\"ServerDC\":\"dc1\",\"ServerName\":\"nomad-reference\",\"ServerRegion\":\"global\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/agent/members",
+          "query": "",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        },
+        {
+          "body": "\"00.00.0.0:0000\"",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "GET",
+          "path": "/v1/status/leader",
+          "query": "region=global",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "members-json",
+      "stderr": "",
+      "stdout": "[\n    {\n        \"Addr\": \"00.00.0.0\",\n        \"DelegateCur\": 4,\n        \"DelegateMax\": 5,\n        \"DelegateMin\": 2,\n        \"Name\": \"nomad-reference.global\",\n        \"Port\": 4648,\n        \"ProtocolCur\": 2,\n        \"ProtocolMax\": 5,\n        \"ProtocolMin\": 1,\n        \"Status\": \"alive\",\n        \"Tags\": {\n            \"Leader\": \"true\",\n            \"bootstrap\": \"1\",\n            \"build\": \"2.0.7\",\n            \"dc\": \"dc1\",\n            \"expect\": \"1\",\n            \"id\": \"<uuid:1>\",\n            \"port\": \"4647\",\n            \"raft_vsn\": \"3\",\n            \"region\": \"global\",\n            \"revision\": \"9dcbdc5e64ecc4ec63e42b225af729c87c87cf83\",\n            \"role\": \"nomad\",\n            \"rpc_addr\": \"00.00.0.0\",\n            \"vsn\": \"1\"\n        }\n    }\n]\n",
+      "usage": false
+    },
+    {
+      "args": [
+        "server",
+        "join",
+        "127.0.0.1:1"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "{\"error\":\"1 error occurred:\\n\\t* failed to join 127.0.0.1:1: dial tcp 127.0.0.1:1: connect: connection refused\\n\\n\",\"num_joined\":0,\"warning\":\"\"}",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "PUT",
+          "path": "/v1/agent/join",
+          "query": "address=127.0.0.1%3A1",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 1,
+      "name": "join-nowhere",
+      "stderr": "Error joining: failed joining: 1 error occurred:\n\t* failed to join 127.0.0.1:1: dial tcp 127.0.0.1:1: connect: connection refused\n\n\n",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "server",
+        "force-leave",
+        "nope"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "",
+          "headers": {},
+          "method": "PUT",
+          "path": "/v1/agent/force-leave",
+          "query": "node=nope",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "force-leave-unknown",
+      "stderr": "",
+      "stdout": "",
+      "usage": false
+    },
+    {
+      "args": [
+        "server",
+        "force-leave",
+        "-prune",
+        "nope"
+      ],
+      "env": {},
+      "exchanges": [
+        {
+          "body": "",
+          "headers": {},
+          "method": "PUT",
+          "path": "/v1/agent/force-leave",
+          "query": "node=nope&prune=1",
+          "request_headers": {
+            "accept-encoding": "gzip",
+            "user-agent": "Go-http-client/1.1"
+          },
+          "status": 200
+        }
+      ],
+      "exit": 0,
+      "name": "force-leave-prune",
+      "stderr": "",
+      "stdout": "",
+      "usage": false
+    }
+  ]
+}

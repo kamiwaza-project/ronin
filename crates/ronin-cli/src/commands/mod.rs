@@ -28,6 +28,7 @@ mod node_drain;
 mod node_eligibility;
 mod node_status;
 mod operator_raft;
+mod server;
 pub(crate) mod status;
 
 use std::io::Write;
@@ -85,6 +86,10 @@ pub use operator_raft::{
     BOTH_PEERS, ERR_LEADERSHIP, ERR_LISTING_PEERS, ERR_PEER_REMOVE, ERR_TRANSFER_NO_PEER, FOLLOWER,
     LEADER, LEADERSHIP_TRANSFERRED, MISSING_PEER, PEER_REMOVED, list_peers, remove_peer,
     transfer_leadership,
+};
+pub use server::{
+    ERR_FORCE_LEAVE, ERR_JOINING, ERR_QUERYING_LEADER, ERR_QUERYING_SERVERS, HINT_SERVERS, JOINED,
+    server_force_leave, server_join, server_members,
 };
 pub use status::{ERR_SEARCHING, ERR_UNRESOLVED, MULTIPLE_MATCHES, status};
 pub(crate) use status::{date, job_table};
@@ -749,6 +754,58 @@ pub struct PeerArgs {
     /// The server's address, `IP:port`.
     #[arg(long, value_name = "address")]
     pub peer_address: Option<String>,
+}
+
+/// `server members [options]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct ServerMembersArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Add the protocol and every tag (an older name of -verbose).
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub detailed: Option<bool>,
+    /// Add the protocol and every tag.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub verbose: Option<bool>,
+    /// Print the members as JSON.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub json: Option<bool>,
+    /// Print the members through a Go template.
+    #[arg(long = "t", value_name = "template")]
+    pub template: Option<String>,
+    /// No arguments are taken.
+    #[arg(hide = true)]
+    pub args: Vec<String>,
+}
+
+/// `server join [options] <addr> [<addr>...]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct ServerJoinArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// The servers' gossip addresses, `host[:port]`.
+    #[arg(value_name = "addr")]
+    pub args: Vec<String>,
+}
+
+/// `server force-leave [options] <node>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct ServerForceLeaveArgs {
+    #[command(flatten)]
+    #[allow(missing_docs)]
+    pub global: Global,
+    /// Remove the member from the member list at once.
+    #[arg(long, num_args = 0..=1, require_equals = true,
+          default_missing_value = "true", value_parser = go_bool)]
+    pub prune: Option<bool>,
+    /// The member's name.
+    #[arg(value_name = "node")]
+    pub args: Vec<String>,
 }
 
 /// `node drain [options] <node>`.

@@ -112,6 +112,8 @@
 "agent/servers" = "[]string"
 "agent/members" = "-" # the agent's own type, not nomad/structs
 "agent/self" = "-" # the agent's own type, not nomad/structs
+"agent/join-nowhere" = "-" # the agent's own type, not nomad/structs
+"agent/force-leave-unknown" = "-" # empty reply
 
 "conventions/register" = "JobRegisterResponse"
 "conventions/pretty" = "-" # recorder wrapper {raw}
@@ -728,6 +730,9 @@
 "GET /v1/evaluations" = "[]Evaluation"
 "GET /v1/nodes" = "[]NodeListStub"
 "GET /v1/agent/self" = "-" # the agent's own type, not nomad/structs
+"GET /v1/agent/members" = "-" # the agent's own type, not nomad/structs
+"GET /v1/status/leader" = "string"
+"PUT /v1/agent/join" = "-" # the agent's own type, not nomad/structs
 # Paths with an ID: `*` stands for one segment.
 "GET /v1/job/*" = "Job"
 "GET /v1/job/*/allocations" = "[]AllocListStub"

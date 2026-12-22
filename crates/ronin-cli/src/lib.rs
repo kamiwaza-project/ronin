@@ -107,6 +107,9 @@ enum Leaf {
     ListPeers,
     RemovePeer,
     TransferLeadership,
+    ServerMembers,
+    ServerJoin,
+    ServerForceLeave,
 }
 
 /// The commands without a group: name, command, summary (ronin's words).
@@ -214,6 +217,19 @@ const GROUPS: &[Group] = &[
                 Leaf::TransferLeadership,
                 "Hand leadership to another server",
             ),
+        ],
+    ),
+    (
+        "server",
+        "Work with the servers' gossip pool",
+        &[
+            (
+                "force-leave",
+                Leaf::ServerForceLeave,
+                "Force a server out of the pool",
+            ),
+            ("join", Leaf::ServerJoin, "Join the pool through a server"),
+            ("members", Leaf::ServerMembers, "List the pool's servers"),
         ],
     ),
 ];
@@ -412,6 +428,18 @@ fn dispatch(
         Leaf::TransferLeadership => exit(
             parse(name, about, args, out, err)
                 .map_or_else(|c| c, |a| commands::transfer_leadership(&a, env, out, err)),
+        ),
+        Leaf::ServerMembers => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::server_members(&a, env, out, err)),
+        ),
+        Leaf::ServerJoin => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::server_join(&a, env, out, err)),
+        ),
+        Leaf::ServerForceLeave => exit(
+            parse(name, about, args, out, err)
+                .map_or_else(|c| c, |a| commands::server_force_leave(&a, env, err)),
         ),
         Leaf::NodeDrain => exit(
             parse(name, about, args, out, err)

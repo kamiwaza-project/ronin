@@ -8,7 +8,8 @@
 //! health reports the server only. `members` lists the servers of the
 //! gossip pool and `self` this agent's member of it, with the numbers and
 //! tags the recording shows; the version is the compatibility version
-//! `2.0.7` with ronin's own beside it (OQ-03's proposed default).
+//! `2.0.7` with ronin's own beside it (OQ-03's proposed default). `join`
+//! and `force-leave` act on the pool (WIRE-003).
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -16,6 +17,8 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::query::go_bool;
+use crate::response::ApiError;
 use crate::{Api, GossipMember, RaftStats};
 
 /// The Nomad version ronin reports (OQ-03's proposed default).
@@ -77,6 +80,60 @@ pub async fn members(State(api): State<Api>) -> Response {
         "ServerRegion": api.region,
     }))
     .into_response()
+}
+
+/// `PUT|POST /v1/agent/join?address=…`, `address` repeatable: joins the
+/// gossip pool through each; how many answered, or the error with none
+/// joined (recorded `join-nowhere`; WIRE-003).
+pub async fn join(State(api): State<Api>, Query(q): Query<Vec<(String, String)>>) -> Response {
+    let addrs = q
+        .into_iter()
+        .filter(|(k, _)| k == "address")
+        .map(|(_, v)| v)
+        .collect();
+    let (joined, error) = match api.membership.join(addrs).await {
+        Ok(n) => (n, String::new()),
+        Err(e) => (0, e),
+    };
+    Json(json!({"error": error, "num_joined": joined, "warning": ""})).into_response()
+}
+
+/// The query of `agent/force-leave`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ForceLeaveQuery {
+    /// The member's name.
+    pub node: Option<String>,
+    /// `prune`, as Go's `strconv.ParseBool` reads it (provisional: only `1`
+    /// is recorded, from the CLI).
+    pub prune: Option<String>,
+}
+
+/// The 400 of `agent/force-leave` without a node (recorded
+/// `force-leave-no-node`).
+pub const MISSING_NODE: &str = "missing node to force leave";
+
+/// `PUT|POST /v1/agent/force-leave?node=…[&prune=…]`: forces the member out
+/// of the gossip pool; 200 without a body, also for a node the pool does
+/// not know (recorded `force-leave-unknown`; WIRE-003). A refusal is a 500
+/// with its text (provisional: unrecorded).
+///
+/// # Errors
+/// [`MISSING_NODE`] without a node; a `prune` Go cannot parse as a bool.
+pub async fn force_leave(
+    State(api): State<Api>,
+    Query(q): Query<ForceLeaveQuery>,
+) -> Result<Response, ApiError> {
+    let node = q
+        .node
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| ApiError::BadRequest(MISSING_NODE.into()))?;
+    let prune = q.prune.map_or(Ok(false), |p| go_bool("prune", &p))?;
+    api.membership
+        .force_leave(node, prune)
+        .await
+        .map_err(ApiError::Refused)?;
+    Ok(axum::http::StatusCode::OK.into_response())
 }
 
 /// Go's name for the CPU architecture (`GOARCH`).

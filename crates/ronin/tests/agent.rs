@@ -2059,3 +2059,152 @@ fn the_plaintext_warning() {
     assert_eq!(plaintext_warning("127.0.0.1".parse().unwrap(), false), None);
     assert_eq!(plaintext_warning("::1".parse().unwrap(), false), None);
 }
+
+/// The recorded response of `scenario`'s `step` (`fixtures/api/recorded`).
+fn recorded(scenario: &str, step: &str) -> serde_json::Value {
+    let path = format!(
+        "{}/../../fixtures/api/recorded/{scenario}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    rec["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == step)
+        .unwrap()["response"]
+        .clone()
+}
+
+/// The status code of a raw response.
+fn status(response: &str) -> u16 {
+    response[9..12].parse().unwrap()
+}
+
+/// Waits up to `secs` seconds until `agent` lists exactly `want` as
+/// `"<name> <status>"`, sorted.
+async fn lists(agent: &DevAgent, want: &[&str], secs: u64) {
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(secs), async {
+        loop {
+            let v = json_at(agent, "/v1/agent/members").await;
+            let mut seen: Vec<String> = v["Members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{} {}",
+                        m["Name"].as_str().unwrap(),
+                        m["Status"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            seen.sort();
+            if seen == want {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+    if listed.await.is_err() {
+        let v = json_at(agent, "/v1/agent/members").await;
+        panic!("not {want:?} within {secs} s: {v}");
+    }
+}
+
+fn named(n: &str) -> AgentArgs {
+    AgentArgs {
+        node: Some(n.into()),
+        ..dev()
+    }
+}
+
+// req: WIRE-003 (a join nobody answers reports the error in the recorded
+// shape, and the member list stays as it was)
+#[tokio::test]
+async fn joining_nowhere_reports_the_error() {
+    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let before = json_at(&agent, "/v1/agent/members").await;
+    let resp = request(
+        agent.http_addr,
+        "PUT",
+        "/v1/agent/join?address=127.0.0.1:1",
+        "",
+    )
+    .await;
+    let want = recorded("agent", "join-nowhere");
+    assert_eq!(u64::from(status(&resp)), want["status"].as_u64().unwrap());
+    assert!(resp.contains("content-type: application/json"), "{resp}");
+    let got: serde_json::Value = serde_json::from_str(body(&resp)).unwrap();
+    let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&got), keys(&want["body"]));
+    assert_eq!(got["num_joined"], want["body"]["num_joined"]);
+    assert_eq!(got["warning"], want["body"]["warning"]);
+    // Go's multierror text around the one address's failure.
+    let error = got["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("1 error occurred:\n\t* failed to join 127.0.0.1:1: "),
+        "{error:?}"
+    );
+    assert!(error.ends_with("\n\n"), "{error:?}");
+    assert_eq!(json_at(&agent, "/v1/agent/members").await, before);
+    agent.stop().await.unwrap();
+}
+
+// req: WIRE-003 (force-leave of a node the pool does not know answers as
+// recorded: 200 without a body)
+#[tokio::test]
+async fn force_leave_of_an_unknown_node() {
+    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let want = recorded("agent", "force-leave-unknown");
+    let resp = request(
+        agent.http_addr,
+        "PUT",
+        "/v1/agent/force-leave?node=nope",
+        "",
+    )
+    .await;
+    assert_eq!(u64::from(status(&resp)), want["status"].as_u64().unwrap());
+    assert_eq!(body(&resp), "");
+    assert!(
+        !resp.to_ascii_lowercase().contains("content-type"),
+        "{resp}"
+    );
+    agent.stop().await.unwrap();
+}
+
+// req: WIRE-003 (over HTTP: B joins A; B stops, A force-leaves it with
+// prune and lists itself alone)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_join_then_force_leave_with_prune_drops_the_member() {
+    let a = DevAgent::start(&named("a"), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let b = DevAgent::start(&named("b"), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let path = format!("/v1/agent/join?address={}", a.serf_addr());
+    let joined = request(b.http_addr, "PUT", &path, "").await;
+    let joined: serde_json::Value = serde_json::from_str(body(&joined)).unwrap();
+    assert_eq!(
+        joined,
+        serde_json::json!({"error": "", "num_joined": 1, "warning": ""})
+    );
+    lists(&a, &["a.global alive", "b.global alive"], 5).await;
+    b.stop().await.unwrap();
+    let resp = request(
+        a.http_addr,
+        "PUT",
+        "/v1/agent/force-leave?node=b.global&prune=true",
+        "",
+    )
+    .await;
+    assert_eq!(status(&resp), 200, "{resp}");
+    lists(&a, &["a.global alive"], 10).await;
+    a.stop().await.unwrap();
+}

@@ -17,7 +17,7 @@
       "branch": null
     },
     "ronin-cli": {
-      "line": 99.8,
+      "line": 99.81,
       "branch": 100.0
     },
     "ronin-client": {
@@ -113,7 +113,7 @@
       "branch": null
     },
     "xtask": {
-      "line": 99.73,
+      "line": 99.74,
       "branch": 100.0
     }
   }

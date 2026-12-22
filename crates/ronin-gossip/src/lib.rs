@@ -6,6 +6,7 @@
 //! on a port untrusted hosts can reach.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -192,8 +193,26 @@ pub enum GossipError {
     #[error(transparent)]
     Pool(#[from] PoolError),
     /// No join address succeeded.
-    #[error(transparent)]
+    #[error("{}", join_text(.0))]
     Join(#[from] JoinError),
+}
+
+/// A failed join as Nomad's `agent/join` reports it: each address's
+/// `failed to join <addr>: <why>` in Go's multierror frame (recorded
+/// `agent/join-nowhere`); kiyome's text for anything else.
+fn join_text(e: &JoinError) -> String {
+    let JoinError::NoneSucceeded(errs) = e else {
+        return e.to_string();
+    };
+    let mut text = match errs.len() {
+        1 => "1 error occurred:".to_owned(),
+        n => format!("{n} errors occurred:"),
+    };
+    for (addr, why) in errs {
+        let _ = write!(text, "\n\t* failed to join {addr}: {why}");
+    }
+    text.push_str("\n\n");
+    text
 }
 
 impl From<KeyError> for GossipError {

@@ -238,3 +238,140 @@ async fn self_only_joins_nobody() {
     assert!(only.join(vec!["127.0.0.1:1".into()]).await.is_err());
     assert!(only.force_leave("x".into(), false).await.is_err());
 }
+
+/// A pool that answers `join` with `joined` and records every call.
+#[derive(Debug, Default)]
+struct Calls {
+    joined: Option<Result<usize, String>>,
+    left: Option<Result<(), String>>,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl ronin_http::Membership for Calls {
+    fn members(&self) -> Vec<ronin_http::GossipMember> {
+        Vec::new()
+    }
+
+    fn join(
+        &self,
+        addrs: Vec<String>,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<usize, String>> {
+        self.seen.lock().unwrap().push(format!("join {addrs:?}"));
+        Box::pin(std::future::ready(self.joined.clone().unwrap_or(Ok(0))))
+    }
+
+    fn force_leave(
+        &self,
+        node: String,
+        prune: bool,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<(), String>> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("force-leave {node} {prune}"));
+        Box::pin(std::future::ready(self.left.clone().unwrap_or(Ok(()))))
+    }
+}
+
+fn with(calls: &std::sync::Arc<Calls>) -> ronin_http::Api {
+    ronin_http::Api {
+        membership: calls.clone(),
+        ..common::api(&StateStore::new())
+    }
+}
+
+// req: WIRE-003, API-009 (join: every `address` goes to the pool; the
+// answer has the recorded shape, an error with no member joined)
+#[tokio::test]
+async fn join_answers_in_the_recorded_shape() {
+    let failed = "1 error occurred:\n\t* failed to join 127.0.0.1:1: refused\n\n";
+    let calls = std::sync::Arc::new(Calls {
+        joined: Some(Err(failed.into())),
+        ..Calls::default()
+    });
+    let r = common::send_raw(
+        with(&calls),
+        "PUT",
+        "/v1/agent/join?address=127.0.0.1:1",
+        b"",
+    )
+    .await;
+    common::matches_recording_except(r, "agent", "join-nowhere", |v| {
+        v["error"] = json!("error");
+    })
+    .await;
+    let r = common::send_raw(
+        with(&calls),
+        "PUT",
+        "/v1/agent/join?address=127.0.0.1:1",
+        b"",
+    )
+    .await;
+    assert_eq!(json_of(r).await["error"], failed);
+    let calls = std::sync::Arc::new(Calls {
+        joined: Some(Ok(2)),
+        ..Calls::default()
+    });
+    let r = common::send_raw(
+        with(&calls),
+        "POST",
+        "/v1/agent/join?address=a:1&address=b",
+        b"",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        json_of(r).await,
+        json!({"error": "", "num_joined": 2, "warning": ""})
+    );
+    assert_eq!(*calls.seen.lock().unwrap(), [r#"join ["a:1", "b"]"#]);
+    common::matches_recording(
+        common::send_raw(with(&calls), "GET", "/v1/agent/join", b"").await,
+        "agent",
+        "join-get",
+    )
+    .await;
+}
+
+// req: WIRE-003, API-009 (force-leave: the node and prune go to the pool;
+// 200 without a body, the recorded 400 without a node, a refusal as 500)
+#[tokio::test]
+async fn force_leave_answers_as_recorded() {
+    let calls = std::sync::Arc::new(Calls::default());
+    let r = common::send_raw(with(&calls), "PUT", "/v1/agent/force-leave?node=nope", b"").await;
+    assert_eq!(
+        u64::from(r.status().as_u16()),
+        recorded("agent", "force-leave-unknown")["status"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(r.headers().get("content-type"), None);
+    assert_eq!(common::text(r).await, "");
+    let r = common::send_raw(
+        with(&calls),
+        "POST",
+        "/v1/agent/force-leave?node=x&prune=1",
+        b"",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    for uri in ["/v1/agent/force-leave", "/v1/agent/force-leave?node="] {
+        common::matches_recording(
+            common::send_raw(with(&calls), "PUT", uri, b"").await,
+            "agent",
+            "force-leave-no-node",
+        )
+        .await;
+    }
+    assert_eq!(
+        *calls.seen.lock().unwrap(),
+        ["force-leave nope false", "force-leave x true"]
+    );
+    let refused = std::sync::Arc::new(Calls {
+        left: Some(Err("no way".into())),
+        ..Calls::default()
+    });
+    let r = common::send_raw(with(&refused), "PUT", "/v1/agent/force-leave?node=x", b"").await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(common::text(r).await, "no way");
+}

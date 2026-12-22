@@ -38,6 +38,7 @@ Citations name a recording step as `<scenario>/<step>`, e.g. `cli-lists/eval-lis
   - Body lists sorted by `CreateIndex` break ties by `Name` (Q18: allocations placed by one plan share a `CreateIndex`). No recorded body has such a tie yet.
   - Node values (C4, Q20): the value of an `Uptime` line (the host's uptime, from `/v1/client/stats`) and the CPU use under `Host Resource Utilization` (`379/4000 MHz` → `<measured>/4000 MHz`) become `<measured>`; in `cli-nodes` the host stats' numbers (`Uptime`, `CPUTicksConsumed`, each CPU's `Idle`, `System`, `User`, `TotalPercent`, `TotalTicks`, and `Used`, `Free`, `Available`, `UsedPercent`, `InodesUsedPercent`), the node's `StatusUpdatedAt` (Unix seconds) and the allocation's `AllocationTime` and `RSS` are `measured_keys`; the totals (`Memory.Total`, `AllocDirStats.Size`) stay. `ComputedClass` (a hash over the node's attributes) and `Pids` are volatile. The memory rule above skips the block that starts with `Allocated Resources`: its memory and disk (`32 MiB/12 GiB  300 MiB/92 GiB`) are sums over the node's allocations, not measured, so they and the block's padding are kept and checked.
   - The node attribute `os.signals` is a Go set joined with commas, in a different order per run: a comma list of `SIG…` names is sorted, in bodies, `-json` and the `-verbose` attribute block.
+  - `server members -verbose` (and `-detailed`) prints each member's tags as a Go map, `key=value` pairs joined with commas in a different order per run: a comma list of `key=value` pairs that ends a line is sorted.
   - `node drain`'s monitor runs two watchers side by side, one over the node's allocations and one over the node (below). Their output lines and the proxy's log of their blocking reads race: of four runs on 2026-12-21, three printed `Drain complete for node <id>` before the allocation's `status running -> complete` and `All allocations … have stopped` lines and one after them, and the node read was logged before or after the last allocation read. So the `Drain complete` line moves after the allocation lines (`<time>: Alloc "…`, `<time>: All allocations on node …`) that directly follow it, and nowhere else: printed before `Ctrl-C to stop monitoring` or `drain strategy set`, it stays there and the replay sees it. A blocking node read (`GET /v1/node/<id>?index=…`) moves to the end of its step's exchanges, in the recorder only.
   - **The replay compares ronin's requests in the order sent and does not reorder them** (`crates/ronin-cli/tests/compat_cli.rs`). So ronin's drain monitor must be sequential: it watches the node's allocations until all have stopped and only then makes its blocking node read, from the drain answer's `Index`. Two concurrent watchers, as the reference runs, would replay in a random order.
   - `status`'s answer to a prefix that matched in several search contexts (`Multiple matches found for id …`) prints one block per context in Go map order: of ten probe runs on 2026-12-21, four printed `Jobs:` first and six `Nodes:`. The blocks after the first line are sorted.
@@ -496,6 +497,31 @@ Recorded in `cli-cluster`, on three servers and two clients (Recording procedure
 - After a successful `remove-peer -peer-id=<id>` (`cli-cluster/remove-peer-id`) the server stayed out of the configuration (30 s watched; probe).
 - A `transfer-leadership` to the leader itself printed the same success text (probe; the answer's `Noop` is `true`).
 
+### Server gossip (G1)
+
+Recorded in `cli-server` (2026-12-22, server gossip plan G1), on the fresh dev agent, the only member of its pool, with hints on. Public pages: developer.hashicorp.com/nomad/commands/server/members, `…/server/join`, `…/server/force-leave`.
+
+#### Requests
+
+| Command | Requests | Step |
+|---|---|---|
+| `server members`, `-detailed`, `-verbose` | `GET /v1/agent/members`, then `GET /v1/status/leader?region=<region>` for the member's region, then the hint's `GET /v1/agent/self` | `cli-server/members`, `members-detailed`, `members-verbose` |
+| `server members -json` | the same without the hint's request | `cli-server/members-json` |
+| `server join 127.0.0.1:1` | `PUT /v1/agent/join?address=127.0.0.1%3A1`, no body | `cli-server/join-nowhere` |
+| `server force-leave nope`, `-prune` | `PUT /v1/agent/force-leave?node=nope` (`&prune=1`), no body | `cli-server/force-leave-unknown`, `force-leave-prune` |
+
+#### Outputs
+
+| Step | stdout | stderr | Exit |
+|---|---|---|---|
+| `members` | `Name  Address  Port  Status  Leader  Raft Version  Build  Datacenter  Region`: the member's `Name`, `Addr`, `Port`, `Status`, `true` where its `rpc_addr:port` is the leader, then the tags `raft_vsn`, `build`, `dc`, `region` | the hint `View and manage Nomad servers in the Web UI: <addr>/ui/servers` | 0 |
+| `members-detailed`, `members-verbose` | the same with `Protocol` (`ProtocolCur`) after `Leader` and `Tags` last: every tag `key=value`, joined by commas in Go map order (Recording procedure) | the hint | 0 |
+| `members-json` | the `Members` list as `-json` prints it, each with the tag `Leader` (`"true"`) added | | 0 |
+| `join-nowhere` | | `Error joining: failed joining: ` and the agent's `error` as it is, its blank lines kept | 1 |
+| `force-leave-unknown`, `force-leave-prune` | | | 0 |
+
+ronin builds these three commands (`crates/ronin-cli/src/commands/server.rs`); every step replays clean. Provisional (unrecorded): with several regions, the leader requests go out in region name order (the reference's order is Go map order); rows keep the agent's order (by name); a successful join prints `Joined <n> servers successfully` (the public `server join` page); `server join` without an address and `force-leave` without exactly one node print `This command takes one argument: <addr>` (`<node>`); failed requests print `Error querying servers:`, `Error querying leader:`, `Error joining:` or `Error force-leaving server:` and the error. The replay serves a masked address's masked port (`00.00.0.0:0000`) in a body as 4647, the RPC port of every recorded server, so that the leader matches `rpc_addr` and `port`; ronin's output masks it again.
+
 ## Built in ronin
 
 C1 to C5 of the CLI core plan build these, and every recorded step above replays clean against them (`compat-cli`):
@@ -571,6 +597,8 @@ The Phase 1 commands (spec 11) at the end of C6. Steps count the recorded steps 
 | `operator raft list-peers` | operator-status 2, cluster 1 | `-stale` | | Q23 | R6 |
 | `operator raft remove-peer` | operator-status 2, cluster 2 | `-peer-id` | | Q23 | R6 |
 | `operator raft transfer-leadership` | operator-status 2, cluster 3 | `-peer-id`, `-peer-address` | | Q23 | R6 |
+| `server members` | server 4 | `-detailed`, `-verbose`, `-json`, `-t` | `-ui` | G1 (Server gossip) | |
+| `server join`, `server force-leave` | server 1, 2 | `-prune` | | G1 (Server gossip) | |
 | not in Phase 1: `job action`, `init`, `promote`, `restart`, `scaling-events`, `tag`; `node config`, `identity`, `intro`, `meta`, `pool …`; `eval delete`; `operator raft info`, `logs`, `migrate-backend`, `state` | | | | | R8 |
 
 Every command: the transport and frame texts (Q3, Q10), tables (Q4), `-json` zero fill (Q5), colour (Q7, R7) and terminal width (R5); `-tls-server-name` (R4).
