@@ -1678,6 +1678,7 @@ async fn the_dev_agent_writes_through_raft() {
     let raft = raft_stats(addr).await;
     assert_eq!(raft["logstore_backend"], "ronin-redb");
     assert_eq!(raft["state"], "Leader");
+    assert_eq!(agent.raft_log().raft().metrics().borrow().id, 1, "node 1");
     assert!(stat(&raft, "applied_index") >= index, "{raft}");
     agent.stop().await.unwrap();
 }

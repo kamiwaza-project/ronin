@@ -821,6 +821,10 @@ async fn leadership_waits_for_the_committed_entries() {
 async fn a_halted_machine_halts_the_log() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
+    // Waiting already: the halt wakes it.
+    let mut waiting = Box::pin(s.log.halted());
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
+    assert!(early.is_err(), "not halted yet");
     s.raft()
         .client_write(Entry {
             kind: 250,
@@ -831,7 +835,7 @@ async fn a_halted_machine_halts_the_log() {
         })
         .await
         .unwrap();
-    let reason = tokio::time::timeout(WAIT, s.log.halted()).await.unwrap();
+    let reason = tokio::time::timeout(WAIT, waiting).await.unwrap();
     assert!(reason.contains("unknown log entry kind 250"), "{reason}");
     let proposed = s.raft().metrics().borrow().last_log_index;
     let refused = s.log.write(eval_write("e1")).await;
