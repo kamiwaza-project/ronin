@@ -14,8 +14,11 @@
 //!   candidate does, a group has formed and nobody bootstraps another: a
 //!   server started later waits for the leader to add it.
 //! - **Reconcile.** While this server leads, it adds every candidate that
-//!   is no voter as a learner, then as a voter, and removes every voter
-//!   whose member `left`, except itself ([`plan_reconcile`]). A `failed`
+//!   is no member yet as a learner, without waiting for it; on a later tick
+//!   it promotes the learner to a voter once the learner holds the latest
+//!   membership entry. It removes every voter whose member `left`, unless
+//!   an alive candidate carries the same ID (the server came back under
+//!   another name), and never itself ([`plan_reconcile`]). A `failed`
 //!   member stays. A server of our region without the marker, a Nomad
 //!   server, is never added; it gets one warning line per name.
 //!
@@ -38,10 +41,6 @@ use uuid::Uuid;
 
 /// How often the pool is looked at (plan Q9, Q10).
 const TICK: Duration = Duration::from_secs(1);
-
-/// How long adding a learner may wait for it to catch up before the next
-/// tick tries again; openraft's own wait has no bound.
-const CATCH_UP: Duration = Duration::from_secs(10);
 
 /// The Raft ID of the server with `tags`; `None` for an `id` that is no
 /// UUID.
@@ -112,37 +111,49 @@ pub fn bootstrapper(
 pub struct Reconcile {
     /// Candidates to add as voters.
     pub add: Vec<(u64, BasicNode)>,
+    /// Learners to promote to voters.
+    pub promote: Vec<u64>,
     /// Voters to remove.
     pub remove: Vec<u64>,
 }
 
-/// What leader `me` changes in `membership`, its voters: it adds the
-/// `candidates` that are missing and removes the voters that `left`, never
-/// itself.
+/// What leader `me` changes in the membership: it adds the `candidates`
+/// that are no member of `nodes` (voters and learners) as learners,
+/// promotes those learners that `caught_up`, and removes the `voters` that
+/// `left`, unless an alive candidate carries the same ID under another
+/// member name, and never itself.
 #[must_use]
 pub fn plan_reconcile(
-    membership: &BTreeMap<u64, BasicNode>,
+    nodes: &BTreeMap<u64, BasicNode>,
+    voters: &BTreeSet<u64>,
+    caught_up: &BTreeSet<u64>,
     candidates: &[(u64, BasicNode)],
     left: &[u64],
     me: u64,
 ) -> Reconcile {
+    let candidate = |id: &u64| candidates.iter().any(|(c, _)| c == id);
     Reconcile {
         add: candidates
             .iter()
-            .filter(|(id, _)| !membership.contains_key(id))
+            .filter(|(id, _)| !nodes.contains_key(id))
             .cloned()
+            .collect(),
+        promote: candidates
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
             .collect(),
         remove: left
             .iter()
             .copied()
-            .filter(|id| *id != me && membership.contains_key(id))
+            .filter(|id| *id != me && voters.contains(id) && !candidate(id))
             .collect(),
     }
 }
 
 /// One line on stderr.
-fn say(line: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "{line}");
+fn say(line: &impl AsRef<str>) {
+    let _ = writeln!(std::io::stderr().lock(), "{}", line.as_ref());
 }
 
 /// What one tick remembers for the next: the names warned about, and the
@@ -154,6 +165,16 @@ struct Reported {
 }
 
 impl Reported {
+    /// The warning lines for the foreign servers `names` not warned about
+    /// yet: one per name (ADR-0017).
+    fn foreign_lines(&mut self, names: Vec<String>) -> Vec<String> {
+        names
+            .into_iter()
+            .filter(|n| self.foreign.insert(n.clone()))
+            .map(|n| format!("not adding {n} to Raft: it is not a ronin server (ADR-0017)"))
+            .collect()
+    }
+
     /// The line that reports `what` for `peer` failing: the first failure
     /// only, until it succeeds.
     fn outcome(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) -> Option<String> {
@@ -169,7 +190,7 @@ impl Reported {
 
     /// Prints [`Self::outcome`]'s line, if any.
     fn report(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) {
-        self.outcome(peer, what, result).inspect(|line| say(line));
+        self.outcome(peer, what, result).inspect(say);
     }
 }
 
@@ -243,48 +264,47 @@ async fn reconcile(
     me: u64,
     reported: &mut Reported,
 ) {
-    for name in foreign(servers, region) {
-        if reported.foreign.insert(name.clone()) {
-            say(&format!(
-                "not adding {name} to Raft: it is not a ronin server (ADR-0017)"
-            ));
-        }
+    for line in reported.foreign_lines(foreign(servers, region)) {
+        say(&line);
     }
     let raft = log.raft();
-    let voters: BTreeMap<u64, BasicNode> = {
+    let (nodes, voters, caught_up) = {
         let metrics = raft.metrics();
         let m = metrics.borrow();
         let members = m.membership_config.membership();
-        members
-            .voter_ids()
-            .filter_map(|id| members.get_node(&id).map(|n| (id, n.clone())))
-            .collect()
+        let nodes: BTreeMap<u64, BasicNode> =
+            members.nodes().map(|(id, n)| (*id, n.clone())).collect();
+        let voters: BTreeSet<u64> = members.voter_ids().collect();
+        // A learner caught up once it holds the latest membership entry: a
+        // check that never waits, so a slow learner is left alone until then.
+        let caught_up: BTreeSet<u64> = nodes
+            .keys()
+            .copied()
+            .filter(|id| replicated(&m, *id) >= *m.membership_config.log_id())
+            .collect();
+        (nodes, voters, caught_up)
     };
     let left: Vec<u64> = servers
         .iter()
         .filter(|(m, _)| m.status == MemberStatus::Left)
         .filter_map(|(_, t)| id_of(t))
         .collect();
-    let plan = plan_reconcile(&voters, &candidates(servers, region), &left, me);
+    let cands = candidates(servers, region);
+    let plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, me);
+    // Each change is one membership entry; a node already in the membership
+    // is never added again, since every entry restarts all replication.
     for (id, node) in plan.add {
-        let add = async {
-            let learner = raft.add_learner(id, node, true).await?;
-            // openraft counts a learner within 5000 entries of the log as caught
-            // up, one it never reached too: wait until it holds the entry adding it.
-            let caught_up =
-                |m: &RaftMetrics<u64, BasicNode>| replicated(m, id) >= Some(learner.log_id);
-            raft.wait(None)
-                .metrics(caught_up, "the learner replicates")
-                .await?;
-            let voter = ChangeMembers::AddVoterIds(BTreeSet::from([id]));
-            raft.change_membership(voter, false).await?;
-            anyhow::Ok(())
-        };
-        let added = match tokio::time::timeout(CATCH_UP, add).await {
-            Ok(done) => done,
-            Err(_) => Err(anyhow::anyhow!("it did not catch up within {CATCH_UP:?}")),
-        };
-        reported.report(id, "adding", added);
+        let added = raft.add_learner(id, node, false).await;
+        reported.report(id, "adding", added.map(drop).map_err(anyhow::Error::from));
+    }
+    for id in plan.promote {
+        let voter = ChangeMembers::AddVoterIds(BTreeSet::from([id]));
+        let promoted = raft.change_membership(voter, false).await;
+        reported.report(
+            id,
+            "promoting",
+            promoted.map(drop).map_err(anyhow::Error::from),
+        );
     }
     for id in plan.remove {
         let gone = ChangeMembers::RemoveVoters(BTreeSet::from([id]));
@@ -300,6 +320,24 @@ async fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::Reported;
+
+    // req: WIRE-005 (the leader warns once per name about a same-region
+    // server without the ronin marker)
+    #[test]
+    fn a_foreign_server_is_warned_about_once() {
+        let mut r = Reported::default();
+        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let line = |n: &str| format!("not adding {n} to Raft: it is not a ronin server (ADR-0017)");
+        assert_eq!(r.foreign_lines(names(&["n1.global"])), [line("n1.global")]);
+        assert_eq!(
+            r.foreign_lines(names(&["n1.global", "n2.global"])),
+            [line("n2.global")]
+        );
+        assert_eq!(
+            r.foreign_lines(names(&["n2.global", "n1.global"])),
+            Vec::<String>::new()
+        );
+    }
 
     // req: RFT-004 (a failed membership change is reported once per peer,
     // until it succeeds)

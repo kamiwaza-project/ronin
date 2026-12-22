@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )] // test-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -197,22 +197,61 @@ async fn a_formed_group_is_seen_in_the_tags() {
     }
 }
 
-// req: RFT-004 (the leader adds missing candidates and removes left
-// members, never itself)
+// req: RFT-004 (the leader adds a candidate that is no member as a learner,
+// promotes a learner once it caught up, never adds one twice, and removes
+// members that left, never itself)
 #[test]
-fn reconcile_adds_the_missing_and_removes_the_left() {
-    let members = BTreeMap::from([(1, node(1)), (2, node(2)), (3, node(3))]);
-    let cands = [(1, node(1)), (3, node(3)), (4, node(4)), (5, node(5))];
+fn reconcile_adds_promotes_and_removes() {
+    let nodes = BTreeMap::from([
+        (1, node(1)),
+        (2, node(2)),
+        (3, node(3)),
+        (4, node(4)),
+        (5, node(5)),
+    ]);
+    let voters = BTreeSet::from([1, 2, 3]);
+    let cands = [
+        (1, node(1)),
+        (3, node(3)),
+        (4, node(4)),
+        (5, node(5)),
+        (6, node(6)),
+    ];
     assert_eq!(
-        plan_reconcile(&members, &cands, &[2, 1, 9], 1),
+        plan_reconcile(&nodes, &voters, &BTreeSet::from([5]), &cands, &[2, 1, 9], 1),
         Reconcile {
-            add: vec![(4, node(4)), (5, node(5))],
+            add: vec![(6, node(6))],
+            promote: vec![5],
             remove: vec![2],
         }
     );
+    // A learner that has not caught up is left alone: neither re-added nor
+    // promoted.
     assert_eq!(
-        plan_reconcile(&members, &cands[..2], &[], 1),
+        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands[..4], &[], 1),
         Reconcile::default()
+    );
+    // A caught-up voter is not promoted again.
+    assert_eq!(
+        plan_reconcile(&nodes, &voters, &BTreeSet::from([3]), &cands[..2], &[], 1),
+        Reconcile::default()
+    );
+}
+
+// req: RFT-004 (a server that left under one name and is alive under
+// another, with the same agent ID, stays a voter)
+#[test]
+fn an_id_alive_under_another_name_is_not_removed() {
+    let nodes = BTreeMap::from([(1, node(1)), (2, node(2)), (3, node(3))]);
+    let voters = BTreeSet::from([1, 2, 3]);
+    let cands = [(1, node(1)), (2, node(2)), (3, node(3))];
+    assert_eq!(
+        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands, &[3], 1),
+        Reconcile::default()
+    );
+    assert_eq!(
+        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands[..2], &[3], 1).remove,
+        [3]
     );
 }
 
@@ -490,8 +529,22 @@ async fn an_unreachable_ronin_server_is_not_made_a_voter() {
     let id = Uuid::new_v4();
     let ghost = ghost(&agents, leader, id).await;
     let learner = serde_json::json!(raft_id(&id).to_string());
-    // Past the 10 s catch-up bound.
-    tokio::time::sleep(Duration::from_secs(11)).await;
+    // The learner is not added again: each re-add would write a membership
+    // entry and restart every replication stream. Longer than the leader
+    // once waited for a learner to catch up (10 s) before trying again.
+    let membership = || {
+        agents[leader]
+            .raft_log()
+            .raft()
+            .metrics()
+            .borrow()
+            .membership_config
+            .log_id()
+            .to_owned()
+    };
+    let before = membership();
+    tokio::time::sleep(Duration::from_secs(13)).await;
+    assert_eq!(membership(), before, "the membership did not change");
     let config = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
     let ghost_server = config["Servers"]
         .as_array()
@@ -532,8 +585,7 @@ async fn announced(agent: &Agent, names: &[&str]) {
 }
 
 /// Joins a ronin-tagged member whose RPC port is closed to `agents[leader]`,
-/// and waits until the leader adds it as a learner: from then on, each of
-/// the leader's reconciles waits for it to catch up, up to 10 s.
+/// and waits until the leader adds it as a learner, which never catches up.
 async fn ghost(agents: &[Agent], leader: usize, id: Uuid) -> ServerPool {
     let closed = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -566,17 +618,12 @@ async fn ghost(agents: &[Agent], leader: usize, id: Uuid) -> ServerPool {
 }
 
 // req: RFT-004 (a server started later with the same -bootstrap-expect and
-// the lowest Raft ID joins the formed group; it never starts a second one,
-// even while the leader is slow to add it)
+// the lowest Raft ID joins the formed group; it never starts a second one)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_late_server_with_bootstrap_expect_joins_instead_of_bootstrapping() {
-    use kiyome_raft::openraft::ServerState;
     let (_dirs, mut agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
     announced(&agents[0], &["a.global", "b.global", "c.global"]).await;
-    // The leader's reconcile is busy with the ghost, highest Raft ID, for up
-    // to 10 s: the late server sees the group long before it is added.
-    let ghost = ghost(&agents, leader, Uuid::from_u64_pair(u64::MAX, 1)).await;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("server")).unwrap();
     let lowest = Uuid::from_u64_pair(1, 1);
@@ -589,8 +636,21 @@ async fn a_late_server_with_bootstrap_expect_joins_instead_of_bootstrapping() {
     .await
     .unwrap();
     // Its Raft never campaigns: one that initialized a group of its own would.
-    let mut metrics = late.raft_log().raft().metrics();
-    let campaigned = tokio::spawn(async move {
+    let campaigned = campaigns(&late);
+    agents.push(late);
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    assert!(!campaigned.is_finished(), "{:?}", campaigned.await);
+    campaigned.abort();
+    announced(&agents[leader], &["d.global"]).await;
+    stop_all(agents).await;
+}
+
+/// Starts `campaigned`: completes with the state once `agent`'s Raft is a
+/// candidate or leader.
+fn campaigns(agent: &Agent) -> tokio::task::JoinHandle<kiyome_raft::openraft::ServerState> {
+    use kiyome_raft::openraft::ServerState;
+    let mut metrics = agent.raft_log().raft().metrics();
+    tokio::spawn(async move {
         loop {
             let state = metrics.borrow_and_update().state;
             if matches!(state, ServerState::Candidate | ServerState::Leader) {
@@ -600,14 +660,56 @@ async fn a_late_server_with_bootstrap_expect_joins_instead_of_bootstrapping() {
                 return state;
             }
         }
-    });
-    agents.push(late);
-    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    })
+}
+
+// req: RFT-004 (a server with the lowest Raft ID that sees a formed group,
+// whose leader has not added it yet, waits instead of bootstrapping)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_seeing_a_formed_group_waits_to_be_added() {
+    // A formed group that adds nobody: marked members whose RPC ports are
+    // closed.
+    let mut group = Vec::new();
+    for n in 2..5 {
+        let marked = ServerTags {
+            raft: true,
+            ..tags(Uuid::from_u64_pair(n, 1), "global", Some(1), 1)
+        };
+        group.push(raw_pool(&format!("g{n}.global"), marked).await);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("server")).unwrap();
+    let lowest = Uuid::from_u64_pair(1, 1);
+    std::fs::write(dir.path().join("server/node-id"), lowest.to_string()).unwrap();
+    let join = Some(group[0].local_addr());
+    for g in &group[1..] {
+        g.join(&[group[0].local_addr().to_string()]).await.unwrap();
+    }
+    let late = Agent::start(&args("d", dir.path(), join), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let campaigned = campaigns(&late);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while json_at(&late, "/v1/agent/members").await["Members"]
+            .as_array()
+            .unwrap()
+            .len()
+            < 4
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("it sees the group");
+    // Three ticks with four candidates, itself the lowest.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!campaigned.is_finished(), "{:?}", campaigned.await);
     campaigned.abort();
-    announced(&agents[leader], &["d.global"]).await;
-    ghost.shutdown().await;
-    stop_all(agents).await;
+    assert!(!late.raft_log().raft().is_initialized().await.unwrap());
+    late.stop().await.unwrap();
+    for g in group {
+        g.shutdown().await;
+    }
 }
 
 // req: RFT-004 (a server that leaves gracefully is removed from Raft)

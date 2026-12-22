@@ -93,7 +93,7 @@ pub struct ServerTags {
     /// `ronin`, the Raft log format version only ronin servers write (ADR-0017).
     pub ronin: Option<u32>,
     /// `ronin_raft=1`: this ronin server's Raft is initialized, so its group has formed
-    /// (raft cluster plan, pre-review fix).
+    /// (`docs/protocol/gossip.md` §6).
     pub raft: bool,
 }
 
