@@ -16,7 +16,11 @@
 //!   `<data_dir>/server/`; its Raft node ID is derived from that UUID
 //!   ([`raft_id`]). It serves Raft to its peers on `<bind>:4647`, gossips
 //!   the ronin marker tag, and joins `-retry-join`. `-bootstrap-expect=1`
-//!   starts a group of its own; a larger value only gossips it for now.
+//!   starts a group of its own; with a larger value the servers form one
+//!   from the gossip pool, and the leader keeps the group in line with the
+//!   pool ([`crate::cluster`]).
+//!
+//! The scheduler workers run only while the server leads (plan Q12).
 //!
 //! When the log or its state machine halts (plan Q31, FSM-2), the agent
 //! stops and exits 1.
@@ -54,6 +58,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
+
+use crate::cluster::run_cluster;
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
 pub const HTTP_PORT: u16 = 4646;
@@ -446,6 +452,14 @@ impl Agent {
         });
         lead_alone(&log, &leadership, expect == 1).await?;
         let supervisor = Supervisor::new("agent");
+        let following = leadership.clone();
+        if server {
+            drop(supervisor.spawn({
+                let (pool, log) = (Arc::downgrade(&pool), Arc::clone(&log));
+                let (leadership, region) = (leadership.clone(), region.clone());
+                move |stop| run_cluster(pool, log, leadership, region, (node, expect), stop)
+            }));
+        }
         let runtime = supervisor.spawn({
             let (handle, reader, sup) = (handle.clone(), log.reader(), supervisor.child("leader"));
             move |_| ronin_server::run(handle, reader, leadership, sup)
@@ -473,11 +487,10 @@ impl Agent {
         );
         let leader_handle = handle.clone();
         let workers = WorkerPool::start(
-            // A dev agent and a single server always lead, so they pause
-            // their share from the start (plan Q123); plan Q12 makes the
-            // workers follow leadership.
+            // A server that leads already, as a dev agent always does,
+            // pauses its share from the start (plan Q123).
             &WorkerConfig {
-                leading: true,
+                leading: following.borrow().is_some(),
                 ..WorkerConfig::default()
             },
             WorkerDeps {
@@ -489,6 +502,7 @@ impl Agent {
             },
             supervisor.child("workers"),
         );
+        workers.follow(following);
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
         let cluster = Arc::new(RaftCluster {
             log: Arc::clone(&log),

@@ -17,11 +17,14 @@ use base64::engine::general_purpose::STANDARD;
 use kiyome_core::Env;
 use kiyome_gossip::{
     ConfigError, EventStream, Framing, JoinError, KeyError, Keyring, KeyringHandle, Limits,
-    MemberStatus, MemberlistConfig, Pool, PoolConfig, PoolError, SecretKey, SerfConfig, SerfMember,
-    SerfTimings, StartError, Timings, TokioTransport, Vsn,
+    MemberlistConfig, Pool, PoolConfig, PoolError, SecretKey, SerfConfig, SerfTimings, StartError,
+    Timings, TokioTransport, Vsn,
 };
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::sync::CancellationToken;
+
+/// The member types [`ServerPool::servers`] returns.
+pub use kiyome_gossip::{MemberStatus, SerfMember};
 
 /// The default serf port (`docs/spec/03-architecture.md`).
 pub const SERF_PORT: u16 = 4648;

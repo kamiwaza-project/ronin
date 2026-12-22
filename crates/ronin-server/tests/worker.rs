@@ -661,6 +661,31 @@ async fn a_leading_pool_pauses_three_quarters() {
     s.shutdown().await;
 }
 
+// req: RFT-004 (raft cluster plan Q12: the workers follow leadership; a
+// follower pauses them all, the leader its share)
+#[tokio::test]
+async fn a_pool_follows_leadership() {
+    let s = Setup::new(4, &["service"]).await;
+    let (lead, leadership) = tokio::sync::watch::channel(None);
+    s.pool.follow(leadership);
+    until("follower paused", || s.states() == [WorkerState::Paused; 4]).await;
+    lead.send_replace(Some(2));
+    let leading = [
+        WorkerState::Paused,
+        WorkerState::Paused,
+        WorkerState::Paused,
+        WorkerState::Dequeuing,
+    ];
+    until("leader share paused", || s.states() == leading).await;
+    lead.send_replace(None);
+    until("paused again", || s.states() == [WorkerState::Paused; 4]).await;
+    // A closed watch ends the following; the pool stays as it was.
+    lead.send_replace(Some(3));
+    until("leading again", || s.states() == leading).await;
+    drop(lead);
+    s.shutdown().await;
+}
+
 // req: spec 05 §3 (scheduler workers: an unchanged update changes nothing, plan Q122)
 #[tokio::test]
 async fn an_unchanged_reconfigure_keeps_the_workers() {

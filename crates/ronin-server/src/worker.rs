@@ -49,7 +49,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AckError, Delivery, LeaderHandle};
+use crate::{AckError, Delivery, LeaderHandle, Leadership};
 
 /// A boxed, sendable future.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -333,6 +333,34 @@ impl WorkerPool {
     /// (plan Q123).
     pub fn set_leading(&self, leading: bool) {
         self.control.send_modify(|c| c.leading = leading);
+    }
+
+    /// Follows `leadership` until the pool shuts down (raft cluster plan
+    /// Q12): while it shows no leader, every worker is paused, as
+    /// [`Self::set_paused`] does; while it does, only the leader's share
+    /// ([`Self::set_leading`]). It takes effect at once, then on each change.
+    pub fn follow(&self, mut leadership: watch::Receiver<Leadership>) {
+        let control = self.control.clone();
+        let apply = move |leading: bool| {
+            control.send_modify(|c| {
+                c.leading = leading;
+                c.paused = !leading;
+            });
+        };
+        apply(leadership.borrow_and_update().is_some());
+        drop(self.supervisor.spawn(move |stop| async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    changed = leadership.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                }
+                apply(leadership.borrow_and_update().is_some());
+            }
+        }));
     }
 
     /// Changes the number of workers and the scheduler types they dequeue

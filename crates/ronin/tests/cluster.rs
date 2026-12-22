@@ -1,0 +1,565 @@
+//! Servers form one Raft group through the gossip pool (RFT-004, WIRE-005;
+//! raft cluster plan Q9, Q10, Q12).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use kiyome_raft::openraft::BasicNode;
+use ronin::agent::{Agent, Ports};
+use ronin::cluster::{Reconcile, bootstrapper, candidates, foreign, plan_reconcile};
+use ronin_cli::AgentArgs;
+use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+fn rng() -> Arc<dyn kiyome_core::Rng> {
+    Arc::new(kiyome_core::SystemRng::with_seed(1))
+}
+
+fn env() -> kiyome_core::Env {
+    kiyome_core::Env::new(
+        Arc::new(kiyome_core::SystemClock::new()),
+        rng(),
+        Arc::new(kiyome_core::RandomIdGen),
+    )
+}
+
+/// Server tags for agent `id` in `region` with RPC port `port`.
+fn tags(id: Uuid, region: &str, ronin: Option<u32>, port: u16) -> ServerTags {
+    ServerTags {
+        region: region.into(),
+        dc: "dc1".into(),
+        build: "2.0.7".into(),
+        revision: None,
+        id: id.to_string(),
+        rpc_addr: "127.0.0.1".parse().unwrap(),
+        port,
+        expect: 3,
+        bootstrap: false,
+        ronin,
+    }
+}
+
+/// A raw server pool on loopback gossiping `tags`, without the agent.
+async fn raw_pool(name: &str, tags: ServerTags) -> ServerPool {
+    let (pool, _events) = ServerPool::start(
+        GossipConfig {
+            name: name.into(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            advertise: None,
+            tags,
+            key: None,
+        },
+        env(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    pool
+}
+
+/// A member of a real pool: kiyome builds members only itself, so the
+/// pure functions' inputs are copies of one with other fields.
+async fn template() -> SerfMember {
+    let pool = raw_pool("t.global", tags(Uuid::new_v4(), "global", None, 1)).await;
+    let member = pool.members().remove(0);
+    pool.shutdown().await;
+    member
+}
+
+fn server(
+    template: &SerfMember,
+    name: &str,
+    status: MemberStatus,
+    tags: ServerTags,
+) -> (SerfMember, ServerTags) {
+    let mut m = template.clone();
+    m.name = name.into();
+    m.status = status;
+    m.tags = tags.to_map();
+    (m, tags)
+}
+
+/// A UUID whose Raft ID is `n`.
+fn uuid(n: u64) -> Uuid {
+    Uuid::from_u64_pair(n, 7)
+}
+
+fn node(port: u16) -> BasicNode {
+    BasicNode::new(format!("127.0.0.1:{port}"))
+}
+
+// req: RFT-004, WIRE-005 (a candidate is an alive ronin server of our
+// region, sorted by Raft ID, at its gossiped RPC address)
+#[tokio::test]
+async fn candidates_are_alive_ronin_servers_of_the_region() {
+    let t = template().await;
+    let alive = MemberStatus::Alive;
+    let servers = [
+        server(&t, "a", alive, tags(uuid(5), "global", Some(1), 5)),
+        server(&t, "other", alive, tags(uuid(1), "eu", Some(1), 1)),
+        server(&t, "nomad", alive, tags(uuid(2), "global", None, 2)),
+        server(
+            &t,
+            "left",
+            MemberStatus::Left,
+            tags(uuid(3), "global", Some(1), 3),
+        ),
+        server(
+            &t,
+            "failed",
+            MemberStatus::Failed,
+            tags(uuid(4), "global", Some(1), 4),
+        ),
+        server(
+            &t,
+            "leaving",
+            MemberStatus::Leaving,
+            tags(uuid(6), "global", Some(1), 6),
+        ),
+        server(&t, "b", alive, tags(uuid(0), "global", Some(1), 9)),
+    ];
+    assert_eq!(candidates(&servers, "global"), [(0, node(9)), (5, node(5))]);
+    assert_eq!(raft_id(&uuid(5)), 5);
+    let mut bad = servers[0].clone();
+    bad.1.id = "not-a-uuid".into();
+    assert_eq!(candidates(&[bad], "global"), []);
+    assert_eq!(candidates(&servers, "eu"), [(1, node(1))]);
+}
+
+// req: WIRE-005 (a same-region server without the marker is named for the
+// warning; one of another region is not)
+#[tokio::test]
+async fn foreign_servers_are_named() {
+    let t = template().await;
+    let alive = MemberStatus::Alive;
+    let servers = [
+        server(&t, "a", alive, tags(uuid(5), "global", Some(1), 5)),
+        server(&t, "nomad.global", alive, tags(uuid(2), "global", None, 2)),
+        server(&t, "nomad.eu", alive, tags(uuid(1), "eu", None, 1)),
+    ];
+    assert_eq!(foreign(&servers, "global"), ["nomad.global"]);
+}
+
+// req: RFT-004 (only the lowest of at least `expect` candidates bootstraps,
+// with all of them)
+#[test]
+fn only_the_lowest_bootstraps_once_enough_are_there() {
+    let three = [(1, node(1)), (4, node(4)), (9, node(9))];
+    assert_eq!(bootstrapper(&three, 1, 4), None);
+    assert_eq!(bootstrapper(&three, 4, 3), None);
+    assert_eq!(bootstrapper(&three[1..], 1, 2), None, "not a candidate");
+    let all: BTreeMap<u64, BasicNode> = three.iter().cloned().collect();
+    assert_eq!(bootstrapper(&three, 1, 3), Some(all.clone()));
+    assert_eq!(bootstrapper(&three, 1, 2), Some(all));
+    assert_eq!(bootstrapper(&[], 1, 0), None);
+}
+
+// req: RFT-004 (the leader adds missing candidates and removes left
+// members, never itself)
+#[test]
+fn reconcile_adds_the_missing_and_removes_the_left() {
+    let members = BTreeMap::from([(1, node(1)), (2, node(2)), (3, node(3))]);
+    let cands = [(1, node(1)), (3, node(3)), (4, node(4)), (5, node(5))];
+    assert_eq!(
+        plan_reconcile(&members, &cands, &[2, 1, 9], 1),
+        Reconcile {
+            add: vec![(4, node(4)), (5, node(5))],
+            remove: vec![2],
+        }
+    );
+    assert_eq!(
+        plan_reconcile(&members, &cands[..2], &[], 1),
+        Reconcile::default()
+    );
+}
+
+// --- Three agents on loopback ---
+
+/// The raw HTTP/1.1 response to `method path` with `body`.
+async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> String {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    out
+}
+
+fn status(response: &str) -> u16 {
+    response[9..12].parse().unwrap()
+}
+
+async fn json_at(agent: &Agent, path: &str) -> serde_json::Value {
+    let r = request(agent.http_addr, "GET", path, "").await;
+    serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+/// The recorded register request body for job `id` (scenario `jobs`).
+fn register_body(id: &str) -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/recorded/jobs.json"
+    );
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    recorded["steps"][0]["request"]["body"]
+        .to_string()
+        .replace("fixture-jobs", id)
+}
+
+/// Server `name` on loopback in `dir`, expecting three, joining `join`.
+fn args(name: &str, dir: &std::path::Path, join: Option<SocketAddr>) -> AgentArgs {
+    AgentArgs {
+        server: true,
+        node: Some(name.into()),
+        data_dir: Some(dir.to_str().unwrap().into()),
+        bootstrap_expect: 3,
+        bind: Some("127.0.0.1".into()),
+        retry_join: join.iter().map(ToString::to_string).collect(),
+        retry_interval: Duration::from_millis(200),
+        ..AgentArgs::default()
+    }
+}
+
+/// Three servers: `a`, then `b` and `c` joining `a`.
+async fn three() -> ([tempfile::TempDir; 3], Vec<Agent>) {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&args("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let join = Some(a.serf_addr());
+    let mut agents = vec![a];
+    for (n, name) in ["b", "c"].into_iter().enumerate() {
+        let dir = dirs[n + 1].path();
+        agents.push(
+            Agent::start(&args(name, dir, join), Ports::ephemeral(), rng())
+                .await
+                .unwrap(),
+        );
+    }
+    (dirs, agents)
+}
+
+/// What `agent` reports as the leader and its sorted peers.
+async fn view(agent: &Agent) -> (String, Vec<String>) {
+    let leader = json_at(agent, "/v1/status/leader").await;
+    let peers = json_at(agent, "/v1/status/peers").await;
+    let mut peers: Vec<String> = peers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    peers.sort();
+    (leader.as_str().unwrap().to_owned(), peers)
+}
+
+/// Waits up to `secs` until every one of `agents` names one leader among
+/// them and lists exactly their RPC addresses as peers; the leader's index.
+async fn formed(agents: &[&Agent], secs: u64) -> usize {
+    let mut want: Vec<String> = agents.iter().map(|a| a.rpc_addr().to_string()).collect();
+    want.sort();
+    let found = tokio::time::timeout(Duration::from_secs(secs), async {
+        loop {
+            let mut views = Vec::new();
+            for agent in agents {
+                views.push(view(agent).await);
+            }
+            let leader = &views[0].0;
+            let same = views.iter().all(|(l, p)| l == leader && *p == want);
+            if let Some(i) = agents
+                .iter()
+                .position(|a| a.rpc_addr().to_string() == *leader)
+                .filter(|_| same)
+            {
+                return i;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if let Ok(i) = found {
+        return i;
+    }
+    let mut views = Vec::new();
+    for agent in agents {
+        views.push(view(agent).await);
+    }
+    panic!("no group of {want:?} within {secs} s: {views:?}");
+}
+
+/// Waits up to `secs` until job `id` reads 200 on `agent`, from its local
+/// state.
+async fn has_job(agent: &Agent, id: &str, secs: u64) {
+    let path = format!("/v1/job/{id}");
+    tokio::time::timeout(Duration::from_secs(secs), async {
+        while status(&request(agent.http_addr, "GET", &path, "").await) != 200 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} has {id} within {secs} s", agent.rpc_addr()));
+}
+
+/// Registers job `id` through `leader`, which must take it.
+async fn register(leader: &Agent, id: &str) {
+    let r = request(leader.http_addr, "PUT", "/v1/jobs", &register_body(id)).await;
+    assert_eq!(status(&r), 200, "{r}");
+}
+
+async fn stop_all(agents: Vec<Agent>) {
+    for agent in agents {
+        agent.stop().await.unwrap();
+    }
+}
+
+// req: RFT-004 (three servers with -bootstrap-expect=3 form one group)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_servers_form_one_group() {
+    let (_dirs, agents) = three().await;
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a write on the leader is applied on every server)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_on_the_leader_is_applied_everywhere() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    register(&agents[leader], "everywhere").await;
+    for agent in &agents {
+        has_job(agent, "everywhere", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+/// The index of one of `agents` that is not `leader`.
+fn follower(leader: usize) -> usize {
+    usize::from(leader == 0)
+}
+
+/// Restarts `agents[i]` from `dir` on its RPC port, joining `join`.
+async fn restart(name: &str, dir: &std::path::Path, rpc: u16, join: SocketAddr) -> Agent {
+    let ports = Ports {
+        rpc,
+        ..Ports::ephemeral()
+    };
+    Agent::start(&args(name, dir, Some(join)), ports, rng())
+        .await
+        .unwrap()
+}
+
+// req: RFT-004 (with one of three servers stopped the leader still commits;
+// the stopped one catches up after its restart)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_of_three_servers_keep_committing() {
+    let (dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let stopped = agents.remove(f);
+    let rpc = stopped.rpc_addr().port();
+    stopped.stop().await.unwrap();
+    let leader = agents
+        .iter()
+        .position(|a| a.raft_log().raft().metrics().borrow().state.is_leader())
+        .expect("still a leader");
+    register(&agents[leader], "two-of-three").await;
+    for agent in &agents {
+        has_job(agent, "two-of-three", 5).await;
+    }
+    let name = ["a", "b", "c"][f];
+    let back = restart(name, dirs[f].path(), rpc, agents[leader].serf_addr()).await;
+    has_job(&back, "two-of-three", 15).await;
+    agents.push(back);
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a restarted server with existing state rejoins its group
+// and never bootstraps another, even as the lowest Raft ID)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_server_rejoins_without_bootstrapping() {
+    let (dirs, mut agents) = three().await;
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let mut ids = Vec::new();
+    for agent in &agents {
+        let id = json_at(agent, "/v1/agent/self").await["member"]["Tags"]["id"].clone();
+        ids.push(raft_id(&Uuid::parse_str(id.as_str().unwrap()).unwrap()));
+    }
+    let lowest = (0..3).min_by_key(|&i| ids[i]).unwrap();
+    let stopped = agents.remove(lowest);
+    let rpc = stopped.rpc_addr().port();
+    stopped.stop().await.unwrap();
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    register(&agents[leader], "while-down").await;
+    let name = ["a", "b", "c"][lowest];
+    let back = restart(name, dirs[lowest].path(), rpc, agents[leader].serf_addr()).await;
+    agents.push(back);
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    has_job(&agents[2], "while-down", 15).await;
+    stop_all(agents).await;
+}
+
+// req: WIRE-005 (a same-region server without the ronin marker never
+// enters the Raft membership)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_same_region_server_without_the_marker_is_not_added() {
+    let (_dirs, agents) = three().await;
+    let refs: Vec<&Agent> = agents.iter().collect();
+    let leader = formed(&refs, 15).await;
+    let nomad = raw_pool("nomad.global", tags(uuid(0), "global", None, 4647)).await;
+    nomad
+        .join(&[agents[leader].serf_addr().to_string()])
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let v = json_at(&agents[leader], "/v1/agent/members").await;
+            let names = v["Members"].as_array().unwrap();
+            if names.iter().any(|m| m["Name"] == "nomad.global") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the leader sees the Nomad server");
+    // Three reconcile ticks.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    formed(&refs, 1).await;
+    let config = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
+    assert_eq!(config["Servers"].as_array().unwrap().len(), 3, "{config}");
+    nomad.shutdown().await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a ronin server whose RPC port does not answer never
+// becomes a voter; the leader gives up on it after the catch-up bound and
+// the group goes on committing)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreachable_ronin_server_is_not_made_a_voter() {
+    let (_dirs, agents) = three().await;
+    let refs: Vec<&Agent> = agents.iter().collect();
+    let leader = formed(&refs, 15).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let id = Uuid::new_v4();
+    let ghost = raw_pool("ghost.global", tags(id, "global", Some(1), closed)).await;
+    ghost
+        .join(&[agents[leader].serf_addr().to_string()])
+        .await
+        .unwrap();
+    let learner = serde_json::json!(raft_id(&id).to_string());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let v = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
+            if v["Servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["ID"] == learner)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the leader adds it as a learner");
+    // Past the 10 s catch-up bound.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let config = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
+    let ghost_server = config["Servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["ID"] == learner)
+        .unwrap()
+        .clone();
+    assert_eq!(ghost_server["Voter"], false, "{config}");
+    formed(&refs, 1).await;
+    register(&agents[leader], "still-committing").await;
+    ghost.shutdown().await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a server that leaves gracefully is removed from Raft)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_left_server_is_removed_from_raft() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let leader_rpc = agents[leader].rpc_addr();
+    agents.remove(follower(leader)).stop().await.unwrap();
+    let leader = agents
+        .iter()
+        .position(|a| a.rpc_addr() == leader_rpc)
+        .unwrap();
+    let mut want: Vec<String> = agents.iter().map(|a| a.rpc_addr().to_string()).collect();
+    want.sort();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while view(&agents[leader]).await.1 != want {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the leader lists two peers within 10 s");
+    stop_all(agents).await;
+}
+
+/// `(status, workload_status)` of each of `agent`'s scheduler workers.
+async fn workers(agent: &Agent) -> Vec<(String, String)> {
+    json_at(agent, "/v1/agent/schedulers").await["schedulers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            let s = |k: &str| w[k].as_str().unwrap().to_owned();
+            (s("status"), s("workload_status"))
+        })
+        .collect()
+}
+
+// req: RFT-004 (plan Q12: scheduler workers run only on the leader, which
+// pauses its share)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_runs_no_workers() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let paused = ("Paused".to_owned(), "Paused".to_owned());
+    let cpus = std::thread::available_parallelism().unwrap().get();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut ok = true;
+            for (i, agent) in agents.iter().enumerate() {
+                let w = workers(agent).await;
+                let want = if i == leader { cpus * 3 / 4 } else { cpus };
+                ok &= w.len() == cpus && w.iter().filter(|s| **s == paused).count() == want;
+            }
+            if ok {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("followers pause every worker, the leader its share");
+    stop_all(agents).await;
+}
