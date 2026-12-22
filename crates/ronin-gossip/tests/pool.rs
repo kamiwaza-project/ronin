@@ -217,12 +217,34 @@ async fn a_non_server_is_refused() {
             .contains("member 'client.global' is not a server"),
         "{err}"
     );
-    // Not `members()`: the client still gossips its `alive` to the server, which kiyome-gossip
-    // v0.6.0 does not check (see the merge check in lib.rs).
     let servers = a.servers();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].0.name, "a.global");
     a.shutdown().await;
+    client.shutdown().await;
+}
+
+// req: WIRE-003
+#[tokio::test]
+async fn a_gossiped_non_server_never_reaches_members() {
+    let a = start("a", None).await;
+    let b = start("b", None).await;
+    b.join(&[a.local_addr().to_string()]).await.unwrap();
+    let (client, _) = client_pool().await;
+    // The client's own join may be refused by A's check; its `alive` still gossips on.
+    let _ = client
+        .join(&[a.local_addr().to_string(), b.local_addr().to_string()])
+        .await;
+    // Both ends know each other, so the `alive` has had every chance to arrive.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    within_5s("B lists A", || {
+        b.members().iter().any(|m| m.name == "a.global")
+    })
+    .await;
+    assert!(b.members().iter().all(|m| m.name != "client.global"));
+    assert!(a.members().iter().all(|m| m.name != "client.global"));
+    a.shutdown().await;
+    b.shutdown().await;
     client.shutdown().await;
 }
 

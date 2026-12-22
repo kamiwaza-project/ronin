@@ -262,9 +262,6 @@ impl ServerPool {
         serf.name_conflict_resolution = true;
         serf.ignore_old_events_on_join = true;
         let mut pool_cfg = PoolConfig::new(memberlist, serf);
-        // shortcut: kiyome-gossip v0.6.0 runs the check on join push/pulls only, not on
-        // gossiped `alive`s as Serf v0.11.0's NotifyAlive does, so a refused non-server can
-        // still enter `members()` (never `servers()`); drop this note when kiyome checks alives.
         pool_cfg.merge_check = Some(Arc::new(|members: &[SerfMember]| {
             match members
                 .iter()
@@ -309,7 +306,8 @@ impl ServerPool {
         Ok(self.pool.force_leave(node, prune).await?)
     }
 
-    /// Every member, in name order.
+    /// Every member, in name order. The pool's merge check refuses a non-server on a join and
+    /// on a gossiped `alive`, so none is listed here; [`ServerPool::servers`] still filters.
     #[must_use]
     pub fn members(&self) -> Vec<SerfMember> {
         self.pool.members()
