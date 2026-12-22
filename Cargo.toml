@@ -15,16 +15,16 @@ publish = false
 # Versions follow docs/spec/09-dependencies.md (latest stable, DEP-1).
 [workspace.dependencies]
 # shared crates (ADR-0016); local work against a checkout uses a [patch] in .cargo/config.toml, never committed
-kiyome-core = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-codec = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-testkit = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-state = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-snapshot = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-raft = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-gossip = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
-kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
+kiyome-core = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-codec = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-testkit = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-gotypes = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-state = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-snapshot = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-raft = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-gossip = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
+kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.1" }
 
 # workspace crates
 ronin-cli = { path = "crates/ronin-cli" }
@@ -63,7 +63,7 @@ uuid = { version = "1.28.0", features = ["v4"] }
 # test
 assert_cmd = "2.2.2"
 # postcard bytes of the Raft log entry, at the version kiyome-raft uses (its log store encodes with it)
-postcard = { version = "1.2.0", features = ["use-std"] }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 predicates = "3.1.4"
 proptest = "1.12.0"
 # the TLS test server of ronin-api (spec 09 DEP-5; already locked through reqwest)
