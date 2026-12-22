@@ -3,7 +3,8 @@
 //!
 //! [`RaftLog`] proposes each write as an [`Entry`] stamped with this
 //! server's time. openraft keeps the log in a [`RedbLogStore`] and
-//! replicates it over [`StreamNetworkFactory`], and every server's
+//! replicates it over [`StreamNetworkFactory`], dialling each peer's RPC
+//! listener with [`RpcConnector`], and every server's
 //! [`Machine`] applies the committed entries. The writer waits for the
 //! outcome that the machine of its own server hands back.
 //!
@@ -37,13 +38,14 @@ use std::sync::Arc;
 
 use kiyome_core::{Clock, IdGen};
 use kiyome_raft::log_store::{RedbLogStore, StoreError};
-use kiyome_raft::network::{StreamNetworkFactory, TcpConnector};
+use kiyome_raft::network::StreamNetworkFactory;
 use kiyome_raft::openraft::error::{Fatal, InitializeError, RaftError};
 use kiyome_raft::openraft::{
     BasicNode, Config, ConfigError, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
     SnapshotPolicy,
 };
 use ronin_fsm::{ArchiveStateError, Limits};
+use ronin_rpc::RpcConnector;
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -207,7 +209,7 @@ impl RaftLog {
         let raft = Raft::new(
             cfg.node,
             Arc::new(config),
-            StreamNetworkFactory::new(TcpConnector),
+            StreamNetworkFactory::new(RpcConnector::default()),
             store,
             machine.clone(),
         )

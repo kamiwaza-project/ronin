@@ -1,6 +1,7 @@
 //! The Raft log: writes committed through openraft on redb and applied by
-//! the replicated state machine, on one server and on three over loopback
-//! (spec 05 §1, §2; RFT-002, RFT-003, FSM-2, STS-3).
+//! the replicated state machine, on one server and on three over the RPC
+//! listener on loopback (spec 05 §1, §2; RFT-002, RFT-003, WIRE-005, FSM-2,
+//! STS-3).
 
 #![allow(
     clippy::unwrap_used,
@@ -9,41 +10,49 @@
     clippy::indexing_slicing
 )] // test-only
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kiyome_core::Env;
-use kiyome_raft::network::serve;
-use kiyome_raft::openraft::{BasicNode, Raft, ServerState};
+use kiyome_raft::network::{Request, write_frame};
+use kiyome_raft::openraft::raft::VoteRequest;
+use kiyome_raft::openraft::{BasicNode, Raft, ServerState, Vote};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
+use ronin_rpc::RAFT_BYTE;
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{Log, LogError};
-use ronin_server::raft::{Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig};
+use ronin_server::raft::{
+    Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft,
+};
 use ronin_server::snapshot::RestoreError;
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
 use ronin_state::StateExt;
 use ronin_structs::Evaluation;
 use ronin_structs::variable::Items;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// How long a test waits for the group to get somewhere.
 const WAIT: Duration = Duration::from_secs(20);
 
-/// The Raft a loopback listener serves; `None` while the server is down.
-type Slot = Arc<Mutex<Option<Raft<TypeConfig>>>>;
+/// The RPC listener serving a server's Raft and the token that stops it;
+/// `None` while the server is down.
+type Serving = Mutex<Option<(CancellationToken, JoinHandle<()>)>>;
 
 /// One server: its log, data directory, address and own clock.
 struct Server {
     node: u64,
     dir: PathBuf,
     addr: String,
-    slot: Slot,
+    serving: Serving,
     policy: (u64, u64),
     /// The limits it reads snapshot archives within.
     limits: Limits,
@@ -53,42 +62,30 @@ struct Server {
     clock: Arc<FakeClock>,
 }
 
-/// A listener on `127.0.0.1:0` that serves what its slot holds.
-async fn listen() -> (String, Slot) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let slot: Slot = Arc::default();
-    let serving = Arc::clone(&slot);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let raft = serving.lock().unwrap().clone();
-            if let Some(raft) = raft {
-                tokio::spawn(async move {
-                    let _ = serve(&raft, stream).await;
-                });
-            }
-        }
-    });
-    (addr, slot)
+/// Serves `log`'s Raft on `listener` through the RPC listener.
+fn serve(listener: TcpListener, log: &RaftLog) -> Serving {
+    let stop = CancellationToken::new();
+    let task = serve_raft(listener, log.raft().clone(), stop.clone());
+    Mutex::new(Some((stop, task)))
 }
 
 impl Server {
     /// Server `node` over `dir`, snapshotting by `policy` (threshold,
     /// trailing logs), with a clock of its own time; node 1 bootstraps.
     async fn start(node: u64, dir: &Path, policy: (u64, u64)) -> Self {
-        let (addr, slot) = listen().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
         let clock = Arc::new(FakeClock::new(
             jiff::Timestamp::from_second(1_800_000_000 + i64::try_from(node).unwrap() * 1000)
                 .unwrap(),
         ));
         let limits = Limits::DEFAULT;
-        let (log, leadership, handle) =
-            open_log(node, dir, &addr, &slot, policy, limits, &clock).await;
+        let (log, leadership, handle) = open_log(node, dir, &addr, policy, limits, &clock).await;
         Self {
             node,
             dir: dir.to_path_buf(),
             addr,
-            slot,
+            serving: serve(listener, &log),
             policy,
             limits,
             log,
@@ -98,25 +95,31 @@ impl Server {
         }
     }
 
-    /// Shuts the server down; its listener drops what it accepts.
+    /// Shuts the server down, its listener first.
     async fn stop(&self) {
-        *self.slot.lock().unwrap() = None;
+        let serving = self.serving.lock().unwrap().take();
+        if let Some((stop, task)) = serving {
+            stop.cancel();
+            task.await.unwrap();
+        }
         self.log.shutdown().await;
     }
 
     /// Stops the server and opens it again over the same directory.
     async fn reopen(&mut self) {
         self.stop().await;
+        // The stopped listener freed the port; tokio binds with SO_REUSEADDR.
+        let listener = TcpListener::bind(&self.addr).await.unwrap();
         let (log, leadership, handle) = open_log(
             self.node,
             &self.dir,
             &self.addr,
-            &self.slot,
             self.policy,
             self.limits,
             &self.clock,
         )
         .await;
+        self.serving = serve(listener, &log);
         self.log = log;
         self.leadership = leadership;
         self.handle = handle;
@@ -149,7 +152,6 @@ async fn open_log(
     node: u64,
     dir: &Path,
     addr: &str,
-    slot: &Slot,
     (snapshot_threshold, trailing_logs): (u64, u64),
     limits: Limits,
     clock: &Arc<FakeClock>,
@@ -171,7 +173,6 @@ async fn open_log(
     )
     .await
     .unwrap();
-    *slot.lock().unwrap() = Some(log.raft().clone());
     (log, leadership, handle)
 }
 
@@ -403,8 +404,8 @@ async fn a_single_server_commits_and_answers() {
     assert_eq!(looped.await.unwrap(), Ok(()));
 }
 
-// req: RFT-002, RFT-003 (every server applies the same writes; a follower
-// sends the writer to the leader)
+// req: RFT-002, RFT-003 (every server applies the same writes over the RPC
+// listener; a follower sends the writer to the leader)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_servers_apply_the_same_writes() {
     let dirs = dirs();
@@ -455,6 +456,67 @@ async fn three_servers_apply_the_same_writes() {
         matches!(refused, Err(LogError::NotLeader(_))),
         "{refused:?}"
     );
+}
+
+/// Sends a Raft vote request to `addr` behind `byte`; the reply bytes.
+async fn ask(addr: &str, byte: u8) -> io::Result<Vec<u8>> {
+    let mut frame = vec![byte];
+    let vote = VoteRequest::new(Vote::new(0, 9), None);
+    write_frame(&mut frame, &Request::<TypeConfig>::Vote(vote)).await?;
+    let mut conn = TcpStream::connect(addr).await?;
+    conn.write_all(&frame).await?;
+    let mut reply = Vec::new();
+    conn.read_to_end(&mut reply).await.map(|_| reply)
+}
+
+/// The listener closed the connection without a reply. Closing with the
+/// frame unread may reset the connection instead of ending it.
+fn assert_unanswered(asked: io::Result<Vec<u8>>) {
+    match asked {
+        Ok(reply) => assert!(reply.is_empty(), "{reply:?}"),
+        Err(e) => assert!(
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+            ),
+            "{e}"
+        ),
+    }
+}
+
+// req: WIRE-005 (the RPC listener serves Raft only behind ronin's own
+// preamble byte: any other byte is closed unanswered)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_preamble_byte_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let answered = ask(&s.addr, RAFT_BYTE).await.unwrap();
+    assert!(!answered.is_empty(), "ronin's byte gets a vote reply");
+    assert_unanswered(ask(&s.addr, 0x06).await);
+}
+
+// req: WIRE-005 (one address holds at most 256 open RPC connections; a
+// slot frees when its connection closes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_address_holds_at_most_256_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let mut held = Vec::new();
+    for _ in 0..256 {
+        held.push(TcpStream::connect(&s.addr).await.unwrap());
+    }
+    assert_unanswered(ask(&s.addr, RAFT_BYTE).await);
+    drop(held);
+    tokio::time::timeout(WAIT, async {
+        while !ask(&s.addr, RAFT_BYTE)
+            .await
+            .is_ok_and(|reply| !reply.is_empty())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 // req: RFT-003 (a log that cannot open says why)

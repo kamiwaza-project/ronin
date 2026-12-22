@@ -24,6 +24,7 @@ kiyome-state = { git = "https://github.com/kiyome-project/kiyome-crates", tag = 
 kiyome-snapshot = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.7.0" }
 kiyome-raft = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.7.0" }
 kiyome-gossip = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.7.0" }
+kiyome-rpc = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.7.0" }
 kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.7.0" }
 
 # workspace crates
@@ -37,6 +38,7 @@ ronin-server = { path = "crates/ronin-server" }
 ronin-jobspec = { path = "crates/ronin-jobspec" }
 ronin-http = { path = "crates/ronin-http" }
 ronin-gossip = { path = "crates/ronin-gossip" }
+ronin-rpc = { path = "crates/ronin-rpc" }
 
 # runtime
 anyhow = "1.0.104"
