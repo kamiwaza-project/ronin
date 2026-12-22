@@ -7,8 +7,8 @@ use std::io::Write;
 use serde_json::Value;
 
 use super::{
-    ERR_ONE_ARG, Env, ServerForceLeaveArgs, ServerJoinArgs, ServerMembersArgs, cell, connect,
-    finish, formatted, get_value,
+    ERR_ONE_ARG, Env, ServerForceLeaveArgs, ServerJoinArgs, ServerMembersArgs, answer, cell,
+    connect, finish, formatted, get_value,
 };
 use crate::output::{columns, format_flags};
 use crate::report;
@@ -172,9 +172,12 @@ pub fn server_join(
         Err(e) => return report(err, &e),
     };
     let query: Vec<(&str, String)> = a.args.iter().map(|x| ("address", x.clone())).collect();
-    let answer = match rt.block_on(client.put("/v1/agent/join", &query, None)) {
-        Ok(r) => serde_json::from_slice::<Value>(&r.body).unwrap_or_default(),
-        Err(e) => return report(err, &format!("{ERR_JOINING} {e}")),
+    let answer = match answer(
+        rt.block_on(client.put("/v1/agent/join", &query, None)),
+        ERR_JOINING,
+    ) {
+        Ok(v) => v,
+        Err(e) => return report(err, &e),
     };
     let error = cell(&answer, "error");
     if !error.is_empty() {
@@ -419,6 +422,10 @@ mod tests {
             args: vec!["10.0.0.1".into(), "10.0.0.2:4648".into()],
             ..ServerJoinArgs::default()
         };
+        // A 200 answer that is no JSON is an error, not a join.
+        let (code, out, err) = run(server_join, &a, vec!["no json"]);
+        assert_eq!((code, out.as_str()), (1, ""));
+        assert!(err.starts_with(&format!("{ERR_JOINING} ")), "{err}");
         assert_eq!(
             run(
                 server_join,
