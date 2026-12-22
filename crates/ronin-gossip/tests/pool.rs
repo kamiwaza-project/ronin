@@ -38,6 +38,7 @@ fn tags(region: &str, id: &str) -> ServerTags {
         expect: 1,
         bootstrap: true,
         ronin: None,
+        raft: false,
     }
 }
 
@@ -87,6 +88,11 @@ fn server_tags_round_trip() {
             ronin: Some(1),
             ..tags("global", "id")
         },
+        ServerTags {
+            ronin: Some(1),
+            raft: true,
+            ..tags("global", "id")
+        },
     ] {
         let map = t.to_map();
         assert_eq!(ServerTags::parse(&map), Some(t.clone()));
@@ -125,6 +131,15 @@ fn the_ronin_marker_tag() {
     let mut m = marked.to_map();
     m.insert("ronin".into(), "x".into());
     assert_eq!(ServerTags::parse(&m).unwrap().ronin, None);
+    // `ronin_raft=1` once its Raft is initialized; written only then.
+    assert!(!marked.to_map().contains_key("ronin_raft"));
+    let raft = ServerTags {
+        raft: true,
+        ..marked
+    };
+    assert_eq!(raft.to_map()["ronin_raft"], "1");
+    m.insert("ronin_raft".into(), "0".into());
+    assert!(!ServerTags::parse(&m).unwrap().raft);
 }
 
 // req: RFT-002 (a peer's Raft ID is its agent UUID's first 8 bytes,
@@ -161,6 +176,16 @@ async fn two_pools_join_and_see_each_others_tags() {
     assert_eq!(member.addr, b.local_addr());
     assert_eq!(status_name(&member.status), "alive");
     assert_eq!(member.vsn, Vsn([1, 5, 2, 2, 5, 4]));
+    // New tags reach the peer.
+    let raft = ServerTags {
+        raft: true,
+        ..config("b", None).tags
+    };
+    b.set_tags(&raft).await.unwrap();
+    within_5s("a sees b's new tags", || {
+        a.servers().iter().any(|(_, t)| *t == raft)
+    })
+    .await;
     a.shutdown().await;
     b.shutdown().await;
 }

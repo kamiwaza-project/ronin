@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use kiyome_raft::openraft::BasicNode;
 use ronin::agent::{Agent, Ports};
-use ronin::cluster::{Reconcile, bootstrapper, candidates, foreign, plan_reconcile};
+use ronin::cluster::{Reconcile, bootstrapper, candidates, foreign, formed_group, plan_reconcile};
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -48,6 +48,7 @@ fn tags(id: Uuid, region: &str, ronin: Option<u32>, port: u16) -> ServerTags {
         expect: 3,
         bootstrap: false,
         ronin,
+        raft: false,
     }
 }
 
@@ -157,13 +158,43 @@ async fn foreign_servers_are_named() {
 #[test]
 fn only_the_lowest_bootstraps_once_enough_are_there() {
     let three = [(1, node(1)), (4, node(4)), (9, node(9))];
-    assert_eq!(bootstrapper(&three, 1, 4), None);
-    assert_eq!(bootstrapper(&three, 4, 3), None);
-    assert_eq!(bootstrapper(&three[1..], 1, 2), None, "not a candidate");
+    assert_eq!(bootstrapper(&three, 1, 4, false), None);
+    assert_eq!(bootstrapper(&three, 4, 3, false), None);
+    assert_eq!(
+        bootstrapper(&three[1..], 1, 2, false),
+        None,
+        "not a candidate"
+    );
     let all: BTreeMap<u64, BasicNode> = three.iter().cloned().collect();
-    assert_eq!(bootstrapper(&three, 1, 3), Some(all.clone()));
-    assert_eq!(bootstrapper(&three, 1, 2), Some(all));
-    assert_eq!(bootstrapper(&[], 1, 0), None);
+    assert_eq!(bootstrapper(&three, 1, 3, false), Some(all.clone()));
+    assert_eq!(bootstrapper(&three, 1, 2, false), Some(all));
+    assert_eq!(bootstrapper(&[], 1, 0, false), None);
+    assert_eq!(bootstrapper(&three, 1, 3, true), None, "a group formed");
+}
+
+// req: RFT-004 (a group has formed once an alive ronin server of our region
+// gossips that its Raft is initialized)
+#[tokio::test]
+async fn a_formed_group_is_seen_in_the_tags() {
+    let t = template().await;
+    let alive = MemberStatus::Alive;
+    let raft = |region: &str, ronin| ServerTags {
+        raft: true,
+        ..tags(uuid(3), region, ronin, 3)
+    };
+    let fresh = server(&t, "a", alive, tags(uuid(5), "global", Some(1), 5));
+    assert!(!formed_group(std::slice::from_ref(&fresh), "global"));
+    for (other, formed) in [
+        (server(&t, "b", alive, raft("global", Some(1))), true),
+        (server(&t, "b", alive, raft("eu", Some(1))), false),
+        (
+            server(&t, "b", MemberStatus::Left, raft("global", Some(1))),
+            false,
+        ),
+        (server(&t, "b", alive, raft("global", None)), false),
+    ] {
+        assert_eq!(formed_group(&[fresh.clone(), other], "global"), formed);
+    }
 }
 
 // req: RFT-004 (the leader adds missing candidates and removes left
@@ -456,12 +487,59 @@ async fn an_unreachable_ronin_server_is_not_made_a_voter() {
     let (_dirs, agents) = three().await;
     let refs: Vec<&Agent> = agents.iter().collect();
     let leader = formed(&refs, 15).await;
+    let id = Uuid::new_v4();
+    let ghost = ghost(&agents, leader, id).await;
+    let learner = serde_json::json!(raft_id(&id).to_string());
+    // Past the 10 s catch-up bound.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let config = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
+    let ghost_server = config["Servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["ID"] == learner)
+        .unwrap()
+        .clone();
+    assert_eq!(ghost_server["Voter"], false, "{config}");
+    formed(&refs, 1).await;
+    register(&agents[leader], "still-committing").await;
+    ghost.shutdown().await;
+    stop_all(agents).await;
+}
+
+/// Waits up to 10 s until `agent` lists every one of `names` with the tag
+/// `ronin_raft=1`.
+async fn announced(agent: &Agent, names: &[&str]) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let v = json_at(agent, "/v1/agent/members").await;
+            let marked = v["Members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["Tags"]["ronin_raft"] == "1")
+                .filter_map(|m| m["Name"].as_str())
+                .filter(|n| names.contains(n))
+                .count();
+            if marked == names.len() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the group announces itself in its tags");
+}
+
+/// Joins a ronin-tagged member whose RPC port is closed to `agents[leader]`,
+/// and waits until the leader adds it as a learner: from then on, each of
+/// the leader's reconciles waits for it to catch up, up to 10 s.
+async fn ghost(agents: &[Agent], leader: usize, id: Uuid) -> ServerPool {
     let closed = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let id = Uuid::new_v4();
     let ghost = raw_pool("ghost.global", tags(id, "global", Some(1), closed)).await;
     ghost
         .join(&[agents[leader].serf_addr().to_string()])
@@ -484,19 +562,50 @@ async fn an_unreachable_ronin_server_is_not_made_a_voter() {
     })
     .await
     .expect("the leader adds it as a learner");
-    // Past the 10 s catch-up bound.
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    let config = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
-    let ghost_server = config["Servers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["ID"] == learner)
-        .unwrap()
-        .clone();
-    assert_eq!(ghost_server["Voter"], false, "{config}");
-    formed(&refs, 1).await;
-    register(&agents[leader], "still-committing").await;
+    ghost
+}
+
+// req: RFT-004 (a server started later with the same -bootstrap-expect and
+// the lowest Raft ID joins the formed group; it never starts a second one,
+// even while the leader is slow to add it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_server_with_bootstrap_expect_joins_instead_of_bootstrapping() {
+    use kiyome_raft::openraft::ServerState;
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    announced(&agents[0], &["a.global", "b.global", "c.global"]).await;
+    // The leader's reconcile is busy with the ghost, highest Raft ID, for up
+    // to 10 s: the late server sees the group long before it is added.
+    let ghost = ghost(&agents, leader, Uuid::from_u64_pair(u64::MAX, 1)).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("server")).unwrap();
+    let lowest = Uuid::from_u64_pair(1, 1);
+    std::fs::write(dir.path().join("server/node-id"), lowest.to_string()).unwrap();
+    let late = Agent::start(
+        &args("d", dir.path(), Some(agents[leader].serf_addr())),
+        Ports::ephemeral(),
+        rng(),
+    )
+    .await
+    .unwrap();
+    // Its Raft never campaigns: one that initialized a group of its own would.
+    let mut metrics = late.raft_log().raft().metrics();
+    let campaigned = tokio::spawn(async move {
+        loop {
+            let state = metrics.borrow_and_update().state;
+            if matches!(state, ServerState::Candidate | ServerState::Leader) {
+                return state;
+            }
+            if metrics.changed().await.is_err() {
+                return state;
+            }
+        }
+    });
+    agents.push(late);
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    assert!(!campaigned.is_finished(), "{:?}", campaigned.await);
+    campaigned.abort();
+    announced(&agents[leader], &["d.global"]).await;
     ghost.shutdown().await;
     stop_all(agents).await;
 }

@@ -10,6 +10,9 @@
 //!   expects peers (`-bootstrap-expect` above 0), the lowest of at least
 //!   that many candidates initializes the group with all of them
 //!   ([`bootstrapper`]). A restart with existing state never bootstraps.
+//!   Once its Raft is initialized, a server gossips `ronin_raft=1`; while a
+//!   candidate does, a group has formed and nobody bootstraps another: a
+//!   server started later waits for the leader to add it.
 //! - **Reconcile.** While this server leads, it adds every candidate that
 //!   is no voter as a learner, then as a voter, and removes every voter
 //!   whose member `left`, except itself ([`plan_reconcile`]). A `failed`
@@ -50,9 +53,7 @@ fn id_of(tags: &ServerTags) -> Option<u64> {
 /// ID.
 #[must_use]
 pub fn candidates(servers: &[(SerfMember, ServerTags)], region: &str) -> Vec<(u64, BasicNode)> {
-    let mut found: Vec<(u64, BasicNode)> = servers
-        .iter()
-        .filter(|(m, t)| m.status == MemberStatus::Alive && t.region == region && t.ronin.is_some())
+    let mut found: Vec<(u64, BasicNode)> = eligible(servers, region)
         .filter_map(|(_, t)| {
             let addr = SocketAddr::new(t.rpc_addr, t.port).to_string();
             id_of(t).map(|id| (id, BasicNode::new(addr)))
@@ -73,16 +74,36 @@ pub fn foreign(servers: &[(SerfMember, ServerTags)], region: &str) -> Vec<String
         .collect()
 }
 
+/// The tags of the alive ronin servers of `region` among `servers`.
+fn eligible<'a>(
+    servers: &'a [(SerfMember, ServerTags)],
+    region: &'a str,
+) -> impl Iterator<Item = &'a (SerfMember, ServerTags)> {
+    servers.iter().filter(move |(m, t)| {
+        m.status == MemberStatus::Alive && t.region == region && t.ronin.is_some()
+    })
+}
+
+/// Whether a group has formed among `servers` of `region`: a candidate
+/// gossips `ronin_raft=1`, so its Raft is initialized.
+#[must_use]
+pub fn formed_group(servers: &[(SerfMember, ServerTags)], region: &str) -> bool {
+    eligible(servers, region).any(|(_, t)| t.raft)
+}
+
 /// The group server `me` initializes: all `candidates` (sorted by ID), once
-/// they are at least `expect` and `me` is the lowest; `None` otherwise.
+/// they are at least `expect` and `me` is the lowest, unless a group has
+/// `formed` already ([`formed_group`]): a server started later then waits
+/// to be added; `None` otherwise.
 #[must_use]
 pub fn bootstrapper(
     candidates: &[(u64, BasicNode)],
     me: u64,
     expect: u32,
+    formed: bool,
 ) -> Option<BTreeMap<u64, BasicNode>> {
     let enough = candidates.len() >= usize::try_from(expect).unwrap_or(usize::MAX);
-    (enough && candidates.first().is_some_and(|(id, _)| *id == me))
+    (!formed && enough && candidates.first().is_some_and(|(id, _)| *id == me))
         .then(|| candidates.iter().cloned().collect())
 }
 
@@ -176,11 +197,25 @@ pub async fn run_cluster(
         // A pool that is gone has no servers: the agent is stopping.
         let servers = pool.upgrade().map(|p| p.servers()).unwrap_or_default();
         let work = async {
+            let initialized = log.raft().is_initialized().await.ok();
+            // Once initialized, it gossips that its group formed (`ronin_raft=1`).
+            let unmarked = servers
+                .iter()
+                .find(|(_, t)| id_of(t) == Some(me) && !t.raft && initialized == Some(true));
+            if let (Some((_, own)), Some(pool)) = (unmarked, pool.upgrade()) {
+                let tags = ServerTags {
+                    raft: true,
+                    ..own.clone()
+                };
+                let done = pool.set_tags(&tags).await.map_err(anyhow::Error::from);
+                reported.report(me, "announcing", done);
+            }
             if leadership.borrow().is_some() {
                 reconcile(&log, &servers, &region, me, &mut reported).await;
-            } else if expect > 0 && !log.raft().is_initialized().await.unwrap_or(true) {
+            } else if expect > 0 && initialized == Some(false) {
                 let cands = candidates(&servers, &region);
-                if let Some(members) = bootstrapper(&cands, me, expect) {
+                let formed = formed_group(&servers, &region);
+                if let Some(members) = bootstrapper(&cands, me, expect, formed) {
                     let done = log.raft().initialize(members).await;
                     let done = done.map(drop).map_err(anyhow::Error::from);
                     reported.report(me, "bootstrapping with", done);

@@ -92,6 +92,9 @@ pub struct ServerTags {
     pub bootstrap: bool,
     /// `ronin`, the Raft log format version only ronin servers write (ADR-0017).
     pub ronin: Option<u32>,
+    /// `ronin_raft=1`: this ronin server's Raft is initialized, so its group has formed
+    /// (raft cluster plan, pre-review fix).
+    pub raft: bool,
 }
 
 /// A server's Raft node ID: the first 8 bytes of its agent UUID, big-endian, so every peer
@@ -130,6 +133,9 @@ impl ServerTags {
         if let Some(v) = self.ronin {
             m.insert("ronin".into(), v.to_string());
         }
+        if self.raft {
+            m.insert("ronin_raft".into(), "1".into());
+        }
         m
     }
 
@@ -153,6 +159,7 @@ impl ServerTags {
             expect: tags.get("expect")?.parse().ok()?,
             bootstrap: tags.get("bootstrap").is_some_and(|v| v == "1"),
             ronin: tags.get("ronin").and_then(|v| v.parse().ok()),
+            raft: tags.get("ronin_raft").is_some_and(|v| v == "1"),
         })
     }
 }
@@ -366,6 +373,14 @@ impl ServerPool {
             .into_iter()
             .filter_map(|m| ServerTags::parse(&m.tags).map(|t| (m, t)))
             .collect()
+    }
+
+    /// Gossips `tags` as this member's new tags.
+    ///
+    /// # Errors
+    /// [`GossipError::Pool`] as kiyome's `Pool::set_tags`.
+    pub async fn set_tags(&self, tags: &ServerTags) -> Result<(), GossipError> {
+        Ok(self.pool.set_tags(tags.to_map()).await?)
     }
 
     /// Stops the pool and waits for it; call [`ServerPool::leave`] first to leave.

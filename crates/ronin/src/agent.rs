@@ -229,6 +229,7 @@ async fn start_pool(
                 expect,
                 bootstrap: expect == 1,
                 ronin: (!agent.dev).then_some(RONIN_TAG),
+                raft: false,
             },
             key,
         },
@@ -487,12 +488,7 @@ impl Agent {
         );
         let leader_handle = handle.clone();
         let workers = WorkerPool::start(
-            // A server that leads already, as a dev agent always does,
-            // pauses its share from the start (plan Q123).
-            &WorkerConfig {
-                leading: following.borrow().is_some(),
-                ..WorkerConfig::default()
-            },
+            &WorkerConfig::default(),
             WorkerDeps {
                 source: Arc::new(handle),
                 processor: Arc::new(processor),
@@ -502,6 +498,8 @@ impl Agent {
             },
             supervisor.child("workers"),
         );
+        // At once: a leader, as a dev agent always is, pauses its share (plan
+        // Q123), a follower every worker (plan Q12).
         workers.follow(following);
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
         let cluster = Arc::new(RaftCluster {
