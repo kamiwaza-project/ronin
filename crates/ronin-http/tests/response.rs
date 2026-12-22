@@ -212,6 +212,54 @@ async fn a_failed_task_is_a_500() {
     assert_eq!(text(r).await, ronin_http::response::ERR_INTERNAL);
 }
 
+// req: API-003 (a write without a leader is the 500 `No cluster leader`)
+#[tokio::test]
+async fn a_write_without_a_leader_is_a_500() {
+    use std::sync::Arc;
+    let store = ronin_state::StateStore::new();
+    let api = ronin_http::Api {
+        log: Arc::new(LeaderlessLog(store.reader())),
+        region: "global".into(),
+        clock: Arc::new(kiyome_testkit::FakeClock::new(jiff::Timestamp::UNIX_EPOCH)),
+        rng: Arc::new(kiyome_testkit::SeededRng::new(1)),
+        ids: Arc::new(kiyome_testkit::SeqIdGen::default()),
+        cluster: Arc::new(ronin_http::StaticCluster::default()),
+        leader: None,
+        agent: std::sync::Arc::default(),
+        schedulers: Arc::new(ronin_http::NoSchedulers),
+    };
+    let r = ronin_http::router(api)
+        .oneshot(
+            Request::put("/v1/system/reconcile/summaries")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(text(r).await, ronin_http::job_routes::ERR_NO_LEADER);
+}
+
+/// A log on a server that does not lead.
+#[derive(Debug)]
+struct LeaderlessLog(ronin_state::StateReader);
+
+impl ronin_server::log::Log for LeaderlessLog {
+    fn write(
+        &self,
+        _: ronin_server::commit::Write,
+    ) -> ronin_server::worker::BoxFuture<
+        '_,
+        Result<(u64, ronin_server::commit::Applied), ronin_server::log::LogError>,
+    > {
+        Box::pin(async { Err(ronin_server::log::LogError::NotLeader(String::new())) })
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        self.0.clone()
+    }
+}
+
 /// A log over a store the test writes itself.
 #[derive(Debug)]
 struct ReadOnlyLog(ronin_state::StateReader);

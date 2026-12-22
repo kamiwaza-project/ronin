@@ -1,13 +1,14 @@
 //! The log writes go through (spec 05 §2; jobs HTTP API plan Q31).
 //!
-//! [`Log`] is what the API and the leader write through. [`LocalLog`] is
-//! the in-memory log of a dev agent: it owns the state store, applies each
+//! [`Log`] is what the API and the leader write through. The agent's log
+//! is the Raft log ([`RaftLog`](crate::raft::RaftLog)). [`LocalLog`] is the
+//! in-memory log tests build cheaply: it owns the state store, applies each
 //! write with [`commit::apply`] at the state's index + 1, one at a time, and
 //! reports it to the leader with [`commit::report`] before the next write,
 //! so the leader sees commits in index order. It plays the roles the
 //! runtime gives the Raft writer (taking the leader's outbox,
-//! [`LocalLog::run_outbox`]) and the FSM hook (reporting commits). A Raft
-//! log replaces it once the FSM message types are documented.
+//! [`LocalLog::run_outbox`]) and the state machine (reporting commits);
+//! both logs apply through the same functions.
 //!
 //! A write whose apply fails is not committed. The log halts (plan Q31,
 //! FSM-2) when a write from the leader's outbox fails, or when a server
@@ -77,7 +78,7 @@ pub const RESTORE_PANICKED: &str = "the snapshot decoding panicked";
 /// Why a log without a store refuses a restore.
 pub const NO_SNAPSHOTS: &str = "this log takes no snapshots";
 
-/// The in-memory log of a dev agent. See the module docs.
+/// The in-memory log of tests. See the module docs.
 #[derive(Debug)]
 pub struct LocalLog {
     store: Mutex<StateStore>,

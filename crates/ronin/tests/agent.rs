@@ -619,7 +619,7 @@ async fn a_job_without_nodes_blocks() {
 async fn a_halted_log_ends_the_agent() {
     let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
     let addr = agent.http_addr;
-    agent.local_log().halt("boom");
+    agent.raft_log().halt("boom");
     let ended = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         ronin::agent::serve_until(
@@ -1550,7 +1550,7 @@ async fn stop_ends_open_event_streams() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_halted_log_ends_open_event_streams() {
     let (agent, mut lines) = agent_with_a_stream().await;
-    agent.local_log().halt("boom");
+    agent.raft_log().halt("boom");
     let ended = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         ronin::agent::serve_until(
@@ -1655,5 +1655,118 @@ async fn scheduler_workers_over_a_socket() {
     assert_eq!(json(&request(addr, "GET", config, "").await), answer);
     let r = request(addr, "GET", "/v1/agent/schedulers", "").await;
     assert_eq!(json(&r)["schedulers"], serde_json::json!([]), "{r}");
+    agent.stop().await.unwrap();
+}
+
+/// `stats.raft` of `/v1/agent/self`.
+async fn raft_stats(addr: std::net::SocketAddr) -> serde_json::Value {
+    call(addr, "GET", "/v1/agent/self", "").await["stats"]["raft"].clone()
+}
+
+/// A `stats.raft` number.
+fn stat(raft: &serde_json::Value, key: &str) -> u64 {
+    raft[key].as_str().unwrap().parse().unwrap()
+}
+
+// req: RFT-003 (the dev agent's writes go through its Raft log on redb)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_dev_agent_writes_through_raft() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    let registered = call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    let index = registered["JobModifyIndex"].as_u64().unwrap();
+    let raft = raft_stats(addr).await;
+    assert_eq!(raft["logstore_backend"], "ronin-redb");
+    assert_eq!(raft["state"], "Leader");
+    assert!(stat(&raft, "applied_index") >= index, "{raft}");
+    agent.stop().await.unwrap();
+}
+
+// req: RFT-006 (agent/self reports Raft's own numbers)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_self_reports_raft_metrics() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    call(addr, "PUT", "/v1/jobs", &register_body()).await;
+    let raft = raft_stats(addr).await;
+    let log = agent.raft_log();
+    let m = log.raft().metrics().borrow().clone();
+    let last_log = log.raft().data_metrics().borrow().last_log;
+    let applied = m.last_applied.unwrap();
+    assert_eq!(stat(&raft, "term"), m.current_term);
+    assert_eq!(stat(&raft, "applied_index"), applied.index);
+    assert_eq!(stat(&raft, "commit_index"), applied.index);
+    assert_eq!(stat(&raft, "last_log_index"), last_log.unwrap().index);
+    assert_eq!(
+        stat(&raft, "last_log_term"),
+        last_log.unwrap().leader_id.term
+    );
+    assert_eq!(raft["num_peers"], "0");
+    let me = call(addr, "GET", "/v1/agent/members", "").await;
+    let id = me["Members"][0]["Tags"]["id"].as_str().unwrap();
+    assert_eq!(
+        raft["latest_configuration"],
+        format!("[{{Suffrage:Voter ID:{id} Address:127.0.0.1:4647}}]")
+    );
+    assert_eq!(
+        call(addr, "GET", "/v1/status/leader", "").await,
+        "127.0.0.1:4647"
+    );
+    agent.stop().await.unwrap();
+}
+
+// req: RFT-003 (03 §3: the agent stops its Raft and removes its data)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_stops_cleanly() {
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let dir = agent.data_dir().to_path_buf();
+    assert!(dir.join("server/raft.db").exists());
+    let log = agent.raft_log();
+    tokio::time::timeout(std::time::Duration::from_secs(5), agent.stop())
+        .await
+        .expect("the agent stops within 5 s")
+        .unwrap();
+    assert!(!dir.exists(), "the data directory is gone");
+    let m = log.raft().metrics().borrow().clone();
+    assert!(m.running_state.is_err(), "the Raft stopped");
+}
+
+// req: RFT-006 (another member shows in the configuration under its Raft
+// node ID; a learner is no voter and no peer)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_learner_shows_in_the_configuration() {
+    use kiyome_raft::openraft::BasicNode;
+    let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
+    let addr = agent.http_addr;
+    // Loopback, refused: nothing is replicated to it.
+    agent
+        .raft_log()
+        .raft()
+        .add_learner(2, BasicNode::new("127.0.0.1:1"), false)
+        .await
+        .unwrap();
+    let raft = call(addr, "GET", "/v1/operator/raft/configuration", "").await;
+    let learner = &raft["Servers"][1];
+    assert_eq!(
+        (&learner["ID"], &learner["Node"], &learner["Address"]),
+        (&"2".into(), &"127.0.0.1:1".into(), &"127.0.0.1:1".into())
+    );
+    assert_eq!(
+        (&learner["Voter"], &learner["Leader"]),
+        (&false.into(), &false.into())
+    );
+    let stats = raft_stats(addr).await;
+    assert_eq!(stats["num_peers"], "0");
+    assert!(
+        stats["latest_configuration"]
+            .as_str()
+            .unwrap()
+            .ends_with(" {Suffrage:Nonvoter ID:2 Address:127.0.0.1:1}]"),
+        "{stats}"
+    );
+    assert_eq!(
+        call(addr, "GET", "/v1/status/peers", "").await,
+        serde_json::json!(["127.0.0.1:4647"])
+    );
     agent.stop().await.unwrap();
 }

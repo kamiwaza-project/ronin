@@ -4,9 +4,9 @@
 
 | ID | Requirement |
 |---|---|
-| RFT-001 | Use `openraft` **0.9.x** (latest stable, 0.9.25 at time of writing). Moving to 0.10 when it goes GA requires an ADR plus the full chaos suite passing. |
+| RFT-001 | Use `openraft` **0.9.x** (latest stable, 0.9.26 at time of writing). Moving to 0.10 when it goes GA requires an ADR plus the full chaos suite passing. |
 | RFT-002 | `RaftNetwork` runs over `ronin-rpc` as a dedicated stream type (mTLS when TLS is enabled). AppendEntries batches are size-bounded. Snapshot transfer is streamed and chunked. |
-| RFT-003 | `RaftLogStorage` uses `redb`. `RaftStateMachine` delegates to `ronin-fsm`. Snapshots use the Nomad-compatible format (SNAP-*). |
+| RFT-003 | `RaftLogStorage` uses `redb`. `RaftStateMachine` is `ronin-server`'s `raft::Machine`; `ronin-fsm` keeps only the snapshot archive. Snapshots use the Nomad-compatible format (SNAP-*). |
 | RFT-004 | Membership: `bootstrap_expect`, `server_join` (with cloud auto-join providers), `operator raft remove-peer`, `transfer-leadership`, and non-voters are implemented on openraft's membership API. Joint consensus is internal. External APIs show Nomad's peer/suffrage view. |
 | RFT-005 | Autopilot-equivalent: server health (last contact, last index, term), `cleanup_dead_servers`, `last_contact_threshold`, `max_trailing_logs`, `server_stabilization_time`, plus `/v1/operator/autopilot/{configuration,health}`. |
 | RFT-006 | Raft protocol version and the `raft_logstore`/`raft_boltdb` settings are accepted and ignored with an info log. Raft details in `/v1/agent/self` report `ronin-redb`. |

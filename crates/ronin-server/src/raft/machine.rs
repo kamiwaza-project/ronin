@@ -178,6 +178,8 @@ pub struct Machine {
     leader: LeaderHandle,
     leadership: watch::Receiver<Leadership>,
     events: Arc<EventBroker>,
+    /// Follows the halt, for those that wait on it.
+    halts: watch::Sender<Option<String>>,
 }
 
 impl Machine {
@@ -216,6 +218,7 @@ impl Machine {
             leader,
             leadership,
             events,
+            halts: watch::Sender::new(None),
         };
         let mut loaded = Ok(());
         let mut unreadable = Vec::new();
@@ -251,6 +254,21 @@ impl Machine {
     #[must_use]
     pub fn halted(&self) -> Option<String> {
         lock(&self.inner).halt.clone()
+    }
+
+    /// Follows why the machine halted: `None` while it runs.
+    #[must_use]
+    pub fn halts(&self) -> watch::Receiver<Option<String>> {
+        self.halts.subscribe()
+    }
+
+    /// Publishes the halt of `inner` to [`Machine::halts`].
+    fn publish_halt(&self, inner: &Inner) {
+        self.halts.send_if_modified(|h| {
+            let changed = *h != inner.halt;
+            h.clone_from(&inner.halt);
+            changed
+        });
     }
 
     /// What a Raft index is added to for its state index.
@@ -392,6 +410,7 @@ impl Machine {
         if let Some(reason) = inner.halt.take() {
             inner.cleared = Some(reason);
         }
+        self.publish_halt(&inner);
         Ok(next_snapshot(&mut inner))
     }
 
@@ -564,10 +583,12 @@ impl RaftStateMachine<TypeConfig> for Machine {
         I::IntoIter: OptionalSend,
     {
         let mut inner = lock(&self.inner);
-        Ok(entries
+        let applied = entries
             .into_iter()
             .map(|e| self.apply_one(&mut inner, e))
-            .collect())
+            .collect();
+        self.publish_halt(&inner);
+        Ok(applied)
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {

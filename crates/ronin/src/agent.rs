@@ -2,18 +2,19 @@
 //! configuration docs; jobs HTTP API plan Q20–Q22).
 //!
 //! It serves the `/v1` routes on `<bind>:4646` (`bind` defaults to
-//! `127.0.0.1` in dev mode) over an in-memory state, and stops cleanly on
-//! SIGINT or SIGTERM. It runs a server: the leader, its scheduler workers
-//! and a local log the API writes through (plan Task 21). There is no RPC
-//! or Serf listener, no Raft and no client yet; the agent still reports
-//! itself as the leader at `<bind>:4647`, as Nomad's status sample shows a
-//! leader's RPC address, so that clients reading the status see one (plan
-//! Q21). Peers cannot join it. When the log halts (plan Q31), the agent
-//! stops and exits 1.
+//! `127.0.0.1` in dev mode), and stops cleanly on SIGINT or SIGTERM. It
+//! runs a server: the leader, its scheduler workers and a single-server
+//! Raft log the API writes through (RFT-003), kept in a temporary data
+//! directory that goes when the agent stops. There is no RPC or Serf
+//! listener and no client yet; the agent reports itself, Raft node 1, at
+//! `<bind>:4647`, as Nomad's status sample shows a leader's RPC address
+//! (plan Q21). Peers cannot join it. When the log or its state machine
+//! halts (plan Q31, FSM-2), the agent stops and exits 1.
 
 use std::future::Future;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -22,17 +23,17 @@ use ronin_cli::AgentArgs;
 use std::time::Duration;
 
 use kiyome_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
-use ronin_http::{
-    AgentInfo, Api, RaftServer, SchedulerSettings, SchedulerWorker, Schedulers, StaticCluster,
-    serve,
-};
-use ronin_server::log::{LocalLog, Log};
+use ronin_http::raft::RaftCluster;
+use ronin_http::{AgentInfo, Api, SchedulerSettings, SchedulerWorker, Schedulers, serve};
+use ronin_server::events::{BUFFER_FRAMES, EventBroker};
+use ronin_server::log::Log;
+use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig};
 use ronin_server::scheduler::SchedulerProcessor;
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
     Leader, LeaderConfig, LeaderHandle, Leadership, WorkerConfig, WorkerDeps, WorkerPool,
 };
-use ronin_state::StateStore;
+use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -49,27 +50,43 @@ pub const DEFAULT_REGION: &str = "global";
 /// The datacenter when none is given (configuration docs).
 pub const DEFAULT_DATACENTER: &str = "dc1";
 
-/// The dev agent's cluster: itself, its one Raft server, leading in term 1
-/// since now on `clock` (plan Q102).
-fn dev_cluster(
-    agent: &AgentInfo,
-    region: &str,
-    leader: String,
-    clock: &dyn Clock,
-) -> StaticCluster {
-    StaticCluster {
-        leader: leader.clone(),
-        peers: vec![leader.clone()],
-        servers: vec![RaftServer {
-            id: agent.agent_id.clone(),
-            name: format!("{}.{region}", agent.node_name),
-            address: leader,
-            leader: true,
-            voter: true,
-            term: 1,
-            stable_since: clock.now(),
-        }],
-    }
+/// The dev agent's Raft node ID (plan Q7).
+const NODE: u64 = 1;
+
+/// Opens the dev agent's log in `data_dir`: a single voter at `addr`
+/// reporting to `handle`, which dials nobody, so it needs no Raft listener
+/// (plan Q7). Returns once it leads, so the first request finds a leader.
+async fn open_log(
+    data_dir: &TempDir,
+    addr: String,
+    handle: &LeaderHandle,
+    clock: &Arc<dyn Clock>,
+    ids: &Arc<dyn IdGen>,
+) -> anyhow::Result<(Arc<RaftLog>, watch::Receiver<Leadership>)> {
+    let (log, leadership) = RaftLog::open(
+        RaftLogConfig {
+            data_dir: data_dir.path().to_path_buf(),
+            node: NODE,
+            addr,
+            bootstrap: true,
+            ..RaftLogConfig::default()
+        },
+        LogDeps {
+            leader: handle.clone(),
+            clock: Arc::clone(clock),
+            ids: Arc::clone(ids),
+            events: Arc::new(EventBroker::new(BUFFER_FRAMES)),
+            limits: ronin_fsm::Limits::DEFAULT,
+        },
+    )
+    .await
+    .context("opening the Raft log")?;
+    leadership
+        .clone()
+        .wait_for(Option::is_some)
+        .await
+        .context("the Raft log stopped before it led")?;
+    Ok((log, leadership))
 }
 
 /// What the agent routes report about this agent (plan Q98).
@@ -138,11 +155,12 @@ pub struct DevAgent {
     pub http_addr: SocketAddr,
     stop: oneshot::Sender<()>,
     server: JoinHandle<std::io::Result<()>>,
-    log: Arc<LocalLog>,
+    log: Arc<RaftLog>,
     supervisor: Supervisor,
     clock: Arc<dyn Clock>,
     _workers: Arc<tokio::sync::Mutex<WorkerPool>>,
-    _leadership: watch::Sender<Leadership>,
+    /// Where the log lives; dropped last.
+    data_dir: TempDir,
 }
 
 impl DevAgent {
@@ -150,7 +168,7 @@ impl DevAgent {
     /// a free port), scheduling with `rng`.
     ///
     /// # Errors
-    /// When the address cannot be bound.
+    /// When the address cannot be bound, or the log does not open.
     pub async fn start(
         args: &AgentArgs,
         http_port: u16,
@@ -168,24 +186,19 @@ impl DevAgent {
             .unwrap_or_else(|| DEFAULT_REGION.to_owned());
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
-        // The server: the leader (always leading), its runtime, the local
-        // log driving it, and the scheduler workers (plan Task 21).
+        // The server: the leader, its runtime, the Raft log driving it, and
+        // the scheduler workers (plan Task 21).
         let env = Env::new(Arc::clone(&clock), Arc::clone(&rng), Arc::clone(&ids));
         let handle = LeaderHandle::new(
             Leader::new(LeaderConfig::default(), &env),
             Arc::clone(&clock),
         );
-        // The built-in node pools are the first write (plan Q71).
-        let mut store = StateStore::new();
-        ronin_server::node_pools::bootstrap(&mut store);
-        let log = Arc::new(LocalLog::new(
-            store,
-            handle.clone(),
-            Arc::clone(&clock),
-            Arc::clone(&ids),
-        ));
+        let data_dir = tempfile::Builder::new()
+            .prefix("ronin-dev-")
+            .tempdir()
+            .context("creating the data directory")?;
+        let (log, leadership) = open_log(&data_dir, leader.clone(), &handle, &clock, &ids).await?;
         let supervisor = Supervisor::new("dev-agent");
-        let (lead, leadership) = watch::channel::<Leadership>(Some(1));
         let runtime = supervisor.spawn({
             let (handle, reader, sup) = (handle.clone(), log.reader(), supervisor.child("leader"));
             move |_| ronin_server::run(handle, reader, leadership, sup)
@@ -230,7 +243,12 @@ impl DevAgent {
         );
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
         let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
-        let cluster = Arc::new(dev_cluster(&agent, &region, leader, &*clock));
+        let cluster = Arc::new(RaftCluster {
+            log: Arc::clone(&log),
+            id: agent.agent_id.clone(),
+            name: format!("{}.{region}", agent.node_name),
+            since: clock.now(),
+        });
         let api = Api {
             log: Arc::clone(&log) as Arc<dyn Log>,
             region,
@@ -254,7 +272,7 @@ impl DevAgent {
             supervisor,
             clock,
             _workers: workers,
-            _leadership: lead,
+            data_dir,
         })
     }
 
@@ -264,15 +282,22 @@ impl DevAgent {
         Arc::clone(&self.log) as Arc<dyn Log>
     }
 
-    /// The local log itself (to halt it, and for the client RPC to come).
+    /// The Raft log itself (to halt it, and for the client RPC to come).
     #[must_use]
-    pub fn local_log(&self) -> Arc<LocalLog> {
+    pub fn raft_log(&self) -> Arc<RaftLog> {
         Arc::clone(&self.log)
     }
 
-    /// Stops the agent once requests in flight have finished. Open event
-    /// streams end first: their bodies never finish on their own, and the
-    /// server waits for every answer in flight.
+    /// The temporary directory the log lives in.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        self.data_dir.path()
+    }
+
+    /// Stops the agent once requests in flight have finished: the HTTP API,
+    /// then the server's tasks, then the Raft log; then removes the data
+    /// directory. Open event streams end first: their bodies never finish
+    /// on their own, and the server waits for every answer in flight.
     ///
     /// # Errors
     /// When the server failed.
@@ -289,6 +314,8 @@ impl DevAgent {
             .shutdown(&*self.clock, SHUTDOWN_GRACE)
             .await
             .map_err(anyhow::Error::from);
+        self.log.shutdown().await;
+        drop(self.data_dir);
         served.and(stopped)
     }
 }
@@ -359,7 +386,8 @@ pub async fn run_until(
     )
 }
 
-/// Serves with `agent` until `shutdown` completes or its log halts, then
+/// Serves with `agent` until `shutdown` completes or its log or state
+/// machine halts, then
 /// stops it; while it waits for requests in flight, `force` ends it at
 /// once ([`ERR_FORCED`]).
 ///
@@ -370,7 +398,7 @@ pub async fn serve_until(
     shutdown: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
     force: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
 ) -> anyhow::Result<()> {
-    let log = agent.local_log();
+    let log = agent.raft_log();
     let halted = tokio::select! {
         () = shutdown => None,
         reason = log.halted() => Some(reason),

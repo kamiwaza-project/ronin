@@ -14,7 +14,7 @@ unsu, a Consul reimplementation, needs much of what ronin has built and gated: t
 
 ronin takes its protocol-neutral code from [kiyome-crates](https://github.com/kiyome-project/kiyome-crates):
 
-- `ronin-core`, `ronin-codec`, `ronin-testkit` and `ronin-raft` became `kiyome-core`, `kiyome-codec`, `kiyome-testkit` and `kiyome-raft` (not yet a dependency; added when ronin wires Raft); the Go value semantics and the duration format of `ronin-structs` became `kiyome-gotypes`, its filter expressions `kiyome-bexpr`. `ronin-structs` re-exports them as `go`, `duration` and `filter`, so paths inside ronin stay the same.
+- `ronin-core`, `ronin-codec`, `ronin-testkit` and `ronin-raft` became `kiyome-core`, `kiyome-codec`, `kiyome-testkit` and `kiyome-raft` (a dependency since ronin's agent runs on Raft); the Go value semantics and the duration format of `ronin-structs` became `kiyome-gotypes`, its filter expressions `kiyome-bexpr`. `ronin-structs` re-exports them as `go`, `duration` and `filter`, so paths inside ronin stay the same.
 - The repository gates (layers, coverage-gate, exemptions, trace, similarity, mutation-score, ui-vendor, schema-check, structs-gen, fixtures record/diff) are `kiyome-xtask`, configured by `xtask.toml`. ronin's `xtask` binary keeps the ronin-only commands (`gotemplate-golden`, `fixtures cli-proxy|cli-plan|cli-assemble`, and `structs-gen`, which applies ronin's field type overrides to the shared generator's output) and hands everything else to `kiyome_xtask::run`.
 - The dev image is `ghcr.io/kiyome-project/kiyome-dev`, built and signed in kiyome-crates. `dev` and `devenv/tools.toml` are byte-identical copies from kiyome-crates; product values live in `devenv/dev.conf`.
 

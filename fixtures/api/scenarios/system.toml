@@ -447,6 +447,7 @@ expect_status = 200
 name = "sj-versions"
 path = "/v1/job/sj/versions"
 expect_status = 200
+wait = { pointer = "/Versions/0/Status", equals = "dead", attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "sj-blocking"

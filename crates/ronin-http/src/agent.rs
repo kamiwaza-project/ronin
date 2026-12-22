@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::Api;
+use crate::{Api, RaftStats};
 
 /// The Nomad version ronin reports (OQ-03's proposed default).
 pub const COMPAT_VERSION: &str = "2.0.7";
@@ -106,39 +106,56 @@ fn go_arch() -> &'static str {
     }
 }
 
-/// `stats` of `agent/self`: `nomad`, `raft` and `runtime` (plan Q98).
+/// `stats.raft` without a Raft log: one leading server in term 1 at the
+/// state's index (plan Q98).
+fn state_raft_stats(api: &Api, leader: &str) -> RaftStats {
+    let index = api.reader().snapshot().index();
+    RaftStats {
+        state: "Leader".into(),
+        term: 1,
+        last_log_index: index,
+        last_log_term: 1,
+        commit_index: index,
+        applied_index: index,
+        num_peers: 0,
+        latest_configuration: format!(
+            "[{{Suffrage:Voter ID:{} Address:{leader}}}]",
+            api.agent.agent_id
+        ),
+    }
+}
+
+/// `stats` of `agent/self`: `nomad`, `raft` and `runtime` (plan Q98);
+/// `raft` from the Raft log's metrics where there is one (RFT-006).
 fn stats(api: &Api) -> Value {
-    let index = api.reader().snapshot().index().to_string();
     let leader = api.cluster.leader();
     let cpus = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .to_string();
+    let (r, backend) = api.cluster.raft_stats().map_or_else(
+        || (state_raft_stats(api, &leader), "ronin-memory"),
+        |r| (r, "ronin-redb"),
+    );
     let raft: Map<String, Value> = [
-        ("applied_index", index.clone()),
-        ("commit_index", index.clone()),
+        ("applied_index", r.applied_index.to_string()),
+        ("commit_index", r.commit_index.to_string()),
         ("fsm_pending", "0".into()),
         ("last_contact", "0".into()),
-        ("last_log_index", index),
-        ("last_log_term", "1".into()),
+        ("last_log_index", r.last_log_index.to_string()),
+        ("last_log_term", r.last_log_term.to_string()),
         ("last_snapshot_index", "0".into()),
         ("last_snapshot_term", "0".into()),
-        (
-            "latest_configuration",
-            format!(
-                "[{{Suffrage:Voter ID:{} Address:{leader}}}]",
-                api.agent.agent_id
-            ),
-        ),
+        ("latest_configuration", r.latest_configuration),
         ("latest_configuration_index", "0".into()),
-        ("logstore_backend", "ronin-memory".into()),
-        ("num_peers", "0".into()),
+        ("logstore_backend", backend.into()),
+        ("num_peers", r.num_peers.to_string()),
         ("protocol_version", "3".into()),
         ("protocol_version_max", "3".into()),
         ("protocol_version_min", "0".into()),
         ("snapshot_version_max", "1".into()),
         ("snapshot_version_min", "0".into()),
-        ("state", "Leader".into()),
-        ("term", "1".into()),
+        ("state", r.state),
+        ("term", r.term.to_string()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), Value::String(v)))

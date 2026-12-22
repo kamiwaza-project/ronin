@@ -218,6 +218,32 @@ pub trait ClusterStatus: Send + Sync + Debug {
     fn peers(&self) -> Vec<String>;
     /// The servers of the Raft configuration.
     fn servers(&self) -> Vec<RaftServer>;
+    /// Raft's numbers for `agent/self`; `None` without a Raft log, when
+    /// they come from the state (RFT-006).
+    fn raft_stats(&self) -> Option<RaftStats> {
+        None
+    }
+}
+
+/// Raft's numbers as `agent/self` reports them in `stats.raft` (RFT-006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RaftStats {
+    /// `Leader`, `Follower`, `Candidate` or `Shutdown`.
+    pub state: String,
+    /// The current term.
+    pub term: u64,
+    /// The last entry in the log.
+    pub last_log_index: u64,
+    /// Its term.
+    pub last_log_term: u64,
+    /// The last committed entry.
+    pub commit_index: u64,
+    /// The last applied entry.
+    pub applied_index: u64,
+    /// The other voters.
+    pub num_peers: usize,
+    /// The servers, as `[{Suffrage:Voter ID:<id> Address:<addr>} …]`.
+    pub latest_configuration: String,
 }
 
 /// A [`ClusterStatus`] that does not change.

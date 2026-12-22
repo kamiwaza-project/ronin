@@ -12,7 +12,9 @@
 //!   the bootstrapping one, so all of them apply the same entries to the
 //!   same state.
 //! - **Leadership.** The watch [`RaftLog::open`] returns reads `Some(term)`
-//!   while openraft's metrics show this server leading, `None` otherwise.
+//!   while openraft's metrics show this server leading and having applied
+//!   the first entry of its term, so the leader starts from every earlier
+//!   commit; `None` otherwise.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -23,7 +25,9 @@
 //!   write of the leader's outbox that fails halts the log, and every later
 //!   write is refused with the first reason. A write refused because
 //!   leadership moved on does not halt it. A halted machine refuses writes
-//!   before they are proposed.
+//!   before they are proposed, and [`RaftLog::halted`] reports it as well.
+//!   A snapshot install could bring the machine back; nothing sends one to
+//!   a single server, so its agent stops.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
@@ -276,11 +280,14 @@ impl RaftLog {
         halt(&self.halt, reason.into());
     }
 
-    /// Completes with the reason once the log halts. Only the log's own
-    /// halt counts: a halted machine keeps the server in the group, where
-    /// a snapshot install can bring it back.
+    /// Completes with the reason once the log or its machine halts. A
+    /// single server has nothing to bring a halted machine back (FSM-2).
     pub async fn halted(&self) -> String {
-        halted(&self.halt).await
+        let mut machine = self.machine.halts();
+        tokio::select! {
+            reason = halted(&self.halt) => reason,
+            Ok(reason) = machine.wait_for(Option::is_some) => reason.clone().unwrap_or_default(),
+        }
     }
 
     /// Waits for `task`, the server task `what`; if it ends while `stop`
@@ -308,8 +315,9 @@ impl RaftLog {
 }
 
 /// Keeps `lead` at `Some(term)` while the metrics show this server
-/// leading, and at `None` otherwise and once the Raft stops; it changes
-/// only when leadership does.
+/// leading and having applied an entry of its own, the blank one it starts
+/// its term with, so every earlier commit is applied; at `None` otherwise
+/// and once the Raft stops. It changes only when leadership does.
 async fn follow_leadership(
     mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
     lead: watch::Sender<Leadership>,
@@ -317,7 +325,10 @@ async fn follow_leadership(
     loop {
         let leading = {
             let m = metrics.borrow_and_update();
-            (m.state == ServerState::Leader).then_some(m.current_term)
+            let own = m
+                .last_applied
+                .is_some_and(|id| id.leader_id == m.vote.leader_id);
+            (m.state == ServerState::Leader && own).then_some(m.current_term)
         };
         lead.send_if_modified(|l| std::mem::replace(l, leading) != leading);
         if metrics.changed().await.is_err() {

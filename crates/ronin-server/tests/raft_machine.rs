@@ -842,12 +842,15 @@ async fn a_halted_machine_snapshots_its_frozen_state() {
     assert_eq!(dir_files(dir.path()).len(), 4);
     assert_eq!((state_bytes(&f.machine), state_index(&f)), (bytes, 6));
     assert_eq!(f.machine.halted(), Some(reason.clone()));
+    let halts = f.machine.halts();
+    assert_eq!(*halts.borrow(), Some(reason.clone()));
 
     // The install clears the halt and keeps its reason.
     assert_eq!(f.machine.cleared_halt(), None);
     let (meta, data) = sent_snapshot(7, 3, "4-2-1");
     f.machine.install_snapshot(&meta, data).await.unwrap();
     assert_eq!(f.machine.halted(), None);
+    assert_eq!(*halts.borrow(), None);
     assert_eq!(f.machine.cleared_halt(), Some(reason));
     f.machine
         .apply([write_at(4, &eval_write("e4"), 0, None)])

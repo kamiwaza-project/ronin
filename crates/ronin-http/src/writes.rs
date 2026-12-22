@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::Api;
+use crate::job_routes::ERR_NO_LEADER;
 use crate::jobs::{ERR_BAD_BODY, submitted_job};
 use crate::query::{Purge, Query, go_bool_param};
 use crate::response::{ApiError, Scope, json_write};
@@ -139,7 +140,8 @@ pub async fn register(
 }
 
 /// A write the log refused: a missing object is its 404 at the state's
-/// index, a rejected request a 400 (plan Q47); anything else is a 500.
+/// index, a rejected request a 400 (plan Q47), a write without a leader
+/// the 500 `No cluster leader`; anything else is a 500.
 pub(crate) fn refused(api: &Api, e: &LogError) -> ApiError {
     match e {
         LogError::Commit(CommitError::NotFound { what, .. }) => ApiError::NotFound {
@@ -150,10 +152,10 @@ pub(crate) fn refused(api: &Api, e: &LogError) -> ApiError {
         LogError::Commit(CommitError::Refused(reason)) => ApiError::Refused((*reason).to_owned()),
         LogError::Commit(CommitError::Rejected(reason)) => ApiError::BadRequest(reason.clone()),
         LogError::Commit(CommitError::Failed(reason)) => ApiError::Refused(reason.clone()),
+        LogError::NotLeader(_) => ApiError::Refused(ERR_NO_LEADER.to_owned()),
         // A duplicate dispatch and a variable conflict are answered by
         // their routes, never here.
         LogError::Halted(_)
-        | LogError::NotLeader(_)
         | LogError::Commit(CommitError::Duplicate { .. } | CommitError::Variable(_)) => {
             ApiError::Refused(e.to_string())
         }

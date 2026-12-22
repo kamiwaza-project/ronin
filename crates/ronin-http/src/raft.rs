@@ -10,15 +10,118 @@
 //!   the 404 `Invalid method`.
 //! - `PUT`/`POST /v1/operator/raft/transfer-leadership`: by `id` (a UUID,
 //!   compared exactly) or `address`; to the leader itself a `Noop`.
+//!
+//! [`RaftCluster`] is the cluster a server's Raft log reports.
+
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
+use ronin_server::raft::RaftLog;
 use ronin_structs::go::quote;
 use serde::{Deserialize, Serialize};
 
 use crate::response::ApiError;
-use crate::{Api, RaftServer};
+use crate::{Api, ClusterStatus, RaftServer, RaftStats};
+
+/// The cluster as this server's Raft log sees it (RFT-006): the leader and
+/// the servers from its membership, the numbers from its metrics. Another
+/// server shows its Raft node ID and address until servers learn each
+/// other's IDs (R2).
+#[derive(Debug)]
+pub struct RaftCluster {
+    /// This server's log.
+    pub log: Arc<RaftLog>,
+    /// This server's ID (the agent ID).
+    pub id: String,
+    /// This server's `<node name>.<region>`.
+    pub name: String,
+    /// Since when it runs (autopilot's `StableSince`).
+    pub since: jiff::Timestamp,
+}
+
+impl ClusterStatus for RaftCluster {
+    fn leader(&self) -> String {
+        let metrics = self.log.raft().metrics();
+        let m = metrics.borrow();
+        m.current_leader
+            .and_then(|l| m.membership_config.membership().get_node(&l))
+            .map(|n| n.addr.clone())
+            .unwrap_or_default()
+    }
+
+    fn peers(&self) -> Vec<String> {
+        let metrics = self.log.raft().metrics();
+        let m = metrics.borrow();
+        let members = m.membership_config.membership();
+        members
+            .voter_ids()
+            .filter_map(|id| members.get_node(&id))
+            .map(|n| n.addr.clone())
+            .collect()
+    }
+
+    fn servers(&self) -> Vec<RaftServer> {
+        let metrics = self.log.raft().metrics();
+        let m = metrics.borrow();
+        let members = m.membership_config.membership();
+        let voters: Vec<u64> = members.voter_ids().collect();
+        members
+            .nodes()
+            .map(|(&node, n)| {
+                let (id, name) = if node == m.id {
+                    (self.id.clone(), self.name.clone())
+                } else {
+                    (node.to_string(), n.addr.clone())
+                };
+                RaftServer {
+                    id,
+                    name,
+                    address: n.addr.clone(),
+                    leader: m.current_leader == Some(node),
+                    voter: voters.contains(&node),
+                    term: m.current_term,
+                    stable_since: self.since,
+                }
+            })
+            .collect()
+    }
+
+    fn raft_stats(&self) -> Option<RaftStats> {
+        // Before the metrics are borrowed: `servers` borrows them too.
+        let servers = self.servers();
+        let raft = self.log.raft();
+        let last_log = raft.data_metrics().borrow().last_log;
+        let metrics = raft.metrics();
+        let m = metrics.borrow();
+        let applied = m.last_applied.map_or(0, |id| id.index);
+        let configuration: Vec<String> = servers
+            .iter()
+            .map(|s| {
+                let suffrage = if s.voter { "Voter" } else { "Nonvoter" };
+                format!("{{Suffrage:{suffrage} ID:{} Address:{}}}", s.id, s.address)
+            })
+            .collect();
+        Some(RaftStats {
+            state: format!("{:?}", m.state),
+            term: m.current_term,
+            last_log_index: last_log.map_or(0, |id| id.index),
+            last_log_term: last_log.map_or(0, |id| id.leader_id.term),
+            // shortcut: openraft's metrics carry no commit index, and a
+            // server applies what it learns is committed at once; read
+            // openraft's state instead once followers report it (R2).
+            commit_index: applied,
+            applied_index: applied,
+            num_peers: servers
+                .iter()
+                .filter(|s| s.voter)
+                .filter(|s| s.id != self.id)
+                .count(),
+            latest_configuration: format!("[{}]", configuration.join(" ")),
+        })
+    }
+}
 
 /// The Raft protocol version every server reports (recorded).
 const RAFT_PROTOCOL: &str = "3";
@@ -74,8 +177,8 @@ pub struct PeerQuery {
     pub address: Option<String>,
 }
 
-/// The refusal while a change of the configuration needs Raft, which the
-/// dev agent does not run (provisional, plan Q103).
+/// The refusal of a change of the configuration, which waits for servers
+/// that join each other (R2; provisional, plan Q103).
 const NEEDS_RAFT: &str = "ronin: changing the Raft configuration needs a Raft cluster";
 
 /// `DELETE /v1/operator/raft/peer` (module docs).

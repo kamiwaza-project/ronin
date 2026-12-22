@@ -2241,13 +2241,16 @@ dependencies = [
  "indexmap",
  "jiff",
  "kiyome-core",
+ "kiyome-raft",
  "predicates",
  "ronin-cli",
+ "ronin-fsm",
  "ronin-http",
  "ronin-server",
  "ronin-state",
  "ronin-structs",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

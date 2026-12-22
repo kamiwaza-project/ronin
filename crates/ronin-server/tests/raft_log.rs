@@ -784,3 +784,57 @@ async fn an_outbox_failure_halts_the_log() {
         "{restore:?}"
     );
 }
+
+// req: RFT-003 (03 §3: a server leads only once it applied the entries
+// before its term, so the leader starts from every committed write)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leadership_waits_for_the_committed_entries() {
+    use kiyome_raft::log_store::RedbLogStore;
+    use kiyome_raft::openraft::storage::RaftLogStorage;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    // Enough entries that applying them takes a while.
+    for i in 0..100 {
+        s.log.write(eval_write(&format!("e{i}"))).await.unwrap();
+    }
+    let (index, _) = s.log.write(register()).await.unwrap();
+    s.stop().await;
+    // Without a stored commit, the reopened server applies its log only
+    // once it commits the first entry of its new term.
+    let mut store = RedbLogStore::<TypeConfig>::open(dir.path().join("server/raft.db")).unwrap();
+    store.save_committed(None).await.unwrap();
+    drop(store);
+    s.reopen().await;
+    let reader = s.log.reader();
+    tokio::time::timeout(WAIT, s.leadership.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    let state = reader.snapshot();
+    assert_eq!(state.index(), index);
+    assert!(state.job("default", "web").is_some());
+}
+
+// req: FSM-2 (a halted machine halts the log, and refuses a write before
+// it is proposed)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halted_machine_halts_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    s.raft()
+        .client_write(Entry {
+            kind: 250,
+            ignore_unknown: false,
+            now: 0,
+            proposer: None,
+            payload: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let reason = tokio::time::timeout(WAIT, s.log.halted()).await.unwrap();
+    assert!(reason.contains("unknown log entry kind 250"), "{reason}");
+    let proposed = s.raft().metrics().borrow().last_log_index;
+    let refused = s.log.write(eval_write("e1")).await;
+    assert_eq!(refused, Err(LogError::Halted(reason)));
+    assert_eq!(s.raft().metrics().borrow().last_log_index, proposed);
+}

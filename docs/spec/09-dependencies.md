@@ -26,7 +26,7 @@ Versions are the latest stable releases from crates.io/npm as of **2026-10-15**.
 | gRPC (plugins) | tonic / prost | 0.14.6 / 0.14.4 |
 | TLS / crypto | rustls / tokio-rustls / aws-lc-rs / rcgen / x509-parser / sha2 / blake3 / argon2 | 0.23.46 / 0.26.6 / 1.18.2 / 0.14.10 / 0.18.1 / 0.11.1 / 1.8.7 / 0.6.0 |
 | JWT | jsonwebtoken | 11.1.0 |
-| Raft | openraft | 0.9.25 |
+| Raft | openraft | 0.9.26 |
 | Storage | redb | 4.4.0 |
 | State store | imbl (arc-swap only via kiyome-state) | 7.0.2 |
 | Mux | yamux | 0.14.1 |
