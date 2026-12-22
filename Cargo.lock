@@ -2280,6 +2280,7 @@ dependencies = [
  "ronin-fsm",
  "ronin-gossip",
  "ronin-http",
+ "ronin-rpc",
  "ronin-server",
  "ronin-state",
  "ronin-structs",

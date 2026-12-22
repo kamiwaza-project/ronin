@@ -239,6 +239,24 @@ impl RaftLog {
         &self.raft
     }
 
+    /// Waits until the membership is known, then answers whether this
+    /// server is its only voter: one that leads on its own. A server in a
+    /// group of several must not wait to lead before it serves its peers.
+    /// Never completes for a log nobody initialized.
+    pub async fn sole_voter(&self) -> bool {
+        let mut metrics = self.raft.metrics();
+        let known = metrics
+            .wait_for(|m| {
+                m.membership_config
+                    .membership()
+                    .voter_ids()
+                    .next()
+                    .is_some()
+            })
+            .await;
+        known.is_ok_and(|m| m.membership_config.membership().voter_ids().eq([self.node]))
+    }
+
     /// Stops this server's Raft, then answers every writer still waiting.
     pub async fn shutdown(&self) {
         // A Raft that stopped already has nothing more to stop.

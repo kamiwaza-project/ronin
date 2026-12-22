@@ -2555,7 +2555,15 @@ async fn retry_join_retries_up_to_its_max() {
             lines.lock().unwrap().push(l);
         })
         .await;
-        assert_eq!(got, joined, "{fails} {max}");
+        assert_eq!(got.is_ok(), joined, "{fails} {max}");
+        if !joined {
+            assert_eq!(
+                got.unwrap_err(),
+                format!(
+                    "-retry-join gave up after {max} attempts: 1 error occurred: * failed to join x: refused"
+                )
+            );
+        }
         let joins = flaky.joins.lock().unwrap();
         assert_eq!(joins.len(), attempts, "{fails} {max}");
         assert_eq!(joins[0], ["192.0.2.1:4648", "h:1", "[::1]:4648"]);
@@ -2595,4 +2603,167 @@ async fn dev_wins_over_server() {
             .starts_with("ronin-dev-")
     );
     agent.stop().await.unwrap();
+}
+
+/// The Raft node ID `agent` gossips (plan Q2).
+async fn raft_node(agent: &Agent) -> u64 {
+    let id = json_at(agent, "/v1/agent/self").await["member"]["Tags"]["id"].clone();
+    ronin_gossip::raft_id(&uuid::Uuid::parse_str(id.as_str().unwrap()).unwrap())
+}
+
+/// Sends a Raft vote request to `addr` behind ronin's byte; the reply.
+async fn ask_vote(addr: std::net::SocketAddr) -> Vec<u8> {
+    use kiyome_raft::network::{Request, write_frame};
+    use kiyome_raft::openraft::Vote;
+    use kiyome_raft::openraft::raft::VoteRequest;
+    let mut frame = vec![ronin_rpc::RAFT_BYTE];
+    let vote = VoteRequest::new(Vote::new(0, 9), None);
+    write_frame(
+        &mut frame,
+        &Request::<ronin_server::raft::TypeConfig>::Vote(vote),
+    )
+    .await
+    .unwrap();
+    let mut conn = TcpStream::connect(addr).await.unwrap();
+    conn.write_all(&frame).await.unwrap();
+    let mut reply = Vec::new();
+    conn.read_to_end(&mut reply).await.unwrap();
+    reply
+}
+
+/// Registers `job` through whichever of `agents` leads, within 15 s.
+async fn register_on_leader(agents: &[&Agent], job: &str) {
+    let body = register_body().replace("fixture-jobs", job);
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            for agent in agents {
+                let r = request(agent.http_addr, "PUT", "/v1/jobs", &body).await;
+                if status(&r) == 200 {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a leader takes the write");
+}
+
+// req: RFT-003, RFT-004 (a restarted -bootstrap-expect=1 server that is a
+// lagging follower in a group of three does not wait to lead: its start
+// returns, it serves Raft, and it catches up from the leader)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_member_of_a_larger_group_does_not_wait_to_lead() {
+    use kiyome_raft::openraft::BasicNode;
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&server(dirs[0].path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let joiner = |n: &str, dir: &std::path::Path| AgentArgs {
+        node: Some(n.into()),
+        bootstrap_expect: 0,
+        ..server(dir)
+    };
+    let b = Agent::start(&joiner("b", dirs[1].path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let c = Agent::start(&joiner("c", dirs[2].path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let a_id = raft_node(&a).await;
+    let raft = a.raft_log();
+    for peer in [&b, &c] {
+        let node = BasicNode::new(peer.rpc_addr().to_string());
+        raft.raft()
+            .add_learner(raft_node(peer).await, node, true)
+            .await
+            .unwrap();
+    }
+    let voters = [a_id, raft_node(&b).await, raft_node(&c).await];
+    raft.raft().change_membership(voters, false).await.unwrap();
+    let ports = Ports {
+        rpc: a.rpc_addr().port(),
+        ..Ports::ephemeral()
+    };
+    // a stops as the leader; b or c takes over. Restarted, a steps down
+    // and follows; then it stops as a follower and misses a write.
+    a.stop().await.unwrap();
+    register_on_leader(&[&b, &c], "while-a-is-down").await;
+    let a = Agent::start(&server(dirs[0].path()), ports, rng())
+        .await
+        .unwrap();
+    a.raft_log()
+        .raft()
+        .wait(Some(std::time::Duration::from_secs(15)))
+        .metrics(
+            |m| m.current_leader.is_some_and(|l| l != a_id),
+            "a follows the new leader",
+        )
+        .await
+        .unwrap();
+    a.stop().await.unwrap();
+    register_on_leader(&[&b, &c], "lagged").await;
+    let again = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        Agent::start(&server(dirs[0].path()), ports, rng()),
+    )
+    .await
+    .expect("the start does not wait to lead")
+    .unwrap();
+    assert!(
+        !ask_vote(again.rpc_addr()).await.is_empty(),
+        "it serves Raft"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while status(&request(again.http_addr, "GET", "/v1/job/lagged", "").await) != 200 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("it catches up from the leader");
+    for agent in [again, b, c] {
+        agent.stop().await.unwrap();
+    }
+}
+
+// req: WIRE-003 (-retry-max attempts that all fail end the agent with exit
+// code 1 and the last join error)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_join_that_gives_up_ends_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let args = AgentArgs {
+        retry_join: vec![closed.to_string()],
+        retry_interval: std::time::Duration::from_millis(100),
+        retry_max: 2,
+        ..server(dir.path())
+    };
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let reason = tokio::time::timeout(std::time::Duration::from_secs(30), agent.halted())
+        .await
+        .expect("the agent gives up");
+    assert!(
+        reason.starts_with("-retry-join gave up after 2 attempts: "),
+        "{reason}"
+    );
+    assert!(reason.contains(&closed.to_string()), "{reason}");
+    assert!(!reason.contains('\n'), "{reason}");
+    agent.stop().await.unwrap();
+    let code = run_until(
+        &args,
+        Ports::ephemeral(),
+        rng(),
+        std::future::pending(),
+        std::future::pending(),
+    );
+    let code = tokio::time::timeout(std::time::Duration::from_secs(30), code)
+        .await
+        .expect("run_until ends");
+    assert_eq!(code, 1);
 }

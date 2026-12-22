@@ -52,7 +52,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
@@ -149,8 +149,7 @@ pub fn read_or_create_node_id(dir: &Path) -> anyhow::Result<Uuid> {
 
 /// Opens the agent's log in `data_dir` as Raft `node` at `addr`, reporting
 /// to `handle`; with `bootstrap` it starts a group of its own if nothing
-/// was initialized, and returns once it leads, so the first request finds
-/// a leader (plan Q7).
+/// was initialized (plan Q7).
 async fn open_log(
     data_dir: &Path,
     (node, addr, bootstrap): (u64, String, bool),
@@ -158,7 +157,7 @@ async fn open_log(
     clock: &Arc<dyn Clock>,
     ids: &Arc<dyn IdGen>,
 ) -> anyhow::Result<(Arc<RaftLog>, watch::Receiver<Leadership>)> {
-    let (log, leadership) = RaftLog::open(
+    RaftLog::open(
         RaftLogConfig {
             data_dir: data_dir.to_path_buf(),
             node,
@@ -175,15 +174,25 @@ async fn open_log(
         },
     )
     .await
-    .with_context(|| format!("opening the Raft log in {}", data_dir.display()))?;
-    if bootstrap {
+    .with_context(|| format!("opening the Raft log in {}", data_dir.display()))
+}
+
+/// With `bootstrap`, waits until a log that is its group's only voter
+/// leads, so the first request finds a leader; one voter of several only
+/// serves its peers.
+async fn lead_alone(
+    log: &RaftLog,
+    leadership: &watch::Receiver<Leadership>,
+    bootstrap: bool,
+) -> anyhow::Result<()> {
+    if bootstrap && log.sole_voter().await {
         leadership
             .clone()
             .wait_for(Option::is_some)
             .await
             .context("the Raft log stopped before it led")?;
     }
-    Ok((log, leadership))
+    Ok(())
 }
 
 /// Starts the server gossip pool for `agent` in `region` on `serf`,
@@ -284,27 +293,30 @@ fn join_addr(addr: &str) -> String {
 
 /// Joins `membership` through `addrs` every `interval` until a join
 /// succeeds or `max` attempts failed (0: never gives up); reports each
-/// failed attempt to `report` as one line. Returns whether it joined.
+/// failed attempt to `report` as one line.
+///
+/// # Errors
+/// After `max` failed attempts: why, on one line, with the last error.
 pub async fn retry_join(
     membership: Arc<dyn Membership>,
     addrs: &[String],
     interval: Duration,
     max: u32,
     report: impl Fn(String),
-) -> bool {
+) -> Result<(), String> {
     let addrs: Vec<String> = addrs.iter().map(|a| join_addr(a)).collect();
     let mut attempt = 0_u32;
     loop {
         attempt += 1;
         let Err(e) = membership.join(addrs.clone()).await else {
-            return true;
+            return Ok(());
         };
         let why = e.split_whitespace().collect::<Vec<_>>().join(" ");
         report(format!(
             "ronin agent: retry-join attempt {attempt} failed: {why}"
         ));
         if attempt == max {
-            return false;
+            return Err(format!("-retry-join gave up after {max} attempts: {why}"));
         }
         tokio::time::sleep(interval).await;
     }
@@ -332,10 +344,12 @@ pub struct Agent {
     pool: Arc<ServerPool>,
     stop: oneshot::Sender<()>,
     server: JoinHandle<std::io::Result<()>>,
-    /// The RPC listener and the token that stops it; `None` in dev mode.
-    rpc: Option<(CancellationToken, JoinHandle<()>)>,
+    /// The RPC listener and the guard that stops it; `None` in dev mode.
+    rpc: Option<(DropGuard, JoinHandle<()>)>,
     /// The `-retry-join` loop, while it runs.
     joining: Option<JoinHandle<()>>,
+    /// Why `-retry-join` gave up, once it did.
+    gave_up: watch::Sender<Option<String>>,
     log: Arc<RaftLog>,
     supervisor: Supervisor,
     clock: Arc<dyn Clock>,
@@ -423,10 +437,14 @@ impl Agent {
         );
         let raft = (node, rpc_addr.to_string(), expect == 1);
         let (log, leadership) = open_log(&data_dir, raft, &handle, &clock, &ids).await?;
+        // Peers are served before anything waits on this server's Raft; a
+        // start that fails from here drops the guard, which stops them.
         let rpc = rpc_listener.map(|l| {
             let stop = CancellationToken::new();
-            (stop.clone(), serve_raft(l, log.raft().clone(), stop))
+            let task = serve_raft(l, log.raft().clone(), stop.clone());
+            (stop.drop_guard(), task)
         });
+        lead_alone(&log, &leadership, expect == 1).await?;
         let supervisor = Supervisor::new("agent");
         let runtime = supervisor.spawn({
             let (handle, reader, sup) = (handle.clone(), log.reader(), supervisor.child("leader"));
@@ -479,14 +497,19 @@ impl Agent {
             since: clock.now(),
         });
         let membership: Arc<dyn Membership> = Arc::new(PoolMembership(Arc::downgrade(&pool)));
+        let gave_up = watch::Sender::new(None);
         let joining = (!args.retry_join.is_empty()).then(|| {
             let (membership, addrs) = (Arc::clone(&membership), args.retry_join.clone());
             let (interval, max) = (args.retry_interval, args.retry_max);
+            let gave_up = gave_up.clone();
             tokio::spawn(async move {
-                retry_join(membership, &addrs, interval, max, |line| {
+                let joined = retry_join(membership, &addrs, interval, max, |line| {
                     let _ = writeln!(std::io::stderr().lock(), "{line}");
                 })
                 .await;
+                if let Err(why) = joined {
+                    gave_up.send_replace(Some(why));
+                }
             })
         });
         let api = Api {
@@ -513,6 +536,7 @@ impl Agent {
             server,
             rpc,
             joining,
+            gave_up,
             log,
             supervisor,
             clock,
@@ -551,6 +575,17 @@ impl Agent {
     #[must_use]
     pub fn raft_log(&self) -> Arc<RaftLog> {
         Arc::clone(&self.log)
+    }
+
+    /// Completes with why the agent cannot go on: its log or state machine
+    /// halted, or `-retry-join` gave up (the public `server_join` docs: the
+    /// agent exits).
+    pub async fn halted(&self) -> String {
+        let mut gave_up = self.gave_up.subscribe();
+        tokio::select! {
+            reason = self.log.halted() => format!("the log halted: {reason}"),
+            Ok(why) = gave_up.wait_for(Option::is_some) => why.clone().unwrap_or_default(),
+        }
     }
 
     /// The directory the log lives in: `-data-dir`, or a dev agent's
@@ -595,7 +630,7 @@ impl Agent {
             .await
             .map_err(anyhow::Error::from);
         if let Some((stop, listener)) = self.rpc {
-            stop.cancel();
+            drop(stop);
             let _ = listener.await;
         }
         self.log.shutdown().await;
@@ -720,8 +755,8 @@ fn announce(agent: &Agent) {
     }
 }
 
-/// Serves with `agent` until `shutdown` completes or its log or state
-/// machine halts, then stops it; while it waits for requests in flight,
+/// Serves with `agent` until `shutdown` completes or it halts
+/// ([`Agent::halted`]), then stops it; while it waits for requests in flight,
 /// `force` ends it at once ([`ERR_FORCED`]).
 ///
 /// # Errors
@@ -731,17 +766,16 @@ pub async fn serve_until(
     shutdown: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
     force: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
 ) -> anyhow::Result<()> {
-    let log = agent.raft_log();
     let halted = tokio::select! {
         () = shutdown => None,
-        reason = log.halted() => Some(reason),
+        reason = agent.halted() => Some(reason),
     };
     let stopped = tokio::select! {
         stopped = agent.stop() => stopped,
         () = force => Err(anyhow::anyhow!(ERR_FORCED)),
     };
     match halted {
-        Some(reason) => Err(anyhow::anyhow!("the log halted: {reason}")),
+        Some(reason) => Err(anyhow::anyhow!(reason)),
         None => stopped,
     }
 }
