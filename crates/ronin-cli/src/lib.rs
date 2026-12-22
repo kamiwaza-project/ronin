@@ -42,7 +42,8 @@ pub const ERR_HCL: &str = "Error: HCL jobspecs are not supported yet; use -json"
 pub const EXIT_NO_COMMAND: u8 = 127;
 
 /// The `agent` command's flags (public `agent` command docs; plan Q20).
-#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+/// Its `Debug` hides the `-encrypt` key.
+#[derive(Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct AgentArgs {
     /// Run a development agent.
     #[arg(long, num_args = 0..=1, require_equals = true, default_value = "false",
@@ -67,6 +68,20 @@ pub struct AgentArgs {
     /// The gossip key: standard base64 of 16, 24 or 32 bytes.
     #[arg(long)]
     pub encrypt: Option<String>,
+}
+
+impl std::fmt::Debug for AgentArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentArgs")
+            .field("dev", &self.dev)
+            .field("bind", &self.bind)
+            .field("region", &self.region)
+            .field("dc", &self.dc)
+            .field("node", &self.node)
+            .field("config", &self.config)
+            .field("encrypt", &self.encrypt.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// What the binary does after the command line was read.
@@ -542,6 +557,26 @@ fn report(err: &mut dyn Write, message: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // req: WIRE-006 (the agent's flags never print the -encrypt key)
+    #[test]
+    fn agent_args_debug_redacts_the_key() {
+        let key = "c2VjcmV0LWtleS0xNmJ5dA==";
+        let args = AgentArgs {
+            encrypt: Some(key.into()),
+            node: Some("n1".into()),
+            ..AgentArgs::default()
+        };
+        for text in [
+            format!("{args:?}"),
+            format!("{:?}", Outcome::Agent(args.clone())),
+        ] {
+            assert!(!text.contains(key), "{text}");
+            assert!(text.contains(r#"encrypt: Some("<redacted>")"#), "{text}");
+            assert!(text.contains(r#"node: Some("n1")"#), "{text}");
+        }
+        assert!(format!("{:?}", AgentArgs::default()).contains("encrypt: None"));
+    }
 
     fn run_args(args: &[&str]) -> (Outcome, String, String) {
         let mut out = Vec::new();

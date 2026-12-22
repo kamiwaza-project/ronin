@@ -2208,3 +2208,22 @@ async fn a_join_then_force_leave_with_prune_drops_the_member() {
     lists(&a, &["a.global alive"], 10).await;
     a.stop().await.unwrap();
 }
+
+// req: WIRE-003 (a stopped agent leaves: its peer lists it as left)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_agent_shows_left() {
+    let a = DevAgent::start(&named("a"), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let b = DevAgent::start(&named("b"), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    assert_eq!(
+        b.membership().join(vec![a.serf_addr().to_string()]).await,
+        Ok(1)
+    );
+    lists(&a, &["a.global alive", "b.global alive"], 5).await;
+    b.stop().await.unwrap();
+    lists(&a, &["a.global alive", "b.global left"], 5).await;
+    a.stop().await.unwrap();
+}

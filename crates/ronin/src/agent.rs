@@ -89,8 +89,11 @@ pub fn plaintext_warning(bind: IpAddr, key: bool) -> Option<String> {
         .then(|| format!("gossip on {bind} is not encrypted; set -encrypt\n"))
 }
 
-/// How long a stopping agent waits for its leave to go out.
-const LEAVE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a stopping agent waits for its leave to finish: kiyome's leave
+/// waits for its intent and memberlist's leave to go out (about 1.4 s
+/// measured in a pool of two; fewer than ten members send each broadcast
+/// the same four times), then pauses for the 1 s leave propagate delay.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The dev agent's Raft node ID (plan Q7).
 const NODE: u64 = 1;
@@ -389,7 +392,7 @@ impl DevAgent {
     }
 
     /// Stops the agent once requests in flight have finished: the HTTP API,
-    /// then the gossip pool (a leave, waited for up to a second), the
+    /// then the gossip pool (a leave, waited for up to 3 s), the
     /// server's tasks, and the Raft log; then removes the data directory.
     /// Open event streams end first: their bodies never finish on their
     /// own, and the server waits for every answer in flight.
