@@ -1689,19 +1689,31 @@ async fn agent_self_reports_raft_metrics() {
     let agent = DevAgent::start(&dev(), 0, rng()).await.unwrap();
     let addr = agent.http_addr;
     call(addr, "PUT", "/v1/jobs", &register_body()).await;
-    let raft = raft_stats(addr).await;
+    // The scheduler may commit while agent/self is read: its numbers lie
+    // between the metrics before and after the read.
     let log = agent.raft_log();
-    let m = log.raft().metrics().borrow().clone();
-    let last_log = log.raft().data_metrics().borrow().last_log;
-    let applied = m.last_applied.unwrap();
-    assert_eq!(stat(&raft, "term"), m.current_term);
-    assert_eq!(stat(&raft, "applied_index"), applied.index);
-    assert_eq!(stat(&raft, "commit_index"), applied.index);
-    assert_eq!(stat(&raft, "last_log_index"), last_log.unwrap().index);
-    assert_eq!(
-        stat(&raft, "last_log_term"),
-        last_log.unwrap().leader_id.term
-    );
+    let metrics = || {
+        let m = log.raft().metrics().borrow().clone();
+        let last_log = log.raft().data_metrics().borrow().last_log.unwrap();
+        let applied = m.last_applied.unwrap().index;
+        [
+            ("term", m.current_term),
+            ("applied_index", applied),
+            ("commit_index", applied),
+            ("last_log_index", last_log.index),
+            ("last_log_term", last_log.leader_id.term),
+        ]
+    };
+    let before = metrics();
+    let raft = raft_stats(addr).await;
+    let after = metrics();
+    for ((key, low), (_, high)) in before.into_iter().zip(after) {
+        let got = stat(&raft, key);
+        assert!(
+            (low..=high).contains(&got),
+            "{key}: {got} not in {low}..={high}"
+        );
+    }
     assert_eq!(raft["num_peers"], "0");
     let me = call(addr, "GET", "/v1/agent/members", "").await;
     let id = me["Members"][0]["Tags"]["id"].as_str().unwrap();
