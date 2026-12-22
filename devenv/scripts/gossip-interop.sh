@@ -92,8 +92,12 @@ wait_for() {
         sleep 1
     done
 }
-wait_for 60 "the ronin container never came up" \
-    podman container inspect "$RONIN" >/dev/null 2>&1
+# quiet <command...>: the command without its output. Not on wait_for
+# itself: that would silence fail's FAIL line and cleanup's too.
+quiet() {
+    "$@" >/dev/null 2>&1
+}
+wait_for 60 "the ronin container never came up" quiet podman container inspect "$RONIN"
 [ "$(podman network inspect --format '{{.Internal}}' "$NET")" = true ] || fail "$NET is not internal"
 got=$(podman container inspect --format \
     '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}|{{.HostConfig.DnsSearch}}|{{.HostConfig.PortBindings}}' \
@@ -122,7 +126,7 @@ shows() {
     lists "$OUT/$1-members.txt" "$2" "$3"
 }
 
-wait_for 30 "the ronin agent never answered" ronin server members >/dev/null 2>&1
+wait_for 30 "the ronin agent never answered" quiet ronin server members
 ronin server join "$NOMAD_SERF" >"$OUT/join.txt" 2>&1 || fail "ronin server join: $(cat "$OUT/join.txt")"
 wait_for 30 "nomad server members never listed ronin alive" shows nomad ronin.ronin-interop alive
 wait_for 30 "ronin server members never listed Nomad alive" shows ronin nomad-gossip-server.global alive
