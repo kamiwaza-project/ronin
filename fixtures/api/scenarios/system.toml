@@ -573,6 +573,14 @@ body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePo
 expect_status = 200
 capture = { pveval = "/EvalID" }
 
+# pv-7's evaluation is processed before pv-8 registers, so pv-8's
+# evaluation is scheduled at pv-8's own index (its SnapshotIndex).
+[[step]]
+name = "pv-7-settled"
+path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [], attempts = 60, interval_ms = 250 }
+
 [[step]]
 name = "pv-8"
 method = "PUT"
@@ -607,6 +615,14 @@ expect_status = 200
 name = "pv-submission-8"
 path = "/v1/job/pv/submission?version=8"
 expect_status = 200
+
+# Every pv evaluation is processed before the broker pauses (replays ran
+# ahead of the scheduler, Raft log R1 Task 4).
+[[step]]
+name = "pv-settled"
+path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+expect_status = 200
+wait = { pointer = "", equals = [], attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "ej"

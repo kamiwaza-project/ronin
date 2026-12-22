@@ -5488,6 +5488,24 @@
       }
     },
     {
+      "name": "pv-7-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:36>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
       "name": "pv-8",
       "request": {
         "body": {
@@ -5537,10 +5555,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:36>",
+          "EvalCreateIndex": "<index:37>",
           "EvalID": "<uuid:30>",
-          "Index": "<index:36>",
-          "JobModifyIndex": "<index:36>",
+          "Index": "<index:37>",
+          "JobModifyIndex": "<index:37>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -5548,7 +5566,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:36>"
+          "x-nomad-index": "<index:37>"
         },
         "status": 200
       }
@@ -5563,7 +5581,7 @@
       "response": {
         "body": {
           "Diffs": null,
-          "Index": "<index:36>",
+          "Index": "<index:37>",
           "KnownLeader": true,
           "LastContact": 0,
           "NextToken": "",
@@ -5580,11 +5598,11 @@
               "DispatchIdempotencyToken": "",
               "Dispatched": false,
               "ID": "pv",
-              "JobModifyIndex": "<index:36>",
+              "JobModifyIndex": "<index:37>",
               "Meta": {
                 "v": "8"
               },
-              "ModifyIndex": "<index:36>",
+              "ModifyIndex": "<index:37>",
               "Multiregion": null,
               "Name": "pv",
               "Namespace": "default",
@@ -6586,7 +6604,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:36>",
+          "x-nomad-index": "<index:37>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
@@ -6671,7 +6689,7 @@
         "body": {
           "Format": "hcl2",
           "JobID": "pv",
-          "JobModifyIndex": "<index:36>",
+          "JobModifyIndex": "<index:37>",
           "Namespace": "default",
           "Source": "job \"pv\" {} # 8",
           "VariableFlags": null,
@@ -6680,7 +6698,25 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:36>",
+          "x-nomad-index": "<index:37>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
+      "name": "pv-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+      },
+      "response": {
+        "body": [],
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:39>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
@@ -6734,10 +6770,10 @@
       },
       "response": {
         "body": {
-          "EvalCreateIndex": "<index:38>",
+          "EvalCreateIndex": "<index:40>",
           "EvalID": "<uuid:31>",
-          "Index": "<index:38>",
-          "JobModifyIndex": "<index:38>",
+          "Index": "<index:40>",
+          "JobModifyIndex": "<index:40>",
           "KnownLeader": false,
           "LastContact": 0,
           "NextToken": "",
@@ -6745,7 +6781,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:38>"
+          "x-nomad-index": "<index:40>"
         },
         "status": 200
       }
@@ -6761,7 +6797,7 @@
         "body": {
           "Format": "",
           "JobID": "ej",
-          "JobModifyIndex": "<index:38>",
+          "JobModifyIndex": "<index:40>",
           "Namespace": "default",
           "Source": "",
           "VariableFlags": null,
@@ -6770,7 +6806,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:38>",
+          "x-nomad-index": "<index:40>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
@@ -6926,12 +6962,12 @@
       },
       "response": {
         "body": {
-          "Index": "<index:39>",
+          "Index": "<index:41>",
           "Updated": true
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:39>"
+          "x-nomad-index": "<index:41>"
         },
         "status": 200
       }
@@ -6950,11 +6986,11 @@
       "response": {
         "body": {
           "Count": 1,
-          "Index": "<index:40>"
+          "Index": "<index:42>"
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:40>"
+          "x-nomad-index": "<index:42>"
         },
         "status": 200
       }
@@ -7054,7 +7090,7 @@
       "response": {
         "body": {
           "BlockedEval": "<uuid:33>",
-          "CreateIndex": "<index:36>",
+          "CreateIndex": "<index:37>",
           "CreateTime": "<time>",
           "FailedTGAllocs": {
             "g": {
@@ -7078,8 +7114,8 @@
           },
           "ID": "<uuid:30>",
           "JobID": "pv",
-          "JobModifyIndex": "<index:36>",
-          "ModifyIndex": "<index:37>",
+          "JobModifyIndex": "<index:37>",
+          "ModifyIndex": "<index:38>",
           "ModifyTime": "<time>",
           "Namespace": "default",
           "PlanAnnotations": {
@@ -7105,14 +7141,14 @@
           "QueuedAllocations": {
             "g": 1
           },
-          "SnapshotIndex": "<index:36>",
+          "SnapshotIndex": "<index:37>",
           "Status": "complete",
           "TriggeredBy": "job-register",
           "Type": "batch"
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:37>",
+          "x-nomad-index": "<index:38>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
@@ -7131,11 +7167,11 @@
       "response": {
         "body": {
           "Count": 18,
-          "Index": "<index:41>"
+          "Index": "<index:43>"
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:41>"
+          "x-nomad-index": "<index:43>"
         },
         "status": 200
       }
@@ -7151,7 +7187,7 @@
         "body": [],
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:40>",
+          "x-nomad-index": "<index:42>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
@@ -7194,12 +7230,12 @@
       },
       "response": {
         "body": {
-          "Index": "<index:42>",
+          "Index": "<index:44>",
           "Updated": true
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:42>"
+          "x-nomad-index": "<index:44>"
         },
         "status": 200
       }
@@ -7213,14 +7249,14 @@
       },
       "response": {
         "body": {
-          "Index": "<index:42>",
+          "Index": "<index:44>",
           "KnownLeader": true,
           "LastContact": 0,
           "NextToken": "",
           "SchedulerConfig": {
             "CreateIndex": "<index:1>",
             "MemoryOversubscriptionEnabled": false,
-            "ModifyIndex": "<index:42>",
+            "ModifyIndex": "<index:44>",
             "NodeLimitForFeasibilityChecks": 0,
             "PauseEvalBroker": false,
             "PreemptionConfig": {
@@ -7235,7 +7271,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:42>",
+          "x-nomad-index": "<index:44>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
