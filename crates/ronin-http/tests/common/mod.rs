@@ -427,6 +427,7 @@ pub fn api(store: &StateStore) -> Api {
             &ronin_http::AgentInfo::default(),
             "global",
         )),
+        forwarder: None,
     }
 }
 

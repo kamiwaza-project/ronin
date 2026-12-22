@@ -2275,6 +2275,7 @@ dependencies = [
  "jiff",
  "kiyome-core",
  "kiyome-raft",
+ "kiyome-rpc",
  "predicates",
  "ronin-cli",
  "ronin-fsm",
@@ -2401,6 +2402,7 @@ dependencies = [
  "ronin-fsm",
  "ronin-gossip",
  "ronin-jobspec",
+ "ronin-rpc",
  "ronin-scheduler",
  "ronin-server",
  "ronin-state",
@@ -2444,8 +2446,10 @@ version = "0.1.0"
 name = "ronin-rpc"
 version = "0.1.0"
 dependencies = [
+ "kiyome-codec",
  "kiyome-raft",
  "kiyome-rpc",
+ "serde",
  "tokio",
 ]
 

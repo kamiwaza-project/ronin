@@ -13,7 +13,7 @@ Status: draft from the Phase 0 codec spike (ADR-0013). Covers the framing and ms
 ## 1. Connection
 
 - The client opens a TCP connection to the server's RPC port (4647) and sends a single **preamble byte**. Observed: `0x06` (multiplexed connection, version 2), sent by the 2.0.7 client agent. *Open:* the other preamble values (plain RPC, Raft, TLS upgrade, streaming), from MPL-2.0 Nomad ≤ 1.6 and further captures.
-- **ronin:** `0x52` is ronin's Raft preamble byte, ronin-internal (WIRE-005, ADR-0017): a Nomad server does not speak it. ronin's RPC listener refuses every other byte.
+- **ronin:** `0x52` is ronin's Raft preamble byte, ronin-internal (WIRE-005, ADR-0017): a Nomad server does not speak it. `0x06` opens ronin's msgpack-RPC session (§2), which serves only ronin-internal methods between ronin servers (WIRE-004, ADR-0017): `Ronin.Http` forwards a whole HTTP request to the leader (`{body, headers, method, path_and_query}` → `{body, headers, status}`, bodies as one raw value, at most 16 MiB a value) and `Ronin.Elect` asks a server to start an election. Any other method is the error `unknown method <name>`. ronin's RPC listener refuses every other byte.
 - After the preamble, both directions carry **yamux** frames. Each frame has a 12-byte header, all fields big-endian:
 
   | Field | Size | Values |
@@ -28,7 +28,7 @@ Status: draft from the Phase 0 codec spike (ADR-0013). Covers the framing and ms
 
 ## 2. Streams
 
-- The stream opener's first payload byte is the **stream RPC type**. Observed: `0x01` (msgpack RPC) on every stream. *Open:* the streaming-RPC type used by logs, exec and event streams, which the capture did not exercise (the CLI read logs from the client's HTTP API directly).
+- The stream opener's first payload byte is the **stream RPC type**. Observed: `0x01` (msgpack RPC) on every stream. **ronin gap:** ronin's session neither sends nor expects this byte, so ronin servers talk to each other but a Nomad client cannot call ronin yet; it comes with the client RPC (Phase 2). *Open:* the streaming-RPC type used by logs, exec and event streams, which the capture did not exercise (the CLI read logs from the client's HTTP API directly).
 - A msgpack-RPC stream carries consecutive msgpack values with no further length framing:
   - request: header `{Seq u64, ServiceMethod string}`, then the request body;
   - response: header `{Error string, Seq u64, ServiceMethod string}`, then the response body. `Error` is empty on success.

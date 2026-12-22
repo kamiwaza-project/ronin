@@ -13,9 +13,11 @@ anyhow.workspace = true
 ronin-cli.workspace = true
 kiyome-core.workspace = true
 kiyome-raft.workspace = true
+kiyome-rpc.workspace = true
 ronin-fsm.workspace = true
 ronin-gossip.workspace = true
 ronin-http.workspace = true
+ronin-rpc.workspace = true
 ronin-server.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "sync", "time"] }
@@ -32,7 +34,6 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"
 assert_cmd.workspace = true
 predicates.workspace = true
 ronin-state.workspace = true
-ronin-rpc.workspace = true
 
 [lints]
 workspace = true

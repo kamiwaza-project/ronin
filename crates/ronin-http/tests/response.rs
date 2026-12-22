@@ -148,6 +148,7 @@ async fn unknown_routes_are_404() {
             &ronin_http::AgentInfo::default(),
             "global",
         )),
+        forwarder: None,
     };
     let r = ronin_http::router(api)
         .oneshot(Request::get("/v1/nothing").body(Body::empty()).unwrap())
@@ -235,6 +236,7 @@ async fn a_write_without_a_leader_is_a_500() {
             &ronin_http::AgentInfo::default(),
             "global",
         )),
+        forwarder: None,
     };
     let r = ronin_http::router(api)
         .oneshot(

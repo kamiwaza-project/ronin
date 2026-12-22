@@ -134,6 +134,7 @@ fn api() -> (Api, StateStore) {
             &ronin_http::AgentInfo::default(),
             "global",
         )),
+        forwarder: None,
     };
     (api, store)
 }

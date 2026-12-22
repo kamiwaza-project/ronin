@@ -14,10 +14,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kiyome_raft::openraft::BasicNode;
+use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{Reconcile, bootstrapper, candidates, foreign, formed_group, plan_reconcile};
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
+use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -259,9 +261,20 @@ fn an_id_alive_under_another_name_is_not_removed() {
 
 /// The raw HTTP/1.1 response to `method path` with `body`.
 async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> String {
+    request_with(addr, method, path, "", body).await
+}
+
+/// [`request`] with the header lines `headers` (each ending in CRLF).
+async fn request_with(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> String {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
     );
     s.write_all(req.as_bytes()).await.unwrap();
@@ -376,7 +389,7 @@ async fn formed(agents: &[&Agent], secs: u64) -> usize {
 /// Waits up to `secs` until job `id` reads 200 on `agent`, from its local
 /// state.
 async fn has_job(agent: &Agent, id: &str, secs: u64) {
-    let path = format!("/v1/job/{id}");
+    let path = format!("/v1/job/{id}?stale");
     tokio::time::timeout(Duration::from_secs(secs), async {
         while status(&request(agent.http_addr, "GET", &path, "").await) != 200 {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -777,7 +790,7 @@ async fn a_follower_runs_no_workers() {
 
 /// `(ID, Node)` of each server in `agent`'s Raft configuration, sorted.
 async fn peer_rows(agent: &Agent) -> Vec<(String, String)> {
-    let config = json_at(agent, "/v1/operator/raft/configuration").await;
+    let config = json_at(agent, "/v1/operator/raft/configuration?stale").await;
     let mut rows: Vec<(String, String)> = config["Servers"]
         .as_array()
         .unwrap()
@@ -864,4 +877,152 @@ async fn commit_index_is_the_committed_index() {
         assert!(stat("commit_index") >= stat("applied_index"), "{stats}");
     }
     stop_all(agents).await;
+}
+
+/// The value of header `name` (lower case) in the raw `response`.
+fn header<'a>(response: &'a str, name: &str) -> &'a str {
+    response
+        .split("\r\n")
+        .find_map(|l| {
+            let (k, v) = l.split_once(": ")?;
+            k.eq_ignore_ascii_case(name).then_some(v)
+        })
+        .unwrap_or_else(|| panic!("no {name} in {response}"))
+}
+
+// req: WIRE-004 (a write on a follower is forwarded to the leader, which
+// commits it: the answer carries the leader's index, every server has it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_on_a_follower_reaches_the_leader() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let r = request(
+        agents[f].http_addr,
+        "PUT",
+        "/v1/jobs",
+        &register_body("forwarded"),
+    )
+    .await;
+    assert_eq!(status(&r), 200, "{r}");
+    let index: u64 = header(&r, "x-nomad-index").parse().unwrap();
+    let leaders = agents[leader]
+        .raft_log()
+        .raft()
+        .metrics()
+        .borrow()
+        .last_applied;
+    assert!(index > 0 && index <= leaders.unwrap().index, "{r}");
+    for agent in &agents {
+        has_job(agent, "forwarded", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (a consistent read on a follower is answered by the
+// leader: a job just registered there reads at once, at the leader's index)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consistent_read_on_a_follower_is_answered_by_the_leader() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    register(&agents[leader], "read-through").await;
+    // The scheduler goes on writing: the leader's index before and after.
+    let path = "/v1/job/read-through";
+    let index = |r: &str| -> u64 { header(r, "x-nomad-index").parse().unwrap() };
+    let before = index(&request(agents[leader].http_addr, "GET", path, "").await);
+    let r = request(agents[f].http_addr, "GET", path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let after = index(&request(agents[leader].http_addr, "GET", path, "").await);
+    assert!(
+        (before..=after).contains(&index(&r)),
+        "{before} {r} {after}"
+    );
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (a request that was forwarded once is never forwarded
+// again: a server that does not lead answers a write with `No cluster
+// leader`)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forwarded_request_is_not_forwarded_again() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let r = request_with(
+        agents[follower(leader)].http_addr,
+        "PUT",
+        "/v1/jobs",
+        "X-Ronin-Forwarded: 1\r\n",
+        &register_body("looped"),
+    )
+    .await;
+    assert_eq!(status(&r), 500, "{r}");
+    assert!(r.ends_with("No cluster leader"), "{r}");
+    let r = request(agents[leader].http_addr, "GET", "/v1/job/looped", "").await;
+    assert_eq!(status(&r), 404, "{r}");
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (the agent routes answer locally: a follower's agent/self
+// is its own)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_routes_are_never_forwarded() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let me = json_at(&agents[f], "/v1/agent/self").await;
+    let own = ronin::agent::read_or_create_node_id(agents[f].data_dir()).unwrap();
+    assert_eq!(me["member"]["Tags"]["id"], own.to_string());
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (the RPC session refuses a method it does not serve and a
+// forwarded request that is none, and reads requests up to 16 MiB)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_rpc_method_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = AgentArgs {
+        bootstrap_expect: 1,
+        ..args("one", dir.path(), None)
+    };
+    let agent = Agent::start(&one, Ports::ephemeral(), rng()).await.unwrap();
+    let pool = Pool::new(
+        TokioNet,
+        PoolConfig::new(Preamble {
+            tls: None,
+            byte: SESSION_BYTE,
+        }),
+    );
+    let addr = agent.rpc_addr().to_string();
+    let refused = pool.call(&addr, "Ronin.Nope", &[0xc0]).await.unwrap_err();
+    assert_eq!(refused.to_string(), "unknown method Ronin.Nope");
+    let garbled = pool.call(&addr, METHOD_HTTP, &[0xc0]).await.unwrap_err();
+    assert!(matches!(garbled, CallError::Remote(_)), "{garbled}");
+    let req = HttpRequest {
+        method: "GET".into(),
+        path_and_query: "/v1/status/leader".into(),
+        ..HttpRequest::default()
+    };
+    let reply = pool
+        .call(&addr, METHOD_HTTP, &ronin_rpc::encode(&req).unwrap())
+        .await
+        .unwrap();
+    let answer: HttpResponse = ronin_rpc::decode(&reply).unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, format!("\"{addr}\"").into_bytes());
+    // The session reads requests above kiyome-rpc's 4 MiB default.
+    let large = HttpRequest {
+        method: "PUT".into(),
+        path_and_query: "/v1/jobs".into(),
+        body: vec![b' '; 5 << 20],
+        ..HttpRequest::default()
+    };
+    let reply = pool
+        .call(&addr, METHOD_HTTP, &ronin_rpc::encode(&large).unwrap())
+        .await
+        .unwrap();
+    let answer: HttpResponse = ronin_rpc::decode(&reply).unwrap();
+    // Answered: the routes refuse a body over their own limit.
+    assert_eq!(answer.status, 413, "{answer:?}");
+    agent.stop().await.unwrap();
 }

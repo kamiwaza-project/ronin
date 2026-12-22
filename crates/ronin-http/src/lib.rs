@@ -13,9 +13,10 @@
 //!
 //! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]); the jobs
 //! reads in [`reads`]; the event stream ([`events::stream`]); search
-//! ([`search`]).
+//! ([`search`]). A server that does not lead forwards requests to the
+//! leader ([`forward`]).
 //!
-//! Blocking queries, ACL tokens and request forwarding come later.
+//! ACL tokens come later.
 
 pub mod agent;
 pub mod allocs;
@@ -25,6 +26,7 @@ pub mod conventions;
 pub mod deployments;
 pub mod evals;
 pub mod events;
+pub mod forward;
 pub mod gojson;
 pub mod job_paths;
 pub mod job_routes;
@@ -56,6 +58,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::{get, post, put};
 use kiyome_core::{Clock, IdGen, Rng};
+use ronin_rpc::{HttpRequest, HttpResponse};
 use ronin_server::LeaderHandle;
 use ronin_server::log::Log;
 use ronin_server::worker::BoxFuture;
@@ -87,6 +90,9 @@ pub struct Api {
     pub schedulers: Arc<dyn Schedulers>,
     /// The server gossip pool (WIRE-003).
     pub membership: Arc<dyn Membership>,
+    /// The leader requests are forwarded to (WIRE-004); `None` forwards
+    /// nothing (dev mode).
+    pub forwarder: Option<Arc<dyn Forwarder>>,
 }
 
 /// One scheduler worker, as `GET /v1/agent/schedulers` lists it (plan
@@ -302,6 +308,17 @@ pub trait Membership: Send + Sync + Debug {
     fn force_leave(&self, node: String, prune: bool) -> BoxFuture<'static, Result<(), String>>;
 }
 
+/// The leader a server forwards requests to (WIRE-004): the one place the
+/// routes reach it ([`forward`]); the agent implements it over the RPC
+/// session.
+pub trait Forwarder: Send + Sync + Debug {
+    /// The leader's RPC address; `None` when this server leads or no leader
+    /// is known.
+    fn leader(&self) -> Option<String>;
+    /// `req`, answered by the leader; the error is the text of the 500.
+    fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>>;
+}
+
 /// A [`Membership`] of this agent alone, as the routes reported it before
 /// the agent ran a pool (plan Q98); it joins nobody.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,9 +411,12 @@ pub fn router(api: Api) -> Router {
         .route("/v1/event/stream", axum::routing::any(events::stream))
         .fallback_service(routes(api.clone()))
         .layer(axum::middleware::from_fn(conventions::without_allow))
-        .with_state(api);
-    // A job ID's `/` is encoded before any route matches (plan Q136).
-    Router::new().fallback_service(routes.map_request(job_paths::encode_job_id))
+        .with_state(api.clone());
+    // A job ID's `/` is encoded before any route matches (plan Q136); a
+    // request the leader answers is forwarded as it came.
+    Router::new()
+        .fallback_service(routes.map_request(job_paths::encode_job_id))
+        .layer(axum::middleware::from_fn_with_state(api, forward::forward))
 }
 
 /// The operator, agent and system routes (plan H15, H16, H20).

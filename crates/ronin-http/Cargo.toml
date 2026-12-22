@@ -19,6 +19,7 @@ kiyome-core.workspace = true
 ronin-fsm.workspace = true
 ronin-gossip.workspace = true
 ronin-jobspec.workspace = true
+ronin-rpc.workspace = true
 ronin-scheduler.workspace = true
 ronin-server.workspace = true
 ronin-state.workspace = true

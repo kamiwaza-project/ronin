@@ -2432,9 +2432,9 @@ async fn the_server_gossips_its_rpc_port_and_the_ronin_tag() {
     assert_eq!(tags["ronin"], "1", "{v}");
     assert_eq!(tags["expect"], "1", "{v}");
     assert_eq!(tags["bootstrap"], "1", "{v}");
-    // The RPC listener serves Raft and refuses other bytes.
+    // The RPC listener serves Raft and the session and refuses other bytes.
     let mut s = TcpStream::connect(rpc).await.unwrap();
-    s.write_all(&[0x06]).await.unwrap();
+    s.write_all(&[0x01]).await.unwrap();
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).await.unwrap();
     assert_eq!(buf, b"", "refused unanswered");

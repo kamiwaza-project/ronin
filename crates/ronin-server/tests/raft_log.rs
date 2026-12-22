@@ -19,9 +19,10 @@ use kiyome_core::Env;
 use kiyome_raft::network::{Request, write_frame};
 use kiyome_raft::openraft::raft::VoteRequest;
 use kiyome_raft::openraft::{BasicNode, Raft, ServerState, Vote};
+use kiyome_rpc::{Pool, PoolConfig, Preamble, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
-use ronin_rpc::RAFT_BYTE;
+use ronin_rpc::{METHOD_HTTP, RAFT_BYTE, SESSION_BYTE};
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
@@ -485,14 +486,31 @@ fn assert_unanswered(asked: io::Result<Vec<u8>>) {
 }
 
 // req: WIRE-005 (the RPC listener serves Raft only behind ronin's own
-// preamble byte: any other byte is closed unanswered)
+// preamble byte: a byte it does not route is closed unanswered)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_preamble_byte_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
     let answered = ask(&s.addr, RAFT_BYTE).await.unwrap();
     assert!(!answered.is_empty(), "ronin's byte gets a vote reply");
-    assert_unanswered(ask(&s.addr, 0x06).await);
+    assert_unanswered(ask(&s.addr, 0x01).await);
+}
+
+// req: WIRE-004 (behind the session byte the listener serves msgpack-RPC;
+// a Raft listener without a router refuses every method by name)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_raft_listener_session_refuses_every_method() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let pool = Pool::new(
+        TokioNet,
+        PoolConfig::new(Preamble {
+            tls: None,
+            byte: SESSION_BYTE,
+        }),
+    );
+    let called = pool.call(&s.addr, METHOD_HTTP, &[0xc0]).await.unwrap_err();
+    assert_eq!(called.to_string(), "unknown method Ronin.Http");
 }
 
 // req: WIRE-005 (one address holds at most 256 open RPC connections; a
@@ -517,6 +535,48 @@ async fn one_address_holds_at_most_256_connections() {
     })
     .await
     .unwrap();
+}
+
+// req: WIRE-004 (a session without streams is closed after its idle
+// timeout)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_session_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let (addr, _lines, _serving) = reporting(&s, Duration::from_millis(200)).await;
+    let mut session = TcpStream::connect(&addr).await.unwrap();
+    session.write_all(&[SESSION_BYTE]).await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(WAIT, session.read_to_end(&mut rest))
+        .await
+        .expect("closed when idle")
+        .unwrap();
+}
+
+// req: WIRE-004 (a stopping listener closes an idle session at once
+// instead of cutting it after its drain time of 1 s)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopping_listener_closes_idle_sessions_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    let task = serve_raft(listener, s.raft().clone(), stop.clone());
+    let mut session = TcpStream::connect(addr).await.unwrap();
+    session.write_all(&[SESSION_BYTE]).await.unwrap();
+    // Routed before the stop.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let stopped = std::time::Instant::now();
+    stop.cancel();
+    let mut rest = Vec::new();
+    let _ = session.read_to_end(&mut rest).await;
+    task.await.unwrap();
+    assert!(
+        stopped.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        stopped.elapsed()
+    );
 }
 
 /// A second RPC listener on `s`'s Raft, cutting a routed connection after
@@ -568,8 +628,8 @@ async fn refused_connections_are_reported() {
     let answered = ask(&addr, RAFT_BYTE).await.unwrap();
     assert!(!answered.is_empty(), "a served request");
     drop(TcpStream::connect(&addr).await.unwrap());
-    assert_unanswered(ask(&addr, 0x06).await);
-    let line = reported(&lines, ": unrecognized RPC byte 0x06").await;
+    assert_unanswered(ask(&addr, 0x01).await);
+    let line = reported(&lines, ": unrecognized RPC byte 0x01").await;
     assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
     // A peer that sends the Raft byte and then nothing is cut at the
     // deadline.
@@ -588,7 +648,20 @@ async fn refused_connections_are_reported() {
     let _ = early.read_to_end(&mut rest).await;
     let line = reported(&lines, "unexpected end of file").await;
     assert!(line.contains(": raft request failed: "), "{line}");
-    assert_eq!(lines.lock().unwrap().len(), 3, "{lines:?}");
+    // A session that is no yamux.
+    let mut garbled = TcpStream::connect(&addr).await.unwrap();
+    garbled.write_all(&[SESSION_BYTE; 13]).await.unwrap();
+    let _ = garbled.read_to_end(&mut rest).await;
+    tokio::time::timeout(WAIT, async {
+        while lines.lock().unwrap().len() < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let line = lines.lock().unwrap()[3].clone();
+    assert!(line.contains(": session failed: yamux: "), "{line}");
+    assert_eq!(lines.lock().unwrap().len(), 4, "{lines:?}");
 }
 
 // req: RFT-003 (a log that cannot open says why)
