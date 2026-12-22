@@ -216,14 +216,15 @@ impl RaftLog {
             let members = BTreeMap::from([(cfg.node, BasicNode::new(cfg.addr))]);
             raft.initialize(members).await.map_err(Box::new)?;
         }
-        tokio::spawn(follow_leadership(raft.metrics(), lead));
+        let halt = watch::Sender::new(None);
+        tokio::spawn(follow_leadership(raft.metrics(), lead, halt.clone()));
         let log = Self {
             raft,
             machine,
             waiters,
             node: cfg.node,
             deps,
-            halt: watch::Sender::new(None),
+            halt,
             restoring: Arc::default(),
         };
         Ok((Arc::new(log), leadership))
@@ -317,10 +318,12 @@ impl RaftLog {
 /// Keeps `lead` at `Some(term)` while the metrics show this server
 /// leading and having applied an entry of its own, the blank one it starts
 /// its term with, so every earlier commit is applied; at `None` otherwise
-/// and once the Raft stops. It changes only when leadership does.
+/// and once the Raft stops. It changes only when leadership does. A Raft
+/// that stops on an error halts the log with it.
 async fn follow_leadership(
     mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
     lead: watch::Sender<Leadership>,
+    log_halt: watch::Sender<Option<String>>,
 ) {
     loop {
         let leading = {
@@ -333,6 +336,16 @@ async fn follow_leadership(
         lead.send_if_modified(|l| std::mem::replace(l, leading) != leading);
         if metrics.changed().await.is_err() {
             lead.send_replace(None);
+            let failed = metrics
+                .borrow()
+                .running_state
+                .as_ref()
+                .err()
+                .filter(|e| !matches!(e, Fatal::Stopped))
+                .map(|e| format!("raft: {e}"));
+            if let Some(reason) = failed {
+                halt(&log_halt, reason);
+            }
             return;
         }
     }

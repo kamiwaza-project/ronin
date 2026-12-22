@@ -842,3 +842,39 @@ async fn a_halted_machine_halts_the_log() {
     assert_eq!(refused, Err(LogError::Halted(reason)));
     assert_eq!(s.raft().metrics().borrow().last_log_index, proposed);
 }
+
+// req: FSM-2 (a Raft that stops on a storage error halts the log with
+// that error, so the agent's exit names the cause)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_storage_error_halts_the_log_with_its_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(1, dir.path(), (2, 2)).await;
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "the single server leads")
+        .await
+        .unwrap();
+    // The next snapshot cannot be kept: openraft stops.
+    let snapshots = dir.path().join("server/snapshots");
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    std::fs::write(&snapshots, b"x").unwrap();
+    let mut halted = Box::pin(s.log.halted());
+    let mut early = None;
+    for i in 0..20 {
+        if let Ok(reason) = tokio::time::timeout(Duration::from_millis(1), &mut halted).await {
+            early = Some(reason);
+            break;
+        }
+        if s.log.write(eval_write(&format!("e{i}"))).await.is_err() {
+            break;
+        }
+    }
+    let reason = match early {
+        Some(reason) => reason,
+        None => tokio::time::timeout(WAIT, halted).await.unwrap(),
+    };
+    assert!(
+        reason.starts_with("raft: ") && reason.contains("snapshot"),
+        "{reason}"
+    );
+}

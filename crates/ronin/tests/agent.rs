@@ -1675,6 +1675,15 @@ async fn the_dev_agent_writes_through_raft() {
     let addr = agent.http_addr;
     let registered = call(addr, "PUT", "/v1/jobs", &register_body()).await;
     let index = registered["JobModifyIndex"].as_u64().unwrap();
+    // openraft publishes the apply in its metrics just after the machine
+    // answered the writer.
+    agent
+        .raft_log()
+        .raft()
+        .wait(Some(std::time::Duration::from_secs(5)))
+        .applied_index_at_least(Some(index), "the metrics show the write")
+        .await
+        .unwrap();
     let raft = raft_stats(addr).await;
     assert_eq!(raft["logstore_backend"], "ronin-redb");
     assert_eq!(raft["state"], "Leader");
@@ -1756,6 +1765,17 @@ async fn a_learner_shows_in_the_configuration() {
         .raft_log()
         .raft()
         .add_learner(2, BasicNode::new("127.0.0.1:1"), false)
+        .await
+        .unwrap();
+    // The metrics show the new membership a moment after the commit.
+    agent
+        .raft_log()
+        .raft()
+        .wait(Some(std::time::Duration::from_secs(5)))
+        .metrics(
+            |m| m.membership_config.membership().get_node(&2).is_some(),
+            "the learner is a member",
+        )
         .await
         .unwrap();
     let raft = call(addr, "GET", "/v1/operator/raft/configuration", "").await;

@@ -387,9 +387,8 @@ pub async fn run_until(
 }
 
 /// Serves with `agent` until `shutdown` completes or its log or state
-/// machine halts, then
-/// stops it; while it waits for requests in flight, `force` ends it at
-/// once ([`ERR_FORCED`]).
+/// machine halts, then stops it; while it waits for requests in flight,
+/// `force` ends it at once ([`ERR_FORCED`]).
 ///
 /// # Errors
 /// The halt with its reason, a forced stop, or a failed one.
