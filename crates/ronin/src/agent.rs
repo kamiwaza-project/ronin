@@ -502,13 +502,14 @@ impl Agent {
         // Q123), a follower every worker (plan Q12).
         workers.follow(following);
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
-        let cluster = Arc::new(RaftCluster {
-            log: Arc::clone(&log),
-            id: agent.agent_id.clone(),
-            name: format!("{}.{region}", agent.node_name),
-            since: clock.now(),
-        });
         let membership: Arc<dyn Membership> = Arc::new(PoolMembership(Arc::downgrade(&pool)));
+        let cluster = Arc::new(RaftCluster::new(
+            Arc::clone(&log),
+            Arc::clone(&membership),
+            agent.agent_id.clone(),
+            format!("{}.{region}", agent.node_name),
+            clock.now(),
+        ));
         let gave_up = watch::Sender::new(None);
         let joining = (!args.retry_join.is_empty()).then(|| {
             let (membership, addrs) = (Arc::clone(&membership), args.retry_join.clone());

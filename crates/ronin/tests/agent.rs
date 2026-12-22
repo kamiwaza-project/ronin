@@ -1787,18 +1787,23 @@ async fn agent_self_reports_raft_metrics() {
         let m = log.raft().metrics().borrow().clone();
         let last_log = log.raft().data_metrics().borrow().last_log.unwrap();
         let applied = m.last_applied.unwrap().index;
+        // Committed lies between what was applied and the last entry.
         [
-            ("term", m.current_term),
-            ("applied_index", applied),
-            ("commit_index", applied),
-            ("last_log_index", last_log.index),
-            ("last_log_term", last_log.leader_id.term),
+            ("term", m.current_term, m.current_term),
+            ("applied_index", applied, applied),
+            ("commit_index", applied, last_log.index),
+            ("last_log_index", last_log.index, last_log.index),
+            (
+                "last_log_term",
+                last_log.leader_id.term,
+                last_log.leader_id.term,
+            ),
         ]
     };
     let before = metrics();
     let raft = raft_stats(addr).await;
     let after = metrics();
-    for ((key, low), (_, high)) in before.into_iter().zip(after) {
+    for ((key, low, _), (_, _, high)) in before.into_iter().zip(after) {
         let got = stat(&raft, key);
         assert!(
             (low..=high).contains(&got),

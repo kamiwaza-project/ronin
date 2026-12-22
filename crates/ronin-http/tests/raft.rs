@@ -426,3 +426,137 @@ async fn three_voters_tolerate_one_failure() {
     let v = common::json_of(common::get(api, "/v1/operator/autopilot/health").await).await;
     assert_eq!(v["FailureTolerance"], 1);
 }
+
+/// A gossip pool that lists `members` and joins nobody.
+#[derive(Debug)]
+struct Members(Vec<ronin_http::GossipMember>);
+
+impl ronin_http::Membership for Members {
+    fn members(&self) -> Vec<ronin_http::GossipMember> {
+        self.0.clone()
+    }
+
+    fn join(
+        &self,
+        _: Vec<String>,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<usize, String>> {
+        Box::pin(std::future::ready(Ok(0)))
+    }
+
+    fn force_leave(
+        &self,
+        _: String,
+        _: bool,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+/// A Raft log of node 1 in `dir`, initialized with voters 1, 2 and 3 at
+/// refused loopback addresses: nobody leads.
+async fn three_node_log(dir: &std::path::Path) -> Arc<ronin_server::raft::RaftLog> {
+    use kiyome_raft::openraft::BasicNode;
+    use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig};
+    let clock = Arc::new(kiyome_testkit::FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+    let env = kiyome_core::Env::new(
+        clock.clone(),
+        Arc::new(kiyome_testkit::SeededRng::new(1)),
+        Arc::new(kiyome_testkit::SeqIdGen::default()),
+    );
+    let leader = ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env);
+    let (log, _) = RaftLog::open(
+        RaftLogConfig {
+            data_dir: dir.to_path_buf(),
+            node: 1,
+            addr: "127.0.0.1:1".into(),
+            ..RaftLogConfig::default()
+        },
+        LogDeps {
+            leader: ronin_server::LeaderHandle::new(leader, clock.clone()),
+            clock,
+            ids: Arc::new(kiyome_testkit::SeqIdGen::default()),
+            events: Arc::new(ronin_server::events::EventBroker::new(
+                ronin_server::events::BUFFER_FRAMES,
+            )),
+            limits: ronin_fsm::Limits::DEFAULT,
+        },
+    )
+    .await
+    .unwrap();
+    let nodes = (1..=3).map(|n| (n, BasicNode::new(format!("127.0.0.1:{n}"))));
+    log.raft()
+        .initialize(nodes.collect::<std::collections::BTreeMap<_, _>>())
+        .await
+        .unwrap();
+    log.raft()
+        .wait(Some(std::time::Duration::from_secs(5)))
+        .metrics(
+            |m| m.membership_config.membership().nodes().count() == 3,
+            "the membership is known",
+        )
+        .await
+        .unwrap();
+    log
+}
+
+// req: RFT-004 (a member gossip knows shows its agent UUID and node name,
+// its alive one when it came back under another; one gossip does not know
+// its decimal Raft ID and address, which the transfer route also takes)
+#[tokio::test]
+async fn a_server_gone_from_gossip_shows_its_raft_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = three_node_log(dir.path()).await;
+    // Raft ID 3, which left as c-old and is alive as c; gossip knows
+    // nothing of 2.
+    let c = "00000000-0000-0003-0000-000000000007";
+    let member = |name: &str, id: &str, status: &str| ronin_http::GossipMember {
+        name: name.into(),
+        addr: std::net::Ipv4Addr::LOCALHOST.into(),
+        port: 4648,
+        tags: [("id".to_owned(), id.to_owned())].into(),
+        status: status.into(),
+    };
+    let gossip = Members(vec![
+        member("c-old.global", c, "left"),
+        member("c.global", c, "alive"),
+        member("x.global", "not-a-uuid", "alive"),
+    ]);
+    let cluster = ronin_http::raft::RaftCluster::new(
+        Arc::clone(&log),
+        Arc::new(gossip),
+        SERVER_ID.into(),
+        "a.global".into(),
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    let rows: Vec<(String, String, String)> = ronin_http::ClusterStatus::servers(&cluster)
+        .into_iter()
+        .map(|s| (s.id, s.name, s.address))
+        .collect();
+    let row =
+        |id: &str, name: &str, n: u8| (id.to_owned(), name.to_owned(), format!("127.0.0.1:{n}"));
+    assert_eq!(
+        rows,
+        [
+            row(SERVER_ID, "a.global", 1),
+            row("2", "127.0.0.1:2", 2),
+            row(c, "c.global", 3),
+        ]
+    );
+    let api = ronin_http::Api {
+        cluster: Arc::new(cluster),
+        ..api()
+    };
+    let r = common::send_raw(
+        api,
+        "PUT",
+        "/v1/operator/raft/transfer-leadership?id=2",
+        b"",
+    )
+    .await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(
+        text(r).await,
+        "ronin: changing the Raft configuration needs a Raft cluster"
+    );
+    log.shutdown().await;
+}

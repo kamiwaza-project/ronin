@@ -224,8 +224,8 @@ pub trait ClusterStatus: Send + Sync + Debug {
     fn servers(&self) -> Vec<RaftServer>;
     /// Raft's numbers for `agent/self`; `None` without a Raft log, when
     /// they come from the state (RFT-006).
-    fn raft_stats(&self) -> Option<RaftStats> {
-        None
+    fn raft_stats(&self) -> BoxFuture<'_, Option<RaftStats>> {
+        Box::pin(async { None })
     }
 }
 

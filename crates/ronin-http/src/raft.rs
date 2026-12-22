@@ -9,7 +9,8 @@
 //!   is the recorded 500, and nothing changes. `GET`, `POST` and `PUT` are
 //!   the 404 `Invalid method`.
 //! - `PUT`/`POST /v1/operator/raft/transfer-leadership`: by `id` (a UUID,
-//!   compared exactly) or `address`; to the leader itself a `Noop`.
+//!   or a server's decimal Raft ID while gossip does not know it; compared
+//!   exactly) or `address`; to the leader itself a `Noop`.
 //!
 //! [`RaftCluster`] is the cluster a server's Raft log reports.
 
@@ -19,26 +20,47 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
 use ronin_server::raft::RaftLog;
+use ronin_server::worker::BoxFuture;
 use ronin_structs::go::quote;
 use serde::{Deserialize, Serialize};
 
 use crate::response::ApiError;
-use crate::{Api, ClusterStatus, RaftServer, RaftStats};
+use crate::{Api, ClusterStatus, Membership, RaftServer, RaftStats};
 
 /// The cluster as this server's Raft log sees it (RFT-006): the leader and
 /// the servers from its membership, the numbers from its metrics. Another
-/// server shows its Raft node ID and address until servers learn each
-/// other's IDs (R2).
+/// server shows the agent UUID and name of the gossip member whose `id` tag
+/// gives its Raft ID; one gossip does not know shows its decimal Raft ID
+/// and its address.
 #[derive(Debug)]
 pub struct RaftCluster {
-    /// This server's log.
-    pub log: Arc<RaftLog>,
-    /// This server's ID (the agent ID).
-    pub id: String,
-    /// This server's `<node name>.<region>`.
-    pub name: String,
-    /// Since when it runs (autopilot's `StableSince`).
-    pub since: jiff::Timestamp,
+    log: Arc<RaftLog>,
+    membership: Arc<dyn Membership>,
+    id: String,
+    name: String,
+    since: jiff::Timestamp,
+}
+
+impl RaftCluster {
+    /// The cluster of `log`, naming servers through `membership`; this
+    /// server is `id` (the agent ID) and `name` (`<node name>.<region>`),
+    /// running since `since` (autopilot's `StableSince`).
+    #[must_use]
+    pub fn new(
+        log: Arc<RaftLog>,
+        membership: Arc<dyn Membership>,
+        id: String,
+        name: String,
+        since: jiff::Timestamp,
+    ) -> Self {
+        Self {
+            log,
+            membership,
+            id,
+            name,
+            since,
+        }
+    }
 }
 
 impl ClusterStatus for RaftCluster {
@@ -67,11 +89,26 @@ impl ClusterStatus for RaftCluster {
         let m = metrics.borrow();
         let members = m.membership_config.membership();
         let voters: Vec<u64> = members.voter_ids().collect();
+        // (Raft ID, UUID, name, alive) of every member gossip knows.
+        let known: Vec<(u64, String, String, bool)> = self
+            .membership
+            .members()
+            .into_iter()
+            .filter_map(|g| {
+                let id = uuid::Uuid::parse_str(g.tags.get("id")?).ok()?;
+                let alive = g.status == "alive";
+                Some((ronin_gossip::raft_id(&id), id.to_string(), g.name, alive))
+            })
+            .collect();
         members
             .nodes()
             .map(|(&node, n)| {
+                // One that came back under another name shows its alive name.
+                let gossip = known.iter().filter(|k| k.0 == node).min_by_key(|k| !k.3);
                 let (id, name) = if node == m.id {
                     (self.id.clone(), self.name.clone())
+                } else if let Some((_, id, name, _)) = gossip {
+                    (id.clone(), name.clone())
                 } else {
                     (node.to_string(), n.addr.clone())
                 };
@@ -88,7 +125,22 @@ impl ClusterStatus for RaftCluster {
             .collect()
     }
 
-    fn raft_stats(&self) -> Option<RaftStats> {
+    fn raft_stats(&self) -> BoxFuture<'_, Option<RaftStats>> {
+        Box::pin(async move {
+            let committed = self
+                .log
+                .raft()
+                .with_raft_state(|s| s.committed.map(|id| id.index))
+                .await;
+            Some(self.stats(committed.ok().flatten()))
+        })
+    }
+}
+
+impl RaftCluster {
+    /// The numbers of [`ClusterStatus::raft_stats`], with the committed
+    /// index openraft's state gave, `None` when it gave none.
+    fn stats(&self, committed: Option<u64>) -> RaftStats {
         // Before the metrics are borrowed: `servers` borrows them too.
         let servers = self.servers();
         let raft = self.log.raft();
@@ -103,15 +155,14 @@ impl ClusterStatus for RaftCluster {
                 format!("{{Suffrage:{suffrage} ID:{} Address:{}}}", s.id, s.address)
             })
             .collect();
-        Some(RaftStats {
+        RaftStats {
             state: format!("{:?}", m.state),
             term: m.current_term,
             last_log_index: last_log.map_or(0, |id| id.index),
             last_log_term: last_log.map_or(0, |id| id.leader_id.term),
-            // shortcut: openraft's metrics carry no commit index, and a
-            // server applies what it learns is committed at once; read
-            // openraft's state instead once followers report it (R2).
-            commit_index: applied,
+            // A stopped Raft has no state to ask: what it applied was
+            // committed.
+            commit_index: committed.unwrap_or(applied),
             applied_index: applied,
             num_peers: servers
                 .iter()
@@ -119,7 +170,7 @@ impl ClusterStatus for RaftCluster {
                 .filter(|s| s.id != self.id)
                 .count(),
             latest_configuration: format!("[{}]", configuration.join(" ")),
-        })
+        }
     }
 }
 
@@ -288,17 +339,13 @@ pub async fn transfer_leadership(
                 "must specify either id or address".into(),
             ));
         }
-        (Some(id), None) => {
-            if let Some(e) = uuid_error(&id) {
-                return Err(ApiError::BadRequest(format!("id must be a uuid: {e}")));
-            }
-            servers.iter().find(|s| s.id == id).ok_or_else(|| {
-                ApiError::BadRequest(format!(
-                    "id {} was not found in the Raft configuration",
-                    quote(&id)
-                ))
-            })?
-        }
+        // A known ID first: a server gossip does not know has a decimal one.
+        (Some(id), None) => servers.iter().find(|s| s.id == id).ok_or_else(|| {
+            ApiError::BadRequest(uuid_error(&id).map_or_else(
+                || format!("id {} was not found in the Raft configuration", quote(&id)),
+                |e| format!("id must be a uuid: {e}"),
+            ))
+        })?,
         (None, Some(address)) => {
             servers
                 .iter()

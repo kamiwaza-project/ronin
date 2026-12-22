@@ -17,6 +17,7 @@ jiff.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 kiyome-core.workspace = true
 ronin-fsm.workspace = true
+ronin-gossip.workspace = true
 ronin-jobspec.workspace = true
 ronin-scheduler.workspace = true
 ronin-server.workspace = true
@@ -30,12 +31,15 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net"] }
 tokio-util = { workspace = true, features = ["io-util"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+uuid.workspace = true
 
 [dev-dependencies]
 regex.workspace = true
 tar.workspace = true
 http-body-util = "0.1.5"
+kiyome-raft.workspace = true
 kiyome-testkit.workspace = true
+tempfile.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time", "test-util"] }
 

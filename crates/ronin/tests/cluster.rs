@@ -519,8 +519,8 @@ async fn a_same_region_server_without_the_marker_is_not_added() {
 }
 
 // req: RFT-004 (a ronin server whose RPC port does not answer never
-// becomes a voter; the leader gives up on it after the catch-up bound and
-// the group goes on committing)
+// becomes a voter: the leader adds it as a learner once, never promotes it
+// and never adds it again, and the group goes on committing)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unreachable_ronin_server_is_not_made_a_voter() {
     let (_dirs, agents) = three().await;
@@ -528,7 +528,7 @@ async fn an_unreachable_ronin_server_is_not_made_a_voter() {
     let leader = formed(&refs, 15).await;
     let id = Uuid::new_v4();
     let ghost = ghost(&agents, leader, id).await;
-    let learner = serde_json::json!(raft_id(&id).to_string());
+    let learner = serde_json::json!(id.to_string());
     // The learner is not added again: each re-add would write a membership
     // entry and restart every replication stream. Longer than the leader
     // once waited for a learner to catch up (10 s) before trying again.
@@ -597,7 +597,7 @@ async fn ghost(agents: &[Agent], leader: usize, id: Uuid) -> ServerPool {
         .join(&[agents[leader].serf_addr().to_string()])
         .await
         .unwrap();
-    let learner = serde_json::json!(raft_id(&id).to_string());
+    let learner = serde_json::json!(id.to_string());
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let v = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
@@ -772,5 +772,96 @@ async fn a_follower_runs_no_workers() {
     })
     .await
     .expect("followers pause every worker, the leader its share");
+    stop_all(agents).await;
+}
+
+/// `(ID, Node)` of each server in `agent`'s Raft configuration, sorted.
+async fn peer_rows(agent: &Agent) -> Vec<(String, String)> {
+    let config = json_at(agent, "/v1/operator/raft/configuration").await;
+    let mut rows: Vec<(String, String)> = config["Servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let f = |k: &str| s[k].as_str().unwrap().to_owned();
+            (f("ID"), f("Node"))
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+// req: RFT-004 (operator raft list-peers names every server by its agent
+// UUID and its `<node>.<region>`, on every server)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn list_peers_shows_every_servers_uuid_and_name() {
+    let (_dirs, agents) = three().await;
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let mut want = Vec::new();
+    for agent in &agents {
+        let me = json_at(agent, "/v1/agent/self").await;
+        let id = me["member"]["Tags"]["id"].as_str().unwrap().to_owned();
+        want.push((id, me["member"]["Name"].as_str().unwrap().to_owned()));
+    }
+    want.sort();
+    let mut names: Vec<&str> = want.iter().map(|(_, n)| n.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.global", "b.global", "c.global"]);
+    // Gossip may tell a follower of the others a moment after the group formed.
+    let shown = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut all = true;
+            for agent in &agents {
+                all &= peer_rows(agent).await == want;
+            }
+            if all {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if shown.is_err() {
+        let mut views = Vec::new();
+        for agent in &agents {
+            views.push(peer_rows(agent).await);
+        }
+        panic!("want {want:?} on every server, got {views:?}");
+    }
+    stop_all(agents).await;
+}
+
+// req: RFT-006 (agent/self's commit_index is Raft's committed log ID, never
+// below the applied index)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn commit_index_is_the_committed_index() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    register(&agents[leader], "committed").await;
+    for agent in &agents {
+        has_job(agent, "committed", 5).await;
+        let raft = agent.raft_log().raft().clone();
+        let committed = || async {
+            raft.with_raft_state(|s| s.committed.map_or(0, |id| id.index))
+                .await
+                .unwrap()
+        };
+        // The scheduler may still commit: compare at a moment the committed
+        // ID stood still around the read.
+        let (stats, got) = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let before = committed().await;
+                let stats = json_at(agent, "/v1/agent/self").await["stats"]["raft"].clone();
+                if committed().await == before {
+                    return (stats, before);
+                }
+            }
+        })
+        .await
+        .expect("the committed index stands still");
+        let stat = |k: &str| -> u64 { stats[k].as_str().unwrap().parse().unwrap() };
+        assert_eq!(stat("commit_index"), got, "{stats}");
+        assert!(stat("commit_index") >= stat("applied_index"), "{stats}");
+    }
     stop_all(agents).await;
 }

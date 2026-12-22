@@ -166,12 +166,12 @@ fn state_raft_stats(api: &Api, leader: &str) -> RaftStats {
 
 /// `stats` of `agent/self`: `nomad`, `raft` and `runtime` (plan Q98);
 /// `raft` from the Raft log's metrics where there is one (RFT-006).
-fn stats(api: &Api) -> Value {
+async fn stats(api: &Api) -> Value {
     let leader = api.cluster.leader();
     let cpus = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .to_string();
-    let (r, backend) = api.cluster.raft_stats().map_or_else(
+    let (r, backend) = api.cluster.raft_stats().await.map_or_else(
         || (state_raft_stats(api, &leader), "ronin-memory"),
         |r| (r, "ronin-redb"),
     );
@@ -247,7 +247,7 @@ pub async fn agent_self(State(api): State<Api>) -> Response {
             .iter()
             .find(|m| m.name == format!("{}.{}", a.node_name, api.region))
             .map_or(Value::Null, member),
-        "stats": stats(&api),
+        "stats": stats(&api).await,
     }))
     .into_response()
 }

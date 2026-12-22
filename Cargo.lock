@@ -2395,9 +2395,11 @@ dependencies = [
  "indexmap",
  "jiff",
  "kiyome-core",
+ "kiyome-raft",
  "kiyome-testkit",
  "regex",
  "ronin-fsm",
+ "ronin-gossip",
  "ronin-jobspec",
  "ronin-scheduler",
  "ronin-server",
@@ -2408,11 +2410,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "toml",
  "tower",
+ "uuid",
 ]
 
 [[package]]
