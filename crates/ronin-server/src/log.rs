@@ -147,13 +147,7 @@ impl LocalLog {
         task: JoinHandle<T>,
         stop: CancellationToken,
     ) {
-        let ended = task.await;
-        if !stop.is_cancelled() {
-            self.halt(match ended {
-                Ok(_) => format!("{what} ended"),
-                Err(_) => format!("{what} panicked"),
-            });
-        }
+        halt_when_done(&self.halt, what, task, stop).await;
     }
 
     /// Applies, commits and reports `write` (module docs).
@@ -228,6 +222,26 @@ pub(crate) fn halt(halt: &watch::Sender<Option<String>>, reason: String) {
         }
         first
     });
+}
+
+/// Waits for `task`, the server task `what`; if it ends while `stop` is not
+/// cancelled, the log of `halt` halts.
+pub(crate) async fn halt_when_done<T: Send + 'static>(
+    halt_of: &watch::Sender<Option<String>>,
+    what: &'static str,
+    task: JoinHandle<T>,
+    stop: CancellationToken,
+) {
+    let ended = task.await;
+    if !stop.is_cancelled() {
+        halt(
+            halt_of,
+            match ended {
+                Ok(_) => format!("{what} ended"),
+                Err(_) => format!("{what} panicked"),
+            },
+        );
+    }
 }
 
 /// Completes with the reason once the log of `halt` halts.

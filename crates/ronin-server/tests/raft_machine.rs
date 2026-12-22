@@ -588,6 +588,44 @@ async fn a_snapshot_install_sets_base() {
     assert_eq!((state_index(&f), f.machine.base()), (901, 890));
 }
 
+// req: RFT-003 (an archive at index 0, of a store never written, keeps the
+// receiver's store and takes the log position)
+#[tokio::test]
+async fn an_unwritten_snapshot_keeps_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let empty = StateStore::new().reader().snapshot();
+    let archive = ronin_server::snapshot::save(
+        &empty,
+        &ArchiveMeta::new(1, 0, 0, Configuration::default(), 1),
+        0,
+    )
+    .unwrap();
+    let meta = SnapshotMeta {
+        last_log_id: Some(log_id(1)),
+        last_membership: StoredMembership::default(),
+        snapshot_id: "0-2-1".into(),
+    };
+    f.machine
+        .install_snapshot(&meta, Box::new(Cursor::new(archive)))
+        .await
+        .unwrap();
+    assert_eq!(state_index(&f), 0);
+    assert_eq!(f.machine.applied_state().await.unwrap().0, Some(log_id(1)));
+}
+
+// req: RFT-003 (a snapshot install answers the writers still waiting: their
+// entries are in it or gone)
+#[tokio::test]
+async fn a_snapshot_install_answers_the_waiting_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let (_, mut rx) = f.waiters.register();
+    let (meta, data) = sent_snapshot(5, 4, "1-2-1");
+    f.machine.install_snapshot(&meta, data).await.unwrap();
+    assert_eq!(received(&mut rx), Err(LogError::NotLeader(String::new())));
+}
+
 // req: FSM-2, STS-3 (an entry whose state index is out of range halts)
 #[tokio::test]
 async fn a_state_index_out_of_range_halts() {

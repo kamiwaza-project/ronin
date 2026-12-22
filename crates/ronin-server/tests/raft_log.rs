@@ -155,6 +155,9 @@ async fn open_log(
             bootstrap: node == 1,
             snapshot_threshold,
             trailing_logs,
+            // Slow enough that a loaded machine does not start elections.
+            heartbeat_ms: 100,
+            election_timeout_ms: (1000, 2000),
         },
         deps,
     )
@@ -223,16 +226,38 @@ async fn group(dirs: &[tempfile::TempDir; 3], policy: (u64, u64)) -> Vec<Server>
 
 /// The position in `servers` of the leader among the running ones.
 async fn leader(servers: &[Server], running: &[usize]) -> usize {
+    let nodes: Vec<u64> = running.iter().map(|&i| servers[i].node).collect();
     tokio::time::timeout(WAIT, async {
         loop {
-            for &i in running {
-                let m = servers[i].raft().metrics().borrow().clone();
-                if m.state == ServerState::Leader && m.current_leader == Some(servers[i].node) {
-                    return i;
-                }
+            // Whom the first running server follows, then whether that one
+            // leads, or has stopped thinking it does.
+            let seen = servers[running[0]]
+                .raft()
+                .wait(Some(WAIT))
+                .metrics(
+                    |m| m.current_leader.is_some_and(|l| nodes.contains(&l)),
+                    "a running leader",
+                )
+                .await
+                .unwrap();
+            let id = seen.current_leader.unwrap();
+            let i = running
+                .iter()
+                .copied()
+                .find(|&i| servers[i].node == id)
+                .unwrap();
+            let m = servers[i]
+                .raft()
+                .wait(Some(WAIT))
+                .metrics(
+                    |m| m.state == ServerState::Leader || m.current_leader != Some(id),
+                    "it leads",
+                )
+                .await
+                .unwrap();
+            if m.state == ServerState::Leader {
+                return i;
             }
-            let mut changed = servers[running[0]].raft().metrics();
-            let _ = changed.changed().await;
         }
     })
     .await
@@ -327,7 +352,7 @@ fn captured() -> Vec<u8> {
 }
 
 // req: RFT-003
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_single_server_commits_and_answers() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
@@ -338,22 +363,33 @@ async fn a_single_server_commits_and_answers() {
     assert_eq!(applied.evals[0].id, "ev1");
     assert!(s.log.events().is_some());
     assert!(format!("{:?}", s.log).contains("RaftLog"));
+    let config = s.raft().config();
+    assert_eq!(
+        (
+            config.heartbeat_interval,
+            config.election_timeout_min,
+            config.election_timeout_max,
+            config.max_in_snapshot_log_to_keep,
+        ),
+        (100, 1000, 2000, 10240)
+    );
 
     // The outbox loop commits the leader's writes until it is stopped.
     let stop = CancellationToken::new();
     let looped = tokio::spawn(Arc::clone(&s.log).run_outbox(stop.clone()));
-    let last = s.raft().metrics().borrow().last_applied.unwrap().index;
+    let mut sub = s.log.events().unwrap().subscribe(0);
     s.handle.with(|l| {
         l.requeue_deployment_writes(DeploymentWrites {
             evals: vec![Arc::new(eval("o1"))],
             ..Default::default()
         });
     });
-    s.raft()
-        .wait(Some(WAIT))
-        .applied_index_at_least(Some(last + 1), "the outbox write commits")
-        .await
-        .unwrap();
+    // The outbox write's events come after the register's.
+    tokio::time::timeout(WAIT, async {
+        while sub.next().await.unwrap().index <= index {}
+    })
+    .await
+    .unwrap();
     assert!(s.log.reader().snapshot().eval("o1").is_some());
     stop.cancel();
     assert_eq!(looped.await.unwrap(), Ok(()));
@@ -361,7 +397,7 @@ async fn a_single_server_commits_and_answers() {
 
 // req: RFT-002, RFT-003 (every server applies the same writes; a follower
 // sends the writer to the leader)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_servers_apply_the_same_writes() {
     let dirs = dirs();
     let servers = group(&dirs, default_policy()).await;
@@ -414,7 +450,7 @@ async fn three_servers_apply_the_same_writes() {
 }
 
 // req: RFT-003 (a log that cannot open says why)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_log_that_cannot_open_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let _running = single(dir.path()).await;
@@ -438,7 +474,7 @@ async fn a_log_that_cannot_open_says_why() {
 
 // req: RFT-002, FSM-1 (a refused write answers its writer and changes no
 // server)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_write_leaves_every_server_identical() {
     let dirs = dirs();
     let servers = group(&dirs, default_policy()).await;
@@ -455,7 +491,7 @@ async fn a_refused_write_leaves_every_server_identical() {
 }
 
 // req: FSM-1 (followers store the leader's time, not their own)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn followers_store_the_leaders_time() {
     let dirs = dirs();
     let servers = group(&dirs, default_policy()).await;
@@ -471,7 +507,7 @@ async fn followers_store_the_leaders_time() {
 
 // req: RFT-003, STS-3 (a server behind a purged log catches up by snapshot,
 // at the leader's index)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lagging_server_installs_a_snapshot() {
     let dirs = dirs();
     let mut servers = group(&dirs, (4, 0)).await;
@@ -508,7 +544,7 @@ async fn a_lagging_server_installs_a_snapshot() {
 }
 
 // req: RFT-003 (the state and its index survive a restart)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_single_server_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = single(dir.path()).await;
@@ -528,7 +564,7 @@ async fn a_single_server_survives_a_restart() {
 
 // req: SNAP-001, RFT-003 (a restore and its index survive a restart; what
 // the snapshot lacks is written after it)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restored_state_survives_a_restart() {
     use ronin_state::Table;
     let dir = tempfile::tempdir().unwrap();
@@ -562,7 +598,7 @@ async fn a_restored_state_survives_a_restart() {
 }
 
 // req: SNAP-001 (a restore whose snapshot cannot be kept says so)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restore_that_cannot_be_kept_fails() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
@@ -580,14 +616,20 @@ async fn a_restore_that_cannot_be_kept_fails() {
     );
 }
 
-// req: SNAP-001 (Q5: a restore needs a single voter for now)
-#[tokio::test]
-async fn restore_is_refused_with_more_than_one_voter() {
+// req: SNAP-001 (Q5: a restore needs this server alone for now, a learner
+// counts)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restore_is_refused_with_another_member() {
     let dirs = dirs();
-    let servers = group(&dirs, default_policy()).await;
-    let l = leader(&servers, &[0, 1, 2]).await;
-    let index = servers[l].index();
-    let refused = servers[l]
+    let first = single(dirs[0].path()).await;
+    let learner = Server::start(2, dirs[1].path(), default_policy()).await;
+    first
+        .raft()
+        .add_learner(2, BasicNode::new(&learner.addr), true)
+        .await
+        .unwrap();
+    let index = first.index();
+    let refused = first
         .log
         .restore(Box::new(std::io::Cursor::new(captured())))
         .await;
@@ -600,11 +642,43 @@ async fn restore_is_refused_with_more_than_one_voter() {
         ),
         "{refused:?}"
     );
-    assert_eq!(servers[l].index(), index);
+    assert_eq!(first.index(), index);
 }
 
-// req: STS-4 (a writer waiting on a server that shuts down is answered)
-#[tokio::test]
+// req: FSM-2 (a server task that ends while the server is not stopping
+// halts the log; closing the events ends the streams, as in `LocalLog`)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_task_that_ends_halts_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let broker = s.log.events().unwrap();
+    let mut sub = broker.subscribe(0);
+    s.log.close_events();
+    let next = tokio::time::timeout(WAIT, sub.next()).await;
+    assert!(matches!(next, Ok(None)), "{next:?}");
+    s.log.write(eval_write("e1")).await.unwrap();
+
+    // A task that ends on stop halts nothing.
+    let stop = CancellationToken::new();
+    stop.cancel();
+    Arc::clone(&s.log)
+        .halt_when_done("the outbox loop", tokio::spawn(async {}), stop)
+        .await;
+    s.log.write(eval_write("e2")).await.unwrap();
+
+    let stop = CancellationToken::new();
+    Arc::clone(&s.log)
+        .halt_when_done("the outbox loop", tokio::spawn(async {}), stop)
+        .await;
+    s.log.halt("a later reason");
+    let halted = tokio::time::timeout(WAIT, s.log.halted()).await.unwrap();
+    assert_eq!(halted, "the outbox loop ended");
+    let refused = s.log.write(eval_write("e3")).await;
+    assert_eq!(refused, Err(LogError::Halted(halted)));
+}
+
+// req: RFT-003 (a writer waiting on a server that shuts down is answered)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiters_resolve_when_the_raft_shuts_down() {
     let dirs = dirs();
     let servers = group(&dirs, default_policy()).await;
@@ -627,8 +701,8 @@ async fn waiters_resolve_when_the_raft_shuts_down() {
     assert!(servers[l].log.write(eval_write("later")).await.is_err());
 }
 
-// req: RFT-001 (03 §3: the leadership watch follows Raft)
-#[tokio::test]
+// req: RFT-003 (03 §3: the leadership watch follows Raft)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leadership_follows_raft() {
     let dirs = dirs();
     let mut servers = group(&dirs, default_policy()).await;
@@ -668,7 +742,7 @@ async fn leadership_follows_raft() {
 }
 
 // req: FSM-2 (Q31: an outbox write that fails halts the log)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_outbox_failure_halts_the_log() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;

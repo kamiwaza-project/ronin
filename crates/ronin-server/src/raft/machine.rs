@@ -587,6 +587,9 @@ impl RaftStateMachine<TypeConfig> for Machine {
     ) -> Result<(), StorageError<u64>> {
         let data = snapshot.into_inner();
         let n = self.install(meta, &data).map_err(|e| read_error(&e))?;
+        // Entries this server proposed may be in the snapshot or gone: their
+        // writers learn no outcome here.
+        self.waiters.fail_all(&LogError::NotLeader(String::new()));
         self.persist(n, meta, &data).map_err(|e| write_error(&e))
     }
 

@@ -16,11 +16,14 @@
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
-//!   archive lacks through the log.
+//!   archive lacks through the log. Any other member, a learner too,
+//!   refuses it. A crash between the install and the pair loses the
+//!   restore, and the writes applied in between land on the old state.
 //! - **Halts (plan Q31).** As in [`LocalLog`](crate::log::LocalLog): a
 //!   write of the leader's outbox that fails halts the log, and every later
 //!   write is refused with the first reason. A write refused because
-//!   leadership moved on does not halt it.
+//!   leadership moved on does not halt it. A halted machine refuses writes
+//!   before they are proposed.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
@@ -39,13 +42,16 @@ use kiyome_raft::openraft::{
 use ronin_fsm::{ArchiveStateError, Limits};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::entry::{Proposal, encode};
 use super::machine::{Machine, MachineError, TypeConfig, Waiters};
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
-use crate::log::{Log, LogError, decode_archive, halt, halted, missing_after_restore};
+use crate::log::{
+    Log, LogError, decode_archive, halt, halt_when_done, halted, missing_after_restore,
+};
 use crate::snapshot::RestoreError;
 use crate::worker::BoxFuture;
 use crate::{Leader, LeaderHandle, Leadership, node_pools};
@@ -72,11 +78,17 @@ pub struct RaftLogConfig {
     pub snapshot_threshold: u64,
     /// Entries a snapshot covers that are kept in the log.
     pub trailing_logs: u64,
+    /// How often a leader sends heartbeats, in milliseconds.
+    pub heartbeat_ms: u64,
+    /// The range a follower's election timeout is drawn from, in
+    /// milliseconds.
+    pub election_timeout_ms: (u64, u64),
 }
 
 impl Default for RaftLogConfig {
     /// The thresholds are the documented defaults of
-    /// `raft_snapshot_threshold` and `raft_trailing_logs` (plan Q6).
+    /// `raft_snapshot_threshold` and `raft_trailing_logs` (plan Q6); the
+    /// timeouts are openraft's.
     fn default() -> Self {
         Self {
             data_dir: PathBuf::new(),
@@ -85,6 +97,8 @@ impl Default for RaftLogConfig {
             bootstrap: false,
             snapshot_threshold: 8192,
             trailing_logs: 10240,
+            heartbeat_ms: 50,
+            election_timeout_ms: (150, 300),
         }
     }
 }
@@ -164,6 +178,9 @@ impl RaftLog {
         let config = Config {
             snapshot_policy: SnapshotPolicy::LogsSinceLast(cfg.snapshot_threshold),
             max_in_snapshot_log_to_keep: cfg.trailing_logs,
+            heartbeat_interval: cfg.heartbeat_ms,
+            election_timeout_min: cfg.election_timeout_ms.0,
+            election_timeout_max: cfg.election_timeout_ms.1,
             ..Config::default()
         }
         .validate()
@@ -246,7 +263,7 @@ impl RaftLog {
                     // The next leader writes its own.
                     Err(LogError::NotLeader(_)) => break,
                     Err(e) => {
-                        halt(&self.halt, e.to_string());
+                        self.halt(e.to_string());
                         return Err(e);
                     }
                 }
@@ -254,9 +271,39 @@ impl RaftLog {
         }
     }
 
-    /// Why a write is refused before it is proposed, if it is.
-    fn halted_now(&self) -> Option<String> {
-        self.halt.borrow().clone()
+    /// Halts the log for `reason`; the first reason stays.
+    pub fn halt(&self, reason: impl Into<String>) {
+        halt(&self.halt, reason.into());
+    }
+
+    /// Completes with the reason once the log halts. Only the log's own
+    /// halt counts: a halted machine keeps the server in the group, where
+    /// a snapshot install can bring it back.
+    pub async fn halted(&self) -> String {
+        halted(&self.halt).await
+    }
+
+    /// Waits for `task`, the server task `what`; if it ends while `stop`
+    /// is not cancelled, the log halts.
+    pub async fn halt_when_done<T: Send + 'static>(
+        self: Arc<Self>,
+        what: &'static str,
+        task: JoinHandle<T>,
+        stop: CancellationToken,
+    ) {
+        halt_when_done(&self.halt, what, task, stop).await;
+    }
+
+    /// Closes its event broker: every open event stream ends, and later
+    /// ones end at once. Commits go on.
+    pub fn close_events(&self) {
+        self.deps.events.close();
+    }
+
+    /// Why a write or a restore is refused before it starts: the log's
+    /// halt, or the machine's.
+    fn refusal(&self) -> Option<String> {
+        self.halt.borrow().clone().or(self.machine.halted())
     }
 }
 
@@ -283,32 +330,37 @@ async fn follow_leadership(
 impl Log for RaftLog {
     fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
         Box::pin(async move {
-            if let Some(reason) = self.halted_now() {
+            if let Some(reason) = self.refusal() {
                 return Err(LogError::Halted(reason));
             }
             // What `LocalLog` applies a write with.
             let now = i64::try_from(self.deps.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
             let mut entry =
                 encode(&write, now, None).map_err(|e| CommitError::Failed(e.to_string()))?;
-            let (seq, outcome) = self.waiters.register();
+            let (seq, mut outcome) = self.waiters.register();
             entry.proposer = Some(Proposal {
                 node: self.node,
                 seq,
             });
-            if let Err(e) = self.raft.client_write(entry).await {
-                self.waiters.take(seq);
-                return Err(match e.forward_to_leader() {
-                    Some(to) => LogError::NotLeader(
-                        to.leader_node
-                            .as_ref()
-                            .map_or_else(String::new, |n| n.addr.clone()),
-                    ),
-                    None => LogError::Halted(e.to_string()),
-                });
+            // The machine answers before openraft does, and also when
+            // openraft never will (a snapshot install covered the entry).
+            tokio::select! {
+                biased;
+                answered = &mut outcome => {
+                    answered.unwrap_or_else(|_| Err(LogError::Halted(SHUT_DOWN.into())))
+                }
+                Err(e) = self.raft.client_write(entry) => {
+                    self.waiters.take(seq);
+                    Err(match e.forward_to_leader() {
+                        Some(to) => LogError::NotLeader(
+                            to.leader_node
+                                .as_ref()
+                                .map_or_else(String::new, |n| n.addr.clone()),
+                        ),
+                        None => LogError::Halted(e.to_string()),
+                    })
+                }
             }
-            outcome
-                .await
-                .unwrap_or_else(|_| Err(LogError::Halted(SHUT_DOWN.into())))
         })
     }
 
@@ -323,20 +375,20 @@ impl Log for RaftLog {
     fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         Box::pin(async move {
             let turn = Arc::clone(&self.restoring).lock_owned().await;
-            let voters = self
+            let others = self
                 .raft
                 .metrics()
                 .borrow()
                 .membership_config
                 .membership()
-                .voter_ids()
-                .count();
-            if voters > 1 {
+                .nodes()
+                .any(|(id, _)| *id != self.node);
+            if others {
                 return Err(LogError::from(CommitError::Refused(MULTI_SERVER_RESTORE)).into());
             }
             let (meta_index, decoded, _turn) =
                 decode_archive(archive, self.deps.limits, turn).await?;
-            if let Some(reason) = self.halted_now().or(self.machine.halted()) {
+            if let Some(reason) = self.refusal() {
                 return Err(LogError::Halted(reason).into());
             }
             let index = self
