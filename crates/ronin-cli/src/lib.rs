@@ -64,6 +64,9 @@ pub struct AgentArgs {
     /// Configuration files or directories (not supported yet).
     #[arg(long)]
     pub config: Vec<String>,
+    /// The gossip key: standard base64 of 16, 24 or 32 bytes.
+    #[arg(long)]
+    pub encrypt: Option<String>,
 }
 
 /// What the binary does after the command line was read.
@@ -708,6 +711,8 @@ mod tests {
             "dc2",
             "-node",
             "n1",
+            "-encrypt",
+            "a2V5",
         ])
         .unwrap();
         assert_eq!(
@@ -719,6 +724,7 @@ mod tests {
                 dc: Some("dc2".into()),
                 node: Some("n1".into()),
                 config: vec![],
+                encrypt: Some("a2V5".into()),
             }
         );
     }

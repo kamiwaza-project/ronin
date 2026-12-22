@@ -144,6 +144,10 @@ async fn unknown_routes_are_404() {
         leader: None,
         agent: std::sync::Arc::default(),
         schedulers: Arc::new(ronin_http::NoSchedulers),
+        membership: Arc::new(ronin_http::SelfOnly::new(
+            &ronin_http::AgentInfo::default(),
+            "global",
+        )),
     };
     let r = ronin_http::router(api)
         .oneshot(Request::get("/v1/nothing").body(Body::empty()).unwrap())
@@ -227,6 +231,10 @@ async fn a_write_without_a_leader_is_a_500() {
         leader: None,
         agent: std::sync::Arc::default(),
         schedulers: Arc::new(ronin_http::NoSchedulers),
+        membership: Arc::new(ronin_http::SelfOnly::new(
+            &ronin_http::AgentInfo::default(),
+            "global",
+        )),
     };
     let r = ronin_http::router(api)
         .oneshot(

@@ -5,26 +5,30 @@
 //! `127.0.0.1` in dev mode), and stops cleanly on SIGINT or SIGTERM. It
 //! runs a server: the leader, its scheduler workers and a single-server
 //! Raft log the API writes through (RFT-003), kept in a temporary data
-//! directory that goes when the agent stops. There is no RPC or Serf
-//! listener and no client yet; the agent reports itself, Raft node 1, at
-//! `<bind>:4647`, as Nomad's status sample shows a leader's RPC address
-//! (plan Q21). Peers cannot join it. When the log or its state machine
+//! directory that goes when the agent stops, and the server gossip pool on
+//! `<bind>:4648` (WIRE-003). There is no RPC listener and no client yet;
+//! the agent reports itself, Raft node 1, at `<bind>:4647`, as Nomad's
+//! status sample shows a leader's RPC address (plan Q21). Peers cannot
+//! join its Raft. When the log or its state machine
 //! halts (plan Q31, FSM-2), the agent stops and exits 1.
 
 use std::future::Future;
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::Context;
 use ronin_cli::AgentArgs;
 use std::time::Duration;
 
 use kiyome_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
+use ronin_gossip::{GossipConfig, SERF_PORT, ServerPool, ServerTags, parse_key, status_name};
 use ronin_http::raft::RaftCluster;
-use ronin_http::{AgentInfo, Api, SchedulerSettings, SchedulerWorker, Schedulers, serve};
+use ronin_http::{
+    AgentInfo, Api, GossipMember, Membership, SchedulerSettings, SchedulerWorker, Schedulers, serve,
+};
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
 use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig};
@@ -37,6 +41,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
 pub const HTTP_PORT: u16 = 4646;
@@ -49,6 +54,43 @@ pub const DEV_BIND: &str = "127.0.0.1";
 pub const DEFAULT_REGION: &str = "global";
 /// The datacenter when none is given (configuration docs).
 pub const DEFAULT_DATACENTER: &str = "dc1";
+
+/// The agent's ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ports {
+    /// The HTTP API's.
+    pub http: u16,
+    /// The server gossip pool's, UDP and TCP.
+    pub serf: u16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self {
+            http: HTTP_PORT,
+            serf: SERF_PORT,
+        }
+    }
+}
+
+impl Ports {
+    /// Free ports, picked at bind.
+    #[must_use]
+    pub fn ephemeral() -> Self {
+        Self { http: 0, serf: 0 }
+    }
+}
+
+/// The warning line, with its newline, for a pool on `bind` without a key:
+/// `None` on loopback or with one (kiyome-gossip's accepted risks).
+#[must_use]
+pub fn plaintext_warning(bind: IpAddr, key: bool) -> Option<String> {
+    (!key && !bind.is_loopback())
+        .then(|| format!("gossip on {bind} is not encrypted; set -encrypt\n"))
+}
+
+/// How long a stopping agent waits for its leave to go out.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The dev agent's Raft node ID (plan Q7).
 const NODE: u64 = 1;
@@ -87,6 +129,45 @@ async fn open_log(
         .await
         .context("the Raft log stopped before it led")?;
     Ok((log, leadership))
+}
+
+/// Starts the server gossip pool for `agent` in `region` on `serf`,
+/// advertising its IP with the server tags (plan Q4), and prints the
+/// plaintext warning when it applies.
+async fn start_pool(
+    agent: &AgentInfo,
+    region: &str,
+    serf: SocketAddr,
+    key: Option<Vec<u8>>,
+    env: Env,
+) -> anyhow::Result<Arc<ServerPool>> {
+    let warning = plaintext_warning(serf.ip(), key.is_some());
+    let (pool, _events) = ServerPool::start(
+        GossipConfig {
+            name: format!("{}.{region}", agent.node_name),
+            bind: serf,
+            advertise: Some(serf),
+            tags: ServerTags {
+                region: region.to_owned(),
+                dc: agent.datacenter.clone(),
+                build: ronin_http::agent::COMPAT_VERSION.to_owned(),
+                revision: Some(agent.revision.clone()),
+                id: agent.agent_id.clone(),
+                rpc_addr: serf.ip(),
+                port: RPC_PORT,
+                expect: 1,
+                bootstrap: true,
+            },
+            key,
+        },
+        env,
+        CancellationToken::new(),
+    )
+    .await
+    .with_context(|| format!("starting the gossip pool on {serf}"))?;
+    // Nothing when no warning applies (on loopback, where tests bind).
+    let _ = write!(std::io::stderr().lock(), "{}", warning.unwrap_or_default());
+    Ok(Arc::new(pool))
 }
 
 /// What the agent routes report about this agent (plan Q98).
@@ -153,6 +234,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 pub struct DevAgent {
     /// Where the HTTP API listens.
     pub http_addr: SocketAddr,
+    pool: Arc<ServerPool>,
     stop: oneshot::Sender<()>,
     server: JoinHandle<std::io::Result<()>>,
     log: Arc<RaftLog>,
@@ -164,31 +246,30 @@ pub struct DevAgent {
 }
 
 impl DevAgent {
-    /// Starts a dev agent for `args`, its HTTP API on `http_port` (0 picks
-    /// a free port), scheduling with `rng`.
+    /// Starts a dev agent for `args` on `ports` (0 picks a free port),
+    /// scheduling with `rng`. The gossip pool advertises the HTTP API's IP,
+    /// so a wildcard bind fails its start.
     ///
     /// # Errors
-    /// When the address cannot be bound, or the log does not open.
-    pub async fn start(
-        args: &AgentArgs,
-        http_port: u16,
-        rng: Arc<dyn Rng>,
-    ) -> anyhow::Result<Self> {
+    /// When `-encrypt` is no key, an address cannot be bound or advertised,
+    /// or the log does not open.
+    pub async fn start(args: &AgentArgs, ports: Ports, rng: Arc<dyn Rng>) -> anyhow::Result<Self> {
+        let key = args.encrypt.as_deref().map(parse_key).transpose()?;
         let bind = args.bind.as_deref().unwrap_or(DEV_BIND);
-        let (listener, http_addr) = TcpListener::bind((bind, http_port))
+        let (listener, http_addr) = TcpListener::bind((bind, ports.http))
             .await
             .and_then(|l| l.local_addr().map(|a| (l, a)))
-            .with_context(|| format!("binding {bind}:{http_port}"))?;
+            .with_context(|| format!("binding {bind}:{}", ports.http))?;
         let leader = SocketAddr::new(http_addr.ip(), RPC_PORT).to_string();
-        let region = args
-            .region
-            .clone()
-            .unwrap_or_else(|| DEFAULT_REGION.to_owned());
+        let region = args.region.as_deref().unwrap_or(DEFAULT_REGION).to_owned();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
+        let env = Env::new(Arc::clone(&clock), Arc::clone(&rng), Arc::clone(&ids));
+        let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
+        let serf = SocketAddr::new(http_addr.ip(), ports.serf);
+        let pool = start_pool(&agent, &region, serf, key, env.clone()).await?;
         // The server: the leader, its runtime, the Raft log driving it, and
         // the scheduler workers (plan Task 21).
-        let env = Env::new(Arc::clone(&clock), Arc::clone(&rng), Arc::clone(&ids));
         let handle = LeaderHandle::new(
             Leader::new(LeaderConfig::default(), &env),
             Arc::clone(&clock),
@@ -242,7 +323,6 @@ impl DevAgent {
             supervisor.child("workers"),
         );
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
-        let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
         let cluster = Arc::new(RaftCluster {
             log: Arc::clone(&log),
             id: agent.agent_id.clone(),
@@ -259,6 +339,7 @@ impl DevAgent {
             leader: Some(leader_handle),
             agent,
             schedulers: Arc::new(PoolSchedulers(Arc::clone(&workers))),
+            membership: Arc::new(PoolMembership(Arc::downgrade(&pool))),
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve(listener, api, async {
@@ -266,6 +347,7 @@ impl DevAgent {
         }));
         Ok(Self {
             http_addr,
+            pool,
             stop,
             server,
             log,
@@ -274,6 +356,18 @@ impl DevAgent {
             _workers: workers,
             data_dir,
         })
+    }
+
+    /// Where the gossip pool listens.
+    #[must_use]
+    pub fn serf_addr(&self) -> SocketAddr {
+        self.pool.local_addr()
+    }
+
+    /// The gossip pool, as the routes reach it.
+    #[must_use]
+    pub fn membership(&self) -> Arc<dyn Membership> {
+        Arc::new(PoolMembership(Arc::downgrade(&self.pool)))
     }
 
     /// The log writes go through (the client RPC and tests write here).
@@ -295,9 +389,10 @@ impl DevAgent {
     }
 
     /// Stops the agent once requests in flight have finished: the HTTP API,
-    /// then the server's tasks, then the Raft log; then removes the data
-    /// directory. Open event streams end first: their bodies never finish
-    /// on their own, and the server waits for every answer in flight.
+    /// then the gossip pool (a leave, waited for up to a second), the
+    /// server's tasks, and the Raft log; then removes the data directory.
+    /// Open event streams end first: their bodies never finish on their
+    /// own, and the server waits for every answer in flight.
     ///
     /// # Errors
     /// When the server failed.
@@ -309,6 +404,14 @@ impl DevAgent {
             .await
             .map_err(anyhow::Error::from)
             .and_then(|served| served.map_err(anyhow::Error::from));
+        // A leave that times out or fails still ends in the shutdown.
+        let _ = tokio::time::timeout(LEAVE_TIMEOUT, self.pool.leave()).await;
+        // The routes hold the pool weakly, so the agent's is the last strong
+        // reference once the HTTP API is gone; a call still in flight ends
+        // the pool when it ends.
+        if let Some(pool) = Arc::into_inner(self.pool) {
+            pool.shutdown().await;
+        }
         let stopped = self
             .supervisor
             .shutdown(&*self.clock, SHUTDOWN_GRACE)
@@ -360,21 +463,65 @@ impl Schedulers for PoolSchedulers {
     }
 }
 
-/// Runs a dev agent for `args` on `http_port` with `rng` until `shutdown`
+/// The routes' view of the agent's gossip pool; weak, so that a stopping
+/// agent holds the last strong reference and can shut the pool down.
+#[derive(Debug)]
+struct PoolMembership(Weak<ServerPool>);
+
+/// What a call on a pool that is gone answers.
+const ERR_POOL_STOPPED: &str = "the gossip pool stopped";
+
+impl Membership for PoolMembership {
+    fn members(&self) -> Vec<GossipMember> {
+        let Some(pool) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        pool.servers()
+            .into_iter()
+            .map(|(m, _)| GossipMember {
+                name: m.name,
+                addr: m.addr.ip(),
+                port: m.addr.port(),
+                tags: m.tags,
+                status: status_name(&m.status).to_owned(),
+            })
+            .collect()
+    }
+
+    fn join(&self, addrs: Vec<String>) -> BoxFuture<'static, Result<usize, String>> {
+        let pool = self.0.upgrade();
+        Box::pin(async move {
+            let pool = pool.ok_or(ERR_POOL_STOPPED)?;
+            pool.join(&addrs).await.map_err(|e| e.to_string())
+        })
+    }
+
+    fn force_leave(&self, node: String, prune: bool) -> BoxFuture<'static, Result<(), String>> {
+        let pool = self.0.upgrade();
+        Box::pin(async move {
+            let pool = pool.ok_or(ERR_POOL_STOPPED)?;
+            pool.force_leave(&node, prune)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// Runs a dev agent for `args` on `ports` with `rng` until `shutdown`
 /// completes; prints [`MSG_LISTENING`] with the address and [`MSG_NO_RPC`]
 /// once it serves. While it then waits for requests in flight, `force`
 /// ends it at once ([`ERR_FORCED`]).
 /// Returns the exit code: 0, or 1 when it could not start or failed.
 pub async fn run_until(
     args: &AgentArgs,
-    http_port: u16,
+    ports: Ports,
     rng: Arc<dyn Rng>,
     shutdown: impl Future<Output = ()> + Send,
     force: impl Future<Output = ()> + Send,
 ) -> u8 {
     exit_code(
         async {
-            let agent = DevAgent::start(args, http_port, rng).await?;
+            let agent = DevAgent::start(args, ports, rng).await?;
             {
                 let mut err = std::io::stderr().lock();
                 let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
@@ -424,7 +571,7 @@ fn exit_code(result: anyhow::Result<()>) -> u8 {
 }
 
 /// The binary's agent entry: a multi-threaded runtime (ARC-3) running a
-/// dev agent on [`HTTP_PORT`] until SIGINT or SIGTERM; a second signal
+/// dev agent on the default [`Ports`] until SIGINT or SIGTERM; a second signal
 /// ends it at once. The signal handlers are installed before the agent
 /// starts, so a signal never finds the default handler.
 // coverage-exempt: OS-specific glue (runtime and signals), tested only by
@@ -446,7 +593,7 @@ pub fn run_agent(args: &AgentArgs) -> u8 {
             }
             run_until(
                 args,
-                HTTP_PORT,
+                Ports::default(),
                 Arc::new(rng),
                 nth_signal(seen.clone(), 1),
                 nth_signal(seen, 2),

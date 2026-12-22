@@ -130,6 +130,10 @@ fn api() -> (Api, StateStore) {
         leader: None,
         agent: std::sync::Arc::default(),
         schedulers: Arc::new(ronin_http::NoSchedulers),
+        membership: Arc::new(ronin_http::SelfOnly::new(
+            &ronin_http::AgentInfo::default(),
+            "global",
+        )),
     };
     (api, store)
 }

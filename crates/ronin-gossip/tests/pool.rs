@@ -317,6 +317,32 @@ async fn a_taken_port_fails_the_start_naming_it() {
     );
 }
 
+// req: WIRE-003 (peers drop a member that advertises the unspecified address; the check
+// comes before any bind, so nothing binds the wildcard)
+#[tokio::test]
+async fn an_unspecified_advertise_address_fails_the_start() {
+    let v6 = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0);
+    for (bind, advertise, named) in [
+        (
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            None,
+            "0.0.0.0",
+        ),
+        (LOOPBACK, Some(v6), "::"),
+    ] {
+        let cfg = GossipConfig {
+            bind,
+            advertise,
+            ..config("a", None)
+        };
+        let err = ServerPool::start(cfg, Env::system().unwrap(), CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GossipError::Advertise(_)), "{err:?}");
+        assert!(err.to_string().contains(named), "{err}");
+    }
+}
+
 // req: WIRE-003
 #[tokio::test]
 async fn a_shut_down_pool_frees_its_port() {

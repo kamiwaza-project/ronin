@@ -47,7 +47,9 @@ pub mod system;
 pub mod variables;
 pub mod writes;
 
+use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -83,6 +85,8 @@ pub struct Api {
     pub agent: Arc<AgentInfo>,
     /// This agent's scheduler workers (plan Q122).
     pub schedulers: Arc<dyn Schedulers>,
+    /// The server gossip pool (WIRE-003).
+    pub membership: Arc<dyn Membership>,
 }
 
 /// One scheduler worker, as `GET /v1/agent/schedulers` lists it (plan
@@ -268,6 +272,91 @@ impl ClusterStatus for StaticCluster {
 
     fn servers(&self) -> Vec<RaftServer> {
         self.servers.clone()
+    }
+}
+
+/// A member of the server gossip pool, as `/v1/agent/members` lists it
+/// (WIRE-003).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GossipMember {
+    /// `<node name>.<region>`.
+    pub name: String,
+    /// The address it gossips on.
+    pub addr: IpAddr,
+    /// The serf port.
+    pub port: u16,
+    /// The server tags.
+    pub tags: BTreeMap<String, String>,
+    /// Serf's status name: `alive`, `leaving`, `left`, `failed` or `none`.
+    pub status: String,
+}
+
+/// The server gossip pool: the one place the routes reach it (WIRE-003);
+/// the agent implements it over its pool.
+pub trait Membership: Send + Sync + Debug {
+    /// The members that are servers, in name order.
+    fn members(&self) -> Vec<GossipMember>;
+    /// Joins through each address `host[:port]`; answers how many answered.
+    fn join(&self, addrs: Vec<String>) -> BoxFuture<'static, Result<usize, String>>;
+    /// Forces `node` out, erasing it with `prune`.
+    fn force_leave(&self, node: String, prune: bool) -> BoxFuture<'static, Result<(), String>>;
+}
+
+/// A [`Membership`] of this agent alone, as the routes reported it before
+/// the agent ran a pool (plan Q98); it joins nobody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfOnly(pub GossipMember);
+
+impl SelfOnly {
+    /// `agent` in `region` on the default serf port, with the server tags.
+    #[must_use]
+    pub fn new(agent: &AgentInfo, region: &str) -> Self {
+        let addr = agent
+            .advertise_addr
+            .parse()
+            .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let tags = [
+            ("bootstrap", "1"),
+            ("build", agent::COMPAT_VERSION),
+            ("dc", &agent.datacenter),
+            ("expect", "1"),
+            ("id", &agent.agent_id),
+            ("port", "4647"),
+            ("raft_vsn", "3"),
+            ("region", region),
+            ("revision", &agent.revision),
+            ("role", "nomad"),
+            ("rpc_addr", &agent.advertise_addr),
+            ("vsn", "1"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        Self(GossipMember {
+            name: format!("{}.{region}", agent.node_name),
+            addr,
+            port: 4648,
+            tags,
+            status: "alive".into(),
+        })
+    }
+}
+
+impl Membership for SelfOnly {
+    fn members(&self) -> Vec<GossipMember> {
+        vec![self.0.clone()]
+    }
+
+    fn join(&self, _: Vec<String>) -> BoxFuture<'static, Result<usize, String>> {
+        Box::pin(std::future::ready(Err(
+            "this agent runs no gossip pool".into()
+        )))
+    }
+
+    fn force_leave(&self, _: String, _: bool) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(std::future::ready(Err(
+            "this agent runs no gossip pool".into()
+        )))
     }
 }
 

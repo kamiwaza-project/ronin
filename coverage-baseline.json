@@ -2,7 +2,7 @@
   "crates": {
     "ronin": {
       "line": 100.0,
-      "branch": null
+      "branch": 100.0
     },
     "ronin-acl": {
       "line": null,

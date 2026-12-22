@@ -5,10 +5,10 @@
 //! Q98).
 //!
 //! None of them carries index headers. The dev agent has no client, so
-//! health reports the server only. `members` and `self` report one server
-//! with the numbers and tags the recording shows; the version is the
-//! compatibility version `2.0.7` with ronin's own beside it (OQ-03's
-//! proposed default).
+//! health reports the server only. `members` lists the servers of the
+//! gossip pool and `self` this agent's member of it, with the numbers and
+//! tags the recording shows; the version is the compatibility version
+//! `2.0.7` with ronin's own beside it (OQ-03's proposed default).
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -16,16 +16,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Api, RaftStats};
+use crate::{Api, GossipMember, RaftStats};
 
 /// The Nomad version ronin reports (OQ-03's proposed default).
 pub const COMPAT_VERSION: &str = "2.0.7";
-
-/// The Serf port a member reports (recorded `members`).
-const SERF_PORT: u16 = 4648;
-
-/// The RPC port a member's tags report (recorded `members`).
-const RPC_PORT: &str = "4647";
 
 /// `GET /v1/regions`: the agent's region (recorded `regions`).
 pub async fn regions(State(api): State<Api>) -> Response {
@@ -55,41 +49,29 @@ pub async fn servers(State(api): State<Api>) -> Response {
     Json(api.cluster.peers()).into_response()
 }
 
-/// This agent's members entry (recorded `members`, plan Q98).
-fn member(api: &Api) -> Value {
-    let a = &api.agent;
+/// A members entry (recorded `members`): every member reports the
+/// protocol versions of ronin's own pool (WIRE-008).
+fn member(m: &GossipMember) -> Value {
     json!({
-        "Addr": a.advertise_addr,
+        "Addr": m.addr,
         "DelegateCur": 4,
         "DelegateMax": 5,
         "DelegateMin": 2,
-        "Name": format!("{}.{}", a.node_name, api.region),
-        "Port": SERF_PORT,
+        "Name": m.name,
+        "Port": m.port,
         "ProtocolCur": 2,
         "ProtocolMax": 5,
         "ProtocolMin": 1,
-        "Status": "alive",
-        "Tags": {
-            "bootstrap": "1",
-            "build": COMPAT_VERSION,
-            "dc": a.datacenter,
-            "expect": "1",
-            "id": a.agent_id,
-            "port": RPC_PORT,
-            "raft_vsn": "3",
-            "region": api.region,
-            "revision": a.revision,
-            "role": "nomad",
-            "rpc_addr": a.advertise_addr,
-            "vsn": "1",
-        },
+        "Status": m.status,
+        "Tags": m.tags,
     })
 }
 
-/// `GET /v1/agent/members`: this agent alone (plan Q98).
+/// `GET /v1/agent/members`: the servers of the gossip pool (WIRE-003).
 pub async fn members(State(api): State<Api>) -> Response {
+    let members: Vec<Value> = api.membership.members().iter().map(member).collect();
     Json(json!({
-        "Members": [member(&api)],
+        "Members": members,
         "ServerDC": api.agent.datacenter,
         "ServerName": api.agent.node_name,
         "ServerRegion": api.region,
@@ -202,7 +184,12 @@ pub async fn agent_self(State(api): State<Api>) -> Response {
                 "VersionPrerelease": "",
             },
         },
-        "member": member(&api),
+        "member": api
+            .membership
+            .members()
+            .iter()
+            .find(|m| m.name == format!("{}.{}", a.node_name, api.region))
+            .map_or(Value::Null, member),
         "stats": stats(&api),
     }))
     .into_response()

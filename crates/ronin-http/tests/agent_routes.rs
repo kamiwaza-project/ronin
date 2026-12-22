@@ -166,3 +166,75 @@ async fn agent_self_has_the_recorded_shape() {
     assert_eq!(config["Server"], json!({"Enabled": true}));
     assert_eq!(config["Client"], json!({"Enabled": false}));
 }
+
+/// A pool of fixed members.
+#[derive(Debug)]
+struct Pool(Vec<ronin_http::GossipMember>);
+
+impl ronin_http::Membership for Pool {
+    fn members(&self) -> Vec<ronin_http::GossipMember> {
+        self.0.clone()
+    }
+
+    fn join(
+        &self,
+        _: Vec<String>,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<usize, String>> {
+        Box::pin(std::future::ready(Ok(0)))
+    }
+
+    fn force_leave(
+        &self,
+        _: String,
+        _: bool,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+// req: WIRE-003, API-009 (members lists the pool; self is this agent's
+// member of it)
+#[tokio::test]
+async fn members_list_the_pool() {
+    let api = common::api(&StateStore::new());
+    let me = ronin_http::SelfOnly::new(&api.agent, "global").0;
+    let other = ronin_http::GossipMember {
+        name: "other.eu".into(),
+        addr: "192.0.2.7".parse().unwrap(),
+        port: 7000,
+        tags: [("role".to_owned(), "nomad".to_owned())].into(),
+        status: "left".into(),
+    };
+    let api = ronin_http::Api {
+        membership: std::sync::Arc::new(Pool(vec![other, me])),
+        ..api
+    };
+    let got = json_of(get(api.clone(), "/v1/agent/members").await).await;
+    let members = got["Members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    let m = &members[0];
+    assert_eq!(
+        (&m["Name"], &m["Addr"], &m["Port"], &m["Status"]),
+        (
+            &json!("other.eu"),
+            &json!("192.0.2.7"),
+            &json!(7000),
+            &json!("left")
+        )
+    );
+    assert_eq!(m["Tags"], json!({"role": "nomad"}));
+    assert_eq!(m["ProtocolCur"], 2);
+    let me = json_of(get(api, "/v1/agent/self").await).await;
+    assert_eq!(me["member"], members[1]);
+}
+
+// req: API-009 (an agent without a pool lists itself and joins nobody)
+#[tokio::test]
+async fn self_only_joins_nobody() {
+    use ronin_http::Membership as _;
+    let api = common::api(&StateStore::new());
+    let only = ronin_http::SelfOnly::new(&api.agent, "global");
+    assert_eq!(only.members().len(), 1);
+    assert!(only.join(vec!["127.0.0.1:1".into()]).await.is_err());
+    assert!(only.force_leave("x".into(), false).await.is_err());
+}

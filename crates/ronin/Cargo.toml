@@ -13,10 +13,12 @@ anyhow.workspace = true
 ronin-cli.workspace = true
 kiyome-core.workspace = true
 ronin-fsm.workspace = true
+ronin-gossip.workspace = true
 ronin-http.workspace = true
 ronin-server.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio-util.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

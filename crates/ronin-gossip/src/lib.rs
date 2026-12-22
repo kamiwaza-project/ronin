@@ -180,6 +180,11 @@ pub enum GossipError {
         /// Why.
         source: io::Error,
     },
+    /// The advertised IP is the unspecified address, which peers drop.
+    #[error(
+        "cannot advertise the unspecified address {0}; bind or advertise an address peers can reach"
+    )]
+    Advertise(IpAddr),
     /// The `-encrypt` key is not usable.
     #[error("invalid -encrypt key: {0}")]
     Key(String),
@@ -237,6 +242,7 @@ impl ServerPool {
     /// [`ServerPool::shutdown`], `stop`, or a drop.
     ///
     /// # Errors
+    /// [`GossipError::Advertise`] for an unspecified advertise IP (the bind's without one),
     /// [`GossipError::Bind`] naming the address, [`GossipError::Key`] for a key of the wrong
     /// length, [`GossipError::Pool`] when the pool does not start.
     pub async fn start(
@@ -244,9 +250,13 @@ impl ServerPool {
         env: Env,
         stop: CancellationToken,
     ) -> Result<(Self, EventStream), GossipError> {
+        let ip = cfg.advertise.unwrap_or(cfg.bind).ip();
+        if ip.is_unspecified() {
+            return Err(GossipError::Advertise(ip));
+        }
         let (udp, listener, addr) = bind(cfg.bind).await?;
         // kiyome-gossip binds on the advertised port, so only the IP is ours to choose.
-        let advertise = SocketAddr::new(cfg.advertise.map_or(addr.ip(), |a| a.ip()), addr.port());
+        let advertise = SocketAddr::new(ip, addr.port());
         let mut limits = Limits::default();
         // Server pools hold servers only (kiyome-gossip's accepted risks: stream memory).
         limits.push_pull_nodes = 4096;

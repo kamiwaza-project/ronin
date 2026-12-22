@@ -36,6 +36,7 @@ ronin-telemetry = { path = "crates/ronin-telemetry" }
 ronin-server = { path = "crates/ronin-server" }
 ronin-jobspec = { path = "crates/ronin-jobspec" }
 ronin-http = { path = "crates/ronin-http" }
+ronin-gossip = { path = "crates/ronin-gossip" }
 
 # runtime
 anyhow = "1.0.104"

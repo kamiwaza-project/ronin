@@ -2215,6 +2215,7 @@ dependencies = [
  "predicates",
  "ronin-cli",
  "ronin-fsm",
+ "ronin-gossip",
  "ronin-http",
  "ronin-server",
  "ronin-state",
@@ -2222,6 +2223,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
