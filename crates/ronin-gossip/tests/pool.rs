@@ -320,6 +320,16 @@ async fn a_name_too_long_for_a_datagram_fails_the_start() {
 
 // req: WIRE-006
 #[test]
+fn debug_output_redacts_the_key() {
+    let shown = format!("{:?}", config("a", Some(vec![0xab; 16])));
+    assert!(shown.contains("key: Some(\"<redacted>\")"), "{shown}");
+    assert!(!shown.contains("171"), "{shown}"); // 0xab as Vec<u8> Debug prints
+    assert!(shown.contains("name: \"a.global\""), "{shown}");
+    assert!(format!("{:?}", config("a", None)).contains("key: None"));
+}
+
+// req: WIRE-006
+#[test]
 fn parse_key_accepts_16_24_32_bytes_only() {
     for n in [16, 24, 32] {
         let key = vec![9; n];

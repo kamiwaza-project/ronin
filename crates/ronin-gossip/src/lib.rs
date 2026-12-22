@@ -140,7 +140,7 @@ impl ServerTags {
 }
 
 /// What a [`ServerPool`] runs with.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GossipConfig {
     /// The member name, `<node>.<region>`.
     pub name: String,
@@ -153,6 +153,19 @@ pub struct GossipConfig {
     pub tags: ServerTags,
     /// The gossip key, 16, 24 or 32 bytes; `None` gossips in plaintext.
     pub key: Option<Vec<u8>>,
+}
+
+/// Prints the key as `<redacted>`, as kiyome's `SecretKey` does.
+impl std::fmt::Debug for GossipConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GossipConfig")
+            .field("name", &self.name)
+            .field("bind", &self.bind)
+            .field("advertise", &self.advertise)
+            .field("tags", &self.tags)
+            .field("key", &self.key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Why a [`ServerPool`] call failed.
