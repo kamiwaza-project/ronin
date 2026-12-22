@@ -1,21 +1,30 @@
-//! The dev agent: `ronin agent -dev` (public `agent` command and
-//! configuration docs; jobs HTTP API plan Q20–Q22).
+//! The agent: `ronin agent -dev` or `ronin agent -server` (public `agent`
+//! command and configuration docs; jobs HTTP API plan Q20–Q22, raft
+//! cluster plan Q4–Q8).
 //!
-//! It serves the `/v1` routes on `<bind>:4646` (`bind` defaults to
-//! `127.0.0.1` in dev mode), and stops cleanly on SIGINT or SIGTERM. It
-//! runs a server: the leader, its scheduler workers and a single-server
-//! Raft log the API writes through (RFT-003), kept in a temporary data
-//! directory that goes when the agent stops, and the server gossip pool on
-//! `<bind>:4648` (WIRE-003). There is no RPC listener and no client yet;
-//! the agent reports itself, Raft node 1, at `<bind>:4647`, as Nomad's
-//! status sample shows a leader's RPC address (plan Q21). Peers cannot
-//! join its Raft. When the log or its state machine
-//! halts (plan Q31, FSM-2), the agent stops and exits 1.
+//! It serves the `/v1` routes on `<bind>:4646` and stops cleanly on SIGINT
+//! or SIGTERM. It runs a server: the leader, its scheduler workers and the
+//! Raft log the API writes through (RFT-003), and the server gossip pool on
+//! `<bind>:4648` (WIRE-003).
+//!
+//! - **Dev mode** binds `127.0.0.1` by default and keeps a single-server
+//!   log, Raft node 1, in a temporary data directory that goes when the
+//!   agent stops. It runs no RPC listener: it reports itself at
+//!   `<bind>:4647`, as Nomad's status sample shows a leader's RPC address
+//!   (plan Q21), and peers cannot join its Raft.
+//! - **Server mode** keeps its log and its agent UUID (`node-id`) under
+//!   `<data_dir>/server/`; its Raft node ID is derived from that UUID
+//!   ([`raft_id`]). It serves Raft to its peers on `<bind>:4647`, gossips
+//!   the ronin marker tag, and joins `-retry-join`. `-bootstrap-expect=1`
+//!   starts a group of its own; a larger value only gossips it for now.
+//!
+//! When the log or its state machine halts (plan Q31, FSM-2), the agent
+//! stops and exits 1.
 
 use std::future::Future;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
@@ -24,14 +33,16 @@ use ronin_cli::AgentArgs;
 use std::time::Duration;
 
 use kiyome_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, SystemRng};
-use ronin_gossip::{GossipConfig, SERF_PORT, ServerPool, ServerTags, parse_key, status_name};
+use ronin_gossip::{
+    GossipConfig, SERF_PORT, ServerPool, ServerTags, parse_key, raft_id, status_name,
+};
 use ronin_http::raft::RaftCluster;
 use ronin_http::{
     AgentInfo, Api, GossipMember, Membership, SchedulerSettings, SchedulerWorker, Schedulers, serve,
 };
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
-use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig};
+use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_raft};
 use ronin_server::scheduler::SchedulerProcessor;
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
@@ -42,24 +53,34 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
 pub const HTTP_PORT: u16 = 4646;
-/// The RPC port the agent reports for itself (`ports { rpc = 4647 }`).
+/// The RPC port (`ports { rpc = 4647 }`); a dev agent only reports it.
 pub const RPC_PORT: u16 = 4647;
 /// Where a dev agent binds by default ("Dev mode (-dev) defaults to
 /// localhost").
 pub const DEV_BIND: &str = "127.0.0.1";
+/// Where a server binds by default (configuration docs: `bind_addr`).
+pub const SERVER_BIND: &str = "0.0.0.0";
 /// The region when none is given (configuration docs).
 pub const DEFAULT_REGION: &str = "global";
 /// The datacenter when none is given (configuration docs).
 pub const DEFAULT_DATACENTER: &str = "dc1";
+/// `-server` without `-data-dir` (provisional, plan Q4).
+pub const ERR_NO_DATA_DIR: &str = "-server needs -data-dir";
+/// The Raft log format version a server gossips as its `ronin` tag (plan
+/// Q3, ADR-0017).
+const RONIN_TAG: u32 = 1;
 
 /// The agent's ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ports {
     /// The HTTP API's.
     pub http: u16,
+    /// The RPC listener's, in server mode.
+    pub rpc: u16,
     /// The server gossip pool's, UDP and TCP.
     pub serf: u16,
 }
@@ -68,6 +89,7 @@ impl Default for Ports {
     fn default() -> Self {
         Self {
             http: HTTP_PORT,
+            rpc: RPC_PORT,
             serf: SERF_PORT,
         }
     }
@@ -77,7 +99,11 @@ impl Ports {
     /// Free ports, picked at bind.
     #[must_use]
     pub fn ephemeral() -> Self {
-        Self { http: 0, serf: 0 }
+        Self {
+            http: 0,
+            rpc: 0,
+            serf: 0,
+        }
     }
 }
 
@@ -98,22 +124,46 @@ const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The dev agent's Raft node ID (plan Q7).
 const NODE: u64 = 1;
 
-/// Opens the dev agent's log in `data_dir`: a single voter at `addr`
-/// reporting to `handle`, which dials nobody, so it needs no Raft listener
-/// (plan Q7). Returns once it leads, so the first request finds a leader.
+/// The agent UUID kept in `<dir>/server/node-id`: created on the first
+/// start, read afterwards (plan Q7).
+///
+/// # Errors
+/// When the file cannot be read or written, or holds no UUID; the error
+/// names it.
+pub fn read_or_create_node_id(dir: &Path) -> anyhow::Result<Uuid> {
+    let server = dir.join("server");
+    let file = server.join("node-id");
+    let context = || format!("node ID file {}", file.display());
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Ok(Uuid::parse_str(text.trim()).with_context(context)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let id = Uuid::new_v4();
+            std::fs::create_dir_all(&server)
+                .and_then(|()| std::fs::write(&file, id.to_string()))
+                .with_context(context)?;
+            Ok(id)
+        }
+        Err(e) => Err(e).with_context(context),
+    }
+}
+
+/// Opens the agent's log in `data_dir` as Raft `node` at `addr`, reporting
+/// to `handle`; with `bootstrap` it starts a group of its own if nothing
+/// was initialized, and returns once it leads, so the first request finds
+/// a leader (plan Q7).
 async fn open_log(
-    data_dir: &TempDir,
-    addr: String,
+    data_dir: &Path,
+    (node, addr, bootstrap): (u64, String, bool),
     handle: &LeaderHandle,
     clock: &Arc<dyn Clock>,
     ids: &Arc<dyn IdGen>,
 ) -> anyhow::Result<(Arc<RaftLog>, watch::Receiver<Leadership>)> {
     let (log, leadership) = RaftLog::open(
         RaftLogConfig {
-            data_dir: data_dir.path().to_path_buf(),
-            node: NODE,
+            data_dir: data_dir.to_path_buf(),
+            node,
             addr,
-            bootstrap: true,
+            bootstrap,
             ..RaftLogConfig::default()
         },
         LogDeps {
@@ -125,22 +175,25 @@ async fn open_log(
         },
     )
     .await
-    .context("opening the Raft log")?;
-    leadership
-        .clone()
-        .wait_for(Option::is_some)
-        .await
-        .context("the Raft log stopped before it led")?;
+    .with_context(|| format!("opening the Raft log in {}", data_dir.display()))?;
+    if bootstrap {
+        leadership
+            .clone()
+            .wait_for(Option::is_some)
+            .await
+            .context("the Raft log stopped before it led")?;
+    }
     Ok((log, leadership))
 }
 
 /// Starts the server gossip pool for `agent` in `region` on `serf`,
-/// advertising its IP with the server tags (plan Q4), and prints the
+/// advertising its IP with the server tags (plan Q4, Q8): its RPC address
+/// `rpc`, `expect`, and in server mode the ronin marker. Prints the
 /// plaintext warning when it applies.
 async fn start_pool(
     agent: &AgentInfo,
     region: &str,
-    serf: SocketAddr,
+    (serf, rpc, expect): (SocketAddr, SocketAddr, u32),
     key: Option<Vec<u8>>,
     env: Env,
 ) -> anyhow::Result<Arc<ServerPool>> {
@@ -156,10 +209,11 @@ async fn start_pool(
                 build: ronin_http::agent::COMPAT_VERSION.to_owned(),
                 revision: Some(agent.revision.clone()),
                 id: agent.agent_id.clone(),
-                rpc_addr: serf.ip(),
-                port: RPC_PORT,
-                expect: 1,
-                bootstrap: true,
+                rpc_addr: rpc.ip(),
+                port: rpc.port(),
+                expect,
+                bootstrap: expect == 1,
+                ronin: (!agent.dev).then_some(RONIN_TAG),
             },
             key,
         },
@@ -174,7 +228,7 @@ async fn start_pool(
 }
 
 /// What the agent routes report about this agent (plan Q98).
-fn agent_info(args: &AgentArgs, http_addr: SocketAddr, agent_id: String) -> AgentInfo {
+fn agent_info(args: &AgentArgs, http_addr: SocketAddr, agent_id: String, dev: bool) -> AgentInfo {
     AgentInfo {
         node_name: node_name(args),
         datacenter: args
@@ -184,7 +238,7 @@ fn agent_info(args: &AgentArgs, http_addr: SocketAddr, agent_id: String) -> Agen
         advertise_addr: http_addr.ip().to_string(),
         agent_id,
         revision: option_env!("RONIN_REVISION").unwrap_or_default().to_owned(),
-        dev: true,
+        dev,
     }
 }
 
@@ -219,12 +273,49 @@ pub fn first_name(candidates: impl IntoIterator<Item = Option<String>>) -> Strin
         .find(|n| !n.is_empty())
         .unwrap_or_else(|| "ronin".to_owned())
 }
+
+/// A `-retry-join` address: a bare IP gets the serf port (plan Q5).
+fn join_addr(addr: &str) -> String {
+    addr.parse::<IpAddr>().map_or_else(
+        |_| addr.to_owned(),
+        |ip| SocketAddr::new(ip, SERF_PORT).to_string(),
+    )
+}
+
+/// Joins `membership` through `addrs` every `interval` until a join
+/// succeeds or `max` attempts failed (0: never gives up); reports each
+/// failed attempt to `report` as one line. Returns whether it joined.
+pub async fn retry_join(
+    membership: Arc<dyn Membership>,
+    addrs: &[String],
+    interval: Duration,
+    max: u32,
+    report: impl Fn(String),
+) -> bool {
+    let addrs: Vec<String> = addrs.iter().map(|a| join_addr(a)).collect();
+    let mut attempt = 0_u32;
+    loop {
+        attempt += 1;
+        let Err(e) = membership.join(addrs.clone()).await else {
+            return true;
+        };
+        let why = e.split_whitespace().collect::<Vec<_>>().join(" ");
+        report(format!(
+            "ronin agent: retry-join attempt {attempt} failed: {why}"
+        ));
+        if attempt == max {
+            return false;
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
 /// What the agent prints once it serves (provisional, plan Q22).
 pub const MSG_LISTENING: &str = "ronin agent: HTTP API on http://";
 /// A second stop signal while requests in flight were finishing
 /// (provisional).
 pub const ERR_FORCED: &str = "stopped before the requests in flight finished";
-/// What the agent prints next: a dev agent is no server peers can join
+/// What a dev agent prints next: it is no server peers can join
 /// (provisional, plan Q21, Q22).
 pub const MSG_NO_RPC: &str =
     "ronin agent: dev mode without an RPC listener; the reported leader address cannot be joined";
@@ -232,57 +323,111 @@ pub const MSG_NO_RPC: &str =
 /// How long the server's tasks get to stop.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-/// A running dev agent.
+/// A running agent.
 #[derive(Debug)]
-pub struct DevAgent {
+pub struct Agent {
     /// Where the HTTP API listens.
     pub http_addr: SocketAddr,
+    rpc_addr: SocketAddr,
     pool: Arc<ServerPool>,
     stop: oneshot::Sender<()>,
     server: JoinHandle<std::io::Result<()>>,
+    /// The RPC listener and the token that stops it; `None` in dev mode.
+    rpc: Option<(CancellationToken, JoinHandle<()>)>,
+    /// The `-retry-join` loop, while it runs.
+    joining: Option<JoinHandle<()>>,
     log: Arc<RaftLog>,
     supervisor: Supervisor,
     clock: Arc<dyn Clock>,
     _workers: Arc<tokio::sync::Mutex<WorkerPool>>,
-    /// Where the log lives; dropped last.
-    data_dir: TempDir,
+    data_dir: PathBuf,
+    /// A dev agent's data directory; dropped last.
+    temp_dir: Option<TempDir>,
 }
 
-impl DevAgent {
-    /// Starts a dev agent for `args` on `ports` (0 picks a free port),
-    /// scheduling with `rng`. The gossip pool advertises the HTTP API's IP,
-    /// so a wildcard bind fails its start.
+impl Agent {
+    /// Starts an agent for `args` on `ports` (0 picks a free port),
+    /// scheduling with `rng`: a server with `-server`, else a dev agent.
+    /// The gossip pool advertises the HTTP API's IP, so a wildcard bind
+    /// fails its start.
     ///
     /// # Errors
-    /// When `-encrypt` is no key, an address cannot be bound or advertised,
-    /// or the log does not open.
+    /// When `-encrypt` is no key, a server has no data directory or a
+    /// wildcard bind, an address cannot be bound or advertised, the node ID
+    /// cannot be read, or the log does not open (a second agent on one data
+    /// directory).
+    #[allow(clippy::too_many_lines)] // the start in its order
     pub async fn start(args: &AgentArgs, ports: Ports, rng: Arc<dyn Rng>) -> anyhow::Result<Self> {
         let key = args.encrypt.as_deref().map(parse_key).transpose()?;
-        let bind = args.bind.as_deref().unwrap_or(DEV_BIND);
+        let server = args.server && !args.dev;
+        let bind = args
+            .bind
+            .as_deref()
+            .unwrap_or(if server { SERVER_BIND } else { DEV_BIND });
+        let (data_dir, temp_dir) = if server {
+            let dir = args.data_dir.as_deref().context(ERR_NO_DATA_DIR)?;
+            // shortcut: no default-interface advertise selection, add it with -config's
+            // advertise {} block (R2b)
+            if let Some(ip) = bind.parse::<IpAddr>().ok().filter(IpAddr::is_unspecified) {
+                anyhow::bail!(
+                    "bind address {ip} needs an advertise address; set -bind to a specific IP"
+                );
+            }
+            (PathBuf::from(dir), None)
+        } else {
+            let temp = tempfile::Builder::new()
+                .prefix("ronin-dev-")
+                .tempdir()
+                .context("creating the data directory")?;
+            (temp.path().to_path_buf(), Some(temp))
+        };
         let (listener, http_addr) = TcpListener::bind((bind, ports.http))
             .await
             .and_then(|l| l.local_addr().map(|a| (l, a)))
             .with_context(|| format!("binding {bind}:{}", ports.http))?;
-        let leader = SocketAddr::new(http_addr.ip(), RPC_PORT).to_string();
+        let rpc_listener = if server {
+            Some(
+                // On the HTTP API's IP, which it advertises (plan Q6).
+                TcpListener::bind((http_addr.ip(), ports.rpc))
+                    .await
+                    .with_context(|| {
+                        format!("binding {}", SocketAddr::new(http_addr.ip(), ports.rpc))
+                    })?,
+            )
+        } else {
+            None
+        };
+        let rpc_port = match &rpc_listener {
+            Some(l) => l.local_addr().context("the RPC listener's address")?.port(),
+            None => RPC_PORT,
+        };
+        let rpc_addr = SocketAddr::new(http_addr.ip(), rpc_port);
         let region = args.region.as_deref().unwrap_or(DEFAULT_REGION).to_owned();
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
         let env = Env::new(Arc::clone(&clock), Arc::clone(&rng), Arc::clone(&ids));
-        let agent = Arc::new(agent_info(args, http_addr, ids.generate().to_string()));
+        let (agent_id, node, expect) = if server {
+            let id = read_or_create_node_id(&data_dir)?;
+            (id.to_string(), raft_id(&id), args.bootstrap_expect)
+        } else {
+            (ids.generate().to_string(), NODE, 1)
+        };
+        let agent = Arc::new(agent_info(args, http_addr, agent_id, !server));
         let serf = SocketAddr::new(http_addr.ip(), ports.serf);
-        let pool = start_pool(&agent, &region, serf, key, env.clone()).await?;
+        let pool = start_pool(&agent, &region, (serf, rpc_addr, expect), key, env.clone()).await?;
         // The server: the leader, its runtime, the Raft log driving it, and
         // the scheduler workers (plan Task 21).
         let handle = LeaderHandle::new(
             Leader::new(LeaderConfig::default(), &env),
             Arc::clone(&clock),
         );
-        let data_dir = tempfile::Builder::new()
-            .prefix("ronin-dev-")
-            .tempdir()
-            .context("creating the data directory")?;
-        let (log, leadership) = open_log(&data_dir, leader.clone(), &handle, &clock, &ids).await?;
-        let supervisor = Supervisor::new("dev-agent");
+        let raft = (node, rpc_addr.to_string(), expect == 1);
+        let (log, leadership) = open_log(&data_dir, raft, &handle, &clock, &ids).await?;
+        let rpc = rpc_listener.map(|l| {
+            let stop = CancellationToken::new();
+            (stop.clone(), serve_raft(l, log.raft().clone(), stop))
+        });
+        let supervisor = Supervisor::new("agent");
         let runtime = supervisor.spawn({
             let (handle, reader, sup) = (handle.clone(), log.reader(), supervisor.child("leader"));
             move |_| ronin_server::run(handle, reader, leadership, sup)
@@ -310,8 +455,9 @@ impl DevAgent {
         );
         let leader_handle = handle.clone();
         let workers = WorkerPool::start(
-            // The dev agent always leads, so it pauses its share from the
-            // start (plan Q123).
+            // A dev agent and a single server always lead, so they pause
+            // their share from the start (plan Q123); plan Q12 makes the
+            // workers follow leadership.
             &WorkerConfig {
                 leading: true,
                 ..WorkerConfig::default()
@@ -332,6 +478,17 @@ impl DevAgent {
             name: format!("{}.{region}", agent.node_name),
             since: clock.now(),
         });
+        let membership: Arc<dyn Membership> = Arc::new(PoolMembership(Arc::downgrade(&pool)));
+        let joining = (!args.retry_join.is_empty()).then(|| {
+            let (membership, addrs) = (Arc::clone(&membership), args.retry_join.clone());
+            let (interval, max) = (args.retry_interval, args.retry_max);
+            tokio::spawn(async move {
+                retry_join(membership, &addrs, interval, max, |line| {
+                    let _ = writeln!(std::io::stderr().lock(), "{line}");
+                })
+                .await;
+            })
+        });
         let api = Api {
             log: Arc::clone(&log) as Arc<dyn Log>,
             region,
@@ -342,7 +499,7 @@ impl DevAgent {
             leader: Some(leader_handle),
             agent,
             schedulers: Arc::new(PoolSchedulers(Arc::clone(&workers))),
-            membership: Arc::new(PoolMembership(Arc::downgrade(&pool))),
+            membership,
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(serve(listener, api, async {
@@ -350,15 +507,26 @@ impl DevAgent {
         }));
         Ok(Self {
             http_addr,
+            rpc_addr,
             pool,
             stop,
             server,
+            rpc,
+            joining,
             log,
             supervisor,
             clock,
             _workers: workers,
             data_dir,
+            temp_dir,
         })
+    }
+
+    /// The RPC address peers reach this server's Raft at; a dev agent only
+    /// reports it.
+    #[must_use]
+    pub fn rpc_addr(&self) -> SocketAddr {
+        self.rpc_addr
     }
 
     /// Where the gossip pool listens.
@@ -385,17 +553,19 @@ impl DevAgent {
         Arc::clone(&self.log)
     }
 
-    /// The temporary directory the log lives in.
+    /// The directory the log lives in: `-data-dir`, or a dev agent's
+    /// temporary one.
     #[must_use]
     pub fn data_dir(&self) -> &Path {
-        self.data_dir.path()
+        &self.data_dir
     }
 
     /// Stops the agent once requests in flight have finished: the HTTP API,
-    /// then the gossip pool (a leave, waited for up to 3 s), the
-    /// server's tasks, and the Raft log; then removes the data directory.
-    /// Open event streams end first: their bodies never finish on their
-    /// own, and the server waits for every answer in flight.
+    /// then the `-retry-join` loop, the gossip pool (a leave, waited for up
+    /// to 3 s), the server's tasks, the RPC listener and the Raft log; then
+    /// removes a dev agent's data directory. Open event streams end first:
+    /// their bodies never finish on their own, and the server waits for
+    /// every answer in flight.
     ///
     /// # Errors
     /// When the server failed.
@@ -407,6 +577,10 @@ impl DevAgent {
             .await
             .map_err(anyhow::Error::from)
             .and_then(|served| served.map_err(anyhow::Error::from));
+        if let Some(joining) = self.joining {
+            joining.abort();
+            let _ = joining.await;
+        }
         // A leave that times out or fails still ends in the shutdown.
         let _ = tokio::time::timeout(LEAVE_TIMEOUT, self.pool.leave()).await;
         // The routes hold the pool weakly, so the agent's is the last strong
@@ -420,13 +594,17 @@ impl DevAgent {
             .shutdown(&*self.clock, SHUTDOWN_GRACE)
             .await
             .map_err(anyhow::Error::from);
+        if let Some((stop, listener)) = self.rpc {
+            stop.cancel();
+            let _ = listener.await;
+        }
         self.log.shutdown().await;
-        drop(self.data_dir);
+        drop(self.temp_dir);
         served.and(stopped)
     }
 }
 
-/// The routes' view of the dev agent's worker pool (plan Q122). A
+/// The routes' view of the agent's worker pool (plan Q122). A
 /// reconfiguration holds the lock while it waits for the replaced workers,
 /// so reads after it see the new workers.
 #[derive(Debug)]
@@ -510,9 +688,9 @@ impl Membership for PoolMembership {
     }
 }
 
-/// Runs a dev agent for `args` on `ports` with `rng` until `shutdown`
-/// completes; prints [`MSG_LISTENING`] with the address and [`MSG_NO_RPC`]
-/// once it serves. While it then waits for requests in flight, `force`
+/// Runs an agent for `args` on `ports` with `rng` until `shutdown`
+/// completes; prints [`MSG_LISTENING`] with the address and, for a dev
+/// agent, [`MSG_NO_RPC`] once it serves. While it then waits for requests in flight, `force`
 /// ends it at once ([`ERR_FORCED`]).
 /// Returns the exit code: 0, or 1 when it could not start or failed.
 pub async fn run_until(
@@ -524,16 +702,22 @@ pub async fn run_until(
 ) -> u8 {
     exit_code(
         async {
-            let agent = DevAgent::start(args, ports, rng).await?;
-            {
-                let mut err = std::io::stderr().lock();
-                let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
-                let _ = writeln!(err, "{MSG_NO_RPC}");
-            }
+            let agent = Agent::start(args, ports, rng).await?;
+            announce(&agent);
             serve_until(agent, Box::pin(shutdown), Box::pin(force)).await
         }
         .await,
     )
+}
+
+/// Prints [`MSG_LISTENING`] with the address and, for a dev agent,
+/// [`MSG_NO_RPC`]; not generic, so one copy covers both.
+fn announce(agent: &Agent) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "{MSG_LISTENING}{}", agent.http_addr);
+    if agent.rpc.is_none() {
+        let _ = writeln!(err, "{MSG_NO_RPC}");
+    }
 }
 
 /// Serves with `agent` until `shutdown` completes or its log or state
@@ -543,7 +727,7 @@ pub async fn run_until(
 /// # Errors
 /// The halt with its reason, a forced stop, or a failed one.
 pub async fn serve_until(
-    agent: DevAgent,
+    agent: Agent,
     shutdown: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
     force: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
 ) -> anyhow::Result<()> {
@@ -573,8 +757,8 @@ fn exit_code(result: anyhow::Result<()>) -> u8 {
     }
 }
 
-/// The binary's agent entry: a multi-threaded runtime (ARC-3) running a
-/// dev agent on the default [`Ports`] until SIGINT or SIGTERM; a second signal
+/// The binary's agent entry: a multi-threaded runtime (ARC-3) running an
+/// agent on the default [`Ports`] until SIGINT or SIGTERM; a second signal
 /// ends it at once. The signal handlers are installed before the agent
 /// starts, so a signal never finds the default handler.
 // coverage-exempt: OS-specific glue (runtime and signals), tested only by

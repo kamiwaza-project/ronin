@@ -19,7 +19,9 @@ use kiyome_gossip::{
     Framing, MemberlistConfig, Pool, PoolConfig, SerfConfig, SerfTimings, Timings, TokioTransport,
     Vsn,
 };
-use ronin_gossip::{GossipConfig, GossipError, ServerPool, ServerTags, parse_key, status_name};
+use ronin_gossip::{
+    GossipConfig, GossipError, ServerPool, ServerTags, parse_key, raft_id, status_name,
+};
 use tokio_util::sync::CancellationToken;
 
 const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -35,6 +37,7 @@ fn tags(region: &str, id: &str) -> ServerTags {
         port: 4647,
         expect: 1,
         bootstrap: true,
+        ronin: None,
     }
 }
 
@@ -80,6 +83,10 @@ fn server_tags_round_trip() {
             bootstrap: false,
             ..tags("eu", "id")
         },
+        ServerTags {
+            ronin: Some(1),
+            ..tags("global", "id")
+        },
     ] {
         let map = t.to_map();
         assert_eq!(ServerTags::parse(&map), Some(t.clone()));
@@ -103,6 +110,29 @@ fn server_tags_round_trip() {
             assert_eq!(ServerTags::parse(&m), None, "{k}={v}");
         }
     }
+}
+
+// req: WIRE-005 (only ronin servers carry the marker; a member without it, or
+// with a value that is no number, is still a server)
+#[test]
+fn the_ronin_marker_tag() {
+    let marked = ServerTags {
+        ronin: Some(1),
+        ..tags("global", "id")
+    };
+    assert_eq!(marked.to_map()["ronin"], "1");
+    assert!(!tags("global", "id").to_map().contains_key("ronin"));
+    let mut m = marked.to_map();
+    m.insert("ronin".into(), "x".into());
+    assert_eq!(ServerTags::parse(&m).unwrap().ronin, None);
+}
+
+// req: RFT-002 (a peer's Raft ID is its agent UUID's first 8 bytes,
+// big-endian)
+#[test]
+fn raft_id_is_the_uuids_first_eight_bytes() {
+    let id = uuid::Uuid::parse_str("01234567-89ab-cdef-fedc-ba9876543210").unwrap();
+    assert_eq!(raft_id(&id), 0x0123_4567_89ab_cdef);
 }
 
 // req: WIRE-003

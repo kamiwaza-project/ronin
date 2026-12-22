@@ -15,6 +15,7 @@ kiyome-gossip.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

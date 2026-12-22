@@ -47,12 +47,12 @@ fn nomad_addr_comes_from_the_environment() {
         );
 }
 
-// req: ARC-1 (the agent command: only -dev)
+// req: ARC-1 (the agent command: only -dev or -server)
 #[test]
 fn agent_command_line() {
     ronin()
         .arg("agent")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains(ronin_cli::ERR_NOT_DEV));
+        .stderr(predicate::str::contains(ronin_cli::ERR_NO_MODE));
 }

@@ -27,7 +27,7 @@ use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{Log, LogError};
 use ronin_server::raft::{
-    Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft,
+    Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft, serve_raft_with,
 };
 use ronin_server::snapshot::RestoreError;
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
@@ -517,6 +517,78 @@ async fn one_address_holds_at_most_256_connections() {
     })
     .await
     .unwrap();
+}
+
+/// A second RPC listener on `s`'s Raft, cutting a routed connection after
+/// `deadline`; its address and the lines it reports.
+async fn reporting(s: &Server, deadline: Duration) -> (String, Arc<Mutex<Vec<String>>>, Serving) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let stop = CancellationToken::new();
+    let sink = Arc::clone(&lines);
+    let task = serve_raft_with(
+        listener,
+        s.raft().clone(),
+        stop.clone(),
+        deadline,
+        Arc::new(move |line| sink.lock().unwrap().push(line)),
+    );
+    (addr, lines, Mutex::new(Some((stop, task))))
+}
+
+/// Waits until one of `lines` ends with `reason`; returns it.
+async fn reported(lines: &Mutex<Vec<String>>, reason: &str) -> String {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let found = lines
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|l| l.ends_with(reason))
+                .cloned();
+            if let Some(line) = found {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no line ending {reason:?}: {lines:?}"))
+}
+
+// req: WIRE-005 (a refused or failed RPC connection prints one line naming
+// the peer and why; a served one and one closed before its byte print
+// nothing)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_connections_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let (addr, lines, _serving) = reporting(&s, Duration::from_millis(200)).await;
+    let answered = ask(&addr, RAFT_BYTE).await.unwrap();
+    assert!(!answered.is_empty(), "a served request");
+    drop(TcpStream::connect(&addr).await.unwrap());
+    assert_unanswered(ask(&addr, 0x06).await);
+    let line = reported(&lines, ": unrecognized RPC byte 0x06").await;
+    assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
+    // A peer that sends the Raft byte and then nothing is cut at the
+    // deadline.
+    let mut silent = TcpStream::connect(&addr).await.unwrap();
+    silent.write_all(&[RAFT_BYTE]).await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(WAIT, silent.read_to_end(&mut rest))
+        .await
+        .expect("cut at the deadline")
+        .unwrap();
+    reported(&lines, ": no Raft request within 200ms").await;
+    // One that ends its request early.
+    let mut early = TcpStream::connect(&addr).await.unwrap();
+    early.write_all(&[RAFT_BYTE, 0]).await.unwrap();
+    early.shutdown().await.unwrap();
+    let _ = early.read_to_end(&mut rest).await;
+    let line = reported(&lines, "unexpected end of file").await;
+    assert!(line.contains(": raft request failed: "), "{line}");
+    assert_eq!(lines.lock().unwrap().len(), 3, "{lines:?}");
 }
 
 // req: RFT-003 (a log that cannot open says why)

@@ -11,6 +11,6 @@ pub mod log;
 pub mod machine;
 
 pub use entry::{DecodeError, EncodeError, Entry, Proposal, decode, encode};
-pub use listener::serve_raft;
+pub use listener::{REQUEST_DEADLINE, refusal, serve_raft, serve_raft_with};
 pub use log::{LogDeps, OpenError, RaftLog, RaftLogConfig};
 pub use machine::{ArchiveBuf, Machine, MachineError, Outcome, TypeConfig, Waiters};

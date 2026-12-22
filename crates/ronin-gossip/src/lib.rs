@@ -85,8 +85,18 @@ pub struct ServerTags {
     pub port: u16,
     /// `expect`, `bootstrap_expect`.
     pub expect: u32,
-    /// `bootstrap=1`, set by the dev agent only.
+    /// `bootstrap=1`, set with `bootstrap_expect` 1 only.
     pub bootstrap: bool,
+    /// `ronin`, the Raft log format version only ronin servers write (ADR-0017).
+    pub ronin: Option<u32>,
+}
+
+/// A server's Raft node ID: the first 8 bytes of its agent UUID, big-endian, so every peer
+/// computes it from the gossiped `id` tag.
+#[must_use]
+pub fn raft_id(id: &uuid::Uuid) -> u64 {
+    let (first, _) = id.as_u64_pair();
+    first
 }
 
 impl ServerTags {
@@ -114,6 +124,9 @@ impl ServerTags {
         if self.bootstrap {
             m.insert("bootstrap".into(), "1".into());
         }
+        if let Some(v) = self.ronin {
+            m.insert("ronin".into(), v.to_string());
+        }
         m
     }
 
@@ -136,6 +149,7 @@ impl ServerTags {
             port: tags.get("port")?.parse().ok()?,
             expect: tags.get("expect")?.parse().ok()?,
             bootstrap: tags.get("bootstrap").is_some_and(|v| v == "1"),
+            ronin: tags.get("ronin").and_then(|v| v.parse().ok()),
         })
     }
 }

@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use ronin::agent::{DevAgent, Ports, plaintext_warning, run_until};
+use ronin::agent::{
+    Agent, Ports, plaintext_warning, read_or_create_node_id, retry_join, run_until,
+};
 use ronin_cli::AgentArgs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -64,7 +66,7 @@ fn body(response: &str) -> &str {
 // req: ARC-1 (a dev agent serves the API)
 #[tokio::test]
 async fn a_dev_agent_serves_the_api() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -122,7 +124,7 @@ fn raw_body(head: &str, rest: &[u8]) -> Vec<u8> {
 #[tokio::test]
 async fn conventions_over_a_socket() {
     use std::io::Read as _;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let mut s = TcpStream::connect(agent.http_addr).await.unwrap();
@@ -184,7 +186,7 @@ async fn bind_and_region_are_used() {
         region: Some("eu".into()),
         ..dev()
     };
-    let agent = DevAgent::start(&args, Ports::ephemeral(), rng())
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -215,7 +217,7 @@ async fn the_leader_is_a_valid_address() {
         bind: Some("::1".into()),
         ..dev()
     };
-    let agent = DevAgent::start(&args, Ports::ephemeral(), rng())
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
         .await
         .unwrap();
     let leader = request(agent.http_addr, "GET", "/v1/status/leader", "").await;
@@ -230,9 +232,10 @@ async fn a_taken_port_is_an_error() {
     let port = taken.local_addr().unwrap().port();
     let ports = Ports {
         http: port,
+        rpc: 0,
         serf: 0,
     };
-    assert!(DevAgent::start(&dev(), ports, rng()).await.is_err());
+    assert!(Agent::start(&dev(), ports, rng()).await.is_err());
     assert_eq!(
         run_until(&dev(), ports, rng(), async {}, std::future::pending()).await,
         1
@@ -256,6 +259,7 @@ async fn a_second_signal_forces_the_exit() {
             &dev(),
             Ports {
                 http: port,
+                rpc: 0,
                 serf: 0,
             },
             rng(),
@@ -299,7 +303,7 @@ async fn a_second_signal_forces_the_exit() {
 // req: ARC-1 (stopping ends the agent)
 #[tokio::test]
 async fn stop_ends_the_agent() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -437,7 +441,7 @@ fn test_job() -> ronin_structs::Job {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_dev_agent_runs_a_scheduler() {
     use ronin_server::commit::Write;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let log = agent.log();
@@ -536,7 +540,7 @@ fn eval_status(s: &ronin_state::Snapshot, id: &serde_json::Value) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn register_schedule_and_stop_end_to_end() {
     use ronin_server::commit::Write;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, log) = (agent.http_addr, agent.log());
@@ -587,7 +591,7 @@ async fn register_schedule_and_stop_end_to_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_racing_its_registration_wins() {
     use ronin_server::commit::Write;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, log) = (agent.http_addr, agent.log());
@@ -615,7 +619,7 @@ async fn a_stop_racing_its_registration_wins() {
 // deployment keeps it running, plan Q119)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_without_nodes_blocks() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, reader) = (agent.http_addr, agent.log().reader());
@@ -649,7 +653,7 @@ async fn a_job_without_nodes_blocks() {
 // req: ARC-1 (a halted log ends the agent with its reason: exit 1)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_halted_log_ends_the_agent() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -677,7 +681,7 @@ async fn a_halted_log_ends_the_agent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_summary_sees_the_placement() {
     use ronin_server::commit::Write;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, log) = (agent.http_addr, agent.log());
@@ -744,7 +748,7 @@ fn desired_run(s: &ronin_state::Snapshot, job: &str) -> usize {
 async fn job_routes_end_to_end() {
     use ronin_server::commit::Write;
     use serde_json::json;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, log) = (agent.http_addr, agent.log());
@@ -855,7 +859,7 @@ async fn the_dev_agent_watches_deployments() {
     use ronin_server::commit::Write;
     use ronin_server::plan_request::PlanRequest;
     use ronin_structs::{AllocDeploymentStatus, Allocation, Deployment, DeploymentState};
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let log = agent.log();
@@ -921,7 +925,7 @@ async fn the_dev_agent_watches_deployments() {
 // the recorded 500, deployments list and unblock; jobs HTTP API Task 51)
 #[tokio::test]
 async fn followups_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -964,7 +968,7 @@ async fn the_dev_agent_drains_a_node() {
     use ronin_server::commit::Write;
     use ronin_server::plan_request::PlanRequest;
     use ronin_structs::Allocation;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, log) = (agent.http_addr, agent.log());
@@ -1034,7 +1038,7 @@ async fn the_dev_agent_drains_a_node() {
 // HTTP API Task 57)
 #[tokio::test]
 async fn node_routes_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1073,7 +1077,7 @@ async fn node_routes_over_a_socket() {
 // refused; jobs HTTP API Task 62)
 #[tokio::test]
 async fn namespace_routes_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1101,7 +1105,7 @@ async fn namespace_routes_over_a_socket() {
 // renewed; jobs HTTP API Task 68)
 #[tokio::test]
 async fn variable_routes_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1139,7 +1143,7 @@ async fn variable_routes_over_a_socket() {
 // 1, with the pools and `default`; plan Q93)
 #[tokio::test]
 async fn a_fresh_agent_has_its_scheduler_config() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let r = request(
@@ -1167,7 +1171,7 @@ async fn members_report_the_agent() {
         dc: Some("dc9".into()),
         ..dev()
     };
-    let agent = DevAgent::start(&args, Ports::ephemeral(), rng())
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
         .await
         .unwrap();
     let r = request(agent.http_addr, "GET", "/v1/agent/members", "").await;
@@ -1180,7 +1184,7 @@ async fn members_report_the_agent() {
     assert_eq!(v["Members"][0]["Tags"]["id"].as_str().unwrap().len(), 36);
     agent.stop().await.unwrap();
     // Without `-node`, a host name or `ronin`: never empty.
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let r = request(agent.http_addr, "GET", "/v1/agent/self", "").await;
@@ -1201,7 +1205,7 @@ async fn members_report_the_agent() {
 // HTTP API Task 74)
 #[tokio::test]
 async fn operator_routes_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1228,7 +1232,7 @@ async fn operator_routes_over_a_socket() {
 // H15 minor)
 #[tokio::test]
 async fn the_agent_reports_its_revision() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let r = request(agent.http_addr, "GET", "/v1/agent/members", "").await;
@@ -1262,7 +1266,7 @@ fn the_host_name_command_is_read() {
 // agent's `Tags.id`, its address the leader's; plan Q102)
 #[tokio::test]
 async fn the_dev_agent_is_its_one_raft_server() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let r = request(agent.http_addr, "GET", "/v1/agent/members", "").await;
@@ -1293,7 +1297,7 @@ async fn the_dev_agent_is_its_one_raft_server() {
 // restore commits, at the restored table's index; plan Q101)
 #[tokio::test]
 async fn restore_wakes_blocking_queries() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1341,7 +1345,7 @@ async fn answer_bytes(
 // the agent; plan Q99–Q103)
 #[tokio::test]
 async fn snapshot_routes_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1383,7 +1387,7 @@ async fn metrics_over_a_socket() {
         node: Some("metrics-node".into()),
         ..dev()
     };
-    let agent = DevAgent::start(&args, Ports::ephemeral(), rng())
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (addr, reader) = (agent.http_addr, agent.log().reader());
@@ -1518,7 +1522,7 @@ impl LineReader {
 // no subscriber, and the agent goes on answering; plan Q111, Q113)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn events_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1585,8 +1589,8 @@ async fn events_over_a_socket() {
 }
 
 /// A dev agent with an open event stream past its first `{}`.
-async fn agent_with_a_stream() -> (DevAgent, LineReader) {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+async fn agent_with_a_stream() -> (Agent, LineReader) {
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let (head, mut lines) = tokio::time::timeout(
@@ -1645,7 +1649,7 @@ async fn a_halted_log_ends_open_event_streams() {
 // another replaces them; plan Q122, Q123, recorded `system.toml`)
 #[tokio::test]
 async fn scheduler_workers_over_a_socket() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1745,7 +1749,7 @@ fn stat(raft: &serde_json::Value, key: &str) -> u64 {
 // req: RFT-003 (the dev agent's writes go through its Raft log on redb)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_dev_agent_writes_through_raft() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1771,7 +1775,7 @@ async fn the_dev_agent_writes_through_raft() {
 // req: RFT-006 (agent/self reports Raft's own numbers)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_self_reports_raft_metrics() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1818,7 +1822,7 @@ async fn agent_self_reports_raft_metrics() {
 // req: RFT-003 (03 §3: the agent stops its Raft and removes its data)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_agent_stops_cleanly() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let dir = agent.data_dir().to_path_buf();
@@ -1838,7 +1842,7 @@ async fn the_agent_stops_cleanly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_learner_shows_in_the_configuration() {
     use kiyome_raft::openraft::BasicNode;
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let addr = agent.http_addr;
@@ -1887,7 +1891,7 @@ async fn a_learner_shows_in_the_configuration() {
 }
 
 /// `GET path` on `agent` as JSON.
-async fn json_at(agent: &DevAgent, path: &str) -> serde_json::Value {
+async fn json_at(agent: &Agent, path: &str) -> serde_json::Value {
     serde_json::from_str(body(&request(agent.http_addr, "GET", path, "").await)).unwrap()
 }
 
@@ -1899,7 +1903,7 @@ async fn the_agent_lists_itself_from_the_pool() {
         node: Some("n1".into()),
         ..dev()
     };
-    let agent = DevAgent::start(&args, Ports::ephemeral(), rng())
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
         .await
         .unwrap();
     let v = json_at(&agent, "/v1/agent/members").await;
@@ -1935,10 +1939,10 @@ async fn two_agents_see_each_other_after_a_join() {
         node: Some(n.into()),
         ..dev()
     };
-    let a = DevAgent::start(&named("a"), Ports::ephemeral(), rng())
+    let a = Agent::start(&named("a"), Ports::ephemeral(), rng())
         .await
         .unwrap();
-    let b = DevAgent::start(&named("b"), Ports::ephemeral(), rng())
+    let b = Agent::start(&named("b"), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let joined = b.membership().join(vec![a.serf_addr().to_string()]).await;
@@ -1976,11 +1980,12 @@ async fn two_agents_see_each_other_after_a_join() {
 // req: WIRE-003 (a stopped agent frees its serf port at once)
 #[tokio::test]
 async fn the_agent_releases_its_gossip_port() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let ports = Ports {
         http: 0,
+        rpc: 0,
         serf: agent.serf_addr().port(),
     };
     let membership = agent.membership();
@@ -1991,7 +1996,7 @@ async fn the_agent_releases_its_gossip_port() {
     let joined = membership.join(vec!["127.0.0.1:1".into()]).await;
     assert_eq!(joined, Err(gone.clone()));
     assert_eq!(membership.force_leave("x".into(), false).await, Err(gone));
-    let again = DevAgent::start(&dev(), ports, rng()).await.unwrap();
+    let again = Agent::start(&dev(), ports, rng()).await.unwrap();
     assert_eq!(again.serf_addr().port(), ports.serf);
     again.stop().await.unwrap();
 }
@@ -2000,7 +2005,7 @@ async fn the_agent_releases_its_gossip_port() {
 // does not wait for it)
 #[tokio::test]
 async fn a_call_in_flight_does_not_hold_the_stop() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let in_flight = agent.membership().join(vec!["127.0.0.1:1".into()]);
@@ -2018,9 +2023,10 @@ async fn a_taken_serf_port_fails_the_start() {
     let addr = taken.local_addr().unwrap();
     let ports = Ports {
         http: 0,
+        rpc: 0,
         serf: addr.port(),
     };
-    let err = DevAgent::start(&dev(), ports, rng()).await.unwrap_err();
+    let err = Agent::start(&dev(), ports, rng()).await.unwrap_err();
     assert!(format!("{err:#}").contains(&addr.to_string()), "{err:#}");
 }
 
@@ -2031,7 +2037,7 @@ async fn an_invalid_encrypt_key_fails_the_start() {
         encrypt: Some("abc".into()),
         ..dev()
     };
-    let err = DevAgent::start(&args, Ports::ephemeral(), rng())
+    let err = Agent::start(&args, Ports::ephemeral(), rng())
         .await
         .unwrap_err();
     assert!(
@@ -2044,7 +2050,9 @@ async fn an_invalid_encrypt_key_fails_the_start() {
 #[test]
 fn the_default_ports() {
     let ports = Ports::default();
-    assert_eq!((ports.http, ports.serf), (4646, 4648));
+    assert_eq!((ports.http, ports.rpc, ports.serf), (4646, 4647, 4648));
+    let ports = Ports::ephemeral();
+    assert_eq!((ports.http, ports.rpc, ports.serf), (0, 0, 0));
 }
 
 // req: WIRE-006 (gossip in plaintext beyond loopback is warned about)
@@ -2084,7 +2092,7 @@ fn status(response: &str) -> u16 {
 
 /// Waits up to `secs` seconds until `agent` lists exactly `want` as
 /// `"<name> <status>"`, sorted.
-async fn lists(agent: &DevAgent, want: &[&str], secs: u64) {
+async fn lists(agent: &Agent, want: &[&str], secs: u64) {
     let listed = tokio::time::timeout(std::time::Duration::from_secs(secs), async {
         loop {
             let v = json_at(agent, "/v1/agent/members").await;
@@ -2124,7 +2132,7 @@ fn named(n: &str) -> AgentArgs {
 // shape, and the member list stays as it was)
 #[tokio::test]
 async fn joining_nowhere_reports_the_error() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let before = json_at(&agent, "/v1/agent/members").await;
@@ -2158,7 +2166,7 @@ async fn joining_nowhere_reports_the_error() {
 // recorded: 200 without a body)
 #[tokio::test]
 async fn force_leave_of_an_unknown_node() {
-    let agent = DevAgent::start(&dev(), Ports::ephemeral(), rng())
+    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let want = recorded("agent", "force-leave-unknown");
@@ -2182,10 +2190,10 @@ async fn force_leave_of_an_unknown_node() {
 // prune and lists itself alone)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_join_then_force_leave_with_prune_drops_the_member() {
-    let a = DevAgent::start(&named("a"), Ports::ephemeral(), rng())
+    let a = Agent::start(&named("a"), Ports::ephemeral(), rng())
         .await
         .unwrap();
-    let b = DevAgent::start(&named("b"), Ports::ephemeral(), rng())
+    let b = Agent::start(&named("b"), Ports::ephemeral(), rng())
         .await
         .unwrap();
     let path = format!("/v1/agent/join?address={}", a.serf_addr());
@@ -2212,10 +2220,10 @@ async fn a_join_then_force_leave_with_prune_drops_the_member() {
 // req: WIRE-003 (a stopped agent leaves: its peer lists it as left)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_agent_shows_left() {
-    let a = DevAgent::start(&named("a"), Ports::ephemeral(), rng())
+    let a = Agent::start(&named("a"), Ports::ephemeral(), rng())
         .await
         .unwrap();
-    let b = DevAgent::start(&named("b"), Ports::ephemeral(), rng())
+    let b = Agent::start(&named("b"), Ports::ephemeral(), rng())
         .await
         .unwrap();
     assert_eq!(
@@ -2226,4 +2234,365 @@ async fn a_stopped_agent_shows_left() {
     b.stop().await.unwrap();
     lists(&a, &["a.global alive", "b.global left"], 5).await;
     a.stop().await.unwrap();
+}
+
+/// A single server (`-bootstrap-expect=1`) on loopback, keeping its state
+/// in `dir`.
+fn server(dir: &std::path::Path) -> AgentArgs {
+    AgentArgs {
+        server: true,
+        data_dir: Some(dir.to_str().unwrap().into()),
+        bootstrap_expect: 1,
+        bind: Some("127.0.0.1".into()),
+        ..AgentArgs::default()
+    }
+}
+
+// req: RFT-003 (a server keeps its state and its identity in its data dir)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_server_keeps_its_state_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::start(&server(dir.path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let id = json_at(&agent, "/v1/agent/self").await["member"]["Tags"]["id"].clone();
+    assert_eq!(id.as_str().unwrap().len(), 36, "{id}");
+    assert_eq!(
+        json_at(&agent, "/v1/agent/self").await["config"]["DevMode"],
+        false
+    );
+    call(agent.http_addr, "PUT", "/v1/jobs", &register_body()).await;
+    // The Raft membership keeps the address, so the restart keeps the port.
+    let rpc = agent.rpc_addr().port();
+    agent.stop().await.unwrap();
+    let node_id = std::fs::read_to_string(dir.path().join("server/node-id")).unwrap();
+    assert_eq!(node_id.trim(), id.as_str().unwrap());
+    let ports = Ports {
+        rpc,
+        ..Ports::ephemeral()
+    };
+    let again = Agent::start(&server(dir.path()), ports, rng())
+        .await
+        .unwrap();
+    let job = call(again.http_addr, "GET", "/v1/job/fixture-jobs", "").await;
+    assert_eq!(job["ID"], "fixture-jobs");
+    assert_eq!(
+        json_at(&again, "/v1/agent/self").await["member"]["Tags"]["id"],
+        id
+    );
+    let leader = request(again.http_addr, "GET", "/v1/status/leader", "").await;
+    assert_eq!(body(&leader), format!("\"{}\"", again.rpc_addr()));
+    again.stop().await.unwrap();
+}
+
+// req: RFT-003 (the node ID is created once, then read; a malformed one
+// fails, naming the file)
+#[test]
+fn the_node_id_is_created_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = read_or_create_node_id(dir.path()).unwrap();
+    assert_eq!(read_or_create_node_id(dir.path()).unwrap(), id);
+    let file = dir.path().join("server/node-id");
+    std::fs::write(&file, "not-a-uuid").unwrap();
+    let err = read_or_create_node_id(dir.path()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(file.to_str().unwrap()),
+        "{err:#}"
+    );
+    // A file that cannot be read.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let err = read_or_create_node_id(dir.path()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(file.to_str().unwrap()),
+        "{err:#}"
+    );
+    // One that is no text is never replaced.
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, [0xff]).unwrap();
+    assert!(read_or_create_node_id(dir.path()).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), [0xff]);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    // Or not written: a link into a directory that does not exist.
+    std::fs::remove_dir(&file).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("gone/node-id"), &file).unwrap();
+    let err = read_or_create_node_id(dir.path()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(file.to_str().unwrap()),
+        "{err:#}"
+    );
+}
+
+// req: RFT-003 (a taken RPC port fails a server's start, naming it; a
+// server runs until its shutdown)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_taken_rpc_port_fails_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = taken.local_addr().unwrap();
+    let ports = Ports {
+        rpc: addr.port(),
+        ..Ports::ephemeral()
+    };
+    let err = Agent::start(&server(dir.path()), ports, rng())
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains(&addr.to_string()), "{err:#}");
+    let code = run_until(
+        &server(dir.path()),
+        Ports::ephemeral(),
+        rng(),
+        async {},
+        std::future::pending(),
+    )
+    .await;
+    assert_eq!(code, 0);
+}
+
+// req: RFT-003 (one agent per data dir: a second fails, naming it, and
+// leaves the first's files alone)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_agent_on_the_same_data_dir_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Agent::start(&server(dir.path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let node_id = std::fs::read(dir.path().join("server/node-id")).unwrap();
+    let err = Agent::start(&server(dir.path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains(dir.path().to_str().unwrap()),
+        "{err:#}"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("server/node-id")).unwrap(),
+        node_id
+    );
+    // The first still writes.
+    call(first.http_addr, "PUT", "/v1/jobs", &register_body()).await;
+    first.stop().await.unwrap();
+}
+
+// req: RFT-003 (plan Q4: a server needs a data dir; neither flag is refused
+// by the CLI)
+#[tokio::test]
+async fn server_mode_needs_a_data_dir() {
+    let args = AgentArgs {
+        data_dir: None,
+        ..server(std::path::Path::new("unused"))
+    };
+    let err = Agent::start(&args, Ports::ephemeral(), rng())
+        .await
+        .unwrap_err();
+    assert_eq!(format!("{err:#}"), "-server needs -data-dir");
+}
+
+// req: WIRE-008 (plan Q6: a wildcard bind has no address to advertise)
+#[tokio::test]
+async fn a_wildcard_bind_needs_an_advertise_address() {
+    let dir = tempfile::tempdir().unwrap();
+    for bind in [Some("0.0.0.0"), Some("::"), None] {
+        let args = AgentArgs {
+            bind: bind.map(Into::into),
+            ..server(dir.path())
+        };
+        let err = Agent::start(&args, Ports::ephemeral(), rng())
+            .await
+            .unwrap_err();
+        let ip = bind.unwrap_or("0.0.0.0");
+        assert_eq!(
+            format!("{err:#}"),
+            format!("bind address {ip} needs an advertise address; set -bind to a specific IP")
+        );
+    }
+}
+
+// req: WIRE-008 (a server gossips its bound RPC port, the ronin marker and
+// its bootstrap_expect)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_gossips_its_rpc_port_and_the_ronin_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::start(&server(dir.path()), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let rpc = agent.rpc_addr();
+    assert_ne!(rpc.port(), 0);
+    assert_eq!(rpc.ip().to_string(), "127.0.0.1");
+    let v = json_at(&agent, "/v1/agent/members").await;
+    let tags = &v["Members"][0]["Tags"];
+    assert_eq!(tags["port"], rpc.port().to_string(), "{v}");
+    assert_eq!(tags["rpc_addr"], "127.0.0.1", "{v}");
+    assert_eq!(tags["ronin"], "1", "{v}");
+    assert_eq!(tags["expect"], "1", "{v}");
+    assert_eq!(tags["bootstrap"], "1", "{v}");
+    // The RPC listener serves Raft and refuses other bytes.
+    let mut s = TcpStream::connect(rpc).await.unwrap();
+    s.write_all(&[0x06]).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    assert_eq!(buf, b"", "refused unanswered");
+    agent.stop().await.unwrap();
+    assert!(
+        TcpStream::connect(rpc).await.is_err(),
+        "the RPC port is closed"
+    );
+}
+
+// req: WIRE-008 (with -bootstrap-expect above 1 the server waits to be
+// added, and only gossips its expect)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_expecting_peers_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = AgentArgs {
+        bootstrap_expect: 3,
+        ..server(dir.path())
+    };
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let v = json_at(&agent, "/v1/agent/members").await;
+    let tags = &v["Members"][0]["Tags"];
+    assert_eq!(tags["expect"], "3", "{v}");
+    assert_eq!(tags.get("bootstrap"), None, "{v}");
+    let leader = request(agent.http_addr, "GET", "/v1/status/leader", "").await;
+    assert_eq!(body(&leader), "\"\"");
+    agent.stop().await.unwrap();
+}
+
+// req: WIRE-003 (-retry-join: a server joins through the given address,
+// retrying until it answers)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_join_joins_once_the_peer_answers() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // A free port nobody serves yet: the first attempts fail.
+    let serf = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let b = Agent::start(
+        &AgentArgs {
+            node: Some("b".into()),
+            retry_join: vec![format!("127.0.0.1:{serf}")],
+            retry_interval: std::time::Duration::from_millis(100),
+            ..server(db.path())
+        },
+        Ports::ephemeral(),
+        rng(),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let a = Agent::start(
+        &AgentArgs {
+            node: Some("a".into()),
+            ..server(da.path())
+        },
+        Ports {
+            serf,
+            ..Ports::ephemeral()
+        },
+        rng(),
+    )
+    .await
+    .unwrap();
+    lists(&a, &["a.global alive", "b.global alive"], 10).await;
+    b.stop().await.unwrap();
+    a.stop().await.unwrap();
+}
+
+/// A pool whose joins fail `fails` times, then succeed; it counts them.
+#[derive(Debug, Default)]
+struct Flaky {
+    fails: usize,
+    joins: std::sync::Mutex<Vec<Vec<String>>>,
+}
+
+impl ronin_http::Membership for Flaky {
+    fn members(&self) -> Vec<ronin_http::GossipMember> {
+        Vec::new()
+    }
+
+    fn join(
+        &self,
+        addrs: Vec<String>,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<usize, String>> {
+        let mut joins = self.joins.lock().unwrap();
+        joins.push(addrs);
+        let failed = joins.len() <= self.fails;
+        Box::pin(std::future::ready(if failed {
+            Err("1 error occurred:\n\t* failed to join x: refused\n\n".into())
+        } else {
+            Ok(1)
+        }))
+    }
+
+    fn force_leave(
+        &self,
+        _: String,
+        _: bool,
+    ) -> ronin_server::worker::BoxFuture<'static, Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+// req: WIRE-003 (-retry-join: each failed attempt is one line; it stops
+// once a join succeeds, or after -retry-max attempts; a bare IP gets the
+// serf port)
+#[tokio::test]
+async fn retry_join_retries_up_to_its_max() {
+    let ms = std::time::Duration::from_millis(1);
+    let addrs = ["192.0.2.1".to_owned(), "h:1".to_owned(), "::1".to_owned()];
+    for (fails, max, joined, attempts) in [(2, 0, true, 3), (5, 3, false, 3), (0, 1, true, 1)] {
+        let flaky = Arc::new(Flaky {
+            fails,
+            ..Flaky::default()
+        });
+        let lines = std::sync::Mutex::new(Vec::new());
+        let got = retry_join(flaky.clone(), &addrs, ms, max, |l| {
+            lines.lock().unwrap().push(l);
+        })
+        .await;
+        assert_eq!(got, joined, "{fails} {max}");
+        let joins = flaky.joins.lock().unwrap();
+        assert_eq!(joins.len(), attempts, "{fails} {max}");
+        assert_eq!(joins[0], ["192.0.2.1:4648", "h:1", "[::1]:4648"]);
+        let lines = lines.into_inner().unwrap();
+        assert_eq!(lines.len(), fails.min(attempts), "{lines:?}");
+        for (n, line) in lines.iter().enumerate() {
+            assert_eq!(
+                *line,
+                format!(
+                    "ronin agent: retry-join attempt {} failed: 1 error occurred: * failed to join x: refused",
+                    n + 1
+                )
+            );
+        }
+    }
+}
+
+// req: ARC-1 (-dev with -server is a dev agent: no data dir, no RPC
+// listener)
+#[tokio::test]
+async fn dev_wins_over_server() {
+    let args = AgentArgs {
+        server: true,
+        ..dev()
+    };
+    let agent = Agent::start(&args, Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    assert_eq!(agent.rpc_addr().port(), 4647);
+    assert!(
+        agent
+            .data_dir()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("ronin-dev-")
+    );
+    agent.stop().await.unwrap();
 }

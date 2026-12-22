@@ -11,6 +11,7 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 
@@ -28,8 +29,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The Nomad release whose interfaces ronin targets (spec README, baseline).
 pub const COMPAT_BASELINE: &str = "2.0.7";
 
-/// `ronin agent` without `-dev` (provisional, jobs HTTP API plan Q20).
-pub const ERR_NOT_DEV: &str = "only -dev agents are supported yet";
+/// `ronin agent` without `-dev` or `-server` (provisional, raft cluster
+/// plan Q4).
+pub const ERR_NO_MODE: &str = "only -dev or -server agents are supported yet";
 /// `ronin agent -config …` (provisional, plan Q20).
 pub const ERR_NO_CONFIG: &str = "-config is not supported yet";
 
@@ -41,8 +43,8 @@ pub const ERR_HCL: &str = "Error: HCL jobspecs are not supported yet; use -json"
 /// (`cli-basics/no-command`, `cli-basics/unknown-command`).
 pub const EXIT_NO_COMMAND: u8 = 127;
 
-/// The `agent` command's flags (public `agent` command docs; plan Q20).
-/// Its `Debug` hides the `-encrypt` key.
+/// The `agent` command's flags (public `agent` command docs; jobs HTTP API
+/// plan Q20, raft cluster plan Q5). Its `Debug` hides the `-encrypt` key.
 #[derive(Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct AgentArgs {
     /// Run a development agent.
@@ -68,24 +70,73 @@ pub struct AgentArgs {
     /// The gossip key: standard base64 of 16, 24 or 32 bytes.
     #[arg(long)]
     pub encrypt: Option<String>,
+    /// Run a server agent; needs -data-dir.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_value = "false",
+          default_missing_value = "true", value_parser = flags::go_bool,
+          action = clap::ArgAction::Set)]
+    pub server: bool,
+    /// Where a server keeps its state.
+    #[arg(long)]
+    pub data_dir: Option<String>,
+    /// The servers to wait for before the first election; 0 waits to be
+    /// added.
+    #[arg(long, default_value_t = 0)]
+    pub bootstrap_expect: u32,
+    /// A server's gossip address to join, `host[:port]`; repeatable.
+    #[arg(long)]
+    pub retry_join: Vec<String>,
+    /// The wait between join attempts, as a Go duration.
+    #[arg(long, default_value = "30s", value_parser = go_duration)]
+    pub retry_interval: Duration,
+    /// The join attempts before giving up; 0 retries forever.
+    #[arg(long, default_value_t = 0)]
+    pub retry_max: u32,
+}
+
+/// A Go duration flag value (`1s`, `1m30s`).
+fn go_duration(value: &str) -> Result<Duration, String> {
+    ronin_structs::duration::parse_go(value).ok_or_else(|| format!("invalid duration {value:?}"))
 }
 
 impl std::fmt::Debug for AgentArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Destructured, so a new flag cannot skip this list.
+        let Self {
+            dev,
+            bind,
+            region,
+            dc,
+            node,
+            config,
+            encrypt,
+            server,
+            data_dir,
+            bootstrap_expect,
+            retry_join,
+            retry_interval,
+            retry_max,
+        } = self;
         f.debug_struct("AgentArgs")
-            .field("dev", &self.dev)
-            .field("bind", &self.bind)
-            .field("region", &self.region)
-            .field("dc", &self.dc)
-            .field("node", &self.node)
-            .field("config", &self.config)
-            .field("encrypt", &self.encrypt.as_ref().map(|_| "<redacted>"))
+            .field("dev", dev)
+            .field("bind", bind)
+            .field("region", region)
+            .field("dc", dc)
+            .field("node", node)
+            .field("config", config)
+            .field("encrypt", &encrypt.as_ref().map(|_| "<redacted>"))
+            .field("server", server)
+            .field("data_dir", data_dir)
+            .field("bootstrap_expect", bootstrap_expect)
+            .field("retry_join", retry_join)
+            .field("retry_interval", retry_interval)
+            .field("retry_max", retry_max)
             .finish()
     }
 }
 
 /// What the binary does after the command line was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one per process
 pub enum Outcome {
     /// Exit with this code; the command has run.
     Exit(u8),
@@ -129,7 +180,11 @@ enum Leaf {
 
 /// The commands without a group: name, command, summary (ronin's words).
 const TOP: &[(&str, Leaf, &str)] = &[
-    ("agent", Leaf::Agent, "Run an agent (only -dev so far)"),
+    (
+        "agent",
+        Leaf::Agent,
+        "Run an agent (-dev or -server so far)",
+    ),
     (
         "run",
         Leaf::JobRun,
@@ -349,8 +404,8 @@ fn dispatch(
         Leaf::Agent => match parse::<AgentArgs>(name, about, args, out, err) {
             Err(code) => exit(code),
             Ok(agent) if !agent.config.is_empty() => exit(report(err, ERR_NO_CONFIG)),
-            Ok(agent) if agent.dev => Outcome::Agent(agent),
-            Ok(_) => exit(report(err, ERR_NOT_DEV)),
+            Ok(agent) if agent.dev || agent.server => Outcome::Agent(agent),
+            Ok(_) => exit(report(err, ERR_NO_MODE)),
         },
         Leaf::Status => exit(
             parse(name, about, args, out, err)
@@ -574,6 +629,7 @@ mod tests {
             assert!(!text.contains(key), "{text}");
             assert!(text.contains(r#"encrypt: Some("<redacted>")"#), "{text}");
             assert!(text.contains(r#"node: Some("n1")"#), "{text}");
+            assert!(text.contains("retry_max: 0"), "{text}");
         }
         assert!(format!("{:?}", AgentArgs::default()).contains("encrypt: None"));
     }
@@ -788,8 +844,49 @@ mod tests {
                 node: Some("n1".into()),
                 config: vec![],
                 encrypt: Some("a2V5".into()),
+                retry_interval: std::time::Duration::from_secs(30),
+                ..AgentArgs::default()
             }
         );
+    }
+
+    // req: ARC-1 (the server flags, as the public agent docs name them)
+    #[test]
+    fn agent_server_parses() {
+        let a = agent(&[
+            "ronin",
+            "agent",
+            "-server",
+            "-data-dir",
+            "d",
+            "-bootstrap-expect",
+            "3",
+            "-retry-join",
+            "a",
+            "-retry-join",
+            "b",
+            "-retry-interval",
+            "1s",
+            "-retry-max",
+            "2",
+        ])
+        .unwrap();
+        assert!(a.server);
+        assert!(!a.dev);
+        assert_eq!(a.data_dir.as_deref(), Some("d"));
+        assert_eq!(a.bootstrap_expect, 3);
+        assert_eq!(a.retry_join, ["a", "b"]);
+        assert_eq!(a.retry_interval, std::time::Duration::from_secs(1));
+        assert_eq!(a.retry_max, 2);
+        let a = agent(&["ronin", "agent", "-server"]).unwrap();
+        assert_eq!(
+            (a.bootstrap_expect, a.retry_interval, a.retry_max),
+            (0, std::time::Duration::from_secs(30), 0)
+        );
+        let (code, err) =
+            agent(&["ronin", "agent", "-server", "-retry-interval", "soon"]).unwrap_err();
+        assert_eq!(code, 1);
+        assert!(err.contains("soon"), "{err}");
     }
 
     #[test]
@@ -800,9 +897,12 @@ mod tests {
     }
 
     #[test]
-    fn only_dev_agents_are_supported() {
+    fn only_dev_or_server_agents_are_supported() {
         let (code, err) = agent(&["ronin", "agent", "-region", "eu"]).unwrap_err();
-        assert_eq!((code, err.trim_end()), (1, ERR_NOT_DEV));
+        assert_eq!(
+            (code, err.trim_end()),
+            (1, "only -dev or -server agents are supported yet")
+        );
     }
 
     #[test]
@@ -829,7 +929,7 @@ mod tests {
     #[test]
     fn agent_bool_flags_take_go_values() {
         let (code, err) = agent(&["ronin", "agent", "-dev=false"]).unwrap_err();
-        assert_eq!((code, err.trim_end()), (1, ERR_NOT_DEV));
+        assert_eq!((code, err.trim_end()), (1, ERR_NO_MODE));
         assert!(agent(&["ronin", "agent", "-dev=true"]).unwrap().dev);
         let (code, out, _) = run_args(&["ronin", "agent", "-help"]);
         assert_eq!(code, Outcome::Exit(0));
