@@ -23,6 +23,7 @@ kiyome-bexpr = { git = "https://github.com/kiyome-project/kiyome-crates", tag = 
 kiyome-state = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
 kiyome-snapshot = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
 kiyome-raft = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
+kiyome-gossip = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
 kiyome-xtask = { git = "https://github.com/kiyome-project/kiyome-crates", tag = "v0.6.0" }
 
 # workspace crates

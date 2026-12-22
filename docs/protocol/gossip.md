@@ -11,12 +11,49 @@ Status: draft from the Phase 0 spike (ADR-0004). Covers what a member needs to j
 | Nomad 2.0.7 reference binary, `go version -m` build info | observed | Module versions: memberlist v0.7.0, serf v0.11.0, go-msgpack/v2 v2.1.5 |
 | Nomad 2.0.7 reference agent (server-only), black-box join from `spikes/gossip-memberlist/reference.sh` | observed | Server tag set, merge-delegate behaviour, `fixtures/wire/gossip/` |
 | Wire captures in `spikes/gossip-memberlist` runs against the Go library versions above | observed | Field order, compression on the wire |
+| unsu `docs/protocol/gossip.md` §9.1 and §9.2 (kiyome-project/unsu, the sister project's protocol document) | project document | Timings, §1 |
 
 ## 1. Transport
 
 - One port (Nomad LAN default 4648) serves both UDP (packets) and TCP (streams). The WAN pool uses 4648 as well on servers (*open*: WAN config differences).
 - UDP carries pings, acks, and gossip broadcasts (`alive`, `suspect`, `dead`, user messages), often bundled as compound messages.
 - TCP carries push/pull state exchanges (join and periodic anti-entropy), fallback pings, and large user messages. A stream carries one request and at most one response.
+
+### Timings (provisional)
+
+ronin's server pool (`ronin-gossip`, on kiyome-gossip) uses memberlist's LAN profile and Serf's library timings. Source: unsu `docs/protocol/gossip.md` §9.1 (LAN column) and §9.2, which take them from MPL-2.0 memberlist v0.7.0 and Serf v0.11.0 and from Consul 2.1.1 observations. Nomad's server profile is not observed (§7); the values stay provisional until a black-box timing probe of the 2.0.7 reference.
+
+| memberlist (§9.1, LAN) | Value |
+|---|---|
+| Gossip interval | 200 ms |
+| Gossip nodes per tick | 3 |
+| Probe interval | 1 s |
+| Probe timeout | 500 ms |
+| Indirect probe peers | 3 |
+| Retransmit multiplier | 4 |
+| Suspicion multiplier | 4 |
+| Suspicion maximum multiplier | 6 |
+| Awareness maximum multiplier | 8 |
+| TCP stream timeout | 10 s |
+| Push/pull interval | 30 s |
+| Gossip-to-the-dead window | 30 s |
+| Dead node reclaim time | 30 s (unsu marks it Consul's own setting) |
+| TCP fallback ping | on |
+| Hand-off queue depth | 1024 |
+
+| Serf (§9.2, library values) | Value |
+|---|---|
+| Broadcast timeout | 5 s |
+| Leave propagate delay | 1 s (the library default; Consul sets 3 s) |
+| Reap interval | 15 s |
+| Reconnect interval | 30 s |
+| Reconnect timeout | 24 h (the library default; Consul sets 72 h) |
+| Tombstone timeout | 24 h |
+| Recent intent timeout | 5 min |
+| Queue check interval | 30 s |
+| Query timeout multiplier | 16 |
+
+Limits are kiyome-gossip's defaults, with `push_pull_nodes` 4096 and `push_pulls` 16, because a server pool holds servers only.
 
 ## 2. Encoding
 
@@ -126,7 +163,7 @@ Node names in the LAN pool are `<name>.<region>`.
 
 ## 7. Open items (Phase 1)
 
-- Serf user messages: join/leave intents, user events, queries and responses (including keyring queries), conflict resolution, relays.
-- Probing and suspicion timing (LAN and WAN profiles), indirect pings, awareness.
+- ~~Serf user messages: join/leave intents, user events, queries and responses (including keyring queries), conflict resolution, relays.~~ Covered by kiyome-gossip v0.6.0 (unsu `docs/protocol/gossip.md` §12–§13).
+- ~~Probing and suspicion timing (LAN and WAN profiles), indirect pings, awareness.~~ The mechanisms are covered by kiyome-gossip v0.6.0 (unsu §10). Nomad's own server timings are still *open*: ronin uses the LAN profile of §1.
 - WAN pool: tags, name format, cross-region routing.
 - Labels and `GossipVerifyIncoming/Outgoing` toggles in Nomad's configuration.
