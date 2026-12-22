@@ -1,12 +1,14 @@
 # Raft cluster (R2a: servers form and replicate) Implementation Plan
 
-**Status:** planned 2026-12-22. It follows Raft log R1 (`2026-12-21-raft-log.md`) and server gossip G1 (`2026-12-22-server-gossip.md`). R2b, a later plan, covers the rest:
+**Status:** done 2026-12-22 (Tasks 1–5). It follows Raft log R1 (`2026-12-21-raft-log.md`) and server gossip G1 (`2026-12-22-server-gossip.md`). R2b, a later plan, inherits:
 - leader forwarding (WIRE-004, the `0x06` msgpack session);
-- the peer ID ↔ server UUID view in the operator routes;
+- the peer view: peer ID ↔ server UUID in the operator routes;
 - real `remove-peer` and `transfer-leadership`;
-- autopilot health and dead-server cleanup;
+- autopilot: health, dead-server cleanup, and cleanup of learners that never became reachable voters;
 - multi-server restore;
-- `-config` with the `advertise {}` block;
+- `-config` with the `advertise {}` block, and the default-interface advertise address;
+- readdressing a server whose address changed after a crash;
+- a crash-quorum test (a majority killed, not stopped, then restarted);
 - R1's parked items.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -544,6 +544,30 @@ C1 to C5 of the CLI core plan build these, and every recorded step above replays
 
 **List order (provisional key):** ronin sorts allocations, evaluations and deployments newest first by `CreateIndex`, ties by `Name` (Q18), `eval list` included (C2 Task 8; see "Order and `-json`").
 
+## Agent flags (R2a)
+
+`ronin agent` since the raft cluster plan (R2a). None of it is recorded: the flag names and meanings are the public `nomad agent` command and configuration pages (developer.hashicorp.com/nomad/commands/agent, `…/configuration`, `…/configuration/server_join`, read 2026-12-22); every text and default below that those pages do not give is provisional (plan Q4–Q6).
+
+**Modes (Q4).**
+- `-dev`: the development agent, as before: one server and client in a temporary data directory, bound to `127.0.0.1` unless `-bind` says otherwise, without an RPC listener (`ronin agent: dev mode without an RPC listener; the reported leader address cannot be joined`). It gossips no ronin marker tag (`gossip.md` §6). With `-dev`, `-server` is ignored.
+- `-server` without `-dev`: a server agent. It needs `-data-dir`; without it the start fails with `ronin agent: -server needs -data-dir`, exit 1.
+- Neither: `only -dev or -server agents are supported yet`, exit 1, before anything starts.
+- `-config` is refused with `-config is not supported yet`, exit 1. There is no client mode: `-client` is not defined (`flag provided but not defined: -client`).
+
+**Flags (Q5).** Each is parsed like Go's `flag` package (`-flag value`, `-flag=value`).
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data-dir` | path | none | where a server keeps its state, all under `<dir>/server/`: `node-id` (the agent UUID, written on the first start, read afterwards; a malformed file fails the start), `raft.db` and `snapshots/`. A second agent on the same directory fails its start with an error naming the path. |
+| `-bootstrap-expect` | `u32` | `0` | the servers to wait for before the first election; `0` waits to be added by a leader; `1` initializes at start. Gossiped as `expect`; `bootstrap=1` only with `1`. |
+| `-retry-join` | address, repeatable | none | a server's gossip address, `host:port`, or a bare IP that gets `:4648`. Servers only. |
+| `-retry-interval` | Go duration | `30s` | the wait between join attempts (the `Client.ServerJoin.RetryInterval` that `/v1/agent/self` records). |
+| `-retry-max` | `u32` | `0` | the join attempts before giving up; `0` retries forever. |
+
+There is no `-advertise` and no `-join` flag. Each failed join attempt prints `ronin agent: retry-join attempt <n> failed: <error>` on stderr and the agent keeps serving. When `-retry-max` attempts failed, the agent prints one line, `ronin agent: -retry-join gave up after <n> attempts: <last error>`, on stderr, stops, and exits 1, as the public `server_join` page says of `retry_max` ("exiting with a return code of 1").
+
+**Advertise (Q6).** A server advertises its `-bind` IP: it is the gossiped `rpc_addr` and the address of its HTTP, RPC (4647) and gossip (4648) listeners. A server binds `0.0.0.0` when no `-bind` is given; with `0.0.0.0`, `::` or no `-bind` the start fails with `ronin agent: bind address <ip> needs an advertise address; set -bind to a specific IP`, exit 1. The public pages pick the default private interface's IP there, and take another advertise address only from the configuration file's `advertise {}` block; both come with `-config` (R2b).
+
 ## Rulings (C6)
 
 The CLI core plan's C6 rulings (controller, 2026-12-21), each with where it is applied:

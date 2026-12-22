@@ -1,18 +1,21 @@
 #!/bin/sh
-# WIRE-003 by hand (server gossip plan G1): a ronin agent and a Nomad 2.0.7
+# WIRE-003 by hand (server gossip plan G1): a ronin server and a Nomad 2.0.7
 # server share one encrypted server gossip pool. Nomad (region `global`,
 # profile `reference-gossip`) and ronin (region `ronin-interop`, so Nomad
 # never takes it into its Raft, ADR-0017) gossip with a key generated for
 # this run; ronin joins Nomad's serf address by IP; each lists the other
-# `alive`, and Nomad lists ronin `left` once ronin stops. Runs on the host:
+# `alive`, Nomad lists ronin with its marker tags `ronin=1` and
+# `ronin_raft=1` (WIRE-005), and Nomad lists ronin `left` once ronin stops.
+# ronin runs as a server (`-bootstrap-expect=1`, so its Raft is initialized
+# at start): a dev agent gossips neither marker. Runs on the host:
 # it starts containers. Prints `gossip interop: PASS` or `FAIL <reason>`;
 # output in target/gossip-interop/.
 #   devenv/scripts/gossip-interop.sh
 #
 # Network isolation (fixtures/README.md): Nomad starts only through
 # egress_start; ronin runs in the dev image through ./dev on the same
-# internal network (NETWORK=, IP=), with no search domain (./dev's podman
-# is wrapped to add `--dns-search .`), after the egress probe passed with
+# internal network (NETWORK=, IP=), with no search domain (./dev adds
+# `--dns-search .` on NETWORK=), after the egress probe passed with
 # its exact network settings and its created container passed the check.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -66,15 +69,15 @@ image=$(podman container inspect --format '{{.Image}}' ronin_nomad-reference-cli
 egress_probe_podman ronin --network "$NET" --ip "$RONIN_IP" --dns-search . \
     -e EGRESS_RELAY=nomad-reference-cli -e EGRESS_SUBNETS=5 "$image"
 
-# ./dev's podman: the agent's container named, no search domain, and
-# detached, so ./dev returns once the container exists and the cleanup
-# always finds it (a background client could still create it after the
-# cleanup's removal).
+# ./dev's podman: the agent's container named and detached, so ./dev
+# returns once the container exists and the cleanup always finds it (a
+# background client could still create it after the cleanup's removal).
+# ./dev has no option for either.
 cat >"$RAW/podman" <<EOF
 #!/bin/sh
 [ "\$1" = run ] || exec podman "\$@"
 shift
-exec podman run --detach --name $RONIN --dns-search . "\$@"
+exec podman run --detach --name $RONIN "\$@"
 EOF
 chmod +x "$RAW/podman"
 
@@ -82,7 +85,8 @@ chmod +x "$RAW/podman"
 # shellcheck disable=SC2016 # the container's shell expands these
 PODMAN="$RAW/podman" NETWORK=$NET IP=$RONIN_IP ./dev sh -c '
     until [ -f target/gossip-interop/go ]; do sleep 0.2; done
-    exec "$CARGO_TARGET_DIR/debug/ronin" agent -dev -bind="$1" -region=ronin-interop -node=ronin -encrypt="$2"
+    exec "$CARGO_TARGET_DIR/debug/ronin" agent -server -data-dir="$(mktemp -d)" -bootstrap-expect=1 \
+        -bind="$1" -region=ronin-interop -node=ronin -encrypt="$2"
 ' sh "$RONIN_IP" "$GOSSIP_KEY" >/dev/null || fail "cannot start the ronin container"
 
 # wait_for <seconds> <reason> <command...>: until the command succeeds.
@@ -123,7 +127,8 @@ lists() {
 }
 # shows <cli> <member> <status>: that CLI's `server members` shows it so.
 # Nomad's exit status is not checked: it exits 1 when it cannot ask the
-# leader of ronin's region over RPC (ronin has no RPC listener yet).
+# leader of ronin's region over RPC (ronin's RPC listener refuses Nomad's
+# preamble bytes, ADR-0017).
 shows() {
     "$1" server members >"$OUT/$1-members.txt" 2>&1 || [ "$1" = nomad ] || return 1
     lists "$OUT/$1-members.txt" "$2" "$3"
@@ -133,7 +138,15 @@ wait_for 30 "the ronin agent never answered" quiet ronin server members
 ronin server join "$NOMAD_SERF" >"$OUT/join.txt" 2>&1 || fail "ronin server join: $(cat "$OUT/join.txt")"
 wait_for 30 "nomad server members never listed ronin alive" shows nomad ronin.ronin-interop alive
 wait_for 30 "ronin server members never listed Nomad alive" shows ronin nomad-gossip-server.global alive
-nomad server members -detailed >"$OUT/nomad-members-detailed.txt" 2>&1 || true
+# marked: Nomad's `server members -detailed` lists ronin alive with both
+# marker tags in its last column, `k=v,k=v`.
+marked() {
+    nomad server members -detailed >"$OUT/nomad-members-detailed.txt" 2>&1 || true
+    awk -v n=ronin.ronin-interop '$1 == n && $4 == "alive" &&
+        ("," $NF ",") ~ /,ronin=1,/ && ("," $NF ",") ~ /,ronin_raft=1,/ { f = 1 }
+        END { exit !f }' "$OUT/nomad-members-detailed.txt"
+}
+wait_for 30 "nomad server members -detailed never listed ronin with ronin=1 and ronin_raft=1" marked
 ronin server members -detailed >"$OUT/ronin-members-detailed.txt" 2>&1 || true
 
 podman logs "$RONIN" >"$OUT/ronin.log" 2>&1 || true

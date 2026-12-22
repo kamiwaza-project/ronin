@@ -71,7 +71,7 @@
   - `vsn` and `raft_vsn` are present.
 
   `revision` and `bootstrap` are optional, as observed in `gossip.md` §6. A refused merge returns `member '<name>' is not a server`, the observed text.
-- **Q6: One pool for all regions.** Members of other regions are accepted, as `gossip.md` §6 observed a single server pool. R2 reconciles only members of its own region into Raft, and only members whose `build` tag ronin wrote (ADR-0017). That second rule is R2's, noted here so it is not lost.
+- **Q6: One pool for all regions.** Members of other regions are accepted, as `gossip.md` §6 observed a single server pool. R2 reconciles only members of its own region into Raft, and only members that carry the ronin marker tag `ronin` (ADR-0017; raft cluster plan Q3, `gossip.md` §6). Superseded wording: "only members whose `build` tag ronin wrote" could not work, as both products gossip `build=2.0.7`.
 - **Q7: No Serf snapshot or keyring file in G1.** The dev agent's data dir is a `TempDir`, and `data_dir` arrives with R2. `PoolConfig.snapshot_path` and `keyring_path` stay `None`.
 - **Q8: `-encrypt`.** It takes base64 of a 16-, 24- or 32-byte key, standard alphabet with padding, as the public agent docs describe. Any other value fails agent start with `invalid -encrypt key: <reason>`. Keyring rotation and `/v1/agent/keyring` are not part of G1.
 - **Q9: Ports.** The serf port defaults to `4648`. `DevAgent::start` takes `Ports { http, serf }` instead of `http_port`, where `Ports::default()` is `(4646, 4648)` and `Ports::ephemeral()` is `(0, 0)`. With port 0, the UDP socket binds first and TCP binds the same port, retrying as kiyome-gossip's tests do.

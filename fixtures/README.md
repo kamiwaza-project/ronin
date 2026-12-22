@@ -158,9 +158,9 @@ the host's search domains. Every reference profile in `devenv/compose.yaml`
 - keep the forwarding container off the agents' route: it publishes on
   `127.0.0.1` only and has `net.ipv4.ip_forward=0`.
 
-`devenv/scripts/gossip-interop.sh` also runs a ronin agent, in the dev
-image through `./dev` on `ronin_reference` (`NETWORK=`, `IP=10.89.5.3`,
-`./dev`'s podman wrapped to add `--dns-search .`), with the run's key, and
+`devenv/scripts/gossip-interop.sh` also runs a ronin server agent, in the
+dev image through `./dev` on `ronin_reference` (`NETWORK=`, `IP=10.89.5.3`;
+`./dev` adds `--dns-search .` on `NETWORK=`), with the run's key, and
 joins Nomad by IP. Before the agent starts it runs the probe with those
 network settings through `egress_probe_podman` (the dev image lacks the
 probe's tools), and checks the agent's container like a created agent: on

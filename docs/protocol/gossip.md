@@ -161,7 +161,26 @@ Node names in the LAN pool are `<name>.<region>`.
 
 **Merge filter (observed):** Nomad's LAN pool rejects a member whose tags do not describe a server, logging `Failed push/pull merge: member '<name>' is not a server`. A member with the tags `role, region, dc, build, id, rpc_addr, port, vsn, raft_vsn, expect` (without `revision` and `bootstrap`) was accepted, listed by `nomad server members` as alive, and then health-checked over RPC at `rpc_addr:port` (*open*: the exact set of required tags).
 
-**Interop (2026-12-22):** ronin ↔ Nomad 2.0.7 server pool, encrypted, verified by `devenv/scripts/gossip-interop.sh`. A ronin agent in region `ronin-interop` joins a 2.0.7 server in region `global` by IP with a shared key; each lists the other `alive`, and Nomad lists ronin `left` after ronin stops. The tag set matches: the 2.0.7 server gossips exactly the twelve tags above, `expect` included, and `ServerTags::parse` accepts it. Observed on the way: Nomad's `server members` asks the leader of every region it sees over RPC at `rpc_addr:port`, so with ronin's region in the pool it prints `Error determining leaders` for `ronin-interop` (no RPC listener yet) and exits 1, after the table.
+**Interop (2026-12-22):** ronin ↔ Nomad 2.0.7 server pool, encrypted, verified by `devenv/scripts/gossip-interop.sh`. A ronin agent in region `ronin-interop` joins a 2.0.7 server in region `global` by IP with a shared key; each lists the other `alive`, and Nomad lists ronin `left` after ronin stops. The tag set matches: the 2.0.7 server gossips exactly the twelve tags above, `expect` included, and `ServerTags::parse` accepts it. Observed on the way: Nomad's `server members` asks the leader of every region it sees over RPC at `rpc_addr:port`, so with ronin's region in the pool it prints `Error determining leaders` for `ronin-interop` and exits 1, after the table. Since the raft cluster plan (R2a) the script runs ronin as a server (`-server -bootstrap-expect=1`), and Nomad's `server members -detailed` lists the ronin member `alive` with `ronin=1` and `ronin_raft=1` among its tags: the extra tags do not break Nomad's merge. Its RPC listener refuses Nomad's preamble, which Nomad reports as `Unexpected response code: 500 (rpc error: EOF)` for region `ronin-interop`.
+
+### ronin server tags (ronin-internal)
+
+A ronin server gossips the twelve tags above and two of its own (ADR-0017, WIRE-005; raft cluster plan Q3, Q8). Both are ronin-internal; no Nomad server writes them.
+
+| Tag | Value | Written | Notes |
+|---|---|---|---|
+| `ronin` | `1` | by every `-server` agent from its start; never by a `-dev` agent | the Raft log format version; marks a ronin server, a possible member of a ronin Raft group |
+| `ronin_raft` | `1` | once this server's Raft is initialized (bootstrapped, or added by a leader); absent before | the group has formed: a server that sees it does not bootstrap another |
+
+The other tags of a ronin server: `build` is the compatibility version (`2.0.7`, OQ-03), which Nomad writes too, so it cannot tell the two apart; `expect` is `-bootstrap-expect`; `bootstrap` is `1` only with `-bootstrap-expect=1`; `rpc_addr` is the advertise IP (the `-bind` IP) and `port` the bound RPC port.
+
+**Candidates.** A member is a Raft candidate when it is `alive`, in this server's region and carries `ronin`. Its Raft ID is the first 8 bytes of its `id` tag (a UUID), big-endian; its Raft address is `rpc_addr:port`. A server without `ronin` is never a candidate, so a Nomad server is never bootstrapped into or added to a ronin Raft group; the leader prints one stderr line per such member of its region, `not adding <name> to Raft: it is not a ronin server (ADR-0017)`.
+
+**Bootstrap (Q9).** Only while this server's Raft is not initialized and `-bootstrap-expect` is above 0; a restart with existing state never bootstraps again. Once a second the server counts the candidates, itself included. When they are at least `-bootstrap-expect` and it has the lowest Raft ID among them, it initializes the group with all of them; every other server waits. `-bootstrap-expect=1` initializes at start. **Late server:** while any candidate gossips `ronin_raft=1`, a group has formed, and nobody bootstraps another; a server started later waits for the leader to add it.
+
+**Reconcile (Q10).** Only on the leader, once a second. It adds every candidate that is no voter, first as a learner (waiting until it holds the entry that added it, up to 10 s per tick), then as a voter. It removes every voter whose member is `left`, never itself. A `failed` member stays until autopilot (R2b). A change that fails is retried on the next tick and reported once per peer until it succeeds.
+
+These replace the server gossip plan's provisional rule (G1 Q6) that R2 would add only members "whose `build` tag ronin wrote": both products gossip `build=2.0.7`, so the marker is `ronin`.
 
 Never join a ronin agent into a Nomad server pool of the same region: Nomad would try to take ronin into its Raft group (ADR-0017). Use a distinct region, as the interop script does with `ronin-interop`.
 
