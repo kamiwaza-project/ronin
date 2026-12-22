@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use kiyome_codec::Budget;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
@@ -12,7 +13,7 @@ use ronin_structs::{
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 
-use crate::snapshot::{MIN_RECORD_BYTES, Record, Records, SnapshotError};
+use crate::snapshot::{MAX_RESTORE_ELEMENTS, MIN_RECORD_BYTES, Record, Records, SnapshotError};
 use crate::state::{Data, Index, NsKey};
 use crate::table::Table;
 use crate::watch::WatchKey;
@@ -148,13 +149,27 @@ impl StateStore {
     /// # Errors
     /// [`SnapshotError::Header`] or [`SnapshotError::Record`] for malformed
     /// input; [`SnapshotError::TooManyRecords`] for more records than its
-    /// length allows (restore hardening R2).
+    /// length allows (restore hardening R2); [`SnapshotError::Budget`] for
+    /// more than [`MAX_RESTORE_ELEMENTS`] decoded elements.
     pub fn decode_snapshot(state_bin: &[u8]) -> Result<Decoded, SnapshotError> {
+        Self::decode_snapshot_with_budget(state_bin, MAX_RESTORE_ELEMENTS)
+    }
+
+    /// [`StateStore::decode_snapshot`] within a budget of `elements`
+    /// decoded elements across the whole `state.bin`.
+    ///
+    /// # Errors
+    /// As [`StateStore::decode_snapshot`], and [`SnapshotError::Budget`]
+    /// over the budget.
+    pub fn decode_snapshot_with_budget(
+        state_bin: &[u8],
+        elements: u64,
+    ) -> Result<Decoded, SnapshotError> {
         let mut scratch = StateStore::new();
         let mut txn = scratch.next_txn();
         let mut table_index = Vec::new();
         let budget = state_bin.len() / MIN_RECORD_BYTES;
-        for (n, rec) in Records::new(state_bin)?.enumerate() {
+        for (n, rec) in Records::new(state_bin, Budget::new(elements))?.enumerate() {
             let rec = rec?;
             if n >= budget {
                 return Err(SnapshotError::TooManyRecords(budget));

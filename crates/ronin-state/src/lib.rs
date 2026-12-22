@@ -27,7 +27,7 @@ mod table;
 mod watch;
 
 pub use kiyome_state::{Error, KEY_BUCKETS, Watch};
-pub use snapshot::SnapshotError;
+pub use snapshot::{MAX_RESTORE_ELEMENTS, SnapshotError};
 pub use state::{Data, StateExt};
 pub use store::{Change, Decoded, Object, StateStore, Txn};
 pub use table::Table;

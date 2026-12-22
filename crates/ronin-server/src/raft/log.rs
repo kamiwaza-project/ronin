@@ -202,7 +202,8 @@ impl RaftLog {
             deps.leader.clone(),
             leadership.clone(),
             Arc::clone(&deps.events),
-        )?;
+        )?
+        .with_limits(deps.limits);
         let raft = Raft::new(
             cfg.node,
             Arc::new(config),

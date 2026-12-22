@@ -10,4 +10,4 @@ pub mod machine;
 
 pub use entry::{DecodeError, EncodeError, Entry, Proposal, decode, encode};
 pub use log::{LogDeps, OpenError, RaftLog, RaftLogConfig};
-pub use machine::{Machine, MachineError, Outcome, TypeConfig, Waiters};
+pub use machine::{ArchiveBuf, Machine, MachineError, Outcome, TypeConfig, Waiters};

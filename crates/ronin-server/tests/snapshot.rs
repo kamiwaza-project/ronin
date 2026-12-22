@@ -80,3 +80,68 @@ fn save_keeps_opaque_records() {
     assert_eq!(back_opaque, opaque);
     assert_eq!(back.jobs().count(), state.jobs().count());
 }
+
+/// The fewest decoded elements `state_bin` restores within.
+fn elements(state_bin: &[u8]) -> u64 {
+    let (mut lo, mut hi) = (0, 1 << 40);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if StateStore::decode_snapshot_with_budget(state_bin, mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+// req: SNAP-001 (calibrates `ronin_state::MAX_RESTORE_ELEMENTS`: run with
+// `--run-ignored only --no-capture` and keep its doc comment in step)
+#[test]
+#[ignore = "measurement"]
+fn measure_restore_elements() {
+    let captured = read_archive(captured().as_slice()).unwrap();
+    println!(
+        "capture: {} bytes, {} elements",
+        captured.state_bin.len(),
+        elements(&captured.state_bin)
+    );
+
+    // 10 000 jobs of 3 allocations each, from the capture's largest ones.
+    let template = StateStore::new()
+        .restore(captured.meta.index, &captured.state_bin)
+        .unwrap();
+    let job = template
+        .jobs()
+        .max_by_key(|j| kiyome_codec::to_vec(&***j).unwrap().len())
+        .unwrap();
+    let alloc = template
+        .allocs()
+        .max_by_key(|a| kiyome_codec::to_vec(&***a).unwrap().len())
+        .unwrap();
+    let mut store = StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    for j in 0..10_000 {
+        let id = format!("job-{j}");
+        txn.upsert_job(ronin_structs::Job {
+            id: id.clone(),
+            ..(**job).clone()
+        });
+        for a in 0..3 {
+            txn.upsert_alloc(ronin_structs::Allocation {
+                id: format!("{j:08}-0000-0000-0000-{a:012}"),
+                job_id: id.clone(),
+                ..(**alloc).clone()
+            });
+        }
+    }
+    let state = txn.commit();
+    let bytes = ronin_server::snapshot::save(&state, &meta(state.index()), 0).unwrap();
+    let saved = read_archive(bytes.as_slice()).unwrap();
+    println!(
+        "10 000 jobs x 3 allocs: {} archive bytes, {} state.bin bytes, {} elements",
+        bytes.len(),
+        saved.state_bin.len(),
+        elements(&saved.state_bin)
+    );
+}

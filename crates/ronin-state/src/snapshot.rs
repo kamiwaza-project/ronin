@@ -14,7 +14,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use kiyome_codec::Value;
+use kiyome_codec::{Budget, Value};
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
@@ -44,6 +44,17 @@ mod kind {
 /// The header Nomad 2.0.7 writes: an empty msgpack map.
 const HEADER: u8 = 0x80;
 
+/// The most decoded elements (kiyome-codec budget units) a restore spends
+/// across one whole `state.bin` (SNAP-001; restore caps, plan R2a Q13).
+///
+/// Calibrated with `measure_restore_elements` in ronin-server's snapshot
+/// tests, 2026-12-22: the recorded Nomad 2.0.7 capture (59 050 bytes) takes
+/// 4 303 elements; a ronin save of 10 000 jobs with 3 allocations each, made
+/// from the capture's largest job and allocation (251 335 599 bytes), takes
+/// 19 070 007. Ten times the larger, rounded up to a power of two: 2^28.
+/// It bounds decoded elements, not memory.
+pub const MAX_RESTORE_ELEMENTS: u64 = 1 << 28;
+
 /// The fewest bytes a record of `state.bin` takes, for the record budget
 /// (restore hardening R2): a record is a type byte and a map with at least
 /// an ID. Provisional; the smallest recorded Nomad 2.0.7 record takes 18.
@@ -67,6 +78,13 @@ pub enum SnapshotError {
         /// The decoding failure.
         #[source]
         source: kiyome_codec::Error,
+    },
+    /// `state.bin` decodes into more elements than its budget
+    /// ([`MAX_RESTORE_ELEMENTS`] for a restore).
+    #[error("snapshot exceeds {limit} decoded elements")]
+    Budget {
+        /// The budget, in decoded elements.
+        limit: u64,
     },
     /// `state.bin` holds more records than its length allows
     /// (`MIN_RECORD_BYTES` per record; restore hardening R2). The text is
@@ -107,47 +125,57 @@ pub(crate) enum Record {
     Opaque(u8, Arc<[u8]>),
 }
 
-/// The records of `state.bin`, in file order.
+/// The records of `state.bin`, in file order, all decoded within one
+/// budget. A failed decode keeps its charge, and the first error ends the
+/// records, so no record is decoded twice.
 pub(crate) struct Records<'a> {
     input: &'a [u8],
     offset: usize,
     record: usize,
+    budget: Budget,
 }
 
 impl<'a> Records<'a> {
-    /// Reads past the header.
-    pub(crate) fn new(input: &'a [u8]) -> Result<Self, SnapshotError> {
-        let (_, used) =
-            kiyome_codec::from_slice_partial::<Value>(input).map_err(SnapshotError::Header)?;
+    /// Reads past the header, charging it to `budget`.
+    pub(crate) fn new(input: &'a [u8], mut budget: Budget) -> Result<Self, SnapshotError> {
+        let (_, used) = kiyome_codec::from_slice_partial_budget::<Value>(input, &mut budget)
+            .map_err(|e| over_budget(e, SnapshotError::Header))?;
         Ok(Self {
             input,
             offset: used,
             record: 0,
+            budget,
         })
     }
 
-    fn decode(kind: u8, body: &[u8]) -> Result<(Record, usize), kiyome_codec::Error> {
+    fn decode(
+        kind: u8,
+        body: &[u8],
+        budget: &mut Budget,
+    ) -> Result<(Record, usize), kiyome_codec::Error> {
         fn typed<'b, T: serde::Deserialize<'b>>(
             body: &'b [u8],
+            budget: &mut Budget,
             wrap: fn(T) -> Record,
         ) -> Result<(Record, usize), kiyome_codec::Error> {
-            kiyome_codec::from_slice_partial::<T>(body).map(|(v, used)| (wrap(v), used))
+            kiyome_codec::from_slice_partial_budget::<T>(body, budget)
+                .map(|(v, used)| (wrap(v), used))
         }
         match kind {
-            kind::NODE => typed(body, Record::Node),
-            kind::JOB => typed(body, Record::Job),
-            kind::INDEX => typed(body, Record::Index),
-            kind::EVAL => typed(body, Record::Eval),
-            kind::ALLOC => typed(body, Record::Alloc),
-            kind::JOB_SUMMARY => typed(body, Record::JobSummary),
-            kind::JOB_VERSION => typed(body, Record::JobVersion),
-            kind::DEPLOYMENT => typed(body, Record::Deployment),
-            kind::NODE_POOL => typed(body, Record::NodePool),
-            kind::NAMESPACE => typed(body, Record::Namespace),
-            kind::SCHEDULER_CONFIG => typed(body, Record::SchedulerConfig),
-            kind::JOB_SUBMISSION => typed(body, Record::JobSubmission),
+            kind::NODE => typed(body, budget, Record::Node),
+            kind::JOB => typed(body, budget, Record::Job),
+            kind::INDEX => typed(body, budget, Record::Index),
+            kind::EVAL => typed(body, budget, Record::Eval),
+            kind::ALLOC => typed(body, budget, Record::Alloc),
+            kind::JOB_SUMMARY => typed(body, budget, Record::JobSummary),
+            kind::JOB_VERSION => typed(body, budget, Record::JobVersion),
+            kind::DEPLOYMENT => typed(body, budget, Record::Deployment),
+            kind::NODE_POOL => typed(body, budget, Record::NodePool),
+            kind::NAMESPACE => typed(body, budget, Record::Namespace),
+            kind::SCHEDULER_CONFIG => typed(body, budget, Record::SchedulerConfig),
+            kind::JOB_SUBMISSION => typed(body, budget, Record::JobSubmission),
             _ => {
-                let (_, used) = kiyome_codec::from_slice_partial::<Value>(body)?;
+                let (_, used) = kiyome_codec::from_slice_partial_budget::<Value>(body, budget)?;
                 let raw = body.get(..used).unwrap_or_default();
                 Ok((Record::Opaque(kind, raw.into()), used))
             }
@@ -161,18 +189,18 @@ impl Iterator for Records<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let rest = self.input.get(self.offset..).unwrap_or_default();
         let (&kind, body) = rest.split_first()?;
-        let item = match Self::decode(kind, body) {
+        let item = match Self::decode(kind, body, &mut self.budget) {
             Ok((rec, used)) => {
                 self.offset += 1 + used;
                 Ok(rec)
             }
             Err(source) => {
-                let err = SnapshotError::Record {
+                let err = over_budget(source, |source| SnapshotError::Record {
                     record: self.record,
                     kind,
                     offset: self.offset,
                     source,
-                };
+                });
                 // Stop after the first error.
                 self.offset = self.input.len();
                 Err(err)
@@ -180,6 +208,17 @@ impl Iterator for Records<'_> {
         };
         self.record += 1;
         Some(item)
+    }
+}
+
+/// [`SnapshotError::Budget`] for a budget error, else `other(e)`.
+fn over_budget(
+    e: kiyome_codec::Error,
+    other: impl FnOnce(kiyome_codec::Error) -> SnapshotError,
+) -> SnapshotError {
+    match e {
+        kiyome_codec::Error::Budget { limit } => SnapshotError::Budget { limit },
+        e => other(e),
     }
 }
 

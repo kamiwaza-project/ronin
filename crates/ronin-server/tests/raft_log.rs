@@ -17,6 +17,7 @@ use kiyome_core::Env;
 use kiyome_raft::network::serve;
 use kiyome_raft::openraft::{BasicNode, Raft, ServerState};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
+use ronin_fsm::Limits;
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
@@ -44,6 +45,8 @@ struct Server {
     addr: String,
     slot: Slot,
     policy: (u64, u64),
+    /// The limits it reads snapshot archives within.
+    limits: Limits,
     log: Arc<RaftLog>,
     leadership: watch::Receiver<Leadership>,
     handle: LeaderHandle,
@@ -78,13 +81,16 @@ impl Server {
             jiff::Timestamp::from_second(1_800_000_000 + i64::try_from(node).unwrap() * 1000)
                 .unwrap(),
         ));
-        let (log, leadership, handle) = open_log(node, dir, &addr, &slot, policy, &clock).await;
+        let limits = Limits::DEFAULT;
+        let (log, leadership, handle) =
+            open_log(node, dir, &addr, &slot, policy, limits, &clock).await;
         Self {
             node,
             dir: dir.to_path_buf(),
             addr,
             slot,
             policy,
+            limits,
             log,
             leadership,
             handle,
@@ -107,6 +113,7 @@ impl Server {
             &self.addr,
             &self.slot,
             self.policy,
+            self.limits,
             &self.clock,
         )
         .await;
@@ -144,9 +151,10 @@ async fn open_log(
     addr: &str,
     slot: &Slot,
     (snapshot_threshold, trailing_logs): (u64, u64),
+    limits: Limits,
     clock: &Arc<FakeClock>,
 ) -> (Arc<RaftLog>, watch::Receiver<Leadership>, LeaderHandle) {
-    let (deps, handle) = deps(node, clock);
+    let (deps, handle) = deps(node, limits, clock);
     let (log, leadership) = RaftLog::open(
         RaftLogConfig {
             data_dir: dir.to_path_buf(),
@@ -168,7 +176,7 @@ async fn open_log(
 }
 
 /// What server `node`'s log reports to, with its leader handle.
-fn deps(node: u64, clock: &Arc<FakeClock>) -> (LogDeps, LeaderHandle) {
+fn deps(node: u64, limits: Limits, clock: &Arc<FakeClock>) -> (LogDeps, LeaderHandle) {
     let env = Env::new(
         clock.clone(),
         Arc::new(SeededRng::new(node)),
@@ -180,7 +188,7 @@ fn deps(node: u64, clock: &Arc<FakeClock>) -> (LogDeps, LeaderHandle) {
         clock: clock.clone(),
         ids: Arc::new(SeqIdGen::default()),
         events: Arc::new(EventBroker::new(BUFFER_FRAMES)),
-        limits: ronin_fsm::Limits::DEFAULT,
+        limits,
     };
     (deps, handle)
 }
@@ -460,7 +468,7 @@ async fn a_log_that_cannot_open_says_why() {
             data_dir,
             ..RaftLogConfig::default()
         };
-        RaftLog::open(cfg, deps(1, &clock).0)
+        RaftLog::open(cfg, deps(1, Limits::DEFAULT, &clock).0)
     };
     // The directory of a running log.
     let twice = open(dir.path().to_path_buf()).await.map(drop);
@@ -541,6 +549,64 @@ async fn a_lagging_server_installs_a_snapshot() {
     assert!(installed.map(|s| s.index) > behind, "{installed:?}");
     assert_identical(&servers, &[0, 1, 2]);
     assert!(servers[lag].log.reader().snapshot().eval("last").is_some());
+}
+
+// req: SNAP-001 (a follower reads a leader's snapshot within its own
+// limits: over them, the install fails and halts that follower, and the
+// other two keep committing)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_snapshot_over_the_limits_is_refused() {
+    let dirs = dirs();
+    let mut servers = group(&dirs, (4, 0)).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let lag = (l + 1) % 3;
+    let running = [l, (l + 2) % 3];
+    servers[lag].stop().await;
+    let behind = servers[lag].raft().metrics().borrow().last_log_index;
+    for i in 0..20 {
+        servers[l]
+            .log
+            .write(eval_write(&format!("e{i}")))
+            .await
+            .unwrap();
+    }
+    servers[l]
+        .raft()
+        .wait(Some(WAIT))
+        .metrics(
+            |m| m.purged.map(|p| p.index) > behind,
+            "the leader purges what the stopped server lacks",
+        )
+        .await
+        .unwrap();
+    settle(&servers, &running).await;
+
+    servers[lag].limits = Limits {
+        state_bin: 1024,
+        ..Limits::DEFAULT
+    };
+    servers[lag].reopen().await;
+    let halted = tokio::time::timeout(WAIT, servers[lag].log.halted())
+        .await
+        .unwrap();
+    assert!(
+        halted.contains("state.bin is larger than the limit of 1024 bytes"),
+        "{halted}"
+    );
+    assert!(servers[lag].log.reader().snapshot().eval("e19").is_none());
+
+    let l = leader(&servers, &running).await;
+    servers[l].log.write(eval_write("after")).await.unwrap();
+    settle(&servers, &running).await;
+    assert_identical(&servers, &running);
+    assert!(
+        servers[running[1]]
+            .log
+            .reader()
+            .snapshot()
+            .eval("after")
+            .is_some()
+    );
 }
 
 // req: RFT-003 (the state and its index survive a restart)

@@ -43,8 +43,10 @@ use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 
 use kiyome_raft::openraft::storage::{RaftStateMachine, Snapshot, SnapshotMeta};
 use kiyome_raft::openraft::{
@@ -52,8 +54,9 @@ use kiyome_raft::openraft::{
     StorageIOError, StoredMembership,
 };
 use ronin_fsm::archive::{self, Configuration};
-use ronin_fsm::{ArchiveStateError, SnapshotMeta as ArchiveMeta};
+use ronin_fsm::{ArchiveStateError, Limits, SnapshotMeta as ArchiveMeta};
 use ronin_state::{Decoded, SnapshotError, StateReader, StateStore};
+use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 use tokio::sync::{oneshot, watch};
 
 use super::entry::{Entry, decode};
@@ -67,7 +70,105 @@ kiyome_raft::openraft::declare_raft_types!(
     pub TypeConfig:
         D = Entry,
         R = (),
+        SnapshotData = ArchiveBuf,
 );
+
+/// A snapshot archive in memory, as openraft reads and writes it. A write
+/// that would take it past its cap fails, so a leader cannot make a
+/// follower buffer more than the follower's [`Limits`] allow.
+#[derive(Debug)]
+pub struct ArchiveBuf {
+    bytes: Cursor<Vec<u8>>,
+    cap: u64,
+}
+
+impl From<Vec<u8>> for ArchiveBuf {
+    /// The archive `bytes`, not capped.
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: Cursor::new(bytes),
+            cap: u64::MAX,
+        }
+    }
+}
+
+impl ArchiveBuf {
+    /// The archive.
+    #[must_use]
+    pub fn get_ref(&self) -> &[u8] {
+        self.bytes.get_ref()
+    }
+
+    /// The archive, taken out.
+    #[must_use]
+    pub fn into_inner(self) -> Vec<u8> {
+        self.bytes.into_inner()
+    }
+
+    /// An empty buffer for an archive whose members fit `limits`: their
+    /// sizes, plus 1/8192 of them for gzip's stored blocks and 64 KiB for
+    /// tar headers and padding.
+    fn receiving(limits: Limits) -> Self {
+        let members = limits
+            .state_bin
+            .saturating_add(limits.small_member.saturating_mul(2));
+        Self {
+            bytes: Cursor::default(),
+            cap: members
+                .saturating_add(members / 8192)
+                .saturating_add(64 * 1024),
+        }
+    }
+}
+
+impl AsyncRead for ArchiveBuf {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().bytes).poll_read(cx, buf)
+    }
+}
+
+impl AsyncSeek for ArchiveBuf {
+    fn start_seek(self: Pin<&mut Self>, position: io::SeekFrom) -> io::Result<()> {
+        Pin::new(&mut self.get_mut().bytes).start_seek(position)
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Pin::new(&mut self.get_mut().bytes).poll_complete(cx)
+    }
+}
+
+impl AsyncWrite for ArchiveBuf {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let end = u64::try_from(buf.len())
+            .ok()
+            .and_then(|len| this.bytes.position().checked_add(len));
+        if end.is_none_or(|end| end > this.cap) {
+            return Poll::Ready(Err(io::Error::other(format!(
+                "snapshot from leader exceeds {} bytes",
+                this.cap
+            ))));
+        }
+        Pin::new(&mut this.bytes).poll_write(cx, buf)
+    }
+
+    // In memory: nothing to flush or close.
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
 
 /// What the writer of a proposed entry gets: its state index and what it
 /// changed, or why it was not applied.
@@ -180,6 +281,8 @@ pub struct Machine {
     events: Arc<EventBroker>,
     /// Follows the halt, for those that wait on it.
     halts: watch::Sender<Option<String>>,
+    /// What a snapshot from the leader must fit.
+    limits: Limits,
 }
 
 impl Machine {
@@ -219,12 +322,16 @@ impl Machine {
             leadership,
             events,
             halts: watch::Sender::new(None),
+            limits: Limits::DEFAULT,
         };
         let mut loaded = Ok(());
         let mut unreadable = Vec::new();
         for &n in pairs.iter().rev() {
             let pair = read_pair(&lock(&machine.files), n);
-            loaded = pair.and_then(|(meta, data)| machine.install(&meta, &data).map(drop));
+            // Its own pairs, kept within the limits it had: a lower limit
+            // must not drop them.
+            loaded = pair
+                .and_then(|(meta, data)| machine.install(&meta, &data, Limits::DEFAULT).map(drop));
             match &loaded {
                 Ok(()) => break,
                 // A failing read may pass: that pair stays.
@@ -242,6 +349,14 @@ impl Machine {
         // After the install: the pair it loaded is on disk already.
         lock(&machine.inner).next_snapshot = pairs.last().map_or(1, |n| n + 1);
         Ok(machine)
+    }
+
+    /// The machine, reading snapshots from the leader within `limits`
+    /// instead of [`Limits::DEFAULT`].
+    #[must_use]
+    pub const fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// The committed state.
@@ -371,15 +486,18 @@ impl Machine {
 
     /// Replaces the state with the archive `data` that `meta` describes,
     /// at the archive's index, and clears a halt; returns the number to
-    /// keep it under. A refused snapshot changes nothing.
+    /// keep it under. The archive is read within `limits`. A refused
+    /// snapshot changes nothing.
     fn install(
         &self,
         meta: &SnapshotMeta<u64, BasicNode>,
         data: &[u8],
+        limits: Limits,
     ) -> Result<u64, MachineError> {
         let base = base_of(&meta.snapshot_id)
             .ok_or_else(|| MachineError::SnapshotId(meta.snapshot_id.clone()))?;
-        let archive = archive::read_archive(data).map_err(ArchiveStateError::from)?;
+        let archive =
+            archive::read_archive_with_limits(data, limits).map_err(ArchiveStateError::from)?;
         let decoded =
             StateStore::decode_snapshot(&archive.state_bin).map_err(ArchiveStateError::from)?;
         let (index, log) = (
@@ -541,7 +659,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Machine {
         {
             return Ok(Snapshot {
                 meta,
-                snapshot: Box::new(Cursor::new(data)),
+                snapshot: Box::new(ArchiveBuf::from(data)),
             });
         }
         let (state, meta, n) = {
@@ -562,7 +680,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Machine {
         self.persist(n, &meta, &data).map_err(|e| write_error(&e))?;
         Ok(Snapshot {
             meta,
-            snapshot: Box::new(Cursor::new(data)),
+            snapshot: Box::new(ArchiveBuf::from(data)),
         })
     }
 }
@@ -595,19 +713,19 @@ impl RaftStateMachine<TypeConfig> for Machine {
         self.clone()
     }
 
-    async fn begin_receiving_snapshot(
-        &mut self,
-    ) -> Result<Box<Cursor<Vec<u8>>>, StorageError<u64>> {
-        Ok(Box::new(Cursor::new(Vec::new())))
+    async fn begin_receiving_snapshot(&mut self) -> Result<Box<ArchiveBuf>, StorageError<u64>> {
+        Ok(Box::new(ArchiveBuf::receiving(self.limits)))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta<u64, BasicNode>,
-        snapshot: Box<Cursor<Vec<u8>>>,
+        snapshot: Box<ArchiveBuf>,
     ) -> Result<(), StorageError<u64>> {
         let data = snapshot.into_inner();
-        let n = self.install(meta, &data).map_err(|e| read_error(&e))?;
+        let n = self
+            .install(meta, &data, self.limits)
+            .map_err(|e| read_error(&e))?;
         // Entries this server proposed may be in the snapshot or gone: their
         // writers learn no outcome here.
         self.waiters.fail_all(&LogError::NotLeader(String::new()));
@@ -620,7 +738,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
         let newest = self.newest().map_err(|e| read_error(&e))?;
         Ok(newest.map(|(meta, data)| Snapshot {
             meta,
-            snapshot: Box::new(Cursor::new(data)),
+            snapshot: Box::new(ArchiveBuf::from(data)),
         }))
     }
 }

@@ -16,6 +16,7 @@ exclude_re = [
   'agent.rs:.*in count_signals',
   'agent.rs:.*replace count_signals',
   'agent.rs:.*nth_signal',
-  # An empty receive buffer: `Vec::new()` and `vec![]` are the same.
-  'machine.rs:.*begin_receiving_snapshot.*Cursor::new\(vec!\[\]\)',
+  # The in-memory snapshot buffer has nothing to flush or close: any
+  # `Ready(Ok(()))` is the same.
+  'machine.rs:.*ArchiveBuf>::poll_(flush|shutdown)',
 ]

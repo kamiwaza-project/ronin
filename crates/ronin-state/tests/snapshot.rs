@@ -143,6 +143,61 @@ fn empty_record_bomb_is_refused() {
     ));
 }
 
+/// The `state.bin` of every snapshot archive under `fixtures/`.
+fn fixture_state_bins() -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "snap") {
+                out.push(path);
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    walk(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures")),
+        &mut paths,
+    );
+    paths
+        .into_iter()
+        .map(|p| {
+            let bin = kiyome_testkit::wire::snapshot_state_bin(&std::fs::read(&p).unwrap());
+            (p, bin.unwrap())
+        })
+        .collect()
+}
+
+// req: SNAP-001 (one decode budget spans the whole state.bin)
+#[test]
+fn a_restore_over_the_element_budget_is_refused() {
+    let (_, bin) = &fixture_state_bins()[0];
+    let err = StateStore::decode_snapshot_with_budget(bin, 10).unwrap_err();
+    assert!(matches!(err, SnapshotError::Budget { limit: 10 }), "{err}");
+    assert_eq!(err.to_string(), "snapshot exceeds 10 decoded elements");
+    // The header is charged too.
+    assert!(matches!(
+        StateStore::decode_snapshot_with_budget(bin, 0),
+        Err(SnapshotError::Budget { limit: 0 })
+    ));
+}
+
+// req: SNAP-001 (the element cap leaves room for every recorded snapshot)
+#[test]
+fn the_fixture_corpus_decodes_within_the_budget() {
+    let bins = fixture_state_bins();
+    assert!(
+        bins.len() >= 3,
+        "{:?}",
+        bins.iter().map(|b| &b.0).collect::<Vec<_>>()
+    );
+    for (path, bin) in &bins {
+        StateStore::decode_snapshot_with_budget(bin, ronin_state::MAX_RESTORE_ELEMENTS)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+}
+
 // req: SNAP-001 (restore hardening: a record that declares a nested
 // collection longer than the remaining input fails without allocating for
 // it; guards kiyome-codec's pre-allocation cap)

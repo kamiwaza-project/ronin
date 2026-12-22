@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )] // test-only
 
-use std::io::Cursor;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,16 +21,19 @@ use kiyome_raft::openraft::{
 };
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use proptest::prelude::*;
-use ronin_fsm::{Configuration, SnapshotMeta as ArchiveMeta};
+use ronin_fsm::{Configuration, Limits, SnapshotMeta as ArchiveMeta};
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{LocalLog, Log, LogError};
-use ronin_server::raft::{Entry, Machine, Outcome, Proposal, TypeConfig, Waiters, encode};
+use ronin_server::raft::{
+    ArchiveBuf, Entry, Machine, Outcome, Proposal, TypeConfig, Waiters, encode,
+};
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
 use ronin_state::{StateExt, StateStore};
 use ronin_structs::variable::Items;
 use ronin_structs::{Evaluation, Namespace, Node};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 
 /// This server's Raft node ID.
@@ -495,11 +498,13 @@ proptest! {
             let mut source = open(a.path()).machine;
             let entries = ops.iter().enumerate().map(|(i, op)| at(i as u64 + 1, payload(op)));
             source.apply(entries.collect::<Vec<_>>()).await.unwrap();
-            let snapshot = snapshot_of(&mut source).await;
+            let mut snapshot = snapshot_of(&mut source).await;
+            let mut archive = Vec::new();
+            snapshot.snapshot.read_to_end(&mut archive).await.unwrap();
 
             let mut copy = open(b.path()).machine;
             let mut buffer = copy.begin_receiving_snapshot().await.unwrap();
-            buffer.get_mut().extend_from_slice(snapshot.snapshot.get_ref());
+            buffer.write_all(&archive).await.unwrap();
             copy.install_snapshot(&snapshot.meta, buffer).await.unwrap();
 
             // The copy is at the source's index, with its base.
@@ -518,7 +523,7 @@ fn sent_snapshot(
     meta_index: u64,
     log_index: u64,
     id: &str,
-) -> (SnapshotMeta<u64, BasicNode>, Box<Cursor<Vec<u8>>>) {
+) -> (SnapshotMeta<u64, BasicNode>, Box<ArchiveBuf>) {
     let mut store = StateStore::new();
     let mut txn = store.txn(meta_index).unwrap();
     txn.upsert_node(Node {
@@ -540,7 +545,34 @@ fn sent_snapshot(
         ),
         snapshot_id: id.into(),
     };
-    (meta, Box::new(Cursor::new(archive)))
+    (meta, Box::new(ArchiveBuf::from(archive)))
+}
+
+// req: SNAP-001 (a snapshot from the leader is buffered within the
+// receiver's limits: its members, 1/8192 of them for gzip and 64 KiB)
+#[tokio::test]
+async fn a_received_snapshot_is_buffered_within_the_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        state_bin: 65_536,
+        small_member: 1024,
+    };
+    let mut machine = open(dir.path()).machine.with_limits(limits);
+    let cap = 65_536 + 2 * 1024 + 8 + 65_536;
+    let mut buffer = machine.begin_receiving_snapshot().await.unwrap();
+    buffer.write_all(&vec![1; cap]).await.unwrap();
+    buffer.flush().await.unwrap();
+    let err = buffer.write_all(&[1]).await.unwrap_err();
+    assert_eq!(err.to_string(), "snapshot from leader exceeds 133128 bytes");
+
+    // A chunk sent again overwrites; a seek past the cap allocates nothing.
+    buffer.seek(SeekFrom::Start(0)).await.unwrap();
+    buffer.write_all(&[2; 16]).await.unwrap();
+    buffer.seek(SeekFrom::Start(u64::MAX - 1)).await.unwrap();
+    assert!(buffer.write_all(&[1; 4]).await.is_err());
+    let bytes = buffer.get_ref();
+    assert_eq!(bytes.len(), cap);
+    assert_eq!(bytes[..17], [[2; 16].as_slice(), &[1]].concat());
 }
 
 // req: STS-3 (index rule: a snapshot install sets base and the index)
@@ -583,7 +615,7 @@ async fn a_snapshot_install_sets_base() {
     let other = tempfile::tempdir().unwrap();
     let mut ok = open(other.path()).machine;
     ok.install_snapshot(&at_most, data).await.unwrap();
-    let garbage = Box::new(Cursor::new(b"not gzip".to_vec()));
+    let garbage = Box::new(ArchiveBuf::from(b"not gzip".to_vec()));
     assert!(f.machine.install_snapshot(&meta, garbage).await.is_err());
     assert_eq!((state_index(&f), f.machine.base()), (901, 890));
 }
@@ -607,7 +639,7 @@ async fn an_unwritten_snapshot_keeps_the_store() {
         snapshot_id: "0-2-1".into(),
     };
     f.machine
-        .install_snapshot(&meta, Box::new(Cursor::new(archive)))
+        .install_snapshot(&meta, Box::new(ArchiveBuf::from(archive)))
         .await
         .unwrap();
     assert_eq!(state_index(&f), 0);
@@ -786,7 +818,7 @@ async fn an_installed_server_matches_one_that_applied() {
     second
         .install_snapshot(
             &snapshot.meta,
-            Box::new(Cursor::new(snapshot.snapshot.into_inner())),
+            Box::new(ArchiveBuf::from(snapshot.snapshot.into_inner())),
         )
         .await
         .unwrap();
