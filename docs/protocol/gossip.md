@@ -163,6 +163,8 @@ Node names in the LAN pool are `<name>.<region>`.
 
 **Interop (2026-12-22):** ronin ↔ Nomad 2.0.7 server pool, encrypted, verified by `devenv/scripts/gossip-interop.sh`. A ronin agent in region `ronin-interop` joins a 2.0.7 server in region `global` by IP with a shared key; each lists the other `alive`, and Nomad lists ronin `left` after ronin stops. The tag set matches: the 2.0.7 server gossips exactly the twelve tags above, `expect` included, and `ServerTags::parse` accepts it. Observed on the way: Nomad's `server members` asks the leader of every region it sees over RPC at `rpc_addr:port`, so with ronin's region in the pool it prints `Error determining leaders` for `ronin-interop` (no RPC listener yet) and exits 1, after the table.
 
+Never join a ronin agent into a Nomad server pool of the same region: Nomad would try to take ronin into its Raft group (ADR-0017). Use a distinct region, as the interop script does with `ronin-interop`.
+
 ## 7. Open items (Phase 1)
 
 - ~~Serf user messages: join/leave intents, user events, queries and responses (including keyring queries), conflict resolution, relays.~~ Covered by kiyome-gossip v0.6.0 (unsu `docs/protocol/gossip.md` §12–§13).

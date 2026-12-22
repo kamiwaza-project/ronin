@@ -40,6 +40,7 @@ cleanup() {
     rc=$?
     # A second INT or TERM must not cut the teardown short.
     trap '' INT TERM
+    ! podman container exists "$RONIN" || podman logs "$RONIN" >"$OUT/ronin.log" 2>&1 || true
     podman rm -f "$RONIN" >/dev/null 2>&1 || true
     down_all
     [ "$rc" -eq 0 ] || [ -n "$failed" ] || echo "gossip interop: FAIL exit $rc"
@@ -65,12 +66,15 @@ image=$(podman container inspect --format '{{.Image}}' ronin_nomad-reference-cli
 egress_probe_podman ronin --network "$NET" --ip "$RONIN_IP" --dns-search . \
     -e EGRESS_RELAY=nomad-reference-cli -e EGRESS_SUBNETS=5 "$image"
 
-# ./dev's podman: the agent's container named, and no search domain.
+# ./dev's podman: the agent's container named, no search domain, and
+# detached, so ./dev returns once the container exists and the cleanup
+# always finds it (a background client could still create it after the
+# cleanup's removal).
 cat >"$RAW/podman" <<EOF
 #!/bin/sh
 [ "\$1" = run ] || exec podman "\$@"
 shift
-exec podman run --name $RONIN --dns-search . "\$@"
+exec podman run --detach --name $RONIN --dns-search . "\$@"
 EOF
 chmod +x "$RAW/podman"
 
@@ -79,8 +83,7 @@ chmod +x "$RAW/podman"
 PODMAN="$RAW/podman" NETWORK=$NET IP=$RONIN_IP ./dev sh -c '
     until [ -f target/gossip-interop/go ]; do sleep 0.2; done
     exec "$CARGO_TARGET_DIR/debug/ronin" agent -dev -bind="$1" -region=ronin-interop -node=ronin -encrypt="$2"
-' sh "$RONIN_IP" "$GOSSIP_KEY" >"$OUT/ronin.log" 2>&1 &
-agent=$!
+' sh "$RONIN_IP" "$GOSSIP_KEY" >/dev/null || fail "cannot start the ronin container"
 
 # wait_for <seconds> <reason> <command...>: until the command succeeds.
 wait_for() {
@@ -119,10 +122,10 @@ lists() {
     awk -v n="$2" -v s="$3" '$1 == n && $4 == s { f = 1 } END { exit !f }' "$1"
 }
 # shows <cli> <member> <status>: that CLI's `server members` shows it so.
-# Its exit status is not checked: Nomad's exits 1 when it cannot ask the
+# Nomad's exit status is not checked: it exits 1 when it cannot ask the
 # leader of ronin's region over RPC (ronin has no RPC listener yet).
 shows() {
-    "$1" server members >"$OUT/$1-members.txt" 2>&1 || true
+    "$1" server members >"$OUT/$1-members.txt" 2>&1 || [ "$1" = nomad ] || return 1
     lists "$OUT/$1-members.txt" "$2" "$3"
 }
 
@@ -133,8 +136,8 @@ wait_for 30 "ronin server members never listed Nomad alive" shows ronin nomad-go
 nomad server members -detailed >"$OUT/nomad-members-detailed.txt" 2>&1 || true
 ronin server members -detailed >"$OUT/ronin-members-detailed.txt" 2>&1 || true
 
+podman logs "$RONIN" >"$OUT/ronin.log" 2>&1 || true
 podman stop -t 10 "$RONIN" >/dev/null || fail "cannot stop ronin"
-wait "$agent" || true
 wait_for 30 "nomad server members never listed ronin left" shows nomad ronin.ronin-interop left
 cat "$OUT/nomad-members.txt"
 echo "gossip interop: PASS"
