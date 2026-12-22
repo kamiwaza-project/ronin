@@ -14,7 +14,7 @@ Render HTML on the server with askama templates; use htmx 4 for partial updates 
 
 ## Evidence (Phase 0 spike)
 
-`ronin-ui` contains a pattern spike (`/ui/spike`, run with `cargo run -p ronin-ui --example spike`) built from vendored Tabler (latest release; see the 2026-12-22 note below).1, Tabler Icons 3.49.0 and htmx 4.0.0:
+`ronin-ui` contains a pattern spike (`/ui/spike`, run with `cargo run -p ronin-ui --example spike`) built from vendored Tabler 1.6.1, Tabler Icons 3.49.0 and htmx 4.0.0 (the versions of the time; see the 2026-12-22 note below):
 
 - Full page vs fragment on `HX-Request-Type: partial`; `<hx-partial>` for a second region; 422 validation fragments; no-JS form POST with a 303 redirect.
 - Live updates over SSE with `innerMorph`; a second browser sees new items without reloading.
@@ -24,7 +24,7 @@ Render HTML on the server with askama templates; use htmx 4 for partial updates 
 
 ## Update
 
-2026-12-22 (user decision): versions track the latest Tabler release and the latest htmx 4.x release; exact versions are pinned in devenv/tools.toml and refreshed by Renovate / ui-vendor.sh. Bumped to Tabler 1.8.5, Tabler Icons 3.61.0, htmx 4.0.2. The Phase 0 evidence above is historical (Tabler 1.6.1, Icons 3.49.0, htmx 4.0.0); the same 27 Playwright tests pass on the new versions.
+2026-12-22 (user decision): versions track the latest Tabler release and the latest htmx 4.x release; exact versions are pinned in devenv/tools.toml, which arrives from kiyome-crates with each tag bump (DEV-012; Renovate raises the pins there), and vendored with ui-vendor.sh. Bumped to Tabler 1.8.5, Tabler Icons 3.61.0, htmx 4.0.2. The Phase 0 evidence above is historical (Tabler 1.6.1, Icons 3.49.0, htmx 4.0.0); the same 27 Playwright tests pass on the new versions.
 
 ## Consequences
 

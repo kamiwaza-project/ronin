@@ -549,7 +549,7 @@ C1 to C5 of the CLI core plan build these, and every recorded step above replays
 `ronin agent` since the raft cluster plan (R2a). None of it is recorded: the flag names and meanings are the public `nomad agent` command and configuration pages (developer.hashicorp.com/nomad/commands/agent, `…/configuration`, `…/configuration/server_join`, read 2026-12-22); every text and default below that those pages do not give is provisional (plan Q4–Q6).
 
 **Modes (Q4).**
-- `-dev`: the development agent, as before: one server and client in a temporary data directory, bound to `127.0.0.1` unless `-bind` says otherwise, without an RPC listener (`ronin agent: dev mode without an RPC listener; the reported leader address cannot be joined`). It gossips no ronin marker tag (`gossip.md` §6). With `-dev`, `-server` is ignored.
+- `-dev`: the development agent, as before: one server (ronin has no client) in a temporary data directory, bound to `127.0.0.1` unless `-bind` says otherwise, without an RPC listener (`ronin agent: dev mode without an RPC listener; the reported leader address cannot be joined`). It gossips no ronin marker tag (`gossip.md` §6). With `-dev`, `-server` is ignored.
 - `-server` without `-dev`: a server agent. It needs `-data-dir`; without it the start fails with `ronin agent: -server needs -data-dir`, exit 1.
 - Neither: `only -dev or -server agents are supported yet`, exit 1, before anything starts.
 - `-config` is refused with `-config is not supported yet`, exit 1. There is no client mode: `-client` is not defined (`flag provided but not defined: -client`).
@@ -559,7 +559,7 @@ C1 to C5 of the CLI core plan build these, and every recorded step above replays
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-data-dir` | path | none | where a server keeps its state, all under `<dir>/server/`: `node-id` (the agent UUID, written on the first start, read afterwards; a malformed file fails the start), `raft.db` and `snapshots/`. A second agent on the same directory fails its start with an error naming the path. |
-| `-bootstrap-expect` | `u32` | `0` | the servers to wait for before the first election; `0` waits to be added by a leader; `1` initializes at start. Gossiped as `expect`; `bootstrap=1` only with `1`. |
+| `-bootstrap-expect` | `u32` | `0` | the servers to wait for before the first election; `0` waits to be added by a leader; `1` initializes at start. Gossiped as `expect`; `bootstrap=1` only with `1`. Every server of a group must use the same value, and only one server of a region may use `1`: a second group in the same region is not detected (R2a). |
 | `-retry-join` | address, repeatable | none | a server's gossip address, `host:port`, or a bare IP that gets `:4648`. Servers only. |
 | `-retry-interval` | Go duration | `30s` | the wait between join attempts (the `Client.ServerJoin.RetryInterval` that `/v1/agent/self` records). |
 | `-retry-max` | `u32` | `0` | the join attempts before giving up; `0` retries forever. |

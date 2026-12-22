@@ -29,11 +29,6 @@
       "automerge": false
     },
     {
-      "description": "htmx stays on 4.x (npm dist-tag next; latest is 2.x).",
-      "matchPackageNames": ["htmx.org"],
-      "allowedVersions": "/^4\\./"
-    },
-    {
       "description": "GitHub Actions in one PR.",
       "matchManagers": ["github-actions"],
       "groupName": "github actions",

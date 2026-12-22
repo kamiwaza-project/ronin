@@ -87,7 +87,7 @@ Versions are the latest stable releases from crates.io/npm as of **2026-10-15**.
 | @tabler/core | latest release; currently 1.8.5 |
 | @tabler/icons | latest release; currently 3.61.0 |
 | htmx.org | latest 4.x release (npm dist-tag `next`; `latest` is 2.x); currently 4.0.2 |
-
-Exact versions are pinned in `devenv/tools.toml` and refreshed by Renovate and `devenv/scripts/ui-vendor.sh`.
 | @xterm/xterm / @xterm/addon-fit | 6.0.0 / 0.11.0 |
 | @playwright/test / @axe-core/playwright (test only) | 1.64.1 / 4.13.0 |
+
+Exact versions are pinned in `devenv/tools.toml`, which arrives from kiyome-crates with each tag bump (DEV-012; Renovate raises the pins there), and are vendored by `devenv/scripts/ui-vendor.sh`.
