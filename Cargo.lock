@@ -818,7 +818,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1504,8 +1504,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-bexpr"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "regex",
  "serde",
@@ -1514,8 +1514,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-codec"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1523,8 +1523,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-core"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "getrandom 0.4.3",
  "jiff",
@@ -1536,8 +1536,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-gotypes"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -1548,8 +1548,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-raft"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "openraft",
  "postcard",
@@ -1561,8 +1561,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-snapshot"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -1576,8 +1576,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-state"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "arc-swap",
  "imbl",
@@ -1586,8 +1586,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-testkit"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "flate2",
  "jiff",
@@ -1600,8 +1600,8 @@ dependencies = [
 
 [[package]]
 name = "kiyome-xtask"
-version = "0.5.0"
-source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.5.0#f7026f76eb95d54b2cc315f41182bfde96c825a1"
+version = "0.6.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.6.0#5baf7936e29730ce0d687d2d8ccbabc6ec580bf0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1995,7 +1995,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2587,7 +2587,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2644,7 +2644,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3028,7 +3028,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3581,7 +3581,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
