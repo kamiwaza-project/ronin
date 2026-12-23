@@ -27,7 +27,7 @@
 **Architecture:**
 - **The group ID is 16 random bytes.** The bootstrapper creates it before `initialize`; a leader of an older group without one creates it on its next tick. Every server persists it in `<data_dir>/server/raft-group`.
   - After the `0x52` byte, the dialer writes the 16 bytes (all zero while it knows none). The listener reads them before `kiyome_raft::network::serve`.
-  - A server that knows no ID adopts the first non-zero ID it receives. A server that knows one refuses a different non-zero ID.
+  - A server that knows no ID adopts the sender's after answering a matching append (Q2). A server that knows one refuses a different non-zero ID.
   - Gossip carries the ID as the tag `ronin_group`, and reconcile ignores candidates of another group.
 - **One guard decides every joint change.** `commits(old, new, up)` requires a healthy majority of both the old and the new voter set. Promote, remove-left, readdress, cleanup and `remove-peer` all pass through it. Every membership change is spawned and awaited at most `CHANGE_TIMEOUT`, so `tend` never stalls.
 - **Forwarding marks with a request extension.** The leader inserts `Forwarded` into the request it answers for a follower. The middleware reads only the extension, and `?stale` keeps only GET and HEAD local.
