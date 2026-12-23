@@ -235,6 +235,7 @@ fn reconcile_adds_promotes_and_removes() {
             add: vec![(6, node(6))],
             promote: vec![5],
             remove: vec![2],
+            readdress: vec![],
         }
     );
     // A learner that has not caught up is left alone: neither re-added nor
@@ -308,12 +309,16 @@ fn a_removed_candidate_is_held_back_for_60_s() {
     let t0 = std::time::Instant::now();
     let cands = [(1, node(1)), (2, node(2)), (3, node(3))];
     let mut hold = HoldBack::default();
-    hold.observe(BTreeSet::from([1, 2, 3, 4]), &cands, t0);
-    assert!(hold.noted(&BTreeSet::from([1, 2, 3, 4])));
-    assert!(!hold.noted(&BTreeSet::from([1, 2, 3])));
+    hold.observe(members(&[1, 2, 3, 4]), &cands, t0);
+    assert!(hold.noted(&members(&[1, 2, 3, 4])));
+    assert!(!hold.noted(&members(&[1, 2, 3])));
+    // A changed address is another membership.
+    let mut readdressed = members(&[1, 2, 3, 4]);
+    readdressed.insert(4, node(40));
+    assert!(!hold.noted(&readdressed));
     // 3 is a candidate, 4 is not (it left).
     let later = t0 + Duration::from_secs(5);
-    hold.observe(BTreeSet::from([1, 2]), &cands, later);
+    hold.observe(members(&[1, 2]), &cands, later);
     assert_eq!(hold.held(later), BTreeSet::from([3]));
     let edge = later + HOLD_BACK;
     assert_eq!(
@@ -331,8 +336,115 @@ fn a_removed_candidate_is_held_back_for_60_s() {
     assert_eq!(plan(&hold.held(later)), []);
     assert_eq!(plan(&hold.held(edge)), [(3, node(3))]);
     // An expired hold-back is dropped once a later membership is noted.
-    hold.observe(BTreeSet::from([1, 2, 3]), &cands, edge);
+    hold.observe(members(&[1, 2, 3]), &cands, edge);
     assert_eq!(hold.held(later), BTreeSet::new());
+}
+
+/// A membership of `ids`, each at the port of its ID.
+fn members(ids: &[u64]) -> BTreeMap<u64, BasicNode> {
+    ids.iter()
+        .map(|id| (*id, node(u16::try_from(*id).unwrap())))
+        .collect()
+}
+
+// req: RFT-004 (a server removed while it gossips another address than its
+// membership entry is readdressed, not held back; one removed at its
+// unchanged address is held back)
+#[test]
+fn a_readdressed_server_is_not_held_back() {
+    let t0 = std::time::Instant::now();
+    let moved = [(1, node(1)), (2, node(2)), (3, node(30))];
+    let mut hold = HoldBack::default();
+    hold.observe(members(&[1, 2, 3]), &moved, t0);
+    hold.observe(members(&[1, 2]), &moved, t0);
+    assert_eq!(hold.held(t0), BTreeSet::new());
+    let mut hold = HoldBack::default();
+    hold.observe(members(&[1, 2, 3]), &moved[..2], t0);
+    hold.observe(
+        members(&[1, 2]),
+        &[(1, node(1)), (2, node(2)), (3, node(3))],
+        t0,
+    );
+    assert_eq!(hold.held(t0), BTreeSet::from([3]));
+}
+
+// req: RFT-004 (an alive candidate whose membership entry carries another
+// address is readdressed, voter or learner, and not promoted meanwhile;
+// one held back is not)
+#[test]
+fn a_moved_candidate_is_readdressed() {
+    let nodes = members(&[1, 2, 3, 4]);
+    let voters = BTreeSet::from([1, 2, 3]);
+    let cands = [(1, node(1)), (2, node(2)), (3, node(30)), (4, node(40))];
+    let plan = |held: &BTreeSet<u64>| {
+        plan_reconcile(&nodes, &voters, &BTreeSet::from([4]), &cands, &[], held, 1)
+    };
+    assert_eq!(
+        plan(&BTreeSet::new()),
+        Reconcile {
+            readdress: vec![(3, node(30)), (4, node(40))],
+            ..Reconcile::default()
+        }
+    );
+    assert_eq!(plan(&BTreeSet::from([3])).readdress, [(4, node(40))]);
+}
+
+// req: RFT-004 (a leader that came back on a new address removes itself,
+// after readdressing the others: the next leader adds it back)
+#[test]
+fn a_moved_leader_removes_itself() {
+    let nodes = members(&[1, 2, 3, 4]);
+    let voters = BTreeSet::from([1, 2, 3]);
+    let cands = [(1, node(10)), (2, node(2)), (3, node(3)), (4, node(40))];
+    let none = BTreeSet::new();
+    assert_eq!(
+        plan_reconcile(&nodes, &voters, &none, &cands, &[], &none, 1),
+        Reconcile {
+            readdress: vec![(4, node(40)), (1, node(10))],
+            ..Reconcile::default()
+        }
+    );
+}
+
+// req: RFT-004 (a moved leader stays while removing itself would leave no
+// voter majority; a single voter never removes itself)
+#[test]
+fn a_moved_leader_waits_without_a_majority() {
+    let none = BTreeSet::new();
+    let three = members(&[1, 2, 3]);
+    let voters = BTreeSet::from([1, 2, 3]);
+    let cands = [(1, node(10)), (2, node(2))];
+    let plan = plan_reconcile(&three, &voters, &none, &cands, &[], &none, 1);
+    assert_eq!(plan, Reconcile::default());
+    let one = members(&[1]);
+    let plan = plan_reconcile(
+        &one,
+        &BTreeSet::from([1]),
+        &none,
+        &cands[..1],
+        &[],
+        &none,
+        1,
+    );
+    assert_eq!(plan, Reconcile::default());
+}
+
+// req: RFT-004 (a readdress waits while the voters alive at their
+// membership address are no majority)
+#[test]
+fn readdress_waits_without_a_majority() {
+    let nodes = members(&[1, 2, 3, 4]);
+    let voters = BTreeSet::from([1, 2, 3, 4]);
+    let none = BTreeSet::new();
+    let plan = |cands: &[(u64, BasicNode)]| {
+        plan_reconcile(&nodes, &voters, &none, cands, &[], &none, 1).readdress
+    };
+    // Two of four at their address: no majority.
+    assert_eq!(plan(&[(1, node(1)), (2, node(2)), (3, node(30))]), []);
+    assert_eq!(
+        plan(&[(1, node(1)), (2, node(2)), (3, node(30)), (4, node(4))]),
+        [(3, node(30))]
+    );
 }
 
 // --- Three agents on loopback ---
@@ -514,7 +626,8 @@ fn follower(leader: usize) -> usize {
     usize::from(leader == 0)
 }
 
-/// Restarts `agents[i]` from `dir` on its RPC port, joining `join`.
+/// Restarts server `name` from `dir` on RPC port `rpc` (0: a new one),
+/// joining `join`.
 async fn restart(name: &str, dir: &std::path::Path, rpc: u16, join: SocketAddr) -> Agent {
     let ports = Ports {
         rpc,
@@ -532,9 +645,7 @@ async fn two_of_three_servers_keep_committing() {
     let (dirs, mut agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
     let f = follower(leader);
-    let stopped = agents.remove(f);
-    let rpc = stopped.rpc_addr().port();
-    stopped.stop().await.unwrap();
+    agents.remove(f).stop().await.unwrap();
     let leader = agents
         .iter()
         .position(|a| a.raft_log().raft().metrics().borrow().state.is_leader())
@@ -544,7 +655,7 @@ async fn two_of_three_servers_keep_committing() {
         has_job(agent, "two-of-three", 5).await;
     }
     let name = ["a", "b", "c"][f];
-    let back = restart(name, dirs[f].path(), rpc, agents[leader].serf_addr()).await;
+    let back = restart(name, dirs[f].path(), 0, agents[leader].serf_addr()).await;
     has_job(&back, "two-of-three", 15).await;
     agents.push(back);
     formed(&agents.iter().collect::<Vec<_>>(), 15).await;
@@ -563,17 +674,106 @@ async fn a_restarted_server_rejoins_without_bootstrapping() {
         ids.push(raft_id(&Uuid::parse_str(id.as_str().unwrap()).unwrap()));
     }
     let lowest = (0..3).min_by_key(|&i| ids[i]).unwrap();
-    let stopped = agents.remove(lowest);
-    let rpc = stopped.rpc_addr().port();
-    stopped.stop().await.unwrap();
+    agents.remove(lowest).stop().await.unwrap();
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
     register(&agents[leader], "while-down").await;
     let name = ["a", "b", "c"][lowest];
-    let back = restart(name, dirs[lowest].path(), rpc, agents[leader].serf_addr()).await;
+    let back = restart(name, dirs[lowest].path(), 0, agents[leader].serf_addr()).await;
     agents.push(back);
     formed(&agents.iter().collect::<Vec<_>>(), 15).await;
     has_job(&agents[2], "while-down", 15).await;
     stop_all(agents).await;
+}
+
+// --- Crashes ---
+
+/// Crashes a follower of `agents`, without a leave; its index, its
+/// ports (HTTP ones are new on a restart), and the leader's index among
+/// the rest.
+async fn crash_a_follower(agents: &mut Vec<Agent>) -> (usize, Ports, usize) {
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let leader_rpc = agents[leader].rpc_addr();
+    let f = follower(leader);
+    let crashed = agents.remove(f);
+    let ports = Ports {
+        rpc: crashed.rpc_addr().port(),
+        serf: crashed.serf_addr().port(),
+        http: 0,
+    };
+    crashed.crash().await;
+    let leader = agents
+        .iter()
+        .position(|a| a.rpc_addr() == leader_rpc)
+        .unwrap();
+    (f, ports, leader)
+}
+
+// req: RFT-004 (one of three servers crashes without leaving: a write on
+// the leader still commits within 5 s)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crashed_server_does_not_stop_writes() {
+    let (_dirs, mut agents) = three().await;
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    tokio::time::timeout(Duration::from_secs(5), register(&agents[leader], "crashed"))
+        .await
+        .expect("the write commits within 5 s");
+    for agent in &agents {
+        has_job(agent, "crashed", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a crashed server that comes back on its address rejoins
+// and catches up)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crashed_server_rejoins_on_the_same_address() {
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    register(&agents[leader], "while-crashed").await;
+    let join = agents[leader].serf_addr();
+    let back = restart(["a", "b", "c"][f], dirs[f].path(), ports.rpc, join).await;
+    has_job(&back, "while-crashed", 15).await;
+    agents.push(back);
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    stop_all(agents).await;
+}
+
+/// Crashes a follower of three and brings it back on a new RPC port, with
+/// a write while it is down when `behind`; asserts that within 15 s every
+/// server lists the new address and a write reaches it there.
+async fn readdressed(behind: bool) {
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    if behind {
+        register(&agents[leader], "while-moving").await;
+    }
+    let join = agents[leader].serf_addr();
+    // Gossip takes the crashed member back only at its serf address.
+    let moved = Ports { rpc: 0, ..ports };
+    let args = args(["a", "b", "c"][f], dirs[f].path(), Some(join));
+    let back = Agent::start(&args, moved, rng()).await.unwrap();
+    assert_ne!(back.rpc_addr().port(), ports.rpc);
+    agents.push(back);
+    // Every server lists the new address, the leader's configuration too.
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    register(&agents[leader], "readdressed").await;
+    has_job(&agents[2], "readdressed", 5).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a crashed server that comes back on a new RPC port is
+// readdressed within 15 s, and writes reach it there; with a current log it
+// wins an election first and, as the leader, removes itself)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crashed_server_back_on_a_new_port_is_readdressed() {
+    readdressed(false).await;
+}
+
+// req: RFT-004 (a moved server whose log is behind cannot win: the leader
+// readdresses it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leader_readdresses_a_moved_server_behind_it() {
+    readdressed(true).await;
 }
 
 // req: WIRE-005 (a same-region server without the ronin marker never

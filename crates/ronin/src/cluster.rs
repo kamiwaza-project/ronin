@@ -20,11 +20,14 @@
 //!   an alive candidate carries the same ID (the server came back under
 //!   another name), and never itself ([`plan_reconcile`]). A `failed`
 //!   member stays. A server of our region without the marker, a Nomad
-//!   server, is never added; it gets one warning line per name.
+//!   server, is never added; it gets one warning line per name. A member
+//!   that came back on a new RPC address is readdressed: removed and added
+//!   again; a leader in that state removes itself (plan Q8).
 //! - **Hold-back.** A server removed from the membership while it was a
-//!   candidate (`remove-peer`) is not added again for [`HOLD_BACK`]. Every
-//!   server notes such removals each tick ([`HoldBack`]), so a new leader
-//!   holds back what its predecessor removed, itself included.
+//!   candidate at the same address (`remove-peer`) is not added again for
+//!   [`HOLD_BACK`]. Every server notes such removals with each membership
+//!   change ([`HoldBack`]), so a new leader holds back what its predecessor
+//!   removed, itself included.
 //!
 //! [`RaftControl`] makes the operator's changes: `remove-peer` and
 //! `transfer-leadership` (raft operations plan Q6, Q7).
@@ -127,13 +130,21 @@ pub struct Reconcile {
     pub promote: Vec<u64>,
     /// Voters to remove.
     pub remove: Vec<u64>,
+    /// Members to remove and add again as learners at their new address.
+    pub readdress: Vec<(u64, BasicNode)>,
 }
 
 /// What leader `me` changes in the membership: it adds the `candidates`
 /// that are no member of `nodes` (voters and learners) and not `held`
 /// back as learners, promotes those learners that `caught_up`, and removes
 /// the `voters` that `left`, unless an alive candidate carries the same ID
-/// under another member name, and never itself.
+/// under another member name, and never itself. A member that is a
+/// candidate at another address than its entry (it came back on a new
+/// one) is readdressed instead of promoted, unless it is `held`, and only
+/// while the voters that are candidates at their entry's address are a
+/// majority of `voters`: the change commits without it (plan Q8). That
+/// includes `me`, last: a leader that came back on a new address and won
+/// an election removes itself, and the next leader adds it back.
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
@@ -145,7 +156,14 @@ pub fn plan_reconcile(
     me: u64,
 ) -> Reconcile {
     let candidate = |id: &u64| candidates.iter().any(|(c, _)| c == id);
-    Reconcile {
+    let moved = |(id, node): &(u64, BasicNode)| nodes.get(id).is_some_and(|n| n.addr != node.addr);
+    let reachable = candidates
+        .iter()
+        .filter(|c| voters.contains(&c.0) && !moved(c))
+        .count();
+    // shortcut: a single voter never removes itself, so its stale own address stays
+    // until a second server joins; fix it when a lone server can move (R2c)
+    let mut plan = Reconcile {
         add: candidates
             .iter()
             .filter(|(id, _)| !nodes.contains_key(id) && !held.contains(id))
@@ -153,6 +171,7 @@ pub fn plan_reconcile(
             .collect(),
         promote: candidates
             .iter()
+            .filter(|c| !moved(c))
             .map(|(id, _)| *id)
             .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
             .collect(),
@@ -161,7 +180,16 @@ pub fn plan_reconcile(
             .copied()
             .filter(|id| *id != me && voters.contains(id) && !candidate(id))
             .collect(),
-    }
+        readdress: candidates
+            .iter()
+            .filter(|c| !held.contains(&c.0) && moved(c))
+            .filter(|_| reachable * 2 > voters.len())
+            .cloned()
+            .collect(),
+    };
+    // Removing itself ends its lead: the others first.
+    plan.readdress.sort_by_key(|(id, _)| *id == me);
+    plan
 }
 
 /// How long a server removed while it was a candidate stays out (plan
@@ -173,23 +201,37 @@ pub const HOLD_BACK: Duration = Duration::from_secs(60);
 /// each with when that was seen (plan Q6).
 #[derive(Debug, Default)]
 pub struct HoldBack {
-    members: BTreeSet<u64>,
+    members: BTreeMap<u64, BasicNode>,
     removed: BTreeMap<u64, Instant>,
 }
 
 impl HoldBack {
     /// Whether `nodes` is the membership noted last.
     #[must_use]
-    pub fn noted(&self, nodes: &BTreeSet<u64>) -> bool {
+    pub fn noted(&self, nodes: &BTreeMap<u64, BasicNode>) -> bool {
         self.members == *nodes
     }
 
     /// Notes the membership `nodes` at `now`: an ID of the one noted last
     /// that is gone while it is one of the `candidates` is held back from
     /// `now` for [`HOLD_BACK`].
-    pub fn observe(&mut self, nodes: BTreeSet<u64>, candidates: &[(u64, BasicNode)], now: Instant) {
-        for id in self.members.difference(&nodes) {
-            if candidates.iter().any(|(c, _)| c == id) {
+    /// A removal is no hold-back when the candidate gossips another
+    /// address than the entry it was removed with: that is a readdress.
+    pub fn observe(
+        &mut self,
+        nodes: BTreeMap<u64, BasicNode>,
+        candidates: &[(u64, BasicNode)],
+        now: Instant,
+    ) {
+        for (id, node) in self
+            .members
+            .iter()
+            .filter(|(id, _)| !nodes.contains_key(id))
+        {
+            if candidates
+                .iter()
+                .any(|(c, n)| c == id && n.addr == node.addr)
+            {
                 self.removed.insert(*id, now);
             }
         }
@@ -341,12 +383,12 @@ fn replicated(m: &RaftMetrics<u64, BasicNode>, peer: u64) -> Option<LogId<u64>> 
     m.replication.as_ref()?.get(&peer).copied().flatten()
 }
 
-/// The IDs of the membership `m` shows, voters and learners.
-fn members(m: &RaftMetrics<u64, BasicNode>) -> BTreeSet<u64> {
+/// The membership `m` shows, voters and learners.
+fn members(m: &RaftMetrics<u64, BasicNode>) -> BTreeMap<u64, BasicNode> {
     m.membership_config
         .membership()
         .nodes()
-        .map(|(id, _)| *id)
+        .map(|(id, n)| (*id, n.clone()))
         .collect()
 }
 
@@ -389,7 +431,7 @@ async fn reconcile(
     // since the tick began is held back, not added again.
     let kept_out = {
         let mut hold = lock(hold);
-        hold.observe(nodes.keys().copied().collect(), &cands, Instant::now());
+        hold.observe(nodes.clone(), &cands, Instant::now());
         hold.held(Instant::now())
     };
     let plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, &kept_out, me);
@@ -416,6 +458,33 @@ async fn reconcile(
             "removing",
             removed.map(drop).map_err(anyhow::Error::from),
         );
+    }
+    // openraft keeps a member's address: it leaves and comes back as a
+    // learner, which the promote step makes a voter again. Should the add
+    // fail, the next tick adds it as a candidate that is no member. The
+    // leader itself only leaves: it no longer leads, the next leader adds it.
+    for (id, node) in plan.readdress {
+        let gone = removal(voters.contains(&id), id);
+        let moved = async {
+            raft.change_membership(gone, false).await?;
+            if id != me {
+                raft.add_learner(id, node, false).await?;
+            }
+            anyhow::Ok(())
+        };
+        reported.report(id, "readdressing", moved.await);
+    }
+}
+
+/// The change that takes `id` out of the membership, a `voter` with
+/// `RemoveVoters`, a learner with `RemoveNodes`; with retain = false,
+/// neither stays a learner.
+fn removal(voter: bool, id: u64) -> ChangeMembers<u64, BasicNode> {
+    let ids = BTreeSet::from([id]);
+    if voter {
+        ChangeMembers::RemoveVoters(ids)
+    } else {
+        ChangeMembers::RemoveNodes(ids)
     }
 }
 
@@ -449,7 +518,6 @@ impl ClusterControl for RaftControl {
     fn remove(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>> {
         let raft = self.log.raft().clone();
         Box::pin(async move {
-            let ids = BTreeSet::from([raft_id]);
             let voter = raft
                 .metrics()
                 .borrow()
@@ -457,11 +525,7 @@ impl ClusterControl for RaftControl {
                 .membership()
                 .voter_ids()
                 .any(|v| v == raft_id);
-            let change = if voter {
-                ChangeMembers::RemoveVoters(ids)
-            } else {
-                ChangeMembers::RemoveNodes(ids)
-            };
+            let change = removal(voter, raft_id);
             let changed = tokio::spawn(async move { raft.change_membership(change, false).await });
             let changed = changed.await.map_err(text)?;
             changed.map(drop).map_err(text)

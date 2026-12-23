@@ -657,6 +657,22 @@ impl Agent {
     /// # Errors
     /// When the server failed.
     pub async fn stop(self) -> anyhow::Result<()> {
+        self.end(true).await
+    }
+
+    /// Stops the agent as a crash would, for tests: the HTTP API ends at
+    /// once, and the rest as in [`Agent::stop`] without the leave, so peers
+    /// see the member `failed` once gossip's suspicion timeout passes
+    /// (raft operations plan Q9).
+    #[doc(hidden)]
+    pub async fn crash(self) {
+        self.server.abort();
+        // The aborted HTTP API is the error a crash expects.
+        let _ = self.end(false).await;
+    }
+
+    /// [`Agent::stop`]; the pool leaves only with `leave`.
+    async fn end(self, leave: bool) -> anyhow::Result<()> {
         let _ = self.stop.send(());
         self.log.close_events();
         let served = self
@@ -668,8 +684,10 @@ impl Agent {
             joining.abort();
             let _ = joining.await;
         }
-        // A leave that times out or fails still ends in the shutdown.
-        let _ = tokio::time::timeout(LEAVE_TIMEOUT, self.pool.leave()).await;
+        if leave {
+            // A leave that times out or fails still ends in the shutdown.
+            let _ = tokio::time::timeout(LEAVE_TIMEOUT, self.pool.leave()).await;
+        }
         // The routes hold the pool weakly, so the agent's is the last strong
         // reference once the HTTP API is gone; a call still in flight ends
         // the pool when it ends.
