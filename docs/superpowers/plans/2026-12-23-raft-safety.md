@@ -27,7 +27,7 @@
 **Architecture:**
 - **The group ID is 16 random bytes.** The bootstrapper creates it before `initialize`; a leader of an older group without one creates it on its next tick. Every server persists it in `<data_dir>/server/raft-group`.
   - After the `0x52` byte, the dialer writes the 16 bytes (all zero while it knows none). The listener reads them before `kiyome_raft::network::serve`.
-  - A server that knows no ID adopts the sender's after answering a matching append (Q2). A server that knows one refuses a different non-zero ID.
+  - A server that knows no ID adopts the sender's once it follows that sender as a member of its own membership (Q2). A server that knows one refuses a different non-zero ID.
   - Gossip carries the ID as the tag `ronin_group`, and reconcile ignores candidates of another group.
 - **One guard decides every joint change.** `commits(old, new, up)` requires a healthy majority of both the old and the new voter set. Promote, remove-left, readdress, cleanup and `remove-peer` all pass through it. Every membership change is spawned and awaited at most `CHANGE_TIMEOUT`, so `tend` never stalls.
 - **Forwarding marks with a request extension.** The leader inserts `Forwarded` into the request it answers for a follower. The middleware reads only the extension, and `?stale` keeps only GET and HEAD local.
@@ -94,8 +94,11 @@
   - The listener reads exactly 16 bytes within `REQUEST_DEADLINE`, then compares:
     - both IDs are known and differ: close without a reply. Log `rpc: refused <peer>: Raft group <theirs> is not ours` once per peer IP for the listener's lifetime;
     - otherwise (equal, or either is unknown): serve.
-  - **Adoption comes after the answer, not from the prefix.** A server that knows no ID adopts a non-zero one only when it answered an AppendEntries of that connection with `Success` or `PartialSuccess`, and logs `raft: joined group <hex>`.
-    - Such an answer means the sender's log matches ours, so a stray connection, a vote or a foreign leader's conflicting append adopts nothing.
+  - **Adoption comes after the answer, not from the prefix.** A server that knows no ID adopts a non-zero one, and logs `raft: joined group <hex>`, only when both hold:
+    - it answered an AppendEntries of that connection with `Success` or `PartialSuccess`;
+    - its own Raft state, read afterwards with `with_raft_state`, names the leader it follows as a member of its own effective membership.
+    - `Success` alone is too weak: a new leader's empty heartbeat with no previous log ID always succeeds. Node IDs come from agent UUIDs, so a foreign leader is not in our membership unless its log has already replaced ours.
+    - So a stray connection, a vote, or a foreign leader's heartbeat or conflicting append adopts nothing. A fresh server adopts once the log it received contains the membership.
     - A lagging server whose group entry was compacted into a snapshot learns the ID from the first append after the install.
     - Remaining gap: a fresh server at an address that a foreign leader still dials can be filled by that leader. The target node ID in kiyome-raft v0.10.0 closes it.
 - **Q3. Gossip.**
