@@ -6,3 +6,4 @@
 
 pub mod agent;
 pub mod cluster;
+mod rpc;
