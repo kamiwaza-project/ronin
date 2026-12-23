@@ -347,7 +347,7 @@
 
 ### Task 7: Durable snapshot install
 
-Pins kiyome-crates v0.10.0. Since v0.9.1 it adds `kiyome_raft::durable`, and every Raft request frame names its target node, which `serve_with` checks. That closes the remaining gap in Q2. There is no fallback to older frames, so all servers of a cluster upgrade together, as the group prefix already requires.
+Pins kiyome-crates v0.10.1 (v0.10.0 plus an additive change to kiyome-snapshot). Since v0.9.1 it adds `kiyome_raft::durable`, and every Raft request frame names its target node, which `serve_with` checks. That closes the remaining gap in Q2. There is no fallback to older frames, so all servers of a cluster upgrade together, as the group prefix already requires.
 
 **Files:**
 - Modify:
@@ -368,7 +368,7 @@ Pins kiyome-crates v0.10.0. Since v0.9.1 it adds `kiyome_raft::durable`, and eve
   - `a_snapshot_without_its_log_is_refused` (req: RFT-002): `raft.db` is deleted, the snapshots and `raft-group` stay. `RaftLog::open` fails with a clear text. Otherwise the server starts from the snapshot's membership, which can name it as the only voter: it leads under the right group ID and acknowledges writes beside the live group.
   - `a_group_file_without_its_log_is_ignored` (req: RFT-002, Q1): only `raft-group` is left. A bootstrap start draws a different ID; a start without bootstrap knows no ID.
   - `an_old_pair_that_cannot_be_deleted_does_not_fail_the_snapshot`: the new pair is durable, so `persist` logs the failed cleanup and returns `Ok`.
-- [ ] **Step 2: Implement per Q11 and Q1.** The two start checks read the log store once, before `Raft::new`. gossip.md documents what cannot be detected: an old copy of the whole `server/` directory put back, and a `node-id` kept without its `raft.db`. `Machine::open` also syncs the snapshot directory once before it reads the stored pairs. Update the Q2 gap note in `rpc.md` and `gossip.md`.
+- [ ] **Step 2: Implement per Q11 and Q1.** The two start checks read the log store once, before `Raft::new`. The vote is what tells a lost log from a crash: a fresh follower that stored its first snapshot and crashed before the purge has a vote and no entries, and must start. gossip.md documents what cannot be detected: an old copy of the whole `server/` directory put back, and a `node-id` kept without its `raft.db`. `Machine::open` also syncs the snapshot directory once before it reads the stored pairs. Update the Q2 gap note in `rpc.md` and `gossip.md`.
 - [ ] **Step 3: Measure** the install time of a 100 MB snapshot archive, and write it into the report and into the `log.rs` module doc if it exceeds the election timeout.
 - [ ] **Step 4: Gates, the 5× cluster run, and mutants.** Update this plan's Status line to done, with the R2d list.
 - [ ] **Step 5: Commit** `fix(raft): keep the log until a snapshot install is durable`.
