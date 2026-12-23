@@ -563,7 +563,7 @@ impl Agent {
             clock: Arc::clone(&clock),
             rng,
             ids,
-            cluster,
+            cluster: cluster.clone(),
             leader: Some(leader_handle),
             agent,
             schedulers: Arc::new(PoolSchedulers(Arc::clone(&workers))),
@@ -577,6 +577,7 @@ impl Agent {
             control: server.then(|| {
                 Arc::new(RaftControl {
                     log: Arc::clone(&log),
+                    cluster: Arc::clone(&cluster),
                     pool: Arc::clone(&rpc_pool),
                 }) as Arc<dyn ClusterControl>
             }),
@@ -758,7 +759,7 @@ impl Schedulers for PoolSchedulers {
 /// The routes' view of the agent's gossip pool; weak, so that a stopping
 /// agent holds the last strong reference and can shut the pool down.
 #[derive(Debug)]
-struct PoolMembership(Weak<ServerPool>);
+pub(crate) struct PoolMembership(pub(crate) Weak<ServerPool>);
 
 /// What a call on a pool that is gone answers.
 const ERR_POOL_STOPPED: &str = "the gossip pool stopped";

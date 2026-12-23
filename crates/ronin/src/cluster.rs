@@ -22,7 +22,9 @@
 //!   could not be stored is written again each tick (raft safety plan Q1). A ronin server of another group gets
 //!   one warning line per name.
 //! - **Reconcile.** While this server leads, it adds every candidate that
-//!   is no member yet as a learner, without waiting for it; on a later tick
+//!   is no member yet as a learner, without waiting for it, unless that one
+//!   already belongs to a Raft group not known as ours, named or not
+//!   ([`Reconcile::withhold_joined`]); on a later tick
 //!   it promotes the learner to a voter once the learner holds the latest
 //!   membership entry. It removes every voter whose member `left`, unless
 //!   an alive candidate carries the same ID (the server came back under
@@ -38,8 +40,16 @@
 //!   removed, itself included.
 //! - **Cleanup.** With `CleanupDeadServers` on, the leader then removes
 //!   the dead servers the cluster's health shows ([`plan_cleanup`], plan
-//!   Q12): failed voters while quorum stays safe, learners that left,
-//!   failed or never catch up; never one the reconcile just changed.
+//!   Q12): voters that failed or that gossip forgot while quorum stays
+//!   safe, learners that left, failed or never catch up; never one the
+//!   reconcile just changed.
+//! - **Guard.** A change of the voters needs a majority of the old and of
+//!   the new ones to commit. None starts while the servers known healthy
+//!   are not both (raft safety plan Q4), here or by the operator.
+//! - **Bound.** Each change, and the group's naming, runs on a task of its
+//!   own, and a tick waits for it at most [`CHANGE_TIMEOUT`]. One that takes
+//!   longer goes on, and no other starts until it ends (raft safety plan
+//!   Q5).
 //!
 //! [`RaftControl`] makes the operator's changes: `remove-peer` and
 //! `transfer-leadership` (raft operations plan Q6, Q7).
@@ -53,7 +63,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kiyome_raft::openraft::metrics::WaitError;
-use kiyome_raft::openraft::{BasicNode, ChangeMembers, LogId, RaftMetrics};
+use kiyome_raft::openraft::{BasicNode, ChangeMembers, LogId, Raft, RaftMetrics};
 use kiyome_rpc::{Pool, TokioNet};
 use ronin_gossip::{MemberStatus, SerfMember, ServerPool, ServerTags};
 use ronin_http::ClusterControl;
@@ -61,39 +71,50 @@ use ronin_http::raft::RaftCluster;
 use ronin_rpc::{METHOD_ELECT, encode};
 use ronin_server::Leadership;
 use ronin_server::log::Log as _;
-use ronin_server::raft::RaftLog;
+use ronin_server::raft::{RaftLog, TypeConfig};
 use ronin_server::worker::BoxFuture;
 use ronin_structs::autopilot::AutopilotConfig;
 use tokio::sync::watch;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 mod plan;
 
-use plan::id_of;
 pub use plan::{
     HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates, foreign,
     formed_group, name_group, other_groups, plan_cleanup, plan_reconcile,
 };
+use plan::{commits, id_of, up, voters, without};
 
 /// How often the pool is looked at (plan Q9, Q10).
 const TICK: Duration = Duration::from_secs(1);
 
-/// How long a tick waits for the group entry to commit (provisional).
-const PROPOSE_WAIT: Duration = Duration::from_secs(10);
+/// How long a tick or `remove-peer` waits for a change to commit (raft
+/// safety plan Q5, provisional).
+pub(crate) const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One line on stderr.
 fn say(line: &impl AsRef<str>) {
     let _ = writeln!(std::io::stderr().lock(), "{}", line.as_ref());
 }
 
-/// What one tick remembers for the next: the names warned about, and the
-/// peers whose change failed and was reported.
+/// What one tick remembers for the next: the names warned about, the
+/// peers whose change failed and was reported, and the change still under
+/// way.
 #[derive(Debug, Default)]
 struct Reported {
     foreign: BTreeSet<String>,
     groups: BTreeSet<String>,
+    joined: BTreeSet<String>,
     waiting: BTreeSet<u64>,
     failed: BTreeSet<u64>,
+    /// The peer, what is done to it, and the task that does it.
+    pending: Option<(u64, &'static str, JoinHandle<anyhow::Result<()>>)>,
+}
+
+/// What the task of a change ended with.
+fn ended(task: Result<anyhow::Result<()>, JoinError>) -> anyhow::Result<()> {
+    task?
 }
 
 impl Reported {
@@ -114,6 +135,17 @@ impl Reported {
             .into_iter()
             .filter(|(n, _)| self.groups.insert(n.clone()))
             .map(|(n, g)| format!("cluster: ignoring server {n}: Raft group {g} is not ours"))
+            .collect()
+    }
+
+    /// The warning lines for the servers `names` that belong to a Raft group
+    /// not known as ours, not warned about yet: one per name (raft safety
+    /// plan Q3).
+    fn joined_lines(&mut self, names: Vec<String>) -> Vec<String> {
+        names
+            .into_iter()
+            .filter(|n| self.joined.insert(n.clone()))
+            .map(|n| format!("cluster: not adding server {n}: it already belongs to a Raft group"))
             .collect()
     }
 
@@ -142,6 +174,33 @@ impl Reported {
     /// Prints [`Self::outcome`]'s line, if any.
     fn report(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) {
         self.outcome(peer, what, result).inspect(say);
+    }
+
+    /// Runs `change`, which does `what` to `peer`, on a task of its own, waits
+    /// for it at most [`CHANGE_TIMEOUT`], and reports how it ended. One that
+    /// takes longer is reported as failed and goes on; until it ends, this
+    /// starts no other: Raft would refuse a second membership change, and
+    /// queue a second group entry.
+    async fn change(
+        &mut self,
+        peer: u64,
+        what: &'static str,
+        change: BoxFuture<'static, anyhow::Result<()>>,
+    ) {
+        if let Some((peer, what, task)) = self.pending.take_if(|(_, _, t)| t.is_finished()) {
+            self.report(peer, what, ended(task.await));
+        }
+        if self.pending.is_some() {
+            return;
+        }
+        let mut task = tokio::spawn(change);
+        if let Ok(done) = tokio::time::timeout(CHANGE_TIMEOUT, &mut task).await {
+            self.report(peer, what, ended(done));
+        } else {
+            let late = anyhow::anyhow!("not committed within {CHANGE_TIMEOUT:?}, still waiting");
+            self.report(peer, what, Err(late));
+            self.pending = Some((peer, what, task));
+        }
     }
 }
 
@@ -197,7 +256,7 @@ fn lock(hold: &Mutex<HoldBack>) -> MutexGuard<'_, HoldBack> {
 // the leader's load matters
 async fn tend(
     pool: &Weak<ServerPool>,
-    (log, cluster): (&RaftLog, &RaftCluster),
+    (log, cluster): (&Arc<RaftLog>, &RaftCluster),
     leadership: &watch::Receiver<Leadership>,
     region: &str,
     (me, expect): (u64, u32),
@@ -229,17 +288,19 @@ async fn tend(
                 match name_group(&servers, region, &members, me) {
                     Naming::Take(id) => drop(log.join_group(id)),
                     Naming::Propose => {
-                        let named = async {
-                            tokio::time::timeout(PROPOSE_WAIT, log.propose_group()).await??;
-                            anyhow::Ok(())
-                        };
-                        reported.report(me, "naming the group of", named.await);
+                        let log = Arc::clone(log);
+                        let named = Box::pin(async move { Ok(log.propose_group().await?) });
+                        reported.change(me, "naming the group of", named).await;
                     }
                     Naming::Wait(ids) => reported.waiting_lines(ids).iter().for_each(say),
                 }
             }
             reconcile((log, cluster), &servers, (region, hold), me, &mut reported).await;
-        } else if expect > 0 && initialized == Some(false) {
+            continue;
+        }
+        // Raft may never answer a change it lost its lead over.
+        reported.pending = None;
+        if expect > 0 && initialized == Some(false) {
             let cands = candidates(&servers, region, group.as_deref());
             let formed = formed_group(&servers, region, group.as_deref());
             if let Some(members) = bootstrapper(&cands, me, expect, formed) {
@@ -300,6 +361,7 @@ async fn reconcile(
         say(&line);
     }
     let raft = log.raft();
+    let up = up(&cluster.checks(), me);
     let (nodes, voters, caught_up) = {
         let metrics = raft.metrics();
         let m = metrics.borrow();
@@ -329,57 +391,66 @@ async fn reconcile(
         hold.observe(nodes.clone(), &cands, Instant::now());
         hold.held(Instant::now())
     };
-    let mut plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, &kept_out, me);
-    plan.withhold_grouped(servers, group.as_deref());
+    let mut plan = plan_reconcile(
+        &nodes,
+        &voters,
+        &caught_up,
+        &cands,
+        &left,
+        &kept_out,
+        (&up, me),
+    );
+    let joined = plan.withhold_joined(servers, region, group.as_deref());
+    reported.joined_lines(joined).iter().for_each(say);
     let touched = plan.ids();
     // Each change is one membership entry; a node already in the membership
     // is never added again, since every entry restarts all replication.
     for (id, node) in plan.add {
-        let added = raft.add_learner(id, node, false).await;
-        reported.report(id, "adding", added.map(drop).map_err(anyhow::Error::from));
+        let raft = raft.clone();
+        let added = async move { Ok(raft.add_learner(id, node, false).await.map(drop)?) };
+        reported.change(id, "adding", Box::pin(added)).await;
     }
     for id in plan.promote {
         let voter = ChangeMembers::AddVoterIds(BTreeSet::from([id]));
-        let promoted = raft.change_membership(voter, false).await;
-        reported.report(
-            id,
-            "promoting",
-            promoted.map(drop).map_err(anyhow::Error::from),
-        );
+        reported.change(id, "promoting", changed(raft, voter)).await;
     }
     for id in plan.remove {
-        let gone = ChangeMembers::RemoveVoters(BTreeSet::from([id]));
-        let removed = raft.change_membership(gone, false).await;
-        reported.report(
-            id,
-            "removing",
-            removed.map(drop).map_err(anyhow::Error::from),
-        );
+        let gone = changed(raft, removal(true, id));
+        reported.change(id, "removing", gone).await;
     }
     // openraft keeps a member's address: it leaves and comes back as a
     // learner, which the promote step makes a voter again. Should the add
     // fail, the next tick adds it as a candidate that is no member. The
     // leader itself only leaves: it no longer leads, the next leader adds it.
     for (id, node) in plan.readdress {
-        let gone = removal(voters.contains(&id), id);
-        let moved = async {
-            raft.change_membership(gone, false).await?;
+        let gone = changed(raft, removal(voters.contains(&id), id));
+        let raft = raft.clone();
+        let moved = async move {
+            gone.await?;
             if id != me {
                 raft.add_learner(id, node, false).await?;
             }
-            anyhow::Ok(())
+            Ok(())
         };
-        reported.report(id, "readdressing", moved.await);
+        reported.change(id, "readdressing", Box::pin(moved)).await;
     }
     let state = log.reader().snapshot();
     let cfg = state
         .autopilot_config()
         .map_or_else(AutopilotConfig::default, |c| **c);
     for id in plan_cleanup(&cluster.checks(), &cfg, &touched, me) {
-        let gone = raft.change_membership(removal(voters.contains(&id), id), false);
-        let gone = gone.await.map(drop).map_err(anyhow::Error::from);
-        reported.report(id, "removing dead", gone);
+        let gone = changed(raft, removal(voters.contains(&id), id));
+        reported.change(id, "removing dead", gone).await;
     }
+}
+
+/// `change` made in the membership of `raft`.
+fn changed(
+    raft: &Raft<TypeConfig>,
+    change: ChangeMembers<u64, BasicNode>,
+) -> BoxFuture<'static, anyhow::Result<()>> {
+    let raft = raft.clone();
+    Box::pin(async move { Ok(raft.change_membership(change, false).await.map(drop)?) })
 }
 
 /// The change that takes `id` out of the membership, a `voter` with
@@ -413,28 +484,37 @@ fn text(e: impl std::fmt::Display) -> String {
 pub struct RaftControl {
     /// The log whose membership changes.
     pub log: Arc<RaftLog>,
+    /// The health of its members.
+    pub cluster: Arc<RaftCluster>,
     /// The RPC session pool to the other servers.
     pub pool: Arc<Pool<TokioNet>>,
 }
 
 impl ClusterControl for RaftControl {
     /// A voter leaves with `RemoveVoters`, a learner with `RemoveNodes`;
-    /// neither stays a learner. The change is spawned: a client that goes
-    /// away does not abort it halfway.
+    /// neither stays a learner. A voter only while its removal [`commits`]:
+    /// one that cannot would block every later change (raft safety plan
+    /// Q4). The change is spawned: a client that goes away does not abort it
+    /// halfway, and one not committed within [`CHANGE_TIMEOUT`] goes on.
     fn remove(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>> {
-        let raft = self.log.raft().clone();
         Box::pin(async move {
-            let voter = raft
-                .metrics()
-                .borrow()
-                .membership_config
-                .membership()
-                .voter_ids()
-                .any(|v| v == raft_id);
-            let change = removal(voter, raft_id);
-            let changed = tokio::spawn(async move { raft.change_membership(change, false).await });
-            let changed = changed.await.map_err(text)?;
-            changed.map(drop).map_err(text)
+            let raft = self.log.raft();
+            let me = raft.metrics().borrow().id;
+            let checks = self.cluster.checks();
+            let voters = voters(&checks);
+            let voter = checks.iter().find(|c| c.node == raft_id && c.server.voter);
+            if let Some(c) = voter
+                && !commits(&voters, &without(&voters, raft_id), &up(&checks, me))
+            {
+                let id = &c.server.id;
+                return Err(format!("removing {id} would leave no healthy majority"));
+            }
+            let task = tokio::spawn(changed(raft, removal(voter.is_some(), raft_id)));
+            let done = tokio::time::timeout(CHANGE_TIMEOUT, task).await;
+            let done = done.map_err(|_| {
+                format!("the membership change did not commit within {CHANGE_TIMEOUT:?}")
+            })?;
+            ended(done).map_err(text)
         })
     }
 
@@ -477,26 +557,44 @@ mod tests {
     use crate::agent::lone_log;
     use crate::rpc::forward_pool;
 
-    // req: RFT-004 (a change Raft refuses is the 500 with its text: a server
-    // not in the configuration, one whose RPC port is closed, the last
-    // voter)
+    /// The cluster of [`lone_log`]'s log, with no gossip; it is `self`.
+    fn lone_cluster(log: &Arc<RaftLog>) -> RaftCluster {
+        let gossip = Arc::new(crate::agent::PoolMembership(Weak::new()));
+        let since = kiyome_core::Clock::now(&kiyome_core::SystemClock::new());
+        RaftCluster::new(
+            Arc::clone(log),
+            gossip,
+            "self".into(),
+            "self.global".into(),
+            since,
+        )
+    }
+
+    // req: RFT-004 (a refused change is the 500 with its text: a server not
+    // in the configuration, one whose RPC port is closed, the last voter, a
+    // Raft that stopped)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refused_change_answers_why() {
         let dir = tempfile::tempdir().unwrap();
         let log = lone_log(dir.path()).await;
         let control = RaftControl {
             log: Arc::clone(&log),
+            cluster: Arc::new(lone_cluster(&log)),
             pool: Arc::new(forward_pool()),
         };
         assert_eq!(control.transfer(7).await.unwrap_err(), ERR_NOT_A_MEMBER);
         // Node 1 is itself, at a closed port.
         let refused = control.transfer(1).await.unwrap_err();
         assert!(refused.contains("Connection refused"), "{refused}");
+        // The last voter: the guard refuses before Raft does.
         assert_eq!(
             control.remove(1).await.unwrap_err(),
-            "new membership can not be empty"
+            "removing self would leave no healthy majority"
         );
+        // No voter, so the guard lets it through.
         log.shutdown().await;
+        let refused = control.remove(7).await.unwrap_err();
+        assert!(refused.contains("stopped"), "{refused}");
     }
 
     // req: WIRE-005 (the leader warns once per name about a same-region
@@ -573,6 +671,51 @@ mod tests {
         assert_eq!(r.waiting_lines(vec![7]), [line(7)]);
         assert_eq!(r.waiting_lines(vec![7, 8]), [line(8)]);
         assert_eq!(r.waiting_lines(vec![8, 7]), Vec::<String>::new());
+    }
+
+    // req: WIRE-005 (raft safety Q3: a server that belongs to a Raft group
+    // not known as ours is warned about once per name)
+    #[test]
+    fn a_server_of_some_group_is_warned_about_once() {
+        let mut r = Reported::default();
+        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let line =
+            |n: &str| format!("cluster: not adding server {n}: it already belongs to a Raft group");
+        assert_eq!(r.joined_lines(names(&["x.global"])), [line("x.global")]);
+        assert_eq!(
+            r.joined_lines(names(&["x.global", "y.global"])),
+            [line("y.global")]
+        );
+    }
+
+    // req: RFT-004 (raft safety Q5: a change that never commits holds the
+    // loop for 10 s, once: it goes on by itself, and until it ends no other
+    // starts, none fails and nothing more is reported)
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_change_does_not_stall_reconcile() {
+        let mut r = Reported::default();
+        let (commit, committed) = tokio::sync::oneshot::channel::<()>();
+        let start = tokio::time::Instant::now();
+        r.change(7, "adding", Box::pin(async { Ok(committed.await?) }))
+            .await;
+        assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
+        assert_eq!(CHANGE_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(r.failed, BTreeSet::from([7]));
+        // The next ticks: nothing starts, so nothing waits or is reported.
+        for _ in 0..3 {
+            r.change(8, "adding", Box::pin(std::future::pending()))
+                .await;
+        }
+        assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
+        assert_eq!(r.failed, BTreeSet::from([7]));
+        // It commits after all: the next change starts, and 7 may be
+        // reported again.
+        commit.send(()).unwrap();
+        tokio::task::yield_now().await;
+        r.change(8, "adding", Box::pin(async { anyhow::bail!("no") }))
+            .await;
+        assert_eq!(r.failed, BTreeSet::from([8]));
+        assert!(r.pending.is_none());
     }
 
     // req: RFT-004 (a failed membership change is reported once per peer,

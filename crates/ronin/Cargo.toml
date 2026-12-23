@@ -30,7 +30,7 @@ flate2.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "test-util"] }
 assert_cmd.workspace = true
 predicates.workspace = true
 ronin-state.workspace = true

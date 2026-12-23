@@ -173,15 +173,28 @@ pub struct Reconcile {
 }
 
 impl Reconcile {
-    /// Drops the servers to add that gossip a group while `group`, our own,
-    /// is unknown: one of another group would become a member whose ID a
-    /// leader without one then takes ([`name_group`]; raft safety plan Q3).
-    pub fn withhold_grouped(&mut self, servers: &[(SerfMember, ServerTags)], group: Option<&str>) {
-        let grouped = |id: u64| {
-            let mut tags = servers.iter().map(|(_, t)| t);
-            tags.any(|t| id_of(t) == Some(id) && t.group.is_some())
+    /// Drops the `servers` of `region` to add that already belong to a Raft
+    /// group, unless they gossip `group`, our own; their names, for the
+    /// warning. Only a server without a Raft log yet is of no group: it
+    /// gossips neither `ronin_group` nor `ronin_raft` (raft safety plan Q3).
+    pub fn withhold_joined(
+        &mut self,
+        servers: &[(SerfMember, ServerTags)],
+        region: &str,
+        group: Option<&str>,
+    ) -> Vec<String> {
+        let joined = |t: &ServerTags| match t.group.as_deref() {
+            Some(theirs) => group != Some(theirs),
+            None => t.raft,
         };
-        self.add.retain(|(id, _)| group.is_some() || !grouped(*id));
+        let mut names = Vec::new();
+        self.add.retain(|(id, _)| {
+            let kept = names.len();
+            let same = eligible(servers, region, group).filter(|(_, t)| id_of(t) == Some(*id));
+            names.extend(same.filter(|(_, t)| joined(t)).map(|(m, _)| m.name.clone()));
+            names.len() == kept
+        });
+        names
     }
 
     /// The IDs it changes.
@@ -194,19 +207,45 @@ impl Reconcile {
     }
 }
 
+/// Whether a joint change from the voters `old` to `new` commits while the
+/// servers `up` answer: they are a majority of both (raft safety plan Q4).
+pub(crate) fn commits(old: &BTreeSet<u64>, new: &BTreeSet<u64>, up: &BTreeSet<u64>) -> bool {
+    let majority = |of: &BTreeSet<u64>| of.intersection(up).count() * 2 > of.len();
+    majority(old) && majority(new)
+}
+
+/// The servers that count as up for leader `me`: the healthy ones of its
+/// `checks`, and always itself, also when its own address moved.
+pub(super) fn up(checks: &[Check], me: u64) -> BTreeSet<u64> {
+    let healthy = checks.iter().filter(|c| c.server.healthy);
+    healthy.map(|c| c.node).chain([me]).collect()
+}
+
+/// The voters among `checks`.
+pub(super) fn voters(checks: &[Check]) -> BTreeSet<u64> {
+    let voters = checks.iter().filter(|c| c.server.voter);
+    voters.map(|c| c.node).collect()
+}
+
+/// `voters` without `id`.
+pub(super) fn without(voters: &BTreeSet<u64>, id: u64) -> BTreeSet<u64> {
+    voters.iter().copied().filter(|v| *v != id).collect()
+}
+
 /// What leader `me` changes in the membership: it adds the `candidates`
 /// that are no member of `nodes` (voters and learners) and not `held`
 /// back as learners, promotes those learners that `caught_up`, and removes
 /// the `voters` that `left`, unless an alive candidate carries the same ID
 /// under another member name, and never itself. A member that is a
 /// candidate at another address than its entry (it came back on a new
-/// one) is readdressed instead of promoted, unless it is `held`, and only
-/// while the voters that are candidates at their entry's address are a
-/// majority of `voters`: the change commits without it (plan Q8). That
-/// includes `me`, last: a leader that came back on a new address and won
-/// an election removes itself, and the next leader adds it back; it still
-/// leads the old configuration, so the others at their address need only
-/// be half of `voters`.
+/// one) is readdressed instead of promoted, unless it is `held` or a
+/// candidate at two addresses. That includes `me`, last: a leader that came
+/// back on a new address and won an election removes itself, and the next
+/// leader adds it back.
+///
+/// Every change but an add is planned only if it [`commits`] with the
+/// servers `up`, judged against the voters the earlier ones leave (raft
+/// safety plan Q4).
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
@@ -215,53 +254,59 @@ pub fn plan_reconcile(
     candidates: &[(u64, BasicNode)],
     left: &[u64],
     held: &BTreeSet<u64>,
-    me: u64,
+    (up, me): (&BTreeSet<u64>, u64),
 ) -> Reconcile {
     let candidate = |id: &u64| candidates.iter().any(|(c, _)| c == id);
     let moved = |(id, node): &(u64, BasicNode)| nodes.get(id).is_some_and(|n| n.addr != node.addr);
-    let reachable = candidates
-        .iter()
-        .filter(|c| voters.contains(&c.0) && !moved(c))
-        .map(|(id, _)| *id)
-        .collect::<BTreeSet<_>>()
-        .len();
-    // A moved leader still leads the old configuration: only the new one,
-    // without it, needs a majority of the others.
-    // shortcut: only a single-voter group keeps its stale own address, until a second
-    // server joins; fix it when a lone server can move (R2c)
-    let enough = |id: u64| {
-        if id == me {
-            reachable * 2 >= voters.len()
-        } else {
-            reachable * 2 > voters.len()
+    // Alive at two addresses: each tick would move it to the other one.
+    let split = |(id, node): &(u64, BasicNode)| {
+        candidates
+            .iter()
+            .any(|(c, n)| c == id && n.addr != node.addr)
+    };
+    let mut current = voters.clone();
+    let mut passes = |new: fn(&BTreeSet<u64>, u64) -> BTreeSet<u64>, id: u64| {
+        let new = new(&current, id);
+        let ok = commits(&current, &new, up);
+        if ok {
+            current = new;
         }
+        ok
     };
-    let mut plan = Reconcile {
-        add: candidates
-            .iter()
-            .filter(|(id, _)| !nodes.contains_key(id) && !held.contains(id))
-            .cloned()
-            .collect(),
-        promote: candidates
-            .iter()
-            .filter(|c| !moved(c))
-            .map(|(id, _)| *id)
-            .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
-            .collect(),
-        remove: left
-            .iter()
-            .copied()
-            .filter(|id| *id != me && voters.contains(id) && !candidate(id))
-            .collect(),
-        readdress: candidates
-            .iter()
-            .filter(|c| !held.contains(&c.0) && moved(c) && enough(c.0))
-            .cloned()
-            .collect(),
-    };
+    let add = candidates
+        .iter()
+        .filter(|(id, _)| !nodes.contains_key(id) && !held.contains(id))
+        .cloned()
+        .collect();
+    let promote = candidates
+        .iter()
+        .filter(|c| !moved(c))
+        .map(|(id, _)| *id)
+        .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
+        .filter(|id| passes(|v, id| v.iter().copied().chain([id]).collect(), *id))
+        .collect();
+    let remove = left
+        .iter()
+        .copied()
+        .filter(|id| *id != me && voters.contains(id) && !candidate(id))
+        .filter(|id| passes(without, *id))
+        .collect();
+    // shortcut: only a single-voter group keeps its stale own address, until a second
+    // server joins; fix it when a lone server can move (R2d)
+    let mut readdress: Vec<(u64, BasicNode)> = candidates
+        .iter()
+        .filter(|c| !held.contains(&c.0) && moved(c) && !split(c))
+        .cloned()
+        .collect();
     // Removing itself ends its lead: the others first.
-    plan.readdress.sort_by_key(|(id, _)| *id == me);
-    plan
+    readdress.sort_by_key(|(id, _)| *id == me);
+    readdress.retain(|(id, _)| passes(without, *id));
+    Reconcile {
+        add,
+        promote,
+        remove,
+        readdress,
+    }
 }
 
 /// How long a server removed while it was a candidate stays out (plan
@@ -331,13 +376,12 @@ pub const LEARNER_GIVE_UP: Duration = Duration::from_secs(300);
 /// The members leader `me` removes as dead under `cfg` (plan Q12), from
 /// their `checks`; none with `CleanupDeadServers` off, never `me`, never
 /// one this tick's reconcile `touched` ([`Reconcile::ids`]). A voter goes
-/// when its gossip status is `failed` and it has been unhealthy for longer
+/// when its gossip status is `failed`, or `none` once gossip pruned or
+/// reaped it (raft safety plan Q6), and it has been unhealthy for longer
 /// than `ServerStabilizationTime`, only while the voters left are at least
-/// `max(MinQuorum, 1)` and a majority of the current voters, the dead one
-/// included, is healthy: Raft's joint configuration must commit in the old
-/// set too. Each removal counts the voters the earlier ones left. A
-/// learner goes when it `left` or `failed`, or has been unhealthy for
-/// longer than [`LEARNER_GIVE_UP`].
+/// `max(MinQuorum, 1)` and its removal [`commits`]. Each removal counts the
+/// voters the earlier ones left. A learner goes when it `left` or `failed`,
+/// or has been unhealthy for longer than [`LEARNER_GIVE_UP`].
 #[must_use]
 pub fn plan_cleanup(
     checks: &[Check],
@@ -354,15 +398,8 @@ pub fn plan_cleanup(
     let removable = checks
         .iter()
         .filter(|c| c.node != me && !touched.contains(&c.node));
-    let voters_where = |f: fn(&Check) -> bool| -> BTreeSet<u64> {
-        checks
-            .iter()
-            .filter(|c| c.server.voter && f(c))
-            .map(|c| c.node)
-            .collect()
-    };
-    let mut voters = voters_where(|_| true);
-    let healthy = voters_where(|c| c.server.healthy);
+    let mut voters = voters(checks);
+    let up = up(checks, me);
     let mut gone = Vec::new();
     for c in removable {
         let status = c.server.serf_status.as_str();
@@ -372,15 +409,41 @@ pub fn plan_cleanup(
             }
             continue;
         }
-        if status != "failed" || c.unhealthy_for <= stabilization {
+        if !matches!(status, "failed" | "none") || c.unhealthy_for <= stabilization {
             continue;
         }
-        // The joint configuration must commit in the current voters too.
-        let up = voters.intersection(&healthy).count();
-        if voters.len() > floor && up * 2 > voters.len() {
-            voters.remove(&c.node);
+        let rest = without(&voters, c.node);
+        if voters.len() > floor && commits(&voters, &rest, &up) {
+            voters = rest;
             gone.push(c.node);
         }
     }
     gone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // req: RFT-004 (raft safety Q4: a joint change commits only with a
+    // healthy majority of the old and of the new voters)
+    #[test]
+    fn a_change_commits_with_both_majorities() {
+        let set = |ids: &[u64]| ids.iter().copied().collect::<BTreeSet<u64>>();
+        let ok = |old: &[u64], new: &[u64], up: &[u64]| commits(&set(old), &set(new), &set(up));
+        // Three voters, 3 down.
+        assert!(ok(&[1, 2, 3], &[1, 2], &[1, 2]));
+        assert!(!ok(&[1, 2, 3], &[1, 3], &[1, 2]));
+        // Two voters, 2 down: whatever changes.
+        assert!(!ok(&[1, 2], &[1], &[1]));
+        assert!(!ok(&[1, 2], &[2], &[1]));
+        assert!(!ok(&[1, 2], &[1, 2, 3], &[1, 3]));
+        // Five voters, 4 and 5 down.
+        assert!(ok(&[1, 2, 3, 4, 5], &[1, 2, 3, 4], &[1, 2, 3]));
+        // A promotion whose new voter is down.
+        assert!(!ok(&[1], &[1, 2], &[1]));
+        assert!(ok(&[1], &[1, 2], &[1, 2]));
+        // Nobody left to vote.
+        assert!(!ok(&[1], &[], &[1]));
+    }
 }

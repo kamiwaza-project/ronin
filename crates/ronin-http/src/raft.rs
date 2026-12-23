@@ -7,8 +7,10 @@
 //!   headers; it does not block. `PUT` is a bare 405.
 //! - `DELETE /v1/operator/raft/peer`: by `id` only. Removing the last voter
 //!   is the recorded 500, and nothing changes; any other server is removed
-//!   through [`crate::ClusterControl`] (200, empty). `GET`, `POST` and `PUT`
-//!   are the 404 `Invalid method`.
+//!   through [`crate::ClusterControl`] (200, empty), which refuses a removal
+//!   that would leave no healthy majority and waits at most 10 s for it to
+//!   commit (500s; raft safety plan Q5, provisional). `GET`, `POST` and
+//!   `PUT` are the 404 `Invalid method`.
 //! - `PUT`/`POST /v1/operator/raft/transfer-leadership`: by `id` (a UUID,
 //!   or a server's decimal Raft ID while gossip does not know it; compared
 //!   exactly) or `address`; to the leader itself a `Noop`. To another voter
