@@ -11,6 +11,7 @@
 )] // test-only
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -165,9 +166,9 @@ async fn open_log(
     limits: Limits,
     clock: &Arc<FakeClock>,
 ) -> (Arc<RaftLog>, watch::Receiver<Leadership>, LeaderHandle) {
-    let (deps, handle) = deps(node, limits, clock);
-    let (log, leadership) = RaftLog::open(
-        RaftLogConfig {
+    once_closed(|| async {
+        let (deps, handle) = deps(node, limits, clock);
+        let cfg = RaftLogConfig {
             data_dir: dir.to_path_buf(),
             node,
             addr: addr.to_owned(),
@@ -178,12 +179,32 @@ async fn open_log(
             heartbeat_ms: 100,
             election_timeout_ms: (1000, 2000),
             ..RaftLogConfig::default()
-        },
-        deps,
-    )
+        };
+        let opened = RaftLog::open(cfg, deps).await;
+        opened.map(|(log, leadership)| (log, leadership, handle))
+    })
     .await
-    .unwrap();
-    (log, leadership, handle)
+}
+
+/// What `open` gives on a data directory this process had open before.
+/// openraft's shutdown does not wait for its replication tasks: while a peer
+/// is unreachable, one keeps the log's redb file open a little longer. So it
+/// tries again for up to 10 s, only while redb says so; any other error
+/// fails at once.
+async fn once_closed<T, E: Display, F>(mut open: impl FnMut() -> F) -> T
+where
+    F: Future<Output = Result<T, E>>,
+{
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let why = match open().await {
+            Ok(opened) => return opened,
+            Err(e) => format!("{e:#}"),
+        };
+        let locked = why.contains("Database already open");
+        assert!(locked && tokio::time::Instant::now() < until, "{why}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// What server `node`'s log reports to, with its leader handle.
@@ -1619,7 +1640,9 @@ async fn leadership_waits_for_the_committed_entries() {
     s.stop().await;
     // Without a stored commit, the reopened server applies its log only
     // once it commits the first entry of its new term.
-    let mut store = RedbLogStore::<TypeConfig>::open(dir.path().join("server/raft.db")).unwrap();
+    let path = dir.path().join("server/raft.db");
+    let open = || std::future::ready(RedbLogStore::<TypeConfig>::open(&path));
+    let mut store = once_closed(open).await;
     store.save_committed(None).await.unwrap();
     drop(store);
     s.reopen().await;

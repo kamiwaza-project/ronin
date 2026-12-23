@@ -16,6 +16,10 @@ use ronin_cli::AgentArgs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+mod support;
+
+use support::once_closed;
+
 fn rng() -> Arc<dyn kiyome_core::Rng> {
     Arc::new(kiyome_core::SystemRng::with_seed(1))
 }
@@ -2271,9 +2275,8 @@ async fn a_single_server_keeps_its_state_across_a_restart() {
         rpc,
         ..Ports::ephemeral()
     };
-    let again = Agent::start(&server(dir.path()), ports, rng())
-        .await
-        .unwrap();
+    let args = server(dir.path());
+    let again = once_closed(|| Agent::start(&args, ports, rng())).await;
     let job = call(again.http_addr, "GET", "/v1/job/fixture-jobs", "").await;
     assert_eq!(job["ID"], "fixture-jobs");
     assert_eq!(
@@ -2373,6 +2376,24 @@ async fn a_second_agent_on_the_same_data_dir_fails() {
     // The first still writes.
     call(first.http_addr, "PUT", "/v1/jobs", &register_body()).await;
     first.stop().await.unwrap();
+}
+
+// req: RFT-003 (the tests' restart waits for the log store an earlier agent
+// of this process still holds)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_waits_for_the_store_to_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = server(dir.path());
+    let first = Agent::start(&args, Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        first.stop().await.unwrap();
+    };
+    let start = || Agent::start(&args, Ports::ephemeral(), rng());
+    let (again, ()) = tokio::join!(once_closed(start), stop);
+    again.stop().await.unwrap();
 }
 
 // req: RFT-003 (plan Q4: a server needs a data dir; neither flag is refused
@@ -2689,9 +2710,8 @@ async fn a_restarted_member_of_a_larger_group_does_not_wait_to_lead() {
     // and follows; then it stops as a follower and misses a write.
     a.stop().await.unwrap();
     register_on_leader(&[&b, &c], "while-a-is-down").await;
-    let a = Agent::start(&server(dirs[0].path()), ports, rng())
-        .await
-        .unwrap();
+    let args = server(dirs[0].path());
+    let a = once_closed(|| Agent::start(&args, ports, rng())).await;
     a.raft_log()
         .raft()
         .wait(Some(std::time::Duration::from_secs(15)))
@@ -2705,11 +2725,10 @@ async fn a_restarted_member_of_a_larger_group_does_not_wait_to_lead() {
     register_on_leader(&[&b, &c], "lagged").await;
     let again = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        Agent::start(&server(dirs[0].path()), ports, rng()),
+        once_closed(|| Agent::start(&args, ports, rng())),
     )
     .await
-    .expect("the start does not wait to lead")
-    .unwrap();
+    .expect("the start does not wait to lead");
     let answered = ask_vote(again.rpc_addr(), a_id).await;
     answered.expect("it serves Raft");
     tokio::time::timeout(std::time::Duration::from_secs(15), async {

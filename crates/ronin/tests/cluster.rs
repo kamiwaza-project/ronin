@@ -30,6 +30,10 @@ use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod support;
+
+use support::once_closed;
+
 fn rng() -> Arc<dyn kiyome_core::Rng> {
     Arc::new(kiyome_core::SystemRng::with_seed(1))
 }
@@ -1103,9 +1107,8 @@ async fn restart(name: &str, dir: &std::path::Path, rpc: u16, join: SocketAddr) 
         rpc,
         ..Ports::ephemeral()
     };
-    Agent::start(&args(name, dir, Some(join)), ports, rng())
-        .await
-        .unwrap()
+    let args = args(name, dir, Some(join));
+    once_closed(|| Agent::start(&args, ports, rng())).await
 }
 
 // req: RFT-004 (with one of three servers stopped the leader still commits;
@@ -1203,7 +1206,7 @@ async fn a_crashed_server_rejoins_on_the_same_address() {
     let join = agents[leader].serf_addr();
     // Gossip takes the crashed member back at its serf address.
     let args = args(["a", "b", "c"][f], dirs[f].path(), Some(join));
-    let back = Agent::start(&args, ports, rng()).await.unwrap();
+    let back = once_closed(|| Agent::start(&args, ports, rng())).await;
     has_job(&back, "while-crashed", 15).await;
     let id = uuid_of(&back);
     agents.push(back);
@@ -1231,7 +1234,7 @@ async fn readdressed(behind: bool) {
     // Gossip takes the crashed member back only at its serf address.
     let moved = Ports { rpc: 0, ..ports };
     let args = args(["a", "b", "c"][f], dirs[f].path(), Some(join));
-    let back = Agent::start(&args, moved, rng()).await.unwrap();
+    let back = once_closed(|| Agent::start(&args, moved, rng())).await;
     assert_ne!(back.rpc_addr().port(), ports.rpc);
     agents.push(back);
     // Every server lists the new address, the leader's configuration too.
@@ -1378,7 +1381,7 @@ async fn an_old_group_gets_an_id() {
     for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
         let join = agents.first().map(Agent::serf_addr);
         let args = args(name, dirs[n].path(), join);
-        agents.push(Agent::start(&args, ports[n], rng()).await.unwrap());
+        agents.push(once_closed(|| Agent::start(&args, ports[n], rng())).await);
     }
     let stored = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1463,9 +1466,10 @@ async fn a_leader_that_lost_its_group_takes_it_back() {
         .unwrap();
     a.crash().await;
     std::fs::remove_file(&file).unwrap();
-    let b = Agent::start(&joiner(None), ports[1], rng()).await.unwrap();
+    let b = joiner(None);
+    let b = once_closed(|| Agent::start(&b, ports[1], rng())).await;
     let a = args("a", dirs[0].path(), Some(b.serf_addr()));
-    let a = Agent::start(&a, ports[0], rng()).await.unwrap();
+    let a = once_closed(|| Agent::start(&a, ports[0], rng())).await;
     tokio::time::timeout(Duration::from_secs(15), async {
         while std::fs::read_to_string(&file).ok().as_ref() != Some(&ours) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1502,9 +1506,8 @@ async fn a_leader_without_an_id_adds_no_grouped_server() {
         ..tags(uuid(9), "global", Some(1), 1)
     };
     let theirs = raw_pool("theirs.global", grouped).await;
-    let a = Agent::start(&lone("a", dir.path(), None), ports, rng())
-        .await
-        .unwrap();
+    let args = lone("a", dir.path(), None);
+    let a = once_closed(|| Agent::start(&args, ports, rng())).await;
     theirs.join(&[a.serf_addr().to_string()]).await.unwrap();
     sees_grouped(&a, "theirs.global").await;
     // Three ticks.
@@ -1569,11 +1572,10 @@ async fn unnamed_pair() -> ([tempfile::TempDir; 2], Agent, Agent) {
     for dir in &dirs {
         std::fs::remove_file(dir.path().join("server").join("raft-group")).unwrap();
     }
-    a = Agent::start(&lone("a", dirs[0].path(), None), ports[0], rng())
-        .await
-        .unwrap();
+    let args = lone("a", dirs[0].path(), None);
+    a = once_closed(|| Agent::start(&args, ports[0], rng())).await;
     let args = joiner("b", dirs[1].path(), Some(a.serf_addr()));
-    b = Agent::start(&args, ports[1], rng()).await.unwrap();
+    b = once_closed(|| Agent::start(&args, ports[1], rng())).await;
     if formed(&[&a, &b], 15).await == 0 {
         (dirs, a, b)
     } else {
