@@ -181,6 +181,14 @@ pub fn group_hex(id: &[u8; GROUP_LEN]) -> String {
     format!("{:032x}", u128::from_be_bytes(*id))
 }
 
+/// The ID that [`group_hex`] writes as `hex`; `None` for anything but 32
+/// lowercase hex digits, and for all zeros, which mean no group.
+#[must_use]
+pub fn group_id(hex: &str) -> Option<[u8; GROUP_LEN]> {
+    let id = u128::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    (id != [0; GROUP_LEN] && group_hex(&id) == hex).then_some(id)
+}
+
 /// This server's Raft group ID, once known: set once, never overwritten
 /// (raft safety plan Q1, ronin-internal). Clones share it.
 #[derive(Clone, Default, Debug)]
@@ -360,6 +368,10 @@ mod tests {
         let hex = group.hex().unwrap();
         assert_eq!(hex, "ab000000000000000000000000000001");
         assert_eq!(hex, group_hex(&id));
+        assert_eq!(group_id(&hex), Some(id));
+        for bad in ["", "x", &hex[1..], &hex.to_uppercase(), &"0".repeat(32)] {
+            assert_eq!(group_id(bad), None, "{bad:?}");
+        }
     }
 
     /// What `io` gives within 5 s: a mutant that never writes fails, not

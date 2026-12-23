@@ -18,8 +18,8 @@
 //!   commit; `None` otherwise.
 //! - **Group (raft safety plan Q1).** The group's ID, 16 random bytes, is
 //!   kept in `<data_dir>/server/raft-group`. The bootstrapper creates it
-//!   before it initializes the group; a follower adopts it from the first
-//!   Raft request that carries it; a group without one gets it through the
+//!   before it initializes the group; a follower adopts it from the
+//!   leader of its own membership (the RPC listener); a group without one gets it through the
 //!   log ([`RaftLog::propose_group`]), and every server takes the first one
 //!   it applies. It is never overwritten.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
 use kiyome_raft::log_store::{RedbLogStore, StoreError};
@@ -51,7 +51,7 @@ use kiyome_raft::openraft::{
     SnapshotPolicy,
 };
 use ronin_fsm::{ArchiveStateError, Limits};
-use ronin_rpc::{Contacts, GROUP_LEN, Group, RpcConnector, group_hex};
+use ronin_rpc::{Contacts, GROUP_LEN, Group, RpcConnector, group_hex, group_id};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -166,8 +166,9 @@ pub enum OpenError {
 pub(crate) struct GroupFile {
     group: Group,
     dir: PathBuf,
-    /// Held while the file is written, so the file and `group` agree.
-    turn: Arc<Mutex<()>>,
+    /// Whether `group` is known but not in the file yet. Held while the
+    /// file is written, so the file and `group` agree.
+    unstored: Arc<Mutex<bool>>,
 }
 
 impl GroupFile {
@@ -177,7 +178,7 @@ impl GroupFile {
         let path = dir.join("raft-group");
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                let id = parse_group(&text).ok_or_else(|| {
+                let id = group_id(text.trim()).ok_or_else(|| {
                     let what = format!("{} holds no Raft group ID", path.display());
                     io::Error::new(io::ErrorKind::InvalidData, what)
                 })?;
@@ -190,7 +191,7 @@ impl GroupFile {
         Ok(Self {
             group,
             dir: dir.to_path_buf(),
-            turn: Arc::default(),
+            unstored: Arc::default(),
         })
     }
 
@@ -198,52 +199,66 @@ impl GroupFile {
         &self.group
     }
 
-    /// Stores `id`, then sets it, if no group is known; true if it did.
-    pub(crate) fn join(&self, id: [u8; GROUP_LEN]) -> io::Result<bool> {
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.group.get().is_some() {
-            return Ok(false);
+    /// Takes `id` if no group is known, and stores it; true if it took it.
+    /// One it cannot store stays known, for [`GroupFile::keep`] to store:
+    /// a leader that knew none would propose another. Says both to `say`,
+    /// once, since a group is taken once.
+    pub(crate) fn join(&self, id: [u8; GROUP_LEN], say: impl Fn(&str)) -> bool {
+        let mut unstored = self.lock();
+        if !self.group.set(id) {
+            return false;
         }
-        let text = format!("{}\n", group_hex(&id));
-        write_atomic(&self.dir, &self.dir.join("raft-group"), text.as_bytes())?;
-        Ok(self.group.set(id))
+        say(&format!("raft: joined group {}", group_hex(&id)));
+        if let Err(e) = self.write(&id) {
+            *unstored = true;
+            say(&format!("raft: cannot store the Raft group: {e}"));
+        }
+        true
     }
 
-    /// The group, created and stored first if none is known.
+    /// Stores a group that could not be stored before.
+    fn keep(&self) {
+        let mut unstored = self.lock();
+        if *unstored && let Some(id) = self.group.get() {
+            *unstored = self.write(&id).is_err();
+        }
+    }
+
+    /// The group, created if none is known: stored first, so a bootstrapper
+    /// that cannot store one starts no group.
     fn found(&self) -> io::Result<[u8; GROUP_LEN]> {
+        let _unstored = self.lock();
+        if let Some(id) = self.group.get() {
+            return Ok(id);
+        }
         let id = Uuid::new_v4().into_bytes();
-        self.join(id)?;
-        Ok(self.group.get().unwrap_or(id))
+        self.write(&id)?;
+        // Unknown, under the lock every setter holds.
+        let _ = self.group.set(id);
+        Ok(id)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.unstored.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self, id: &[u8; GROUP_LEN]) -> io::Result<()> {
+        let text = format!("{}\n", group_hex(id));
+        write_atomic(&self.dir, &self.dir.join("raft-group"), text.as_bytes())
     }
 
     /// Takes the ID of an applied group entry, `payload`, if none is known.
-    /// One it cannot store is still set: a leader that knew none would
-    /// otherwise propose another.
     pub(crate) fn adopt(&self, payload: &[u8]) {
         // Only ronin proposes the entry, always with 16 bytes.
-        let Ok(id) = <[u8; GROUP_LEN]>::try_from(payload) else {
-            return;
-        };
-        let line = match self.join(id) {
-            Ok(true) => format!("raft: joined group {}", group_hex(&id)),
-            Ok(false) => return,
-            Err(e) => {
-                // An ID set meanwhile stays: the first wins.
-                let _ = self.group.set(id);
-                format!("raft: cannot store the Raft group: {e}")
-            }
-        };
-        let _ = writeln!(io::stderr().lock(), "{line}");
+        if let Ok(id) = <[u8; GROUP_LEN]>::try_from(payload) {
+            self.join(id, stderr);
+        }
     }
 }
 
-/// The ID in a group file's `text`.
-fn parse_group(text: &str) -> Option<[u8; GROUP_LEN]> {
-    let hex = text.trim();
-    let id = u128::from_str_radix(hex, 16)
-        .ok()
-        .filter(|_| hex.len() == 32)?;
-    Some(id.to_be_bytes())
+/// One line on stderr.
+fn stderr(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
 /// The log of a server in a Raft group. See the module docs.
@@ -377,12 +392,21 @@ impl RaftLog {
         self.groups.found()
     }
 
-    /// Stores `id`, then sets it, if no group is known; true if it did.
-    ///
-    /// # Errors
-    /// When the file cannot be written; the group stays unknown.
-    pub fn join_group(&self, id: [u8; GROUP_LEN]) -> io::Result<bool> {
-        self.groups.join(id)
+    /// Takes `id` if no group is known, and stores it; true if it took it.
+    /// One that cannot be stored stays known: [`RaftLog::keep_group`].
+    pub fn join_group(&self, id: [u8; GROUP_LEN]) -> bool {
+        self.groups.join(id, stderr)
+    }
+
+    /// Stores a group ID that could not be stored when it was taken; call
+    /// it until it succeeds, it does nothing afterwards.
+    pub fn keep_group(&self) {
+        self.groups.keep();
+    }
+
+    /// This server's Raft node ID.
+    pub(crate) fn node(&self) -> u64 {
+        self.node
     }
 
     /// Proposes a new group ID through the log when the group is
@@ -638,5 +662,40 @@ impl Log for RaftLog {
 
     fn events(&self) -> Option<Arc<EventBroker>> {
         Some(Arc::clone(&self.deps.events))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test-only
+
+    use super::*;
+
+    // req: RFT-002 (raft safety Q1: a group that cannot be stored is
+    // reported once, not per attempt or per peer that sends it again)
+    #[test]
+    fn a_failed_store_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("raft-group")).unwrap();
+        let lines = Mutex::new(Vec::new());
+        let say = |line: &str| lines.lock().unwrap().push(line.to_owned());
+        let file = GroupFile {
+            group: Group::default(),
+            dir: dir.path().to_path_buf(),
+            unstored: Arc::default(),
+        };
+        assert!(file.join([0x11; GROUP_LEN], say));
+        assert!(!file.join([0x11; GROUP_LEN], say));
+        file.keep();
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "raft: joined group 11111111111111111111111111111111"
+        );
+        assert!(
+            lines[1].starts_with("raft: cannot store the Raft group: "),
+            "{lines:?}"
+        );
     }
 }

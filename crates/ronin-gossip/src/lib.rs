@@ -166,9 +166,18 @@ impl ServerTags {
             bootstrap: tags.get("bootstrap").is_some_and(|v| v == "1"),
             ronin: tags.get("ronin").and_then(|v| v.parse().ok()),
             raft: tags.get("ronin_raft").is_some_and(|v| v == "1"),
-            group: get("ronin_group"),
+            group: get("ronin_group").filter(|g| is_group(g)),
         })
     }
+}
+
+/// Whether `hex` is a Raft group ID as ronin writes it: 32 lowercase hex
+/// digits, not all zero. Any member can gossip anything, and servers adopt
+/// and print it.
+fn is_group(hex: &str) -> bool {
+    hex.len() == 32
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && hex.bytes().any(|b| b != b'0')
 }
 
 /// What a [`ServerPool`] runs with.

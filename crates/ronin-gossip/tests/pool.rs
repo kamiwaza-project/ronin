@@ -164,6 +164,19 @@ fn ronin_group_round_trips_in_the_tags() {
             .group,
         None
     );
+    // A value that is no group ID counts as absent.
+    for bad in [
+        "",
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789ABCDEF0123456789abcdef",
+        "0123456789abcdef0123456789abcde\n",
+        "00000000000000000000000000000000",
+    ] {
+        let mut m = map.clone();
+        m.insert("ronin_group".into(), bad.into());
+        assert_eq!(ServerTags::parse(&m).unwrap().group, None, "{bad:?}");
+    }
 }
 
 // req: RFT-002 (a peer's Raft ID is its agent UUID's first 8 bytes,

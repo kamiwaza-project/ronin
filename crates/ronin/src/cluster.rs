@@ -16,8 +16,10 @@
 //!   known; while a candidate does, a group has formed and nobody
 //!   bootstraps another: a server started later waits for the leader to
 //!   add it.
-//! - **Group.** A leader whose group has no ID yet proposes one through
-//!   the log (raft safety plan Q1). A ronin server of another group gets
+//! - **Group.** A leader whose group has no ID yet takes the one a member of
+//!   its group gossips, else proposes one through the log once gossip has
+//!   shown every member ([`name_group`]); an ID that
+//!   could not be stored is written again each tick (raft safety plan Q1). A ronin server of another group gets
 //!   one warning line per name.
 //! - **Reconcile.** While this server leads, it adds every candidate that
 //!   is no member yet as a learner, without waiting for it; on a later tick
@@ -57,7 +59,7 @@ use kiyome_rpc::{Pool, TokioNet};
 use ronin_gossip::{MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
 use ronin_http::ClusterControl;
 use ronin_http::raft::{Check, RaftCluster};
-use ronin_rpc::{METHOD_ELECT, encode};
+use ronin_rpc::{GROUP_LEN, METHOD_ELECT, encode, group_id};
 use ronin_server::Leadership;
 use ronin_server::log::Log as _;
 use ronin_server::raft::RaftLog;
@@ -148,16 +150,58 @@ pub fn other_groups(
         .collect()
 }
 
+/// What a leader without a group ID does about it (raft safety plan Q1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Naming {
+    /// Take this ID: its group has one that this server lost.
+    Take([u8; GROUP_LEN]),
+    /// Propose a new one: no member has any.
+    Propose,
+    /// Neither yet: a member may have one.
+    Wait,
+}
+
+/// How the leader `me` of a group without an ID gets one: what an alive
+/// server among its Raft `members` gossips in `region`, the lowest Raft ID
+/// first; else a new one, once gossip has shown every other member and none
+/// has an ID. A leader elected before its gossip pool filled would
+/// otherwise split the group, each part refusing the other.
+#[must_use]
+pub fn name_group(
+    servers: &[(SerfMember, ServerTags)],
+    region: &str,
+    members: &BTreeMap<u64, BasicNode>,
+    me: u64,
+) -> Naming {
+    let taken = ronin_servers(servers, region)
+        .filter_map(|(_, t)| Some((id_of(t)?, group_id(t.group.as_deref()?)?)))
+        .filter(|(id, _)| *id != me && members.contains_key(id))
+        .min();
+    if let Some((_, group)) = taken {
+        return Naming::Take(group);
+    }
+    let unnamed = |id: &u64| {
+        let mut shown = servers.iter().filter(|(_, t)| id_of(t) == Some(*id));
+        shown.clone().next().is_some() && shown.all(|(_, t)| t.group.is_none())
+    };
+    if members.keys().filter(|id| **id != me).all(unnamed) {
+        Naming::Propose
+    } else {
+        Naming::Wait
+    }
+}
+
 /// Whether a group has formed among `servers` of `region` that may be
 /// `group`: a candidate gossips `ronin_raft=1`, so its Raft is
-/// initialized.
+/// initialized, or a group ID while ours is unknown, so it is of a group
+/// that would refuse ours.
 #[must_use]
 pub fn formed_group(
     servers: &[(SerfMember, ServerTags)],
     region: &str,
     group: Option<&str>,
 ) -> bool {
-    eligible(servers, region, group).any(|(_, t)| t.raft)
+    eligible(servers, region, group).any(|(_, t)| t.raft || (group.is_none() && t.group.is_some()))
 }
 
 /// The group server `me` initializes: all `candidates` (sorted by ID), once
@@ -510,6 +554,8 @@ async fn tend(
         tick.tick().await;
         // A pool that is gone has no servers: the agent is stopping.
         let servers = pool.upgrade().map(|p| p.servers()).unwrap_or_default();
+        // A group ID that could not be stored yet (raft safety plan Q1).
+        log.keep_group();
         let initialized = log.raft().is_initialized().await.ok();
         let group = log.group().hex();
         let own = servers.iter().find(|(_, t)| id_of(t) == Some(me));
@@ -520,12 +566,22 @@ async fn tend(
             reported.report(me, "announcing", done);
         }
         if leadership.borrow().is_some() {
-            // A group of R2b has no ID yet (raft safety plan Q1).
-            let named = async {
-                tokio::time::timeout(PROPOSE_WAIT, log.propose_group()).await??;
-                anyhow::Ok(())
-            };
-            reported.report(me, "naming the group of", named.await);
+            // A group of R2b has no ID yet, unless this server lost it
+            // (raft safety plan Q1).
+            if log.group().get().is_none() {
+                let members = members(&log.raft().metrics().borrow());
+                match name_group(&servers, region, &members, me) {
+                    Naming::Take(id) => drop(log.join_group(id)),
+                    Naming::Propose => {
+                        let named = async {
+                            tokio::time::timeout(PROPOSE_WAIT, log.propose_group()).await??;
+                            anyhow::Ok(())
+                        };
+                        reported.report(me, "naming the group of", named.await);
+                    }
+                    Naming::Wait => {}
+                }
+            }
             reconcile((log, cluster), &servers, (region, hold), me, &mut reported).await;
         } else if expect > 0 && initialized == Some(false) {
             let cands = candidates(&servers, region, group.as_deref());

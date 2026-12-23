@@ -17,8 +17,8 @@ use kiyome_raft::openraft::BasicNode;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{
-    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Reconcile, bootstrapper, candidates, foreign,
-    formed_group, other_groups, plan_cleanup, plan_reconcile,
+    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates, foreign,
+    formed_group, name_group, other_groups, plan_cleanup, plan_reconcile,
 };
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
@@ -100,6 +100,11 @@ fn server(
     (m, tags)
 }
 
+/// Raft group IDs.
+const AA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const BB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const CC: &str = "cccccccccccccccccccccccccccccccc";
+
 /// A UUID whose Raft ID is `n`.
 fn uuid(n: u64) -> Uuid {
     Uuid::from_u64_pair(n, 7)
@@ -177,17 +182,17 @@ async fn servers_of_another_group_are_not_candidates() {
         ..tags(uuid(n), "global", Some(1), u16::try_from(n).unwrap())
     };
     let servers = [
-        server(&t, "ours", alive, grouped(1, Some("aa"))),
-        server(&t, "theirs", alive, grouped(2, Some("bb"))),
+        server(&t, "ours", alive, grouped(1, Some(AA))),
+        server(&t, "theirs", alive, grouped(2, Some(BB))),
         server(&t, "unknown", alive, grouped(3, None)),
-        server(&t, "gone", MemberStatus::Left, grouped(4, Some("bb"))),
+        server(&t, "gone", MemberStatus::Left, grouped(4, Some(BB))),
         server(
             &t,
             "nomad",
             alive,
             ServerTags {
                 ronin: None,
-                ..grouped(5, Some("bb"))
+                ..grouped(5, Some(BB))
             },
         ),
     ];
@@ -197,18 +202,69 @@ async fn servers_of_another_group_are_not_candidates() {
             .map(|(id, _)| id)
             .collect()
     };
-    assert_eq!(ids(Some("aa")), [1, 3]);
-    assert_eq!(ids(Some("bb")), [2, 3]);
+    assert_eq!(ids(Some(AA)), [1, 3]);
+    assert_eq!(ids(Some(BB)), [2, 3]);
     assert_eq!(ids(None), [1, 2, 3]);
-    assert!(!formed_group(&servers[1..2], "global", Some("aa")));
-    assert!(formed_group(&servers[1..2], "global", Some("bb")));
+    assert!(!formed_group(&servers[1..2], "global", Some(AA)));
+    assert!(formed_group(&servers[1..2], "global", Some(BB)));
     assert!(formed_group(&servers[1..2], "global", None));
     assert_eq!(
-        other_groups(&servers, "global", Some("aa")),
-        [("theirs".to_owned(), "bb".to_owned())]
+        other_groups(&servers, "global", Some(AA)),
+        [("theirs".to_owned(), BB.to_owned())]
     );
-    assert_eq!(other_groups(&servers, "eu", Some("aa")), []);
+    assert_eq!(other_groups(&servers, "eu", Some(AA)), []);
     assert_eq!(other_groups(&servers, "global", None), []);
+    // While our own group is unknown, one that has an ID formed already.
+    let founded = server(
+        &t,
+        "founded",
+        alive,
+        ServerTags {
+            raft: false,
+            ..grouped(6, Some(AA))
+        },
+    );
+    let founded = std::slice::from_ref(&founded);
+    assert!(formed_group(founded, "global", None));
+    assert!(!formed_group(founded, "global", Some(AA)));
+}
+
+// req: RFT-002 (raft safety Q1: a leader without an ID takes the one an
+// alive member of its own Raft membership gossips, the lowest Raft ID
+// first; it proposes one only once gossip has shown every other member
+// without any)
+#[tokio::test]
+async fn a_leader_takes_the_group_its_members_gossip() {
+    let t = template().await;
+    let alive = MemberStatus::Alive;
+    let gossips = |n: u64, status, group: Option<&str>| {
+        let tags = ServerTags {
+            group: group.map(Into::into),
+            ..tags(uuid(n), "global", Some(1), 1)
+        };
+        server(&t, &format!("s{n}"), status, tags)
+    };
+    let ids = members(&[1, 2, 3]);
+    let name = |servers: &[_]| name_group(servers, "global", &ids, 1);
+    let mut servers = vec![
+        gossips(1, alive, Some(CC)),
+        gossips(9, alive, Some(CC)),
+        gossips(2, alive, None),
+    ];
+    assert_eq!(name(&servers), Naming::Wait, "3 is not seen yet");
+    servers.push(gossips(3, MemberStatus::Failed, None));
+    assert_eq!(name(&servers), Naming::Propose);
+    servers.push(gossips(3, MemberStatus::Failed, Some(AA)));
+    assert_eq!(name(&servers), Naming::Wait, "3 has one, but is not alive");
+    servers.push(gossips(3, alive, Some(AA)));
+    assert_eq!(name(&servers), Naming::Take([0xaa; 16]));
+    servers.push(gossips(2, alive, Some(BB)));
+    assert_eq!(name(&servers), Naming::Take([0xbb; 16]));
+    assert_eq!(name_group(&servers, "eu", &ids, 1), Naming::Wait);
+    assert_eq!(
+        name_group(&[], "global", &members(&[1]), 1),
+        Naming::Propose
+    );
 }
 
 // req: RFT-004 (only the lowest of at least `expect` candidates bootstraps,
@@ -1169,6 +1225,69 @@ async fn an_old_group_gets_an_id() {
     .await
     .expect("every server gossips the group");
     stop_all(agents).await;
+}
+
+// req: RFT-002, RFT-004 (raft safety Q1: a server that lost its group file
+// and comes back as the leader takes the ID its member gossips; it proposes
+// no other)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_lost_its_group_takes_it_back() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let joiner = |join| AgentArgs {
+        bootstrap_expect: 0,
+        ..args("b", dirs[1].path(), join)
+    };
+    let b = Agent::start(&joiner(Some(a.serf_addr())), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    formed(&[&a, &b], 15).await;
+    let raft = a.raft_log().raft().clone();
+    raft.wait(Some(Duration::from_secs(15)))
+        .metrics(
+            |m| m.membership_config.membership().voter_ids().count() == 2,
+            "b is a voter",
+        )
+        .await
+        .unwrap();
+    let file = dirs[0].path().join("server").join("raft-group");
+    let ours = std::fs::read_to_string(&file).unwrap();
+    let ports = [&a, &b].map(|agent| Ports {
+        rpc: agent.rpc_addr().port(),
+        serf: agent.serf_addr().port(),
+        http: 0,
+    });
+    b.crash().await;
+    // An entry only a holds: b cannot win the next election.
+    let last = raft.metrics().borrow().last_log_index;
+    let ignored = ronin_server::raft::Entry {
+        kind: 200,
+        ignore_unknown: true,
+        now: 0,
+        proposer: None,
+        payload: Vec::new(),
+    };
+    let _uncommitted = raft.client_write_ff(ignored).await.unwrap();
+    raft.wait(Some(Duration::from_secs(5)))
+        .metrics(|m| m.last_log_index > last, "a appends alone")
+        .await
+        .unwrap();
+    a.crash().await;
+    std::fs::remove_file(&file).unwrap();
+    let b = Agent::start(&joiner(None), ports[1], rng()).await.unwrap();
+    let a = args("a", dirs[0].path(), Some(b.serf_addr()));
+    let a = Agent::start(&a, ports[0], rng()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while std::fs::read_to_string(&file).ok().as_ref() != Some(&ours) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a stores the group it lost");
+    assert_eq!(formed(&[&a, &b], 15).await, 0, "a leads");
+    stop_all(vec![a, b]).await;
 }
 
 // req: RFT-004 (a ronin server whose RPC port does not answer never

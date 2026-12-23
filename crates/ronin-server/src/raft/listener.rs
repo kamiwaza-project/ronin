@@ -12,10 +12,12 @@
 //!
 //! **Group (raft safety plan Q2).** After the Raft byte a peer sends the 16
 //! bytes of its Raft group ID, all zero while it knows none. A server that
-//! knows none adopts the first non-zero one, stored before it serves
-//! (`raft: joined group <hex>`); one that cannot be stored is refused. A
-//! server that knows one closes a request of another unanswered, and
-//! reports `Raft group <hex> is not ours` once per peer IP.
+//! knows one closes a request of another unanswered, and reports
+//! `Raft group <hex> is not ours` once per peer IP; every other request is
+//! served. A server that knows none adopts the sender's
+//! (`raft: joined group <hex>`) only after it accepted an `AppendEntries`,
+//! and only while the leader it then follows is in its own membership
+//! ([`follows_member`]): the first heartbeat of any leader succeeds.
 //!
 //! Each `AppendEntries` whose vote this server accepts is noted in the log's
 //! [`Heard`]: the leader's last contact (raft safety plan Q8). openraft's
@@ -30,8 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kiyome_raft::network::{self, Response};
-use kiyome_raft::openraft::Raft;
 use kiyome_raft::openraft::raft::AppendEntriesResponse;
+use kiyome_raft::openraft::{BasicNode, Membership, Raft, Vote};
 use kiyome_rpc::{
     Closed, Conn, Handler, ListenerConfig, Reply, Report, Router, SessionConfig, TokioNet,
     serve_session,
@@ -155,6 +157,7 @@ fn serve_with(
             raft: log.raft().clone(),
             heard: log.heard().clone(),
             groups: log.groups().clone(),
+            node: log.node(),
             refused: Arc::default(),
             router,
             deadline,
@@ -193,6 +196,8 @@ struct Serve<R> {
     raft: Raft<TypeConfig>,
     heard: Heard,
     groups: GroupFile,
+    /// This server's Raft node ID.
+    node: u64,
     /// The peer IPs refused for another group: reported once each.
     refused: Arc<Mutex<HashSet<IpAddr>>>,
     router: R,
@@ -243,37 +248,53 @@ impl<R> Serve<R> {
     ) -> std::io::Result<()> {
         let mut theirs = [0; GROUP_LEN];
         io.read_exact(&mut theirs).await?;
-        if theirs != [0; GROUP_LEN] {
-            match self.groups.join(theirs) {
-                Ok(true) => (self.lines)(format!("raft: joined group {}", group_hex(&theirs))),
-                Ok(false) if self.groups.group().get() != Some(theirs) => {
-                    let first = self
-                        .refused
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(peer.ip());
-                    if first {
-                        let reason = format!("Raft group {} is not ours", group_hex(&theirs));
-                        (self.lines)(line(peer, reason));
-                    }
-                    return Ok(());
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    (self.lines)(line(peer, format!("cannot store the Raft group: {e}")));
-                    return Ok(());
-                }
+        let theirs = Some(theirs).filter(|id| *id != [0; GROUP_LEN]);
+        let ours = self.groups.group().get();
+        if let (Some(ours), Some(theirs)) = (ours, theirs)
+            && ours != theirs
+        {
+            let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+            if refused.insert(peer.ip()) {
+                let reason = format!("Raft group {} is not ours", group_hex(&theirs));
+                (self.lines)(line(peer, reason));
             }
+            return Ok(());
         }
+        let mut matched = false;
         network::serve_with(&self.raft, io, |response| {
-            if let Response::Append(Ok(a)) = response
-                && !matches!(a, AppendEntriesResponse::HigherVote(_))
-            {
-                self.heard.touch();
+            if let Response::Append(Ok(a)) = response {
+                if !matches!(a, AppendEntriesResponse::HigherVote(_)) {
+                    self.heard.touch();
+                }
+                matched = matches!(
+                    a,
+                    AppendEntriesResponse::Success | AppendEntriesResponse::PartialSuccess(_)
+                );
             }
         })
-        .await
+        .await?;
+        if let (None, Some(theirs), true) = (ours, theirs, matched) {
+            let me = self.node;
+            let member = self.raft.with_raft_state(move |st| {
+                let members = st.membership_state.effective().membership();
+                follows_member(st.vote_ref(), members, me)
+            });
+            // A Raft that stopped follows nobody.
+            if member.await.unwrap_or(false) {
+                self.groups
+                    .join(theirs, |line| (self.lines)(line.to_owned()));
+            }
+        }
+        Ok(())
     }
+}
+
+/// Whether server `me` with `vote` follows a leader other than itself that
+/// `members` holds. Node IDs come from agent UUIDs, so another group's
+/// leader is no member unless its log replaced ours.
+fn follows_member(vote: &Vote<u64>, members: &Membership<u64, BasicNode>, me: u64) -> bool {
+    let leader = vote.leader_id.node_id;
+    vote.is_committed() && leader != me && members.get_node(&leader).is_some()
 }
 
 /// When a leader last contacted this server (raft safety plan Q8).
@@ -293,5 +314,30 @@ impl Heard {
 
     fn touch(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+
+    // req: RFT-002 (raft safety Q2: a group is adopted only from an
+    // elected leader in this server's membership, a learner too, and never
+    // from this server itself)
+    #[test]
+    fn only_a_leader_in_the_membership_is_followed() {
+        let nodes = BTreeMap::from([1, 2, 3].map(|n| (n, BasicNode::default())));
+        let members = Membership::new(vec![BTreeSet::from([1, 2])], nodes);
+        for (vote, follows) in [
+            (Vote::new_committed(5, 1), true),
+            (Vote::new_committed(5, 3), true),
+            (Vote::new(5, 1), false),
+            (Vote::new_committed(5, 2), false),
+            (Vote::new_committed(5, 9), false),
+        ] {
+            assert_eq!(follows_member(&vote, &members, 2), follows, "{vote}");
+        }
     }
 }
