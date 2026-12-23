@@ -109,7 +109,9 @@
   - Task 5 replaces that rule with a stricter one: a leader adds a non-member only if it gossips our known `ronin_group`, or gossips neither `ronin_group` nor `ronin_raft`, which means it has no Raft log yet. Any other server already belongs to some group, named or not. It is skipped and warned about once: `cluster: not adding server <name>: it already belongs to a Raft group`.
   - A server of another group is warned about once: `cluster: ignoring server <name>: Raft group <hex> is not ours`.
 - **Q4. The guard.**
-  - `up` = `me` plus every voter whose autopilot health is healthy, from the same rows `RaftCluster::checks` uses. IDs are distinct.
+  - `up` = `me` plus every member, voter or learner, that answered a Raft request within `UP_WITHIN = 2 s` (provisional), from the leader's `Contacts`. IDs are distinct.
+    - Only Raft contact decides whether a change can commit. Gossip status and `LastContactThreshold` do not: a leaving server still answers for a moment, so of two voters the leaver can be removed, and a threshold of 0 must not block every change.
+    - `plan_cleanup` keeps its own autopilot health checks and passes the guard as well.
   - `commits(old, new, up)` = `2·|old ∩ up| > |old|` and `2·|new ∩ up| > |new|`.
   - The guard applies to:
     - promote (`AddVoterIds`);
@@ -154,7 +156,7 @@
 
 - An R2b data dir with no `raft-group` file keeps working: the leader creates an ID and the followers adopt it (Task 4 `an_old_group_gets_an_id`).
 - A restarted server keeps its group ID and still serves its group (Task 4 `the_group_survives_a_restart`).
-- Two voters, one leaves gracefully: no `RemoveVoters` starts, and the reconcile loop keeps ticking (Task 5 `a_left_voter_of_two_starts_no_change`).
+- Two voters, one left and gone from Raft: no `RemoveVoters` starts, and the reconcile loop keeps ticking (Task 5 `a_left_voter_of_two_starts_no_change`).
 - A client sending `X-Ronin-Forwarded: 1` to a follower is still forwarded (Task 3 `a_client_cannot_forge_the_forwarded_mark`).
 - A leader dialling a reused address now served by another group's server leaves that server's log untouched (Task 4 `a_foreign_leader_is_refused`).
 
@@ -296,7 +298,8 @@
     - 2 voters with 1 down: every change fails;
     - 5 voters with 2 down: removing one down passes;
     - a promotion where the new voter is down fails.
-  - `a_left_voter_of_two_starts_no_change`: the reconcile plan is empty, and the cluster test sees `tend` keep announcing.
+  - `a_left_voter_of_two_starts_no_change`: one that left and no longer answers Raft. The reconcile plan is empty, and the cluster test sees `tend` keep announcing.
+  - `a_leaving_voter_of_two_is_removed`: one that left and still answers. The survivor leads alone afterwards and commits a write.
   - `readdress_skips_an_id_at_two_addresses`.
   - `only_our_group_or_a_fresh_server_is_added`: a pure test over our group known or unknown, and a candidate that is fresh, of our group, of another group, or with `ronin_raft` but no group. It replaces the `withhold_grouped` filter.
   - `a_leader_without_an_id_adds_no_grouped_server` also adds an ungrouped fresh server and waits until it is a member, which proves that reconcile ran.
