@@ -573,13 +573,17 @@ body = '{"Job":{"ID":"pv","Name":"pv","Type":"batch","Datacenters":["*"],"NodePo
 expect_status = 200
 capture = { pveval = "/EvalID" }
 
-# pv-7's evaluation is processed before pv-8 registers, so pv-8's
-# evaluation is scheduled at pv-8's own index (its SnapshotIndex).
+# Every write for pv-0 to pv-7 is done before pv-8 registers, so pv-8's
+# evaluation is scheduled at pv-8's own index (its SnapshotIndex). Each
+# registration's evaluation completes and leaves a blocked one, and each
+# newer blocked evaluation cancels the older one in a write of its own,
+# which can come after the completion: that no evaluation is pending does
+# not show it. 15: eight completed, seven canceled.
 [[step]]
 name = "pv-7-settled"
-path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22pv%22%20and%20%28Status%20%3D%3D%20%22complete%22%20or%20Status%20%3D%3D%20%22canceled%22%29"
 expect_status = 200
-wait = { pointer = "", equals = [], attempts = 60, interval_ms = 250 }
+wait = { pointer = "/Count", equals = 15, attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "pv-8"
@@ -616,13 +620,15 @@ name = "pv-submission-8"
 path = "/v1/job/pv/submission?version=8"
 expect_status = 200
 
-# Every pv evaluation is processed before the broker pauses (replays ran
-# ahead of the scheduler, Raft log R1 Task 4).
+# Every write for the pv evaluations is done before `ej` registers and the
+# broker pauses, the cancel of pv-7's blocked evaluation included (see
+# `pv-7-settled`). The count answers at the evaluations table's index, the
+# later of the last two writes. 17: nine completed, eight canceled.
 [[step]]
 name = "pv-settled"
-path = "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22pv%22%20and%20%28Status%20%3D%3D%20%22complete%22%20or%20Status%20%3D%3D%20%22canceled%22%29"
 expect_status = 200
-wait = { pointer = "", equals = [], attempts = 60, interval_ms = 250 }
+wait = { pointer = "/Count", equals = 17, attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "ej"

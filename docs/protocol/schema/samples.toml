@@ -458,8 +458,8 @@
 "system/del-by-id" = "-" # evaluation delete reply: no schema type
 "system/pv-eval-still" = "Evaluation"
 "system/del-filter" = "-" # evaluation delete reply: no schema type
-"system/pv-7-settled" = "[]Evaluation"
-"system/pv-settled" = "[]Evaluation"
+"system/pv-7-settled" = "EvalCountResponse"
+"system/pv-settled" = "EvalCountResponse"
 "system/pv-evals-after" = "[]Evaluation"
 "system/del-filter-none" = "-" # evaluation delete reply: no schema type
 "system/broker-resume" = "-" # operator reply: type not extracted yet

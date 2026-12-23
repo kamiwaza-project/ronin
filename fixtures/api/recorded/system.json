@@ -5492,10 +5492,16 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+        "path": "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22pv%22%20and%20%28Status%20%3D%3D%20%22complete%22%20or%20Status%20%3D%3D%20%22canceled%22%29"
       },
       "response": {
-        "body": [],
+        "body": {
+          "Count": 15,
+          "Index": "<index:36>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
         "headers": {
           "content-type": "application/json",
           "x-nomad-index": "<index:36>",
@@ -6710,10 +6716,16 @@
       "request": {
         "body": null,
         "method": "GET",
-        "path": "/v1/evaluations?filter=JobID%20%3D%3D%20%22pv%22%20and%20Status%20%3D%3D%20%22pending%22"
+        "path": "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22pv%22%20and%20%28Status%20%3D%3D%20%22complete%22%20or%20Status%20%3D%3D%20%22canceled%22%29"
       },
       "response": {
-        "body": [],
+        "body": {
+          "Count": 17,
+          "Index": "<index:39>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
         "headers": {
           "content-type": "application/json",
           "x-nomad-index": "<index:39>",
