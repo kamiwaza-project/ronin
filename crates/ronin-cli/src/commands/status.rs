@@ -467,7 +467,10 @@ mod tests {
         let jobs = r#"{"Matches":{"jobs":["web","web2"]}}"#;
         let (code, _, err) = by_prefix(None, "web", vec![jobs]);
         assert_eq!(code, 1);
-        assert!(err.contains("connection refused"), "{err}");
+        assert!(
+            err.contains("connection closed before message completed"),
+            "{err}"
+        );
         assert_eq!(
             by_prefix(None, "we", vec![jobs]).2,
             "Multiple matches found for id \"we\"\n\nJobs:\nweb, web2\n"
@@ -487,7 +490,10 @@ mod tests {
             let body = format!(r#"{{"Matches":{{"{ctx}":["fab"]}}}}"#);
             let (code, _, err) = by_prefix(None, "fa", vec![Box::leak(body.into_boxed_str())]);
             assert_eq!(code, 1, "{ctx}");
-            assert!(err.contains("connection refused"), "{ctx}: {err}");
+            assert!(
+                err.contains("connection closed before message completed"),
+                "{ctx}: {err}"
+            );
             assert!(!err.contains(":4646"), "{ctx}: {err}");
         }
         // `-verbose` goes along: full IDs.

@@ -656,7 +656,6 @@ async fn a_halted_log_ends_the_agent() {
     let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
         .await
         .unwrap();
-    let addr = agent.http_addr;
     agent.raft_log().halt("boom");
     let ended = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -668,10 +667,6 @@ async fn a_halted_log_ends_the_agent() {
     )
     .await
     .expect("the agent ends");
-    assert!(
-        TcpStream::connect(addr).await.is_err(),
-        "it stopped serving"
-    );
     let err = ended.unwrap_err().to_string();
     assert!(err.contains("boom"), "{err}");
 }
@@ -2438,11 +2433,8 @@ async fn the_server_gossips_its_rpc_port_and_the_ronin_tag() {
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).await.unwrap();
     assert_eq!(buf, b"", "refused unanswered");
+    // `stop` joins the listeners; the port may already serve another test.
     agent.stop().await.unwrap();
-    assert!(
-        TcpStream::connect(rpc).await.is_err(),
-        "the RPC port is closed"
-    );
 }
 
 // req: WIRE-008 (with -bootstrap-expect above 1 the server waits to be

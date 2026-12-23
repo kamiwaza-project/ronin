@@ -1126,7 +1126,8 @@ pub(crate) mod tests {
 
     /// Answers one request per body with 200 and the body; returns the
     /// address. A body may start with a status line (`HTTP/1.1 500 x`).
-    /// A stray connection takes no body.
+    /// A stray connection takes no body. After the last body every
+    /// connection is accepted and dropped.
     pub(crate) fn serve(bodies: Vec<&'static str>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
@@ -1151,6 +1152,12 @@ pub(crate) mod tests {
                     body.len()
                 )
                 .unwrap();
+            }
+            // Stay bound, as a released port may go to another test: accept
+            // and drop after reading the request, so a later request sees a
+            // closed connection, not a reset.
+            for stream in listener.incoming().flatten() {
+                read_head(&stream);
             }
         });
         addr
