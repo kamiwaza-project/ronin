@@ -9,25 +9,32 @@
 //! connection refused, cut or failed is reported on one line,
 //! `rpc: refused <peer>: <reason>`; one served, or closed before its byte,
 //! is not, nor is an accept error.
+//!
+//! Each `AppendEntries` whose vote this server accepts is noted in the log's
+//! [`Heard`]: the leader's last contact (raft safety plan Q8). openraft's
+//! own vote time does not serve, since a candidate's elections touch it.
 
 use std::fmt::Display;
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use kiyome_raft::network;
+use kiyome_raft::network::{self, Request, Response};
 use kiyome_raft::openraft::Raft;
+use kiyome_raft::openraft::raft::AppendEntriesResponse;
 use kiyome_rpc::{
     Closed, Conn, Handler, ListenerConfig, Reply, Report, Router, SessionConfig, TokioNet,
     serve_session,
 };
 use ronin_rpc::{MAX_VALUE, Route, dispatch_table, unknown_method};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::log::RaftLog;
 use super::machine::TypeConfig;
 
 /// How long a routed peer gets for its request and the answer:
@@ -45,12 +52,12 @@ pub const REPLY_WRITE_DEADLINE: Duration = Duration::from_secs(30);
 /// Where the listener's lines go.
 pub type Lines = Arc<dyn Fn(String) + Send + Sync>;
 
-/// Serves `raft` to its peers on `listener` until `stop`, one Raft request
-/// per connection, as `kiyome_raft::network` sends them, within
+/// Serves `log`'s Raft to its peers on `listener` until `stop`, one Raft
+/// request per connection, as `kiyome_raft::network` sends them, within
 /// [`REQUEST_DEADLINE`], and sessions with `router`; reports on stderr.
 pub fn serve_rpc(
     listener: TcpListener,
-    raft: Raft<TypeConfig>,
+    log: &RaftLog,
     router: impl Router,
     stop: CancellationToken,
 ) -> JoinHandle<()> {
@@ -59,7 +66,7 @@ pub fn serve_rpc(
     });
     serve_with(
         listener,
-        (raft, router),
+        (log, router),
         stop,
         (REQUEST_DEADLINE, SESSION_IDLE, REPLY_WRITE_DEADLINE),
         stderr,
@@ -67,12 +74,8 @@ pub fn serve_rpc(
 }
 
 /// [`serve_rpc`] with sessions that serve no method.
-pub fn serve_raft(
-    listener: TcpListener,
-    raft: Raft<TypeConfig>,
-    stop: CancellationToken,
-) -> JoinHandle<()> {
-    serve_rpc(listener, raft, Unrouted, stop)
+pub fn serve_raft(listener: TcpListener, log: &RaftLog, stop: CancellationToken) -> JoinHandle<()> {
+    serve_rpc(listener, log, Unrouted, stop)
 }
 
 /// [`serve_raft`] with `deadline` after the Raft byte and as a session's
@@ -80,32 +83,26 @@ pub fn serve_raft(
 /// the other).
 pub fn serve_raft_with(
     listener: TcpListener,
-    raft: Raft<TypeConfig>,
+    log: &RaftLog,
     stop: CancellationToken,
     deadline: Duration,
     lines: Lines,
 ) -> JoinHandle<()> {
-    serve_rpc_with(
-        listener,
-        (raft, Unrouted),
-        stop,
-        (deadline, deadline),
-        lines,
-    )
+    serve_rpc_with(listener, (log, Unrouted), stop, (deadline, deadline), lines)
 }
 
 /// [`serve_rpc`] with `deadline` after the Raft byte and as a session's
 /// idle timeout, `write` for each session reply, reporting to `lines`.
 pub fn serve_rpc_with(
     listener: TcpListener,
-    (raft, router): (Raft<TypeConfig>, impl Router),
+    (log, router): (&RaftLog, impl Router),
     stop: CancellationToken,
     (deadline, write): (Duration, Duration),
     lines: Lines,
 ) -> JoinHandle<()> {
     serve_with(
         listener,
-        (raft, router),
+        (log, router),
         stop,
         (deadline, deadline, write),
         lines,
@@ -129,7 +126,7 @@ impl Router for Unrouted {
 
 fn serve_with(
     listener: TcpListener,
-    (raft, router): (Raft<TypeConfig>, impl Router),
+    (log, router): (&RaftLog, impl Router),
     stop: CancellationToken,
     (deadline, idle, write): (Duration, Duration, Duration),
     lines: Lines,
@@ -147,7 +144,8 @@ fn serve_with(
         Arc::new(dispatch_table()),
         cfg,
         Serve {
-            raft,
+            raft: log.raft().clone(),
+            heard: log.heard().clone(),
             router,
             deadline,
             idle,
@@ -183,6 +181,7 @@ fn line(peer: SocketAddr, reason: impl Display) -> String {
 #[derive(Clone)]
 struct Serve<R> {
     raft: Raft<TypeConfig>,
+    heard: Heard,
     router: R,
     deadline: Duration,
     idle: Duration,
@@ -208,8 +207,11 @@ impl<R: Router> Handler<Route> for Serve<R> {
                 }
             }
             Route::Raft => {
-                let served =
-                    tokio::time::timeout(self.deadline, network::serve(&self.raft, conn.io)).await;
+                let served = tokio::time::timeout(
+                    self.deadline,
+                    answer_raft(&self.raft, &self.heard, conn.io),
+                )
+                .await;
                 let reason = match served {
                     Ok(Ok(())) => return,
                     Ok(Err(e)) => format!("raft request failed: {e}"),
@@ -219,4 +221,48 @@ impl<R: Router> Handler<Route> for Serve<R> {
             }
         }
     }
+}
+
+/// When a leader last contacted this server (raft safety plan Q8).
+#[derive(Debug, Clone, Default)]
+pub struct Heard(Arc<Mutex<Option<Instant>>>);
+
+impl Heard {
+    /// How long ago a leader last contacted this server; `None` if none
+    /// did since it started.
+    #[must_use]
+    pub fn since(&self) -> Option<Duration> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|at| at.elapsed())
+    }
+
+    fn touch(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+}
+
+/// Answers one Raft request on `io` as `kiyome_raft::network::serve` does,
+/// noting in `heard` an `AppendEntries` whose vote `raft` accepted.
+async fn answer_raft(
+    raft: &Raft<TypeConfig>,
+    heard: &Heard,
+    mut io: impl AsyncRead + AsyncWrite + Unpin,
+) -> std::io::Result<()> {
+    let response: Response<TypeConfig> = match network::read_frame(&mut io).await? {
+        Request::Append(rpc) => {
+            let answer = raft.append_entries(rpc).await;
+            if answer
+                .as_ref()
+                .is_ok_and(|a| !matches!(a, AppendEntriesResponse::HigherVote(_)))
+            {
+                heard.touch();
+            }
+            Response::Append(answer)
+        }
+        Request::Vote(rpc) => Response::Vote(raft.vote(rpc).await),
+        Request::Snapshot(rpc) => Response::Snapshot(raft.install_snapshot(rpc).await),
+    };
+    network::write_frame(&mut io, &response).await
 }

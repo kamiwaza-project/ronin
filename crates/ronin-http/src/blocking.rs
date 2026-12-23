@@ -8,9 +8,11 @@
 //! (default [`DEFAULT_WAIT`], capped at [`MAX_WAIT`]) plus a jitter below
 //! `wait/16` has passed on the API's clock. Then it answers what it reads,
 //! which may carry the same index. A dropped request drops its watch.
-//! `stale` is accepted and changes nothing: the dev agent is the only
-//! server (Q37). Every answer, 200 or 404, carries `X-Nomad-LastContact:
-//! 0`, as the reference's reads do (Q51).
+//! `stale` changes nothing here: whether a read is answered by this server
+//! or by the leader is decided before, in [`crate::forward`]. Every answer,
+//! 200 or 404, carries `X-Nomad-LastContact`, the milliseconds since the
+//! leader last contacted this server, `0` on the leader (Q51; raft safety
+//! plan Q8).
 
 use std::time::Duration;
 
@@ -80,13 +82,20 @@ pub async fn blocking(
     tables: &[Table],
     read: impl Fn(&Snapshot) -> Result<Response, ApiError> + Sync,
 ) -> Result<Response, ApiError> {
-    with_last_contact(block(api, q, tables, &read).await)
+    with_last_contact(api, block(api, q, tables, &read).await)
 }
 
-/// A read's answer, 200 or 404, with [`HEADER_LAST_CONTACT`] `0`: the dev
-/// agent is its own leader (recorded, plan Q51). Other errors (a malformed
-/// query) are no read and stay as they are.
-fn with_last_contact(answer: Result<Response, ApiError>) -> Result<Response, ApiError> {
+/// [`HEADER_LAST_CONTACT`] of this server: the milliseconds since the
+/// leader last contacted it, `0` on the leader (recorded, plan Q51).
+#[must_use]
+pub fn last_contact(api: &Api) -> HeaderValue {
+    let millis = api.cluster.last_contact().as_millis();
+    HeaderValue::from(u64::try_from(millis).unwrap_or(u64::MAX))
+}
+
+/// A read's answer, 200 or 404, with [`HEADER_LAST_CONTACT`]. Other errors
+/// (a malformed query) are no read and stay as they are.
+fn with_last_contact(api: &Api, answer: Result<Response, ApiError>) -> Result<Response, ApiError> {
     let mut response = match answer {
         Ok(response) => response,
         Err(e @ ApiError::NotFound { .. }) => e.into_response(),
@@ -94,7 +103,7 @@ fn with_last_contact(answer: Result<Response, ApiError>) -> Result<Response, Api
     };
     response
         .headers_mut()
-        .insert(HEADER_LAST_CONTACT, HeaderValue::from_static("0"));
+        .insert(HEADER_LAST_CONTACT, last_contact(api));
     Ok(response)
 }
 

@@ -164,6 +164,17 @@ fn state_raft_stats(api: &Api, leader: &str) -> RaftStats {
     }
 }
 
+/// `stats.raft.last_contact`: the time since the leader last contacted
+/// this server as a Go duration, `0` on the leader (raft safety plan Q8).
+fn raft_last_contact(api: &Api) -> String {
+    let contact = api.cluster.last_contact();
+    if contact.is_zero() {
+        "0".into()
+    } else {
+        ronin_structs::duration::format_go(contact)
+    }
+}
+
 /// `stats` of `agent/self`: `nomad`, `raft` and `runtime` (plan Q98);
 /// `raft` from the Raft log's metrics where there is one (RFT-006).
 async fn stats(api: &Api) -> Value {
@@ -179,7 +190,7 @@ async fn stats(api: &Api) -> Value {
         ("applied_index", r.applied_index.to_string()),
         ("commit_index", r.commit_index.to_string()),
         ("fsm_pending", "0".into()),
-        ("last_contact", "0".into()),
+        ("last_contact", raft_last_contact(api)),
         ("last_log_index", r.last_log_index.to_string()),
         ("last_log_term", r.last_log_term.to_string()),
         ("last_snapshot_index", "0".into()),

@@ -67,7 +67,7 @@ struct Server {
 /// Serves `log`'s Raft on `listener` through the RPC listener.
 fn serve(listener: TcpListener, log: &RaftLog) -> Serving {
     let stop = CancellationToken::new();
-    let task = serve_raft(listener, log.raft().clone(), stop.clone());
+    let task = serve_raft(listener, log, stop.clone());
     Mutex::new(Some((stop, task)))
 }
 
@@ -407,6 +407,21 @@ async fn a_single_server_commits_and_answers() {
     assert_eq!(looped.await.unwrap(), Ok(()));
 }
 
+// req: RFT-002 (a follower's RPC listener notes each AppendEntries of its
+// leader: its last contact is never older than a few heartbeats)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_notes_its_leaders_contact() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let f = (l + 1) % 3;
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let since = servers[f].log.heard().since().unwrap();
+        assert!(since < Duration::from_millis(250), "{since:?}");
+    }
+}
+
 // req: RFT-002, RFT-003 (every server applies the same writes over the RPC
 // listener; a follower sends the writer to the leader)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -582,7 +597,7 @@ async fn a_reply_the_peer_does_not_read_is_cut_at_the_write_deadline() {
     let stop = CancellationToken::new();
     let task = serve_rpc_with(
         listener,
-        (s.raft().clone(), Big),
+        (&s.log, Big),
         stop.clone(),
         (Duration::from_secs(60), Duration::from_millis(300)),
         Arc::new(|_| {}),
@@ -636,7 +651,7 @@ async fn a_stopping_listener_closes_idle_sessions_at_once() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
-    let task = serve_raft(listener, s.raft().clone(), stop.clone());
+    let task = serve_raft(listener, &s.log, stop.clone());
     let mut session = TcpStream::connect(addr).await.unwrap();
     session.write_all(&[SESSION_BYTE]).await.unwrap();
     // Routed before the stop.
@@ -663,7 +678,7 @@ async fn reporting(s: &Server, deadline: Duration) -> (String, Arc<Mutex<Vec<Str
     let sink = Arc::clone(&lines);
     let task = serve_raft_with(
         listener,
-        s.raft().clone(),
+        &s.log,
         stop.clone(),
         deadline,
         Arc::new(move |line| sink.lock().unwrap().push(line)),

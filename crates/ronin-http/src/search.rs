@@ -66,7 +66,6 @@ use std::collections::BTreeMap;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderValue;
 use axum::response::Response;
 use ronin_state::Table;
 use ronin_structs::variable::Variable;
@@ -787,7 +786,7 @@ fn reply<M: Serialize>(
     };
     let mut r = json_read(index, api.known_leader(), &body);
     r.headers_mut()
-        .insert(HEADER_LAST_CONTACT, HeaderValue::from_static("0"));
+        .insert(HEADER_LAST_CONTACT, crate::blocking::last_contact(api));
     r
 }
 

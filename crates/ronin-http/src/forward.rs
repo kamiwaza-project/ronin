@@ -1,16 +1,23 @@
-//! Forwarding to the leader (WIRE-004; raft operations plan Q3, Q4).
+//! Forwarding to the leader (WIRE-004, API-003; raft operations plan Q3,
+//! Q4; raft safety plan Q7, Q10).
 //!
 //! On a server that does not lead, [`forward`] hands a request to the
 //! leader through the [`Forwarder`] when all of these hold:
 //!
 //! - it is under `/v1/`;
-//! - it is no stale read: `stale` is absent or a Go false (`?stale` alone
-//!   is a stale read);
+//! - it is no stale read: a `GET` or `HEAD` with `stale` present and no Go
+//!   false (`?stale` alone is a stale read); a stale write is forwarded;
 //! - it is none of `/v1/agent/*`, `/v1/status/*`, `/v1/event/stream`,
 //!   `/v1/operator/snapshot`, `/v1/metrics` and `/v1/regions`, which this
 //!   server answers itself;
-//! - it was not forwarded already ([`HEADER_FORWARDED`]);
-//! - a leader is known.
+//! - it was not forwarded already: the leader marks what it answers for a
+//!   follower with [`Forwarded`], which no client can send.
+//!
+//! Such a request, and `/v1/status/leader` and `/v1/status/peers`, wait up
+//! to [`LEADER_WAIT`] for a leader when none is known; without one they are
+//! the 500 `No cluster leader` with none of the read headers (recorded:
+//! `fixtures/api/probes/no-leader.json`). A server without a forwarder (the
+//! dev agent, its own leader) never waits.
 //!
 //! The leader answers it with [`Local::answer`]. The request travels
 //! without `Host`, `Connection` and `Accept-Encoding`, the answer comes
@@ -21,19 +28,29 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use ronin_rpc::{ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE};
 use tower::ServiceExt as _;
 
-use crate::conventions::{accepted_coding, compress_answer, query_value};
+use crate::conventions::{
+    HEADER_PROTOCOL, accepted_coding, compress_answer, protocol_value, query_value,
+};
+use crate::job_routes::ERR_NO_LEADER;
 use crate::query::go_bool;
 use crate::response::ApiError;
 use crate::{Api, router};
 
-/// Marks a forwarded request: the server it reaches answers it itself.
-pub const HEADER_FORWARDED: &str = "x-ronin-forwarded";
+/// Marks a request the leader answers for a follower: it is never
+/// forwarded again. Only [`Local::answer`] inserts it; a client cannot.
+#[derive(Debug, Clone, Copy)]
+pub struct Forwarded;
+
+/// How long a request that needs a leader waits for one (recorded:
+/// `fixtures/api/probes/no-leader.json`).
+pub const LEADER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A forwarded request to a path each server answers itself (provisional).
 pub const ERR_NOT_FORWARDED: &str = "this path is answered by each server, not forwarded";
 
@@ -47,6 +64,13 @@ const LOCAL: [&str; 4] = [
 /// The prefixes of the paths this server answers itself.
 const LOCAL_PREFIXES: [&str; 2] = ["/v1/agent/", "/v1/status/"];
 
+/// How often a request waiting for a leader looks for one.
+const LEADER_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The paths this server answers itself that still wait for a leader
+/// (recorded `noleader-status`).
+const LEADER_PATHS: [&str; 2] = ["/v1/status/leader", "/v1/status/peers"];
+
 /// Whether each server answers `path` itself: it is outside `/v1/` or one
 /// of [`LOCAL`] and [`LOCAL_PREFIXES`].
 fn local_only(path: &str) -> bool {
@@ -57,19 +81,46 @@ fn local_only(path: &str) -> bool {
 
 /// Whether `request` goes to the leader, if there is one (module docs).
 fn forwards(request: &Request) -> bool {
-    let stale = query_value(request.uri().query(), "stale")
-        .is_some_and(|v| v.is_empty() || !matches!(go_bool("stale", v), Ok(false)));
-    !local_only(request.uri().path()) && !stale && !request.headers().contains_key(HEADER_FORWARDED)
+    let read = matches!(*request.method(), Method::GET | Method::HEAD);
+    let stale = read
+        && query_value(request.uri().query(), "stale")
+            .is_some_and(|v| v.is_empty() || !matches!(go_bool("stale", v), Ok(false)));
+    !local_only(request.uri().path()) && !stale && request.extensions().get::<Forwarded>().is_none()
 }
 
-/// Hands a request to the leader when this server does not lead (module
-/// docs); every other request goes on to the routes.
-pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Response {
-    let forwarder = match &api.forwarder {
-        Some(f) if forwards(&request) && f.leader().is_some() => f,
-        _ => return next.run(request).await,
+/// Whether a leader is known, waiting up to [`LEADER_WAIT`] for one. No
+/// write has started while it waits: a client gone may drop it.
+async fn leader_known(api: &Api) -> bool {
+    let known = async {
+        while !api.known_leader() {
+            tokio::time::sleep(LEADER_POLL).await;
+        }
     };
+    tokio::time::timeout(LEADER_WAIT, known).await.is_ok()
+}
+
+/// Hands a request to the leader when this server does not lead, and
+/// answers `No cluster leader` when there is none (module docs); every
+/// other request goes on to the routes.
+pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Response {
+    let Some(forwarder) = &api.forwarder else {
+        return next.run(request).await;
+    };
+    let forwards = forwards(&request);
+    if !forwards && !LEADER_PATHS.contains(&request.uri().path()) {
+        return next.run(request).await;
+    }
     let coding = accepted_coding(request.headers());
+    if !leader_known(&api).await {
+        let mut response = ApiError::Refused(ERR_NO_LEADER.to_owned()).into_response();
+        response
+            .headers_mut()
+            .insert(HEADER_PROTOCOL, protocol_value(request.version()));
+        return compress_answer(coding, response).await;
+    }
+    if !forwards || forwarder.leader().is_none() {
+        return next.run(request).await;
+    }
     let answer = match outgoing(request).await {
         Some(req) => forwarder.forward(req).await.and_then(|r| {
             (r.body.len() <= MAX_VALUE)
@@ -91,7 +142,6 @@ async fn outgoing(request: Request) -> Option<HttpRequest> {
     let body = to_bytes(body, MAX_VALUE).await.ok()?;
     let mut headers = pairs(&parts.headers);
     headers.retain(|(k, _)| !["host", "connection", "accept-encoding"].contains(&k.as_str()));
-    headers.push((HEADER_FORWARDED.to_owned(), "1".to_owned()));
     Some(HttpRequest {
         method: parts.method.to_string(),
         path_and_query: parts
@@ -161,10 +211,7 @@ impl Local {
             Ok(request) => request,
             Err(e) => return plain(400, &e.to_string()),
         };
-        request.headers_mut().insert(
-            HeaderName::from_static(HEADER_FORWARDED),
-            HeaderValue::from_static("1"),
-        );
+        request.extensions_mut().insert(Forwarded);
         let Ok(response) = self.0.oneshot(request).await;
         let (parts, body) = response.into_parts();
         let Ok(body) = to_bytes(body, MAX_VALUE).await else {

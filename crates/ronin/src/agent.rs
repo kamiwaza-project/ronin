@@ -472,7 +472,7 @@ impl Agent {
         };
         let rpc = rpc_listener.map(|l| {
             let stop = CancellationToken::new();
-            let task = serve_rpc(l, log.raft().clone(), methods.clone(), stop.clone());
+            let task = serve_rpc(l, &log, methods.clone(), stop.clone());
             (stop.drop_guard(), task)
         });
         lead_alone(&log, &leadership, expect == 1).await?;

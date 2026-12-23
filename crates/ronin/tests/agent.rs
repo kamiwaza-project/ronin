@@ -2437,8 +2437,9 @@ async fn the_server_gossips_its_rpc_port_and_the_ronin_tag() {
     agent.stop().await.unwrap();
 }
 
-// req: WIRE-008 (with -bootstrap-expect above 1 the server waits to be
-// added, and only gossips its expect)
+// req: WIRE-008, API-003 (with -bootstrap-expect above 1 the server waits
+// to be added, and only gossips its expect; without a leader its status
+// route is the recorded 500 `No cluster leader`)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_expecting_peers_waits() {
     let dir = tempfile::tempdir().unwrap();
@@ -2454,7 +2455,7 @@ async fn a_server_expecting_peers_waits() {
     assert_eq!(tags["expect"], "3", "{v}");
     assert_eq!(tags.get("bootstrap"), None, "{v}");
     let leader = request(agent.http_addr, "GET", "/v1/status/leader", "").await;
-    assert_eq!(body(&leader), "\"\"");
+    assert_eq!(body(&leader), "No cluster leader");
     agent.stop().await.unwrap();
 }
 

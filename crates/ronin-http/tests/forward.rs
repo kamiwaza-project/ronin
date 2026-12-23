@@ -11,12 +11,13 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
 use common::{bytes, get, text};
-use ronin_http::forward::{ERR_NOT_FORWARDED, HEADER_FORWARDED, Local};
-use ronin_http::{Api, Forwarder, router};
+use ronin_http::forward::{ERR_NOT_FORWARDED, Forwarded, LEADER_WAIT, Local};
+use ronin_http::{Api, ClusterStatus, Forwarder, RaftServer, router};
 use ronin_rpc::{ERR_TIMED_OUT, ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE};
 use ronin_server::worker::BoxFuture;
 use ronin_state::StateStore;
@@ -137,8 +138,9 @@ async fn local_routes_are_never_forwarded() {
 }
 
 // req: WIRE-004 (a request that was forwarded once is answered where it
-// arrives, never forwarded again: a write on a server that does not lead
-// is the 500 `No cluster leader`)
+// arrives, never forwarded again: the leader's `Local::answer` marks it with
+// `Forwarded`, and a request with the mark is answered locally, a write on
+// a server that does not lead as the 500 `No cluster leader`)
 #[tokio::test]
 async fn a_forwarded_request_is_not_forwarded_again() {
     let f = leader_answers(Ok(ok(b"forwarded")));
@@ -147,34 +149,210 @@ async fn a_forwarded_request_is_not_forwarded_again() {
         forwarder: Some(Arc::clone(&f) as Arc<dyn Forwarder>),
         ..api
     };
-    let r = router(api)
+    let mut marked = Request::put("/v1/system/gc").body(Body::empty()).unwrap();
+    marked.extensions_mut().insert(Forwarded);
+    let r = router(api.clone()).oneshot(marked).await.unwrap();
+    assert_eq!(r.status(), 500);
+    assert_eq!(text(r).await, "No cluster leader");
+    assert_eq!(forwarded(&f), 0);
+    let answer = Local::new(api)
+        .answer(HttpRequest {
+            method: "PUT".into(),
+            path_and_query: "/v1/system/gc".into(),
+            ..HttpRequest::default()
+        })
+        .await;
+    assert_eq!(answer.status, 500);
+    assert_eq!(answer.body, b"No cluster leader");
+    assert_eq!(forwarded(&f), 0);
+}
+
+// req: WIRE-004 (a client's `X-Ronin-Forwarded` header is no mark: the
+// follower still forwards the request)
+#[tokio::test]
+async fn a_client_cannot_forge_the_forwarded_mark() {
+    let f = leader_answers(Ok(ok(b"forwarded")));
+    let r = router(api_with(&f))
         .oneshot(
-            Request::put("/v1/system/gc")
-                .header(HEADER_FORWARDED, "1")
+            Request::get("/v1/jobs")
+                .header("x-ronin-forwarded", "1")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(r.status(), 500);
-    assert_eq!(text(r).await, "No cluster leader");
-    assert_eq!(forwarded(&f), 0);
+    assert_eq!(text(r).await, "forwarded");
+    assert_eq!(forwarded(&f), 1);
 }
 
-// req: WIRE-004 (without a known leader the request is answered locally)
+// req: WIRE-004 (`stale` keeps only GET and HEAD on the follower: a stale
+// write is forwarded)
 #[tokio::test]
-async fn without_a_leader_nothing_is_forwarded() {
-    let f = Arc::new(Counting {
-        leader: None,
-        answer: Ok(ok(b"forwarded")),
-        seen: Mutex::default(),
-    });
-    assert_eq!(text(get(api_with(&f), "/v1/jobs").await).await, "[]");
-    assert_eq!(forwarded(&f), 0);
+async fn stale_keeps_only_reads_local() {
+    let f = leader_answers(Ok(ok(b"forwarded")));
+    let put = Request::put("/v1/system/gc?stale").body(Body::empty());
+    let r = router(api_with(&f)).oneshot(put.unwrap()).await.unwrap();
+    assert_eq!(text(r).await, "forwarded");
+    assert_eq!(forwarded(&f), 1);
+    assert_eq!(text(get(api_with(&f), "/v1/jobs?stale").await).await, "[]");
+    let head = Request::head("/v1/jobs?stale").body(Body::empty());
+    let _ = router(api_with(&f)).oneshot(head.unwrap()).await.unwrap();
+    assert_eq!(forwarded(&f), 1);
+}
+
+/// A follower that knows the leader `leader` (`None`: no leader), the same
+/// to its cluster and its forwarder, which answers `forwarded`.
+#[derive(Debug, Default)]
+struct Follower {
+    leader: Mutex<Option<String>>,
+    seen: Mutex<Vec<HttpRequest>>,
+}
+
+impl ClusterStatus for Follower {
+    fn leader(&self) -> String {
+        self.leader.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn peers(&self) -> Vec<String> {
+        self.leader.lock().unwrap().iter().cloned().collect()
+    }
+
+    fn servers(&self) -> Vec<RaftServer> {
+        Vec::new()
+    }
+
+    fn last_contact(&self) -> Duration {
+        Duration::from_millis(330_655)
+    }
+}
+
+impl Forwarder for Follower {
+    fn leader(&self) -> Option<String> {
+        self.leader.lock().unwrap().clone()
+    }
+
+    fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
+        self.seen.lock().unwrap().push(req);
+        Box::pin(std::future::ready(Ok(ok(b"forwarded"))))
+    }
+}
+
+/// A follower without a leader, and an API on it.
+fn leaderless() -> (Arc<Follower>, Api) {
+    let f = Arc::new(Follower::default());
+    let api = Api {
+        cluster: Arc::clone(&f) as Arc<dyn ClusterStatus>,
+        forwarder: Some(Arc::clone(&f) as Arc<dyn Forwarder>),
+        ..common::api(&StateStore::new())
+    };
+    (f, api)
+}
+
+/// `GET uri` on `api` and how long its answer took on tokio's clock.
+async fn timed_get(api: Api, uri: &str) -> (axum::response::Response, Duration) {
+    let started = tokio::time::Instant::now();
+    let r = get(api, uri).await;
+    (r, started.elapsed())
+}
+
+/// Asserts `r` is the recorded 500 `No cluster leader` (`noleader-*`),
+/// answered after [`LEADER_WAIT`].
+async fn no_leader(r: axum::response::Response, took: Duration) {
+    assert_eq!(r.status(), 500);
+    for name in [
+        "x-nomad-index",
+        "x-nomad-knownleader",
+        "x-nomad-lastcontact",
+    ] {
+        assert!(!r.headers().contains_key(name), "{name}");
+    }
+    assert_eq!(r.headers()["x-nomad-protocol"], "HTTP/1.1");
+    assert_eq!(text(r).await, "No cluster leader");
+    assert!(
+        (LEADER_WAIT..LEADER_WAIT + Duration::from_millis(200)).contains(&took),
+        "{took:?}"
+    );
+}
+
+// req: API-003 (a default read without a known leader waits for one up to
+// 5 s, then is the 500 `No cluster leader` without the read headers;
+// recorded `noleader-jobs`)
+#[tokio::test(start_paused = true)]
+async fn a_default_read_without_a_leader() {
+    let (f, api) = leaderless();
+    let (r, took) = timed_get(api, "/v1/jobs").await;
+    no_leader(r, took).await;
+    assert!(f.seen.lock().unwrap().is_empty());
+}
+
+// req: API-003 (a blocking read without a leader waits the 5 s, not its
+// `wait`; recorded `noleader-jobs-blocking`)
+#[tokio::test(start_paused = true)]
+async fn a_blocking_read_without_a_leader_waits_five_seconds_not_wait() {
+    for wait in ["2s", "10s"] {
+        let (_f, api) = leaderless();
+        let (r, took) = timed_get(api, &format!("/v1/jobs?index=1&wait={wait}")).await;
+        no_leader(r, took).await;
+    }
+}
+
+// req: API-003 (the status routes without a leader wait the same 5 s and
+// are the same 500, never `""`; recorded `noleader-status`)
+#[tokio::test(start_paused = true)]
+async fn status_routes_without_a_leader_answer_500() {
+    for uri in ["/v1/status/leader", "/v1/status/peers"] {
+        let (_f, api) = leaderless();
+        let (r, took) = timed_get(api, uri).await;
+        no_leader(r, took).await;
+    }
+}
+
+// req: API-003, WIRE-004 (a leader that appears within the wait is used: a
+// read is forwarded to it, a status route answered with it)
+#[tokio::test(start_paused = true)]
+async fn a_leader_appearing_within_the_wait_is_used() {
+    let (f, api) = leaderless();
+    let appear = |f: &Arc<Follower>| {
+        let f = Arc::clone(f);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            *f.leader.lock().unwrap() = Some("10.0.0.1:4647".into());
+        })
+    };
+    appear(&f);
+    let (r, took) = timed_get(api, "/v1/jobs").await;
+    assert_eq!(text(r).await, "forwarded");
+    assert!(took < LEADER_WAIT, "{took:?}");
+    assert_eq!(f.seen.lock().unwrap().len(), 1);
+    let (f, api) = leaderless();
+    appear(&f);
+    let (r, took) = timed_get(api, "/v1/status/leader").await;
+    assert_eq!(text(r).await, "\"10.0.0.1:4647\"");
+    assert!(took < LEADER_WAIT, "{took:?}");
+    assert!(f.seen.lock().unwrap().is_empty());
+}
+
+// req: API-003 (a stale read without a leader is answered at once from the
+// local state, the leader unknown, with the time since the last contact;
+// so is `agent/self`; recorded `noleader-jobs-stale`, `noleader-agent-self`)
+#[tokio::test(start_paused = true)]
+async fn a_stale_read_without_a_leader_is_answered() {
+    let (f, api) = leaderless();
+    let (r, took) = timed_get(api.clone(), "/v1/jobs?stale").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["x-nomad-knownleader"], "false");
+    assert_eq!(r.headers()["x-nomad-lastcontact"], "330655");
+    assert_eq!(text(r).await, "[]");
+    assert_eq!(took, Duration::ZERO);
+    let (r, took) = timed_get(api, "/v1/agent/self").await;
+    let me: serde_json::Value = serde_json::from_str(&text(r).await).unwrap();
+    assert_eq!(me["stats"]["raft"]["last_contact"], "5m30.655s");
+    assert_eq!(took, Duration::ZERO);
+    assert!(f.seen.lock().unwrap().is_empty());
 }
 
 // req: WIRE-004 (the forwarded request keeps method, path, query, body and
-// headers but Host, Connection and Accept-Encoding, and is marked; the
+// headers but Host, Connection and Accept-Encoding, and carries no mark; the
 // answer is compressed here as the client asks)
 #[tokio::test]
 async fn what_is_forwarded_and_what_comes_back() {
@@ -213,12 +391,7 @@ async fn what_is_forwarded_and_what_comes_back() {
     };
     assert_eq!(
         seen[0].headers,
-        pairs(&[
-            ("x-nomad-token", "t"),
-            ("x-a", "1"),
-            ("x-a", "2"),
-            ("x-ronin-forwarded", "1"),
-        ])
+        pairs(&[("x-nomad-token", "t"), ("x-a", "1"), ("x-a", "2"),])
     );
 }
 

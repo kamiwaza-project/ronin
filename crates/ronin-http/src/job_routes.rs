@@ -8,7 +8,6 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use ronin_jobspec::validate::{Problem, multierror, validate as problems_of};
 use serde_json::Value;
@@ -26,7 +25,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, HEADER_LAST_CONTACT, blocking};
+use crate::blocking::{BlockingQuery, HEADER_LAST_CONTACT, blocking, last_contact};
 use crate::jobs::{ERR_BAD_BODY, PLAN_ID_MISMATCH, submitted_job};
 use crate::query::Query;
 use crate::reads::{ReadQuery, read_index};
@@ -107,7 +106,7 @@ pub async fn revert(
     // unknown as in its body (recorded `system.json`, `sj-revert`).
     let mut r = json_read(index, false, &evaluated_answer(index, &applied, eval_id));
     r.headers_mut()
-        .insert(HEADER_LAST_CONTACT, HeaderValue::from_static("0"));
+        .insert(HEADER_LAST_CONTACT, last_contact(&api));
     Ok(r)
 }
 

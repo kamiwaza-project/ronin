@@ -235,6 +235,24 @@ impl ClusterStatus for RaftCluster {
         self.checks().into_iter().map(|c| c.server).collect()
     }
 
+    /// Zero on the leader; on another server the time since a leader's
+    /// `AppendEntries` its RPC listener accepted, or since it started if none
+    /// did (provisional).
+    fn last_contact(&self) -> Duration {
+        let metrics = self.log.raft().metrics();
+        let leads = {
+            let m = metrics.borrow();
+            m.current_leader == Some(m.id)
+        };
+        if leads {
+            return Duration::ZERO;
+        }
+        self.log
+            .heard()
+            .since()
+            .unwrap_or_else(|| self.started.elapsed())
+    }
+
     fn raft_stats(&self) -> BoxFuture<'_, Option<RaftStats>> {
         Box::pin(async move {
             let committed = self

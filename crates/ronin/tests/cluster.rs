@@ -1407,11 +1407,10 @@ async fn a_consistent_read_on_a_follower_is_answered_by_the_leader() {
     stop_all(agents).await;
 }
 
-// req: WIRE-004 (a request that was forwarded once is never forwarded
-// again: a server that does not lead answers a write with `No cluster
-// leader`)
+// req: WIRE-004 (a client's `X-Ronin-Forwarded` header is no mark: a
+// follower forwards the write, and the leader applies it)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_forwarded_request_is_not_forwarded_again() {
+async fn a_client_cannot_forge_the_forwarded_mark() {
     let (_dirs, agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
     let r = request_with(
@@ -1419,13 +1418,38 @@ async fn a_forwarded_request_is_not_forwarded_again() {
         "PUT",
         "/v1/jobs",
         "X-Ronin-Forwarded: 1\r\n",
-        &register_body("looped"),
+        &register_body("forged"),
     )
     .await;
-    assert_eq!(status(&r), 500, "{r}");
-    assert!(r.ends_with("No cluster leader"), "{r}");
-    let r = request(agents[leader].http_addr, "GET", "/v1/job/looped", "").await;
-    assert_eq!(status(&r), 404, "{r}");
+    assert_eq!(status(&r), 200, "{r}");
+    let r = request(agents[leader].http_addr, "GET", "/v1/job/forged", "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    stop_all(agents).await;
+}
+
+// req: API-003, WIRE-004 (a follower's stale read carries the milliseconds
+// since the leader last contacted it, its agent/self the same as a Go
+// duration; a forwarded or leader-served read carries 0)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_reports_its_last_contact() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let contact = |r: &str| -> u64 { header(r, "x-nomad-lastcontact").parse().unwrap() };
+    let r = request(agents[f].http_addr, "GET", "/v1/jobs?stale", "").await;
+    assert!(contact(&r) < 1000, "{r}");
+    let r = request(agents[f].http_addr, "GET", "/v1/jobs", "").await;
+    assert_eq!(contact(&r), 0, "{r}");
+    let r = request(agents[leader].http_addr, "GET", "/v1/jobs?stale", "").await;
+    assert_eq!(contact(&r), 0, "{r}");
+    let me = json_at(&agents[f], "/v1/agent/self").await;
+    let text = me["stats"]["raft"]["last_contact"].as_str().unwrap();
+    // Some time always passed since the last contact: never the leader's `0`.
+    assert_ne!(text, "0");
+    assert!(
+        ronin_structs::duration::parse_go(text).is_some_and(|d| d < Duration::from_secs(1)),
+        "{text}"
+    );
     stop_all(agents).await;
 }
 
@@ -1746,7 +1770,7 @@ async fn mute_voter(agents: &[Agent], leader: usize, id: Uuid) -> MuteVoter {
     .await
     .unwrap();
     let stop = CancellationToken::new();
-    let served = serve_rpc(listener, log.raft().clone(), Mute, stop.clone());
+    let served = serve_rpc(listener, &log, Mute, stop.clone());
     let pool = raw_pool("mute.global", tags(id, "global", Some(1), addr.port())).await;
     pool.join(&[agents[leader].serf_addr().to_string()])
         .await

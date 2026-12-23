@@ -52,6 +52,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::entry::{Proposal, encode};
+use super::listener::Heard;
 use super::machine::{Machine, MachineError, TypeConfig, Waiters};
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
@@ -159,6 +160,7 @@ pub struct RaftLog {
     node: u64,
     deps: LogDeps,
     contacts: Contacts,
+    heard: Heard,
     halt: watch::Sender<Option<String>>,
     /// Held by the restore that runs, and by an outbox batch.
     restoring: Arc<tokio::sync::Mutex<()>>,
@@ -233,6 +235,7 @@ impl RaftLog {
             node: cfg.node,
             deps,
             contacts: cfg.contacts,
+            heard: Heard::default(),
             halt,
             restoring: Arc::default(),
         };
@@ -243,6 +246,13 @@ impl RaftLog {
     #[must_use]
     pub fn contacts(&self) -> &Contacts {
         &self.contacts
+    }
+
+    /// When a leader last contacted this server, as its RPC listener notes
+    /// it.
+    #[must_use]
+    pub fn heard(&self) -> &Heard {
+        &self.heard
     }
 
     /// The Raft group's handle, for membership and metrics.
