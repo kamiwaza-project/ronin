@@ -105,6 +105,7 @@
 - **Q3. Gossip.**
   - Tag `ronin_group=<32 hex>`, announced once the ID is known (with `ronin_raft`).
   - `eligible` also requires: the candidate's group is unknown, or ours is unknown, or they are equal.
+  - While our own ID is unknown, a leader adds no server that gossips a `ronin_group` and is not a member yet. Otherwise it could add another group's server and then take that group's ID (Q1).
   - A server of another group is warned about once: `cluster: ignoring server <name>: Raft group <hex> is not ours`.
 - **Q4. The guard.**
   - `up` = `me` plus every voter whose autopilot health is healthy, from the same rows `RaftCluster::checks` uses. IDs are distinct.
