@@ -144,7 +144,9 @@ pub struct Reconcile {
 /// while the voters that are candidates at their entry's address are a
 /// majority of `voters`: the change commits without it (plan Q8). That
 /// includes `me`, last: a leader that came back on a new address and won
-/// an election removes itself, and the next leader adds it back.
+/// an election removes itself, and the next leader adds it back; it still
+/// leads the old configuration, so the others at their address need only
+/// be half of `voters`.
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
@@ -161,8 +163,17 @@ pub fn plan_reconcile(
         .iter()
         .filter(|c| voters.contains(&c.0) && !moved(c))
         .count();
-    // shortcut: a single voter never removes itself, so its stale own address stays
-    // until a second server joins; fix it when a lone server can move (R2c)
+    // A moved leader still leads the old configuration: only the new one,
+    // without it, needs a majority of the others.
+    // shortcut: only a single-voter group keeps its stale own address, until a second
+    // server joins; fix it when a lone server can move (R2c)
+    let enough = |id: u64| {
+        if id == me {
+            reachable * 2 >= voters.len()
+        } else {
+            reachable * 2 > voters.len()
+        }
+    };
     let mut plan = Reconcile {
         add: candidates
             .iter()
@@ -182,8 +193,7 @@ pub fn plan_reconcile(
             .collect(),
         readdress: candidates
             .iter()
-            .filter(|c| !held.contains(&c.0) && moved(c))
-            .filter(|_| reachable * 2 > voters.len())
+            .filter(|c| !held.contains(&c.0) && moved(c) && enough(c.0))
             .cloned()
             .collect(),
     };

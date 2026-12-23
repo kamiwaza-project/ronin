@@ -406,6 +406,21 @@ fn a_moved_leader_removes_itself() {
     );
 }
 
+// req: RFT-004 (a moved leader of two voters removes itself: it still
+// leads the old configuration, and the follower is the new one's majority)
+#[test]
+fn a_moved_leader_of_two_voters_removes_itself() {
+    let none = BTreeSet::new();
+    let two = members(&[1, 2]);
+    let cands = [(1, node(10)), (2, node(2))];
+    let plan = plan_reconcile(&two, &BTreeSet::from([1, 2]), &none, &cands, &[], &none, 1);
+    assert_eq!(plan.readdress, [(1, node(10))]);
+    // Another moved voter of two is no majority without it.
+    let cands = [(1, node(1)), (2, node(20))];
+    let plan = plan_reconcile(&two, &BTreeSet::from([1, 2]), &none, &cands, &[], &none, 1);
+    assert_eq!(plan.readdress, []);
+}
+
 // req: RFT-004 (a moved leader stays while removing itself would leave no
 // voter majority; a single voter never removes itself)
 #[test]
