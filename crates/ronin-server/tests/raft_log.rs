@@ -18,7 +18,9 @@ use std::time::Duration;
 use kiyome_core::Env;
 use kiyome_raft::network::StreamNetworkFactory;
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
-use kiyome_raft::openraft::raft::{VoteRequest, VoteResponse};
+use kiyome_raft::openraft::raft::{
+    AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse,
+};
 use kiyome_raft::openraft::{BasicNode, Raft, ServerState, Vote};
 use kiyome_rpc::{Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
@@ -421,6 +423,30 @@ async fn a_follower_notes_its_leaders_contact() {
         let since = servers[f].log.heard().since().unwrap();
         assert!(since < Duration::from_millis(250), "{since:?}");
     }
+}
+
+// req: RFT-002 (neither a Vote nor an AppendEntries of an older vote is a
+// leader's contact)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_an_accepted_append_is_a_leaders_contact() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    ask(&s.addr).await.expect("a vote reply");
+    let mut client = StreamNetworkFactory::<TypeConfig, _>::new(RpcConnector::default())
+        .new_client(1, &BasicNode::new(&s.addr))
+        .await;
+    let request = AppendEntriesRequest {
+        vote: Vote::new_committed(0, 9),
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    let answered = client.append_entries(request, RPCOption::new(WAIT)).await;
+    assert!(
+        matches!(answered, Ok(AppendEntriesResponse::HigherVote(_))),
+        "{answered:?}"
+    );
+    assert_eq!(s.log.heard().since(), None);
 }
 
 // req: RFT-002, RFT-003 (every server applies the same writes over the RPC

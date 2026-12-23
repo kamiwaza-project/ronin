@@ -29,7 +29,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kiyome_raft::network::{self, Request, Response};
+use kiyome_raft::network::{self, Response};
 use kiyome_raft::openraft::Raft;
 use kiyome_raft::openraft::raft::AppendEntriesResponse;
 use kiyome_rpc::{
@@ -265,7 +265,14 @@ impl<R> Serve<R> {
                 }
             }
         }
-        answer_raft(&self.raft, &self.heard, io).await
+        network::serve_with(&self.raft, io, |response| {
+            if let Response::Append(Ok(a)) = response
+                && !matches!(a, AppendEntriesResponse::HigherVote(_))
+            {
+                self.heard.touch();
+            }
+        })
+        .await
     }
 }
 
@@ -287,28 +294,4 @@ impl Heard {
     fn touch(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
-}
-
-/// Answers one Raft request on `io` as `kiyome_raft::network::serve` does,
-/// noting in `heard` an `AppendEntries` whose vote `raft` accepted.
-async fn answer_raft(
-    raft: &Raft<TypeConfig>,
-    heard: &Heard,
-    mut io: impl AsyncRead + AsyncWrite + Unpin,
-) -> std::io::Result<()> {
-    let response: Response<TypeConfig> = match network::read_frame(&mut io).await? {
-        Request::Append(rpc) => {
-            let answer = raft.append_entries(rpc).await;
-            if answer
-                .as_ref()
-                .is_ok_and(|a| !matches!(a, AppendEntriesResponse::HigherVote(_)))
-            {
-                heard.touch();
-            }
-            Response::Append(answer)
-        }
-        Request::Vote(rpc) => Response::Vote(raft.vote(rpc).await),
-        Request::Snapshot(rpc) => Response::Snapshot(raft.install_snapshot(rpc).await),
-    };
-    network::write_frame(&mut io, &response).await
 }
