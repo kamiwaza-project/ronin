@@ -113,6 +113,12 @@ fn connection(stream: TcpStream, state: &Mutex<State>) {
         }
         let mut words = line.split_whitespace();
         let method = words.next().unwrap_or_default().to_owned();
+        // A stray connection, such as a Raft peer of a cluster test dialing
+        // a port the OS gave this server again, is no request.
+        if !["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"].contains(&method.as_str())
+        {
+            return;
+        }
         let target = words.next().unwrap_or_default();
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let (mut length, mut close) = (0, false);

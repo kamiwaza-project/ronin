@@ -1092,23 +1092,52 @@ pub(crate) fn cell(item: &Value, key: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{TcpListener, TcpStream};
+
+    /// The methods a request line may start with.
+    const METHODS: [&[u8]; 7] = [
+        b"GET ",
+        b"HEAD ",
+        b"POST ",
+        b"PUT ",
+        b"DELETE ",
+        b"OPTIONS ",
+        b"PATCH ",
+    ];
+
+    /// Reads the request head off `stream`; false for a stray connection
+    /// that starts no HTTP request, such as a Raft peer of a cluster test
+    /// dialing a port the OS gave this server again.
+    fn read_head(stream: &TcpStream) -> bool {
+        // A stray that sends too little is dropped, not waited on.
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let mut reader = BufReader::new(stream);
+        let mut word = Vec::new();
+        // A read error leaves no method and a space in `word`.
+        let _ = (&mut reader).take(8).read_until(b' ', &mut word);
+        let http = METHODS.contains(&word.as_slice());
+        let mut line = Vec::new();
+        while http && reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 2) {
+            line.clear();
+        }
+        http
+    }
 
     /// Answers one request per body with 200 and the body; returns the
     /// address. A body may start with a status line (`HTTP/1.1 500 x`).
+    /// A stray connection takes no body.
     pub(crate) fn serve(bodies: Vec<&'static str>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for body in bodies {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap() > 2 {
-                    line.clear();
-                }
-                let mut stream = stream;
+                let mut stream = loop {
+                    let (stream, _) = listener.accept().unwrap();
+                    if read_head(&stream) {
+                        break stream;
+                    }
+                };
                 let (status, body) = body
                     .strip_prefix("HTTP/1.1 ")
                     .and_then(|b| b.split_once("\r\n"))
@@ -1125,6 +1154,27 @@ pub(crate) mod tests {
             }
         });
         addr
+    }
+
+    // req: CLI-002 (the fake server drops a stray binary connection, or one
+    // that sends nothing, without a panic and without taking a body)
+    #[test]
+    fn a_stray_connection_takes_no_body() {
+        let addr = serve(vec!["ok"]);
+        let host = addr.trim_start_matches("http://");
+        let mut stray = TcpStream::connect(host).unwrap();
+        stray
+            .write_all(&[0x52, 0x82, 0xa3, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04])
+            .unwrap();
+        drop(TcpStream::connect(host).unwrap());
+        let mut client = TcpStream::connect(host).unwrap();
+        client
+            .write_all(b"GET /v1/x HTTP/1.1\r\nhost: x\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(answer.ends_with("\r\n\r\nok"), "{answer}");
     }
 
     fn job_list(body: &'static str, out: &mut dyn Write) -> (u8, String) {
