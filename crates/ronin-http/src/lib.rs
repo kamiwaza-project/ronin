@@ -361,7 +361,7 @@ pub trait Forwarder: Send + Sync + Debug {
 /// named by its Raft ID; the error is the text of the 500.
 pub trait ClusterControl: Send + Sync + Debug {
     /// Removes server `raft_id`, a voter or a learner; a voter only while
-    /// that leaves a healthy majority (raft safety plan Q4).
+    /// that can commit (raft safety plan Q4).
     fn remove(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>>;
     /// Asks voter `raft_id` to start an election, then completes once it
     /// leads.

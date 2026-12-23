@@ -44,8 +44,9 @@
 //!   safe, learners that left, failed or never catch up; never one the
 //!   reconcile just changed.
 //! - **Guard.** A change of the voters needs a majority of the old and of
-//!   the new ones to commit. None starts while the servers known healthy
-//!   are not both (raft safety plan Q4), here or by the operator.
+//!   the new ones to commit. None starts while the servers that answer
+//!   Raft are not both (raft safety plan Q4), here or by the operator; it
+//!   is judged again right before each change starts.
 //! - **Bound.** Each change, and the group's naming, runs on a task of its
 //!   own, and a tick waits for it at most [`CHANGE_TIMEOUT`]. One that takes
 //!   longer goes on, and no other starts until it ends (raft safety plan
@@ -81,10 +82,10 @@ use tokio_util::sync::CancellationToken;
 mod plan;
 
 pub use plan::{
-    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates, foreign,
-    formed_group, name_group, other_groups, plan_cleanup, plan_reconcile,
+    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, Refused, bootstrapper, candidates,
+    foreign, formed_group, name_group, other_groups, plan_cleanup, plan_reconcile,
 };
-use plan::{commits, id_of, up, voters, without};
+use plan::{commits, id_of, may_remove, up, with, without};
 
 /// How often the pool is looked at (plan Q9, Q10).
 const TICK: Duration = Duration::from_secs(1);
@@ -107,7 +108,10 @@ struct Reported {
     groups: BTreeSet<String>,
     joined: BTreeSet<String>,
     waiting: BTreeSet<u64>,
+    refused: BTreeSet<u64>,
     failed: BTreeSet<u64>,
+    /// The term it leads, if any.
+    term: Leadership,
     /// The peer, what is done to it, and the task that does it.
     pending: Option<(u64, &'static str, JoinHandle<anyhow::Result<()>>)>,
 }
@@ -158,6 +162,33 @@ impl Reported {
             .collect()
     }
 
+    /// The lines for the changes the guard `refused`, not reported yet: one
+    /// per server (raft safety plan Q4).
+    fn refused_lines(&mut self, refused: Refused) -> Vec<String> {
+        refused
+            .into_iter()
+            .filter(|(id, _)| self.refused.insert(*id))
+            .map(|(id, what)| {
+                // A readdress and a cleanup are removals too.
+                let what = if what == "promoting" {
+                    what
+                } else {
+                    "removing"
+                };
+                format!("cluster: not {what} server {id}: no healthy majority would remain")
+            })
+            .collect()
+    }
+
+    /// Notes the `term` this server leads now. A change of another one is
+    /// forgotten: Raft may never answer it, and no other would start.
+    fn lead(&mut self, term: Leadership) {
+        if self.term != term {
+            self.term = term;
+            self.pending = None;
+        }
+    }
+
     /// The line that reports `what` for `peer` failing: the first failure
     /// only, until it succeeds.
     fn outcome(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) -> Option<String> {
@@ -174,6 +205,22 @@ impl Reported {
     /// Prints [`Self::outcome`]'s line, if any.
     fn report(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) {
         self.outcome(peer, what, result).inspect(say);
+    }
+
+    /// [`Self::change`] if the guard, judged just now, is `ok`; else says
+    /// that `peer` is refused.
+    async fn guarded(
+        &mut self,
+        ok: bool,
+        peer: u64,
+        what: &'static str,
+        change: BoxFuture<'static, anyhow::Result<()>>,
+    ) {
+        if ok {
+            self.change(peer, what, change).await;
+        } else {
+            self.refused_lines(vec![(peer, what)]).iter().for_each(say);
+        }
     }
 
     /// Runs `change`, which does `what` to `peer`, on a task of its own, waits
@@ -280,7 +327,9 @@ async fn tend(
             let done = pool.set_tags(&tags).await.map_err(anyhow::Error::from);
             reported.report(me, "announcing", done);
         }
-        if leadership.borrow().is_some() {
+        let term = *leadership.borrow();
+        reported.lead(term);
+        if term.is_some() {
             // A group of R2b has no ID yet, unless this server lost it
             // (raft safety plan Q1).
             if log.group().get().is_none() {
@@ -296,11 +345,7 @@ async fn tend(
                 }
             }
             reconcile((log, cluster), &servers, (region, hold), me, &mut reported).await;
-            continue;
-        }
-        // Raft may never answer a change it lost its lead over.
-        reported.pending = None;
-        if expect > 0 && initialized == Some(false) {
+        } else if expect > 0 && initialized == Some(false) {
             let cands = candidates(&servers, region, group.as_deref());
             let formed = formed_group(&servers, region, group.as_deref());
             if let Some(members) = bootstrapper(&cands, me, expect, formed) {
@@ -343,6 +388,22 @@ fn members(m: &RaftMetrics<u64, BasicNode>) -> BTreeMap<u64, BasicNode> {
         .collect()
 }
 
+/// What a change of the voters is judged by right now (raft safety plan
+/// Q4): the last set of voters of `raft`, from which openraft builds the
+/// next one, also when an earlier leader left a joint configuration behind;
+/// and the servers that are up for leader `me`.
+fn footing(
+    raft: &Raft<TypeConfig>,
+    cluster: &RaftCluster,
+    me: u64,
+) -> (BTreeSet<u64>, BTreeSet<u64>) {
+    let up = up(&cluster.checks(), me);
+    let metrics = raft.metrics();
+    let m = metrics.borrow();
+    let configs = m.membership_config.membership().get_joint_config();
+    (configs.last().cloned().unwrap_or_default(), up)
+}
+
 /// One reconcile of the leader `me` (plan Q10) in `region`, adding none of
 /// the IDs `hold` holds back, then the cleanup of dead servers by the
 /// `cluster`'s health (plan Q12).
@@ -361,14 +422,14 @@ async fn reconcile(
         say(&line);
     }
     let raft = log.raft();
-    let up = up(&cluster.checks(), me);
-    let (nodes, voters, caught_up) = {
+    let (_, up) = footing(raft, cluster, me);
+    let (nodes, configs, caught_up) = {
         let metrics = raft.metrics();
         let m = metrics.borrow();
         let members = m.membership_config.membership();
         let nodes: BTreeMap<u64, BasicNode> =
             members.nodes().map(|(id, n)| (*id, n.clone())).collect();
-        let voters: BTreeSet<u64> = members.voter_ids().collect();
+        let configs = members.get_joint_config().clone();
         // A learner caught up once it holds the latest membership entry: a
         // check that never waits, so a slow learner is left alone until then.
         let caught_up: BTreeSet<u64> = nodes
@@ -376,8 +437,9 @@ async fn reconcile(
             .copied()
             .filter(|id| replicated(&m, *id) >= *m.membership_config.log_id())
             .collect();
-        (nodes, voters, caught_up)
+        (nodes, configs, caught_up)
     };
+    let voters: BTreeSet<u64> = configs.iter().flatten().copied().collect();
     let left: Vec<u64> = servers
         .iter()
         .filter(|(m, _)| m.status == MemberStatus::Left)
@@ -391,9 +453,9 @@ async fn reconcile(
         hold.observe(nodes.clone(), &cands, Instant::now());
         hold.held(Instant::now())
     };
-    let mut plan = plan_reconcile(
+    let (mut plan, refused) = plan_reconcile(
         &nodes,
-        &voters,
+        &configs,
         &caught_up,
         &cands,
         &left,
@@ -402,6 +464,7 @@ async fn reconcile(
     );
     let joined = plan.withhold_joined(servers, region, group.as_deref());
     reported.joined_lines(joined).iter().for_each(say);
+    reported.refused_lines(refused).iter().for_each(say);
     let touched = plan.ids();
     // Each change is one membership entry; a node already in the membership
     // is never added again, since every entry restarts all replication.
@@ -412,18 +475,26 @@ async fn reconcile(
     }
     for id in plan.promote {
         let voter = ChangeMembers::AddVoterIds(BTreeSet::from([id]));
-        reported.change(id, "promoting", changed(raft, voter)).await;
+        let (last, up) = footing(raft, cluster, me);
+        let ok = commits(&last, &with(&last, id), &up);
+        let promoted = changed(raft, voter);
+        reported.guarded(ok, id, "promoting", promoted).await;
     }
     for id in plan.remove {
+        let (last, up) = footing(raft, cluster, me);
+        let ok = may_remove(true, &last, id, &up);
         let gone = changed(raft, removal(true, id));
-        reported.change(id, "removing", gone).await;
+        reported.guarded(ok, id, "removing", gone).await;
     }
     // openraft keeps a member's address: it leaves and comes back as a
     // learner, which the promote step makes a voter again. Should the add
     // fail, the next tick adds it as a candidate that is no member. The
     // leader itself only leaves: it no longer leads, the next leader adds it.
     for (id, node) in plan.readdress {
-        let gone = changed(raft, removal(voters.contains(&id), id));
+        let voter = voters.contains(&id);
+        let (last, up) = footing(raft, cluster, me);
+        let ok = may_remove(voter, &last, id, &up);
+        let gone = changed(raft, removal(voter, id));
         let raft = raft.clone();
         let moved = async move {
             gone.await?;
@@ -432,15 +503,23 @@ async fn reconcile(
             }
             Ok(())
         };
-        reported.change(id, "readdressing", Box::pin(moved)).await;
+        reported
+            .guarded(ok, id, "readdressing", Box::pin(moved))
+            .await;
     }
     let state = log.reader().snapshot();
     let cfg = state
         .autopilot_config()
         .map_or_else(AutopilotConfig::default, |c| **c);
-    for id in plan_cleanup(&cluster.checks(), &cfg, &touched, me) {
-        let gone = changed(raft, removal(voters.contains(&id), id));
-        reported.change(id, "removing dead", gone).await;
+    let (last, _) = footing(raft, cluster, me);
+    let (dead, refused) = plan_cleanup((&cluster.checks(), &last), &cfg, &touched, me);
+    reported.refused_lines(refused).iter().for_each(say);
+    for id in dead {
+        let voter = voters.contains(&id);
+        let (last, up) = footing(raft, cluster, me);
+        let ok = may_remove(voter, &last, id, &up);
+        let gone = changed(raft, removal(voter, id));
+        reported.guarded(ok, id, "removing dead", gone).await;
     }
 }
 
@@ -484,7 +563,7 @@ fn text(e: impl std::fmt::Display) -> String {
 pub struct RaftControl {
     /// The log whose membership changes.
     pub log: Arc<RaftLog>,
-    /// The health of its members.
+    /// Its members, with their last Raft contact.
     pub cluster: Arc<RaftCluster>,
     /// The RPC session pool to the other servers.
     pub pool: Arc<Pool<TokioNet>>,
@@ -501,10 +580,10 @@ impl ClusterControl for RaftControl {
             let raft = self.log.raft();
             let me = raft.metrics().borrow().id;
             let checks = self.cluster.checks();
-            let voters = voters(&checks);
+            let (last, up) = footing(raft, &self.cluster, me);
             let voter = checks.iter().find(|c| c.node == raft_id && c.server.voter);
             if let Some(c) = voter
-                && !commits(&voters, &without(&voters, raft_id), &up(&checks, me))
+                && !commits(&last, &without(&last, raft_id), &up)
             {
                 let id = &c.server.id;
                 return Err(format!("removing {id} would leave no healthy majority"));
@@ -710,12 +789,52 @@ mod tests {
         assert_eq!(r.failed, BTreeSet::from([7]));
         // It commits after all: the next change starts, and 7 may be
         // reported again.
+        r.lead(None);
+        assert!(r.pending.is_some(), "the same leadership");
         commit.send(()).unwrap();
         tokio::task::yield_now().await;
         r.change(8, "adding", Box::pin(async { anyhow::bail!("no") }))
             .await;
         assert_eq!(r.failed, BTreeSet::from([8]));
         assert!(r.pending.is_none());
+    }
+
+    // req: RFT-004 (raft safety Q5: a change still under way when the
+    // leadership ends, even for less than a tick, is forgotten: Raft may
+    // never answer it, and the new term's changes start)
+    #[tokio::test(start_paused = true)]
+    async fn a_new_term_forgets_the_stuck_change() {
+        let mut r = Reported::default();
+        r.lead(Some(3));
+        r.change(7, "adding", Box::pin(std::future::pending()))
+            .await;
+        r.lead(Some(3));
+        assert!(r.pending.is_some());
+        r.lead(Some(5));
+        assert!(r.pending.is_none());
+    }
+
+    // req: RFT-004 (raft safety Q4: a change the guard refuses does not
+    // start, and is reported once per server)
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_change_does_not_start() {
+        let mut r = Reported::default();
+        let line =
+            |what, id| format!("cluster: not {what} server {id}: no healthy majority would remain");
+        let first = r.refused_lines(vec![(7, "removing"), (8, "promoting")]);
+        assert_eq!(first, [line("removing", 7), line("promoting", 8)]);
+        let second = r.refused_lines(vec![(7, "removing"), (9, "readdressing")]);
+        assert_eq!(second, [line("removing", 9)]);
+        let start = tokio::time::Instant::now();
+        for (id, what) in [(4, "promoting"), (5, "removing dead")] {
+            r.guarded(false, id, what, Box::pin(std::future::pending()))
+                .await;
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(r.refused, BTreeSet::from([4, 5, 7, 8, 9]));
+        r.guarded(true, 5, "removing", Box::pin(std::future::pending()))
+            .await;
+        assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
     }
 
     // req: RFT-004 (a failed membership change is reported once per peer,

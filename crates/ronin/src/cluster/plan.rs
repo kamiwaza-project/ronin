@@ -177,6 +177,8 @@ impl Reconcile {
     /// group, unless they gossip `group`, our own; their names, for the
     /// warning. Only a server without a Raft log yet is of no group: it
     /// gossips neither `ronin_group` nor `ronin_raft` (raft safety plan Q3).
+    /// Without a `group` nothing is readdressed either: the member removed
+    /// would be such a server, and never added again.
     pub fn withhold_joined(
         &mut self,
         servers: &[(SerfMember, ServerTags)],
@@ -194,6 +196,7 @@ impl Reconcile {
             names.extend(same.filter(|(_, t)| joined(t)).map(|(m, _)| m.name.clone()));
             names.len() == kept
         });
+        self.readdress.retain(|_| group.is_some());
         names
     }
 
@@ -214,23 +217,40 @@ pub(crate) fn commits(old: &BTreeSet<u64>, new: &BTreeSet<u64>, up: &BTreeSet<u6
     majority(old) && majority(new)
 }
 
-/// The servers that count as up for leader `me`: the healthy ones of its
-/// `checks`, and always itself, also when its own address moved.
-pub(super) fn up(checks: &[Check], me: u64) -> BTreeSet<u64> {
-    let healthy = checks.iter().filter(|c| c.server.healthy);
-    healthy.map(|c| c.node).chain([me]).collect()
-}
+/// How lately a server must have answered a Raft request to count as up
+/// (raft safety plan Q4, provisional).
+pub(super) const UP_WITHIN: Duration = Duration::from_secs(2);
 
-/// The voters among `checks`.
-pub(super) fn voters(checks: &[Check]) -> BTreeSet<u64> {
-    let voters = checks.iter().filter(|c| c.server.voter);
-    voters.map(|c| c.node).collect()
+/// The servers that count as up for leader `me`: the members, voters or
+/// learners, that answered a Raft request within [`UP_WITHIN`], and always
+/// itself, also when its own address moved. Neither gossip nor autopilot's
+/// health decides whether a change can commit: a server that leaves still
+/// answers for a moment.
+pub(super) fn up(checks: &[Check], me: u64) -> BTreeSet<u64> {
+    let answers = |c: &&Check| c.server.last_contact.is_some_and(|t| t <= UP_WITHIN);
+    let answering = checks.iter().filter(answers).map(|c| c.node);
+    answering.chain([me]).collect()
 }
 
 /// `voters` without `id`.
 pub(super) fn without(voters: &BTreeSet<u64>, id: u64) -> BTreeSet<u64> {
     voters.iter().copied().filter(|v| *v != id).collect()
 }
+
+/// `voters` with `id`.
+pub(super) fn with(voters: &BTreeSet<u64>, id: u64) -> BTreeSet<u64> {
+    voters.iter().copied().chain([id]).collect()
+}
+
+/// Whether `id` may be removed now, `last` being the voters openraft starts
+/// from: a `voter` only if that [`commits`], a learner always, for it makes
+/// no joint change.
+pub(super) fn may_remove(voter: bool, last: &BTreeSet<u64>, id: u64, up: &BTreeSet<u64>) -> bool {
+    !voter || commits(last, &without(last, id), up)
+}
+
+/// The changes the guard refused: the server, and what was not done to it.
+pub type Refused = Vec<(u64, &'static str)>;
 
 /// What leader `me` changes in the membership: it adds the `candidates`
 /// that are no member of `nodes` (voters and learners) and not `held`
@@ -245,17 +265,21 @@ pub(super) fn without(voters: &BTreeSet<u64>, id: u64) -> BTreeSet<u64> {
 ///
 /// Every change but an add is planned only if it [`commits`] with the
 /// servers `up`, judged against the voters the earlier ones leave (raft
-/// safety plan Q4).
+/// safety plan Q4); the others are returned as refused. The voters are
+/// those of any set of `configs`, the joint configuration; openraft makes
+/// the next one from the last set, so that is where the judging starts. One
+/// that moved is not up: it answered at an address it no longer has.
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
-    voters: &BTreeSet<u64>,
+    configs: &[BTreeSet<u64>],
     caught_up: &BTreeSet<u64>,
     candidates: &[(u64, BasicNode)],
     left: &[u64],
     held: &BTreeSet<u64>,
     (up, me): (&BTreeSet<u64>, u64),
-) -> Reconcile {
+) -> (Reconcile, Refused) {
+    let voters: BTreeSet<u64> = configs.iter().flatten().copied().collect();
     let candidate = |id: &u64| candidates.iter().any(|(c, _)| c == id);
     let moved = |(id, node): &(u64, BasicNode)| nodes.get(id).is_some_and(|n| n.addr != node.addr);
     // Alive at two addresses: each tick would move it to the other one.
@@ -264,12 +288,18 @@ pub fn plan_reconcile(
             .iter()
             .any(|(c, n)| c == id && n.addr != node.addr)
     };
-    let mut current = voters.clone();
-    let mut passes = |new: fn(&BTreeSet<u64>, u64) -> BTreeSet<u64>, id: u64| {
+    let away = |id: u64| candidates.iter().any(|c| c.0 == id && moved(c));
+    let up = up.iter().copied().filter(|id| *id == me || !away(*id));
+    let up: BTreeSet<u64> = up.collect();
+    let mut current = configs.last().cloned().unwrap_or_default();
+    let mut refused = Refused::new();
+    let mut passes = |what, new: fn(&BTreeSet<u64>, u64) -> BTreeSet<u64>, id: u64| {
         let new = new(&current, id);
-        let ok = commits(&current, &new, up);
+        let ok = commits(&current, &new, &up);
         if ok {
             current = new;
+        } else {
+            refused.push((id, what));
         }
         ok
     };
@@ -283,13 +313,13 @@ pub fn plan_reconcile(
         .filter(|c| !moved(c))
         .map(|(id, _)| *id)
         .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
-        .filter(|id| passes(|v, id| v.iter().copied().chain([id]).collect(), *id))
+        .filter(|id| passes("promoting", with, *id))
         .collect();
     let remove = left
         .iter()
         .copied()
         .filter(|id| *id != me && voters.contains(id) && !candidate(id))
-        .filter(|id| passes(without, *id))
+        .filter(|id| passes("removing", without, *id))
         .collect();
     // shortcut: only a single-voter group keeps its stale own address, until a second
     // server joins; fix it when a lone server can move (R2d)
@@ -300,13 +330,14 @@ pub fn plan_reconcile(
         .collect();
     // Removing itself ends its lead: the others first.
     readdress.sort_by_key(|(id, _)| *id == me);
-    readdress.retain(|(id, _)| passes(without, *id));
-    Reconcile {
+    readdress.retain(|(id, _)| passes("removing", without, *id));
+    let plan = Reconcile {
         add,
         promote,
         remove,
         readdress,
-    }
+    };
+    (plan, refused)
 }
 
 /// How long a server removed while it was a candidate stays out (plan
@@ -374,23 +405,28 @@ impl HoldBack {
 pub const LEARNER_GIVE_UP: Duration = Duration::from_secs(300);
 
 /// The members leader `me` removes as dead under `cfg` (plan Q12), from
-/// their `checks`; none with `CleanupDeadServers` off, never `me`, never
-/// one this tick's reconcile `touched` ([`Reconcile::ids`]). A voter goes
-/// when its gossip status is `failed`, or `none` once gossip pruned or
-/// reaped it (raft safety plan Q6), and it has been unhealthy for longer
-/// than `ServerStabilizationTime`, only while the voters left are at least
-/// `max(MinQuorum, 1)` and its removal [`commits`]. Each removal counts the
-/// voters the earlier ones left. A learner goes when it `left` or `failed`,
-/// or has been unhealthy for longer than [`LEARNER_GIVE_UP`].
+/// their `checks`, and those the guard refused; none with
+/// `CleanupDeadServers` off, never `me`, never one this tick's reconcile
+/// `touched` ([`Reconcile::ids`]). A voter goes when its gossip status is
+/// `failed`, or `none` once gossip pruned or reaped it, and it has been
+/// unhealthy for longer than `ServerStabilizationTime`, but never while it
+/// is [`up`]: this server's gossip may know less than Raft does (raft
+/// safety plan Q6). The voters left must be at least `max(MinQuorum, 1)`,
+/// and the removal must pass [`commits`], with the healthy servers (`me`
+/// included) as well as with those that are up. The voters are judged from
+/// `last`, the set openraft starts from, and each removal counts those the
+/// earlier ones left. A learner goes when it `left` or `failed`, or has
+/// been unhealthy for longer than [`LEARNER_GIVE_UP`].
 #[must_use]
 pub fn plan_cleanup(
-    checks: &[Check],
+    (checks, last): (&[Check], &BTreeSet<u64>),
     cfg: &AutopilotConfig,
     touched: &BTreeSet<u64>,
     me: u64,
-) -> Vec<u64> {
+) -> (Vec<u64>, Refused) {
+    let (mut gone, mut refused) = (Vec::new(), Refused::new());
     if !cfg.cleanup_dead_servers {
-        return Vec::new();
+        return (gone, refused);
     }
     let stabilization =
         Duration::from_nanos(u64::try_from(cfg.server_stabilization_time).unwrap_or(0));
@@ -398,9 +434,10 @@ pub fn plan_cleanup(
     let removable = checks
         .iter()
         .filter(|c| c.node != me && !touched.contains(&c.node));
-    let mut voters = voters(checks);
+    let mut voters = last.clone();
+    let healthy = checks.iter().filter(|c| c.server.healthy);
+    let healthy = healthy.map(|c| c.node).chain([me]).collect();
     let up = up(checks, me);
-    let mut gone = Vec::new();
     for c in removable {
         let status = c.server.serf_status.as_str();
         if !c.server.voter {
@@ -409,16 +446,19 @@ pub fn plan_cleanup(
             }
             continue;
         }
-        if !matches!(status, "failed" | "none") || c.unhealthy_for <= stabilization {
+        let dead = matches!(status, "failed" | "none") && c.unhealthy_for > stabilization;
+        let rest = without(&voters, c.node);
+        if !dead || up.contains(&c.node) || rest.len() < floor {
             continue;
         }
-        let rest = without(&voters, c.node);
-        if voters.len() > floor && commits(&voters, &rest, &up) {
+        if [&healthy, &up].iter().all(|s| commits(&voters, &rest, s)) {
             voters = rest;
             gone.push(c.node);
+        } else {
+            refused.push((c.node, "removing"));
         }
     }
-    gone
+    (gone, refused)
 }
 
 #[cfg(test)]
@@ -445,5 +485,42 @@ mod tests {
         assert!(ok(&[1], &[1, 2], &[1, 2]));
         // Nobody left to vote.
         assert!(!ok(&[1], &[], &[1]));
+    }
+
+    // req: RFT-004 (raft safety Q4: only a voter's removal is guarded)
+    #[test]
+    fn a_learner_may_always_be_removed() {
+        let last = BTreeSet::from([1, 2]);
+        let up = BTreeSet::from([1]);
+        assert!(!may_remove(true, &last, 2, &up));
+        assert!(may_remove(true, &last, 2, &last));
+        assert!(may_remove(false, &last, 3, &up));
+    }
+
+    // req: RFT-004 (raft safety Q4: a member, voter or learner, counts as up
+    // while it answered Raft within 2 s, whatever gossip and autopilot say;
+    // the leader always does)
+    #[test]
+    fn a_server_is_up_while_it_answers_raft() {
+        let check = |node, voter, healthy, last_contact| Check {
+            node,
+            server: ronin_http::RaftServer {
+                voter,
+                healthy,
+                last_contact,
+                serf_status: "left".into(),
+                ..ronin_http::RaftServer::default()
+            },
+            unhealthy_for: Duration::ZERO,
+        };
+        let edge = Duration::from_secs(2);
+        let checks = [
+            check(2, true, false, Some(edge)),
+            check(3, true, true, Some(edge + Duration::from_nanos(1))),
+            check(4, false, false, Some(Duration::ZERO)),
+            check(5, true, true, None),
+        ];
+        assert_eq!(up(&checks, 1), BTreeSet::from([1, 2, 4]));
+        assert_eq!(up(&checks, 3), BTreeSet::from([2, 3, 4]));
     }
 }

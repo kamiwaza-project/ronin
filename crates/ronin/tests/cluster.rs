@@ -17,8 +17,8 @@ use kiyome_raft::openraft::BasicNode;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{
-    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates, foreign,
-    formed_group, name_group, other_groups, plan_cleanup, plan_reconcile,
+    self, HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates,
+    foreign, formed_group, name_group, other_groups,
 };
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
@@ -235,7 +235,8 @@ async fn servers_of_another_group_are_not_candidates() {
 
 // req: RFT-004, WIRE-005 (raft safety Q3: a leader adds only a server that
 // gossips its own known group, or neither a group nor a Raft log; the others
-// are named for the warning; its other changes stay)
+// are named for the warning; its other changes stay, but without a group
+// none is readdressed)
 #[tokio::test]
 async fn only_our_group_or_a_fresh_server_is_added() {
     let t = template().await;
@@ -265,10 +266,12 @@ async fn only_our_group_or_a_fresh_server_is_added() {
             remove: vec![5],
             readdress: vec![(3, node(3))],
         };
-        let rest = Reconcile {
+        // Without a group a readdressed member could not come back.
+        let mut rest = Reconcile {
             add: vec![],
             ..plan.clone()
         };
+        rest.readdress.retain(|_| group.is_some());
         let names = plan.withhold_joined(&servers, "global", group);
         let added: Vec<u64> = plan.add.drain(..).map(|(id, _)| id).collect();
         assert_eq!(plan, rest);
@@ -374,6 +377,20 @@ async fn a_formed_group_is_seen_in_the_tags() {
             formed
         );
     }
+}
+
+/// What [`cluster::plan_reconcile`] plans for one set of `voters`.
+fn plan_reconcile(
+    nodes: &BTreeMap<u64, BasicNode>,
+    voters: &BTreeSet<u64>,
+    caught_up: &BTreeSet<u64>,
+    cands: &[(u64, BasicNode)],
+    left: &[u64],
+    held: &BTreeSet<u64>,
+    up: (&BTreeSet<u64>, u64),
+) -> Reconcile {
+    let configs = std::slice::from_ref(voters);
+    cluster::plan_reconcile(nodes, configs, caught_up, cands, left, held, up).0
 }
 
 // req: RFT-004 (the leader adds a candidate that is no member as a learner,
@@ -749,45 +766,89 @@ fn a_change_without_a_healthy_majority_is_not_planned() {
 fn a_plan_judges_each_change_after_the_earlier_ones() {
     let none = BTreeSet::new();
     let all = members(&[1, 2, 3, 4, 5]);
-    let plan = |voters: &[u64], caught_up: &[u64], left: &[u64], moved: &[u64], up: &[u64]| {
+    let plan = |voters: &[u64], caught_up: &[u64], left: &[u64], up: &[u64]| {
         let set = |ids: &[u64]| ids.iter().copied().collect::<BTreeSet<u64>>();
-        let cands: Vec<_> = members(&[1, 2, 3])
-            .into_iter()
-            .map(|(id, n)| (id, if moved.contains(&id) { node(99) } else { n }))
-            .collect();
-        let (voters, caught_up) = (set(voters), set(caught_up));
-        plan_reconcile(
-            &all,
-            &voters,
-            &caught_up,
-            &cands,
-            left,
-            &none,
-            (&set(up), 1),
-        )
+        let mut cands: Vec<_> = members(&[1, 2, 3]).into_iter().collect();
+        cands.retain(|(id, _)| !left.contains(id));
+        let (configs, caught_up) = ([set(voters)], set(caught_up));
+        let up = (&set(up), 1);
+        cluster::plan_reconcile(&all, &configs, &caught_up, &cands, left, &none, up)
     };
     // Two that left go; five voters have three up.
-    let shrunk = plan(&[1, 2, 3, 4, 5], &[], &[4, 5], &[], &[1, 2, 3]);
+    let (shrunk, refused) = plan(&[1, 2, 3, 4, 5], &[], &[4, 5], &[1, 2, 3]);
     assert_eq!(shrunk.remove, [4, 5]);
-    // Either of 2 and 3 may leave the four, but not both: 1 and the dead 4
-    // would be left.
-    let moved = plan(&[1, 2, 3, 4], &[], &[], &[2, 3], &[1, 2, 3]);
-    assert_eq!(moved.readdress, [(2, node(99))]);
-    // 4 left: the three without it lose 3.
-    let moved = plan(&[1, 2, 3, 4], &[], &[4], &[3], &[1, 2, 3]);
-    assert_eq!(
-        (moved.remove, moved.readdress),
-        (vec![4], vec![(3, node(99))])
-    );
+    assert_eq!(refused, []);
+    // Either of 2 and 3, which left and still answer, may leave the four,
+    // but not both: 1 and the dead 4 would be left.
+    let (shrunk, refused) = plan(&[1, 2, 3, 4], &[], &[2, 3], &[1, 2, 3]);
+    assert_eq!(shrunk.remove, [2]);
+    assert_eq!(refused, [(3, "removing")]);
     // Two learners join a lone voter: 3, down, only with 2's vote.
-    assert_eq!(plan(&[1], &[2, 3], &[], &[], &[1, 2]).promote, [2, 3]);
-    assert_eq!(plan(&[1], &[2, 3], &[], &[], &[1, 3]).promote, [3]);
+    let (grown, refused) = plan(&[1], &[2, 3], &[], &[1, 2]);
+    assert_eq!((grown.promote, refused), (vec![2, 3], vec![]));
+    let (grown, refused) = plan(&[1], &[2, 3], &[], &[1, 3]);
+    assert_eq!((grown.promote, refused), (vec![3], vec![(2, "promoting")]));
+}
+
+// req: RFT-004 (raft safety Q4: after a joint configuration an earlier
+// leader left behind, the next change starts from its last set, not from
+// the union; a voter only the first set still has is removed)
+#[test]
+fn a_change_starts_from_the_last_voter_set() {
+    let none = BTreeSet::new();
+    let nodes = members(&[1, 2, 3, 4]);
+    let joint = [BTreeSet::from([1, 2, 3, 4]), BTreeSet::from([1, 2, 3])];
+    let plan = |left: &[u64], up: &[u64]| {
+        let cands: Vec<_> = nodes
+            .clone()
+            .into_iter()
+            .filter(|(id, _)| !left.contains(id))
+            .collect();
+        let up = up.iter().copied().collect();
+        let (plan, refused) =
+            cluster::plan_reconcile(&nodes, &joint, &none, &cands, left, &none, (&up, 1));
+        (plan.remove, refused)
+    };
+    // openraft would write [{1, 2, 3}, {1, 2}], and 2 is down.
+    assert_eq!(plan(&[3], &[1, 3, 4]), (vec![], vec![(3, "removing")]));
+    assert_eq!(plan(&[3], &[1, 2]), (vec![3], vec![]));
+    assert_eq!(plan(&[4], &[1, 2]), (vec![4], vec![]));
+    // Cleanup starts there too.
+    let alive = |n| check(n, true, "alive", Duration::ZERO);
+    let dead = |n| check(n, true, "failed", SECS(11));
+    let clean =
+        |checks: &[Check]| cluster::plan_cleanup((checks, &joint[1]), &autopilot(0), &none, 1);
+    assert_eq!(
+        clean(&[alive(1), dead(2), dead(3), alive(4)]),
+        (vec![], vec![(2, "removing"), (3, "removing")])
+    );
+    assert_eq!(
+        clean(&[alive(1), alive(2), alive(3), dead(4)]),
+        (vec![4], vec![])
+    );
+}
+
+// req: RFT-004 (raft safety Q4: a voter that moved answered at an address
+// the change will not use, so it is not up; the leader always is)
+#[test]
+fn a_moved_voter_is_not_up() {
+    let none = BTreeSet::new();
+    let nodes = members(&[1, 2, 3]);
+    let voters = BTreeSet::from([1, 2, 3]);
+    let plan = |cands: &[(u64, BasicNode)]| {
+        plan_reconcile(&nodes, &voters, &none, cands, &[], &none, (&voters, 1)).readdress
+    };
+    let both = [(1, node(1)), (2, node(20)), (3, node(30))];
+    assert_eq!(plan(&both), []);
+    let one = [(1, node(10)), (2, node(2)), (3, node(30))];
+    assert_eq!(plan(&one), [(3, node(30)), (1, node(10))]);
 }
 
 // --- Dead-server cleanup ---
 
 /// Member `node` as the leader's health check sees it: a voter or a
-/// learner, its gossip `status`, unhealthy for `down` (healthy when zero).
+/// learner, its gossip `status`, unhealthy for `down` (healthy, and in
+/// contact, when zero).
 fn check(node: u64, voter: bool, status: &str, down: Duration) -> Check {
     Check {
         node,
@@ -795,10 +856,23 @@ fn check(node: u64, voter: bool, status: &str, down: Duration) -> Check {
             voter,
             serf_status: status.into(),
             healthy: down.is_zero(),
+            last_contact: down.is_zero().then_some(down),
             ..ronin_http::RaftServer::default()
         },
         unhealthy_for: down,
     }
+}
+
+/// What [`cluster::plan_cleanup`] removes from one set of voters.
+fn plan_cleanup(
+    checks: &[Check],
+    cfg: &AutopilotConfig,
+    touched: &BTreeSet<u64>,
+    me: u64,
+) -> Vec<u64> {
+    let voters = checks.iter().filter(|c| c.server.voter);
+    let last = voters.map(|c| c.node).collect();
+    cluster::plan_cleanup((checks, &last), cfg, touched, me).0
 }
 
 /// The fresh autopilot configuration (10 s stabilization, cleanup on),
@@ -848,9 +922,14 @@ fn cleanup_removes_dead_voters_only_while_quorum_is_safe() {
         check(3, true, "failed", Duration::from_nanos(1)),
     ];
     assert_eq!(plan(&fresh, &negative), [3]);
-    // The rest would have no healthy majority.
-    let sick = check(2, true, "alive", SECS(60));
+    // The rest would have no healthy majority, though it answers Raft.
+    let mut sick = check(2, true, "alive", SECS(60));
+    sick.server.last_contact = Some(Duration::ZERO);
     assert_eq!(plan(&[alive(1), sick, dead(3, 11)], &autopilot(0)), NO);
+    // Healthy under a long LastContactThreshold, but silent for 3 s.
+    let mut silent = alive(2);
+    silent.server.last_contact = Some(SECS(3));
+    assert_eq!(plan(&[alive(1), silent, dead(3, 11)], &autopilot(0)), NO);
     // Five voters lose two dead ones, unless MinQuorum keeps four.
     let five = [alive(1), alive(2), alive(3), dead(4, 11), dead(5, 11)];
     assert_eq!(plan(&five, &autopilot(0)), [4, 5]);
@@ -871,6 +950,13 @@ fn cleanup_removes_dead_voters_only_while_quorum_is_safe() {
     let pruned = |secs| [alive(1), alive(2), check(3, true, "none", SECS(secs))];
     assert_eq!(plan(&pruned(11), &autopilot(0)), [3]);
     assert_eq!(plan(&pruned(10), &autopilot(0)), NO);
+    // Neither goes while it answers Raft: our gossip may be the one that
+    // knows too little.
+    for status in ["none", "failed"] {
+        let mut answers = check(3, true, status, SECS(60));
+        answers.server.last_contact = Some(SECS(1));
+        assert_eq!(plan(&[alive(1), alive(2), answers], &autopilot(0)), NO);
+    }
     // The leader counts as up whatever its own row says.
     let me = check(1, true, "alive", SECS(60));
     assert_eq!(plan(&[me, alive(2), dead(3, 11)], &autopilot(0)), [3]);
@@ -1002,18 +1088,26 @@ async fn three() -> ([tempfile::TempDir; 3], Vec<Agent>) {
     (dirs, agents)
 }
 
-/// What `agent` reports as the leader and its sorted peers.
+/// The JSON at `path`; null when `agent` answers something else, as the
+/// status routes do after 5 s without a leader.
+async fn polled(agent: &Agent, path: &str) -> serde_json::Value {
+    let r = request(agent.http_addr, "GET", path, "").await;
+    serde_json::from_str(body(&r)).unwrap_or_default()
+}
+
+/// What `agent` reports as the leader and its sorted peers; nothing while
+/// it has no leader.
 async fn view(agent: &Agent) -> (String, Vec<String>) {
-    let leader = json_at(agent, "/v1/status/leader").await;
-    let peers = json_at(agent, "/v1/status/peers").await;
+    let leader = polled(agent, "/v1/status/leader").await;
+    let peers = polled(agent, "/v1/status/peers").await;
     let mut peers: Vec<String> = peers
         .as_array()
-        .unwrap()
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|p| p.as_str().unwrap().to_owned())
         .collect();
     peers.sort();
-    (leader.as_str().unwrap().to_owned(), peers)
+    (leader.as_str().unwrap_or_default().to_owned(), peers)
 }
 
 /// Waits up to `secs` until every one of `agents` names one leader among
@@ -1583,9 +1677,64 @@ async fn unnamed_pair() -> ([tempfile::TempDir; 2], Agent, Agent) {
     }
 }
 
-// req: RFT-004 (raft safety Q4: of two voters one leaves gracefully: its
-// removal could never commit, so none starts, and the leader's loop goes on:
-// it announces a group ID it learns afterwards)
+/// Two voters, `a` leading and `b`, where `b` joined with the autopilot
+/// configuration `config`.
+async fn pair(config: &str) -> ([tempfile::TempDir; 2], Agent, Agent) {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    configure(&a, config).await;
+    let b = joiner("b", dirs[1].path(), Some(a.serf_addr()));
+    let b = Agent::start(&b, Ports::ephemeral(), rng()).await.unwrap();
+    voters(&a, 2).await;
+    (dirs, a, b)
+}
+
+/// Waits up to 10 s until `agent`'s Raft has exactly `n` voters, no change
+/// under way.
+async fn voters(agent: &Agent, n: usize) {
+    let raft = agent.raft_log().raft().clone();
+    raft.wait(Some(Duration::from_secs(10)))
+        .metrics(
+            |m| {
+                let config = m.membership_config.membership().get_joint_config();
+                config.len() == 1 && config[0].len() == n
+            },
+            "the voters",
+        )
+        .await
+        .unwrap();
+}
+
+// req: RFT-004 (raft safety Q4: only Raft contact decides whether a change
+// can commit: with LastContactThreshold 0 no other server is healthy, and
+// the second voter is promoted all the same)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threshold_of_zero_blocks_no_change() {
+    let (_dirs, a, b) = pair(&quick(true, 0).replace("200ms", "0s")).await;
+    stop_all(vec![a, b]).await;
+}
+
+// req: RFT-004 (raft safety Q4: of two voters one leaves gracefully: it
+// still answers Raft while it leaves, so the survivor removes it, leads
+// alone and commits a write)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leaving_voter_of_two_is_removed() {
+    let (_dirs, a, b) = pair(&quick(true, 0)).await;
+    b.stop().await.unwrap();
+    voters(&a, 1).await;
+    tokio::time::timeout(Duration::from_secs(5), register(&a, "alone"))
+        .await
+        .expect("the survivor commits alone");
+    has_job(&a, "alone", 5).await;
+    a.stop().await.unwrap();
+}
+
+// req: RFT-004 (raft safety Q4: of two voters one crashed and was forced to
+// leave, so it does not answer Raft: its removal could never commit, so none
+// starts, and the leader's loop goes on: it announces a group ID it learns
+// afterwards)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_left_voter_of_two_starts_no_change() {
     let (_dirs, leader, follower) = unnamed_pair().await;
@@ -1595,7 +1744,12 @@ async fn a_left_voter_of_two_starts_no_change() {
         *metrics.membership_config.log_id()
     };
     let before = membership();
-    follower.stop().await.unwrap();
+    let name = json_at(&follower, "/v1/agent/self").await["member"]["Name"].clone();
+    follower.crash().await;
+    failed(&leader, &gone, 15).await;
+    let path = format!("/v1/agent/force-leave?node={}", name.as_str().unwrap());
+    let r = request(leader.http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
     tokio::time::timeout(Duration::from_secs(10), async {
         while gossip_status(&leader, &gone).await != "left" {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2214,7 +2368,6 @@ async fn kept_out(agents: &[&Agent], want: &[String], secs: u64) {
 async fn remove_peer_takes_a_follower_out() {
     let (_dirs, agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
-    steady(&agents[leader]).await;
     let f = follower(leader);
     let gone = uuid_of(&agents[f]);
     let path = format!("/v1/operator/raft/peer?id={gone}");
@@ -2245,7 +2398,6 @@ async fn remove_peer_takes_a_follower_out() {
 async fn removing_the_leader_elects_another() {
     let (_dirs, agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
-    steady(&agents[leader]).await;
     let gone = uuid_of(&agents[leader]);
     let path = format!("/v1/operator/raft/peer?id={gone}");
     let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
@@ -2257,13 +2409,6 @@ async fn removing_the_leader_elects_another() {
     formed(&rest, 15).await;
     kept_out(&rest, &uuids(&rest), 10).await;
     stop_all(agents).await;
-}
-
-/// Waits until `leader` sees every voter healthy, with [`patient`]
-/// settings: a removal then never fails for want of a contact.
-async fn steady(leader: &Agent) {
-    configure(leader, &patient(false)).await;
-    health_until(leader, 10, |v| v["Healthy"] == true).await;
 }
 
 /// Removes peer `id` through `agent`, which must answer within 15 s.
@@ -2282,7 +2427,7 @@ async fn remove_peer(agent: &Agent, id: &str) -> String {
 async fn remove_peer_without_a_healthy_majority_is_refused() {
     let (_dirs, mut agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
-    steady(&agents[leader]).await;
+    configure(&agents[leader], &quick(false, 0)).await;
     let all = uuids(&agents.iter().collect::<Vec<_>>());
     let dead = uuid_of(&agents[follower(leader)]);
     let (_, _, leader) = crash_a_follower(&mut agents).await;
@@ -2307,7 +2452,7 @@ async fn remove_peer_without_a_healthy_majority_is_refused() {
 async fn a_remove_peer_that_does_not_commit_times_out() {
     let (_dirs, mut agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
-    steady(&agents[leader]).await;
+    configure(&agents[leader], &quick(false, 0)).await;
     let leader = agents.remove(leader);
     let gone = uuid_of(&agents[0]);
     for agent in agents {
@@ -2346,7 +2491,7 @@ async fn all_follow(agents: &[Agent], leader: SocketAddr) {
     let want = leader.to_string();
     let followed = tokio::time::timeout(Duration::from_secs(10), async {
         for agent in agents {
-            while json_at(agent, "/v1/status/leader").await != want.as_str() {
+            while polled(agent, "/v1/status/leader").await != want.as_str() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
@@ -2355,7 +2500,7 @@ async fn all_follow(agents: &[Agent], leader: SocketAddr) {
     if followed.is_err() {
         let mut views = Vec::new();
         for agent in agents {
-            views.push(json_at(agent, "/v1/status/leader").await);
+            views.push(polled(agent, "/v1/status/leader").await);
         }
         panic!("every server follows {want} within 10 s: {views:?}");
     }
@@ -2548,12 +2693,6 @@ fn quick(cleanup: bool, min_quorum: u64) -> String {
     )
 }
 
-/// [`quick`] with `cleanup` and a contact threshold no pause of a loaded
-/// machine reaches: a server counts as healthy until gossip fails it.
-fn patient(cleanup: bool) -> String {
-    quick(cleanup, 0).replace("200ms", "1h")
-}
-
 /// Waits up to `secs` until `agent`'s autopilot health satisfies `ok`;
 /// that health.
 async fn health_until(
@@ -2709,7 +2848,7 @@ async fn cleanup_off_keeps_dead_servers() {
 async fn a_pruned_dead_voter_is_cleaned_up() {
     let (_dirs, mut agents) = three().await;
     let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
-    configure(&agents[leader], &patient(false)).await;
+    configure(&agents[leader], &quick(false, 0)).await;
     let gone = uuid_of(&agents[follower(leader)]);
     let (f, _, leader) = crash_a_follower(&mut agents).await;
     failed(&agents[leader], &gone, 15).await;
@@ -2728,7 +2867,7 @@ async fn a_pruned_dead_voter_is_cleaned_up() {
     })
     .await
     .expect("gossip forgets the pruned member");
-    configure(&agents[leader], &patient(true)).await;
+    configure(&agents[leader], &quick(true, 0)).await;
     let want = uuids(&agents.iter().collect::<Vec<_>>());
     tokio::time::timeout(Duration::from_secs(20), async {
         while config_ids(&agents[leader]).await != want {
@@ -2737,5 +2876,37 @@ async fn a_pruned_dead_voter_is_cleaned_up() {
     })
     .await
     .expect("the pruned server leaves the configuration");
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (raft safety Q6: three servers restarted without anyone to
+// join know nobody in gossip, but Raft reconnects them: none is cleaned up)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_alone_in_gossip_stay_voters() {
+    let (dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let mut ports = Vec::new();
+    for agent in agents.drain(..) {
+        ports.push(Ports {
+            rpc: agent.rpc_addr().port(),
+            serf: 0,
+            http: 0,
+        });
+        agent.crash().await;
+    }
+    for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
+        let args = args(name, dirs[n].path(), None);
+        agents.push(once_closed(|| Agent::start(&args, ports[n], rng())).await);
+    }
+    let refs: Vec<&Agent> = agents.iter().collect();
+    formed(&refs, 15).await;
+    // Every server's row but its own is unhealthy all along.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let leader = formed(&refs, 5).await;
+    let members = json_at(&agents[leader], "/v1/agent/members").await;
+    assert_eq!(members["Members"].as_array().unwrap().len(), 1, "{members}");
+    let voters = peer_rows(&agents[leader]).await.len();
+    assert_eq!(voters, 3);
     stop_all(agents).await;
 }
