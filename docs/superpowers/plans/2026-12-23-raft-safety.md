@@ -115,16 +115,15 @@
     - when the guard refuses: `removing <id> would leave no healthy majority`;
     - on timeout: `the membership change did not commit within 10s`.
 - **Q6. Pruned voter.** `plan_cleanup` treats a voter with gossip status `none` (pruned or reaped) like `failed`: same stabilization time and same guard. Provisional; Nomad's behaviour is unrecorded.
-- **Q7. Reads without a leader.** Task 2 records the answer. Task 3 matches it.
-  - If the probe cannot run, the fallback (provisional) is:
-    - a default read on a server with no known leader answers 500 `No cluster leader`;
-    - `?stale` answers locally with `X-Nomad-KnownLeader: false`.
-- **Q8. LastContact.** On a follower, `X-Nomad-LastContact` is the milliseconds since openraft's `vote_last_modified()`. Verify in Task 3 that every accepted AppendEntries touches it; if not, record the contact in the listener's Raft arm instead. The leader reports 0.
-  - Sites:
-    - `blocking.rs` `with_last_contact`;
-    - `job_routes.rs` revert;
-    - `search.rs`;
-    - `/v1/agent/self` `last_contact`.
+- **Q7. Without a known leader** (recorded in Task 2, `fixtures/api/probes/no-leader.json`, http-api.md ~70-74):
+  - A request that would be forwarded — a default read, a blocking read, a write, and `/v1/status/leader` and `/v1/status/peers` — first waits up to `LEADER_WAIT = 5 s` for a leader. If a leader appears, it is forwarded (the status routes are then answered locally as today). Otherwise it answers 500 `No cluster leader` (text) with no `X-Nomad-Index`, `X-Nomad-KnownLeader` or `X-Nomad-LastContact`.
+  - A blocking read without a leader is the same 500 after 5 s, whatever its `wait`.
+  - A `?stale` read is answered locally at once with `X-Nomad-KnownLeader: false`; a `?stale` blocking read waits its `wait` as usual.
+- **Q8. LastContact.**
+  - Header: a follower's `X-Nomad-LastContact` on a `?stale` read is the milliseconds since its leader last contacted it (recorded: 63 with a leader, 330655 long after the leader stopped). A forwarded or leader-served read has `0`.
+  - Source: openraft's `vote_last_modified()`. Verify in Task 3 that every accepted AppendEntries touches it; if not, record the contact in the listener's Raft arm instead.
+  - `/v1/agent/self` `stats.raft.last_contact` is the same time as a Go duration string (recorded `5m40.8s`); the leader keeps today's value.
+  - Header sites: `blocking.rs` `with_last_contact`, `job_routes.rs` revert, `search.rs`.
 - **Q9. RPC limits.**
   - One `Arc<Semaphore>` of `RPC_READ_BUDGET = 256 MiB` per listener is shared by every `0x06` session (`SessionConfig::budget`).
   - Replies of `Ronin.Http` hold permits of a second `RPC_REPLY_BUDGET = 256 MiB` semaphore sized to the reply, through `Router::call_charged` and `Body::hold`.
@@ -133,7 +132,7 @@
 - **Q10. Forwarded marker.**
   - `pub struct Forwarded;` is inserted into the request extensions by `Local::answer`. `forward::forwards` checks the extension, never a header.
   - The follower no longer sends `X-Ronin-Forwarded`, and a client's header is ignored.
-  - `?stale` keeps only GET and HEAD local.
+  - `?stale` keeps only GET and HEAD local. Recorded deviation: 2.0.7 keeps `PUT /v1/system/gc?stale` on the server (200 at once even without a leader) while a `?stale` job register is forwarded; ronin forwards every `?stale` write, so only `gc?stale` without a leader differs (500 after 5 s). Document it in http-api.md as a ronin deviation.
 
 ## Review Focus
 
@@ -202,14 +201,15 @@
 - Consumes: Task 2's recorded answers.
 - Produces:
   - `pub struct Forwarded;` in `ronin_http::forward`;
-  - `ClusterStatus::last_contact(&self) -> Duration`, which is zero on the leader.
+  - `ClusterStatus::last_contact(&self) -> Duration`, which is zero on the leader;
+  - `pub const LEADER_WAIT: Duration = Duration::from_secs(5);` in `ronin_http::forward`.
 
 - [ ] **Step 1: Failing tests** (req: WIRE-004, API-003):
   - `a_client_cannot_forge_the_forwarded_mark`: a follower forwards a GET that carries `X-Ronin-Forwarded: 1`.
   - Rewrite `a_forwarded_request_is_not_forwarded_again`: the leader's `Local::answer` marks the request with `Forwarded`, and a request carrying the extension is answered locally.
   - `stale_keeps_only_reads_local`: `PUT ...?stale` on a follower is forwarded, and `GET ...?stale` is answered locally.
-  - Replace `without_a_leader_nothing_is_forwarded` with `a_default_read_without_a_leader` (Task 2's status, body and headers) and `a_stale_read_without_a_leader_is_answered`.
-  - `a_follower_reports_its_last_contact`: cluster test; a stale GET on a follower has `X-Nomad-LastContact` below 1000, and the leader's is `0`.
+  - Replace `without_a_leader_nothing_is_forwarded` with `a_default_read_without_a_leader` (500 `No cluster leader`, none of the three headers, after `LEADER_WAIT`), `a_blocking_read_without_a_leader_waits_five_seconds_not_wait`, `status_routes_without_a_leader_answer_500`, `a_leader_appearing_within_the_wait_is_used`, and `a_stale_read_without_a_leader_is_answered` (200, `X-Nomad-KnownLeader: false`). Make the wait injectable so tests do not sleep 5 s each.
+  - `a_follower_reports_its_last_contact`: cluster test; a stale GET on a follower has `X-Nomad-LastContact` below 1000, the leader's is `0`, and the follower's `/v1/agent/self` `stats.raft.last_contact` parses as a Go duration.
 - [ ] **Step 2: Implement per Q7, Q8 and Q10.** Delete `HEADER_FORWARDED`, and update the doc comments at `forward.rs:1-19` and `blocking.rs:11-13`.
 - [ ] **Step 3: Gates and mutants.**
 - [ ] **Step 4: Commit** `fix(forward): mark forwarded requests internally and answer reads without a leader like 2.0.7`.
