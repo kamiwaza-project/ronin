@@ -848,11 +848,12 @@ fn a_moved_voter_is_not_up() {
 
 /// Member `node` as the leader's health check sees it: a voter or a
 /// learner, its gossip `status`, unhealthy for `down` (healthy, and in
-/// contact, when zero).
+/// contact, when zero), at an address of its own.
 fn check(node: u64, voter: bool, status: &str, down: Duration) -> Check {
     Check {
         node,
         server: ronin_http::RaftServer {
+            address: node.to_string(),
             voter,
             serf_status: status.into(),
             healthy: down.is_zero(),
@@ -950,12 +951,30 @@ fn cleanup_removes_dead_voters_only_while_quorum_is_safe() {
     let pruned = |secs| [alive(1), alive(2), check(3, true, "none", SECS(secs))];
     assert_eq!(plan(&pruned(11), &autopilot(0)), [3]);
     assert_eq!(plan(&pruned(10), &autopilot(0)), NO);
-    // Neither goes while it answers Raft: our gossip may be the one that
-    // knows too little.
+    // Neither goes while it answers Raft, or did within the stabilization
+    // time: our gossip may be the one that knows too little.
+    let quick = AutopilotConfig {
+        server_stabilization_time: 0,
+        ..autopilot(0)
+    };
+    let nano = Duration::from_nanos(1);
     for status in ["none", "failed"] {
-        let mut answers = check(3, true, status, SECS(60));
-        answers.server.last_contact = Some(SECS(1));
-        assert_eq!(plan(&[alive(1), alive(2), answers], &autopilot(0)), NO);
+        for (cfg, edge) in [(autopilot(0), SECS(10)), (quick, SECS(2))] {
+            let mut answers = check(3, true, status, SECS(60));
+            answers.server.last_contact = Some(edge);
+            assert_eq!(plan(&[alive(1), alive(2), answers.clone()], &cfg), NO);
+            answers.server.last_contact = Some(edge + nano);
+            assert_eq!(plan(&[alive(1), alive(2), answers], &cfg), [3]);
+        }
+    }
+    // Another server took over 3's address, as a voter or a learner: the
+    // answers are the new one's.
+    for voter in [true, false] {
+        let mut old = check(3, true, "none", SECS(60));
+        old.server.last_contact = Some(Duration::ZERO);
+        let mut new = check(4, voter, "alive", Duration::ZERO);
+        new.server.address.clone_from(&old.server.address);
+        assert_eq!(plan(&[alive(1), alive(2), old, new], &autopilot(0)), [3]);
     }
     // The leader counts as up whatever its own row says.
     let me = check(1, true, "alive", SECS(60));
@@ -2876,6 +2895,35 @@ async fn a_pruned_dead_voter_is_cleaned_up() {
     })
     .await
     .expect("the pruned server leaves the configuration");
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (raft safety Q4, Q6: a crashed voter that comes back with an
+// empty data directory at its old address is a new server; the old ID answers
+// through it, and is cleaned up all the same)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_replaced_at_its_address_is_cleaned_up() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    // Off until the new server has joined: the old ID must still be there.
+    configure(&agents[leader], &quick(false, 0)).await;
+    let (f, ports, old) = crash_a_follower(&mut agents).await;
+    // openraft stops a leader that sees a log it replicated gone. The next
+    // one has replicated nothing to the crashed server yet.
+    let leader = follower(old);
+    let to = uuid_of(&agents[leader]);
+    let path = format!("/v1/operator/raft/transfer-leadership?id={to}");
+    let r = request(agents[old].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let empty = tempfile::tempdir().unwrap();
+    let join = Some(agents[leader].serf_addr());
+    let args = args(["a", "b", "c"][f], empty.path(), join);
+    agents.push(once_closed(|| Agent::start(&args, ports, rng())).await);
+    voters(&agents[leader], 4).await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let refs: Vec<&Agent> = agents.iter().collect();
+    let leader = formed(&refs, 20).await;
+    assert_eq!(config_ids(&agents[leader]).await, uuids(&refs));
     stop_all(agents).await;
 }
 

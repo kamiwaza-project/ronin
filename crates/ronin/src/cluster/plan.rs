@@ -221,15 +221,29 @@ pub(crate) fn commits(old: &BTreeSet<u64>, new: &BTreeSet<u64>, up: &BTreeSet<u6
 /// (raft safety plan Q4, provisional).
 pub(super) const UP_WITHIN: Duration = Duration::from_secs(2);
 
-/// The servers that count as up for leader `me`: the members, voters or
-/// learners, that answered a Raft request within [`UP_WITHIN`], and always
-/// itself, also when its own address moved. Neither gossip nor autopilot's
-/// health decides whether a change can commit: a server that leaves still
-/// answers for a moment.
+/// The servers that count as up for leader `me`: those that [`answered`]
+/// within [`UP_WITHIN`]. Neither gossip nor autopilot's health decides
+/// whether a change can commit: a server that leaves still answers for a
+/// moment.
 pub(super) fn up(checks: &[Check], me: u64) -> BTreeSet<u64> {
-    let answers = |c: &&Check| c.server.last_contact.is_some_and(|t| t <= UP_WITHIN);
-    let answering = checks.iter().filter(answers).map(|c| c.node);
-    answering.chain([me]).collect()
+    answered(checks, me, UP_WITHIN)
+}
+
+/// The members, voters or learners, that answered a Raft request of leader
+/// `me` `within` that time, and always itself, also when its own address
+/// moved. Contact is known by address: of members that share one, only
+/// those alive in gossip count. A server that lost its data directory comes
+/// back as a new one, and would answer for its dead ID too.
+fn answered(checks: &[Check], me: u64, within: Duration) -> BTreeSet<u64> {
+    let shared = |c: &Check| {
+        let mut others = checks.iter().filter(|o| o.node != c.node);
+        others.any(|o| o.server.address == c.server.address)
+    };
+    let answers = checks
+        .iter()
+        .filter(|c| c.server.last_contact.is_some_and(|t| t <= within))
+        .filter(|c| c.server.serf_status == "alive" || !shared(c));
+    answers.map(|c| c.node).chain([me]).collect()
 }
 
 /// `voters` without `id`.
@@ -410,13 +424,14 @@ pub const LEARNER_GIVE_UP: Duration = Duration::from_secs(300);
 /// `touched` ([`Reconcile::ids`]). A voter goes when its gossip status is
 /// `failed`, or `none` once gossip pruned or reaped it, and it has been
 /// unhealthy for longer than `ServerStabilizationTime`, but never while it
-/// is [`up`]: this server's gossip may know less than Raft does (raft
-/// safety plan Q6). The voters left must be at least `max(MinQuorum, 1)`,
-/// and the removal must pass [`commits`], with the healthy servers (`me`
-/// included) as well as with those that are up. The voters are judged from
-/// `last`, the set openraft starts from, and each removal counts those the
-/// earlier ones left. A learner goes when it `left` or `failed`, or has
-/// been unhealthy for longer than [`LEARNER_GIVE_UP`].
+/// is [`up`] or [`answered`] within that time: this server's gossip may
+/// know less than Raft does (raft safety plan Q6). The voters left must be
+/// at least `max(MinQuorum, 1)`, and the removal must pass [`commits`],
+/// with the healthy servers (`me` included) as well as with those that are
+/// up. The voters are judged from `last`, the set openraft starts from, and
+/// each removal counts those the earlier ones left. A learner goes when it
+/// `left` or `failed`, or has been unhealthy for longer than
+/// [`LEARNER_GIVE_UP`].
 #[must_use]
 pub fn plan_cleanup(
     (checks, last): (&[Check], &BTreeSet<u64>),
@@ -438,6 +453,7 @@ pub fn plan_cleanup(
     let healthy = checks.iter().filter(|c| c.server.healthy);
     let healthy = healthy.map(|c| c.node).chain([me]).collect();
     let up = up(checks, me);
+    let lately = answered(checks, me, stabilization.max(UP_WITHIN));
     for c in removable {
         let status = c.server.serf_status.as_str();
         if !c.server.voter {
@@ -448,7 +464,7 @@ pub fn plan_cleanup(
         }
         let dead = matches!(status, "failed" | "none") && c.unhealthy_for > stabilization;
         let rest = without(&voters, c.node);
-        if !dead || up.contains(&c.node) || rest.len() < floor {
+        if !dead || lately.contains(&c.node) || rest.len() < floor {
             continue;
         }
         if [&healthy, &up].iter().all(|s| commits(&voters, &rest, s)) {
@@ -505,6 +521,7 @@ mod tests {
         let check = |node, voter, healthy, last_contact| Check {
             node,
             server: ronin_http::RaftServer {
+                address: node.to_string(),
                 voter,
                 healthy,
                 last_contact,
@@ -522,5 +539,30 @@ mod tests {
         ];
         assert_eq!(up(&checks, 1), BTreeSet::from([1, 2, 4]));
         assert_eq!(up(&checks, 3), BTreeSet::from([2, 3, 4]));
+    }
+
+    // req: RFT-004 (raft safety Q4: contact is known by address, so of
+    // members that share one only those alive in gossip, and the leader,
+    // count as up)
+    #[test]
+    fn a_dead_id_is_not_up_through_its_successor() {
+        let check = |node, address: &str, status: &str| Check {
+            node,
+            server: ronin_http::RaftServer {
+                address: address.into(),
+                serf_status: status.into(),
+                last_contact: Some(Duration::ZERO),
+                ..ronin_http::RaftServer::default()
+            },
+            unhealthy_for: Duration::ZERO,
+        };
+        let checks = [
+            check(1, "a", "alive"),
+            check(2, "b", "none"),
+            check(3, "b", "alive"),
+            check(4, "c", "failed"),
+        ];
+        assert_eq!(up(&checks, 1), BTreeSet::from([1, 3, 4]));
+        assert_eq!(up(&checks, 2), BTreeSet::from([1, 2, 3, 4]));
     }
 }

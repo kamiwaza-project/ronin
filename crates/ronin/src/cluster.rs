@@ -38,11 +38,11 @@
 //!   [`HOLD_BACK`]. Every server notes such removals with each membership
 //!   change ([`HoldBack`]), so a new leader holds back what its predecessor
 //!   removed, itself included.
-//! - **Cleanup.** With `CleanupDeadServers` on, the leader then removes
-//!   the dead servers the cluster's health shows ([`plan_cleanup`], plan
-//!   Q12): voters that failed or that gossip forgot while quorum stays
-//!   safe, learners that left, failed or never catch up; never one the
-//!   reconcile just changed.
+//! - **Cleanup.** With `CleanupDeadServers` on, the leader then removes,
+//!   judging again before each, the dead servers the cluster's health
+//!   shows ([`plan_cleanup`], plan Q12): voters that failed or that gossip
+//!   forgot while quorum stays safe, learners that left, failed or never
+//!   catch up; never one the reconcile just changed.
 //! - **Guard.** A change of the voters needs a majority of the old and of
 //!   the new ones to commit. None starts while the servers that answer
 //!   Raft are not both (raft safety plan Q4), here or by the operator; it
@@ -115,6 +115,10 @@ struct Reported {
     /// The peer, what is done to it, and the task that does it.
     pending: Option<(u64, &'static str, JoinHandle<anyhow::Result<()>>)>,
 }
+
+/// Names the dead servers to remove now, but for the IDs it is given, and
+/// those the guard refused ([`plan_cleanup`]).
+type Judge<'a> = dyn Fn(&BTreeSet<u64>) -> (Vec<u64>, Refused) + Send + Sync + 'a;
 
 /// What the task of a change ended with.
 fn ended(task: Result<anyhow::Result<()>, JoinError>) -> anyhow::Result<()> {
@@ -220,6 +224,25 @@ impl Reported {
             self.change(peer, what, change).await;
         } else {
             self.refused_lines(vec![(peer, what)]).iter().for_each(say);
+        }
+    }
+
+    /// Removes the dead servers but those already `done`, one at a time.
+    /// `judge` is asked again before each: the removal before may have taken
+    /// up to [`CHANGE_TIMEOUT`], and a server that came back meanwhile stays
+    /// (raft safety plan Q6).
+    async fn remove_dead(
+        &mut self,
+        mut done: BTreeSet<u64>,
+        judge: &Judge<'_>,
+        remove: &(dyn Fn(u64) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync),
+    ) {
+        loop {
+            let (dead, refused) = judge(&done);
+            self.refused_lines(refused).iter().for_each(say);
+            let Some(&id) = dead.first() else { return };
+            done.insert(id);
+            self.change(id, "removing dead", remove(id)).await;
         }
     }
 
@@ -511,16 +534,12 @@ async fn reconcile(
     let cfg = state
         .autopilot_config()
         .map_or_else(AutopilotConfig::default, |c| **c);
-    let (last, _) = footing(raft, cluster, me);
-    let (dead, refused) = plan_cleanup((&cluster.checks(), &last), &cfg, &touched, me);
-    reported.refused_lines(refused).iter().for_each(say);
-    for id in dead {
-        let voter = voters.contains(&id);
-        let (last, up) = footing(raft, cluster, me);
-        let ok = may_remove(voter, &last, id, &up);
-        let gone = changed(raft, removal(voter, id));
-        reported.guarded(ok, id, "removing dead", gone).await;
-    }
+    let judge = |done: &BTreeSet<u64>| {
+        let (last, _) = footing(raft, cluster, me);
+        plan_cleanup((&cluster.checks(), &last), &cfg, done, me)
+    };
+    let remove = |id| changed(raft, removal(voters.contains(&id), id));
+    reported.remove_dead(touched, &judge, &remove).await;
 }
 
 /// `change` made in the membership of `raft`.
@@ -835,6 +854,34 @@ mod tests {
         r.guarded(true, 5, "removing", Box::pin(std::future::pending()))
             .await;
         assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
+    }
+
+    // req: RFT-005 (raft safety Q6: the dead servers are judged again before
+    // each removal: one that came back while an earlier one was removed
+    // stays; one whose removal failed is not tried twice in a tick)
+    #[tokio::test]
+    async fn a_server_back_during_a_cleanup_stays() {
+        let removed = Arc::new(Mutex::new(Vec::new()));
+        let judge = |done: &BTreeSet<u64>| {
+            // 4 answers again once 3 is gone.
+            let back = removed.lock().unwrap().contains(&3);
+            let dead = [2, 3, 4, 5].into_iter().filter(|id| *id != 4 || !back);
+            let dead = dead.filter(|id| !done.contains(id)).collect();
+            (dead, vec![(6, "removing")])
+        };
+        let remove = |id| -> BoxFuture<'static, anyhow::Result<()>> {
+            let removed = Arc::clone(&removed);
+            Box::pin(async move {
+                anyhow::ensure!(id != 5, "no");
+                removed.lock().unwrap().push(id);
+                Ok(())
+            })
+        };
+        let mut r = Reported::default();
+        r.remove_dead(BTreeSet::from([2]), &judge, &remove).await;
+        assert_eq!(*removed.lock().unwrap(), [3]);
+        assert_eq!(r.failed, BTreeSet::from([5]));
+        assert_eq!(r.refused, BTreeSet::from([6]));
     }
 
     // req: RFT-004 (a failed membership change is reported once per peer,
