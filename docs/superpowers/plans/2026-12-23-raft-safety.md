@@ -144,7 +144,7 @@
 
 - **Q11. Log purge and snapshot install.** openraft 0.9.26 purges the log durably while the state machine is still installing the snapshot that covers it (`following_handler/mod.rs:321-325`, `raft_core.rs:1662`).
   - If the install, or an apply queued before it, then fails, the data directory holds neither the log nor the snapshot, and `Raft::new` fails at every later start.
-  - The fix is shared: kiyome-raft (v0.10.0 or v0.10.1) offers a waiting log store and a wrapper around the state machine, passed to `Raft::new` as a pair. ronin writes no wrapper of its own.
+  - The fix is shared: kiyome-raft v0.9.2 (`kiyome_raft::durable::pair`) offers a waiting log store and a wrapper around the state machine, passed to `Raft::new` as a pair. ronin writes no wrapper of its own.
   - While a purge waits, openraft's core on that server answers nothing. Task 7 measures how long that is.
 
 ## Review Focus
@@ -325,7 +325,7 @@
 
 ### Task 7: Durable snapshot install
 
-Starts once the kiyome-crates release with the durable purge is tagged.
+Pins kiyome-crates v0.9.2, which adds `kiyome_raft::durable`.
 
 **Files:**
 - Modify:
