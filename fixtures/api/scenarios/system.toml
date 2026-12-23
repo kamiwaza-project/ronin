@@ -245,6 +245,14 @@ path = "/v1/job/gcj"
 expect_status = 200
 capture = { gcstart = "/JobModifyIndex" }
 
+# The stop's evaluation completes (and cancels the blocked one) before `svc`
+# stops, so that `gcj` is dead at an index before that stop's (`gcj-dead`).
+[[step]]
+name = "gcj-settled"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22gcj%22%20and%20TriggeredBy%20%3D%3D%20%22job-deregister%22%20and%20Status%20%3D%3D%20%22complete%22"
+expect_status = 200
+wait = { pointer = "/Count", equals = 1, attempts = 60, interval_ms = 250 }
+
 [[step]]
 name = "stop-svc"
 method = "DELETE"
@@ -293,10 +301,12 @@ name = "evaluations-after-gc"
 path = "/v1/evaluations"
 expect_status = 200
 
+# The deployments go in a write after the jobs', which `svc-gone` waits for.
 [[step]]
 name = "deployments-after-gc"
 path = "/v1/deployments"
 expect_status = 200
+wait = { pointer = "", equals = [], attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "events-after-gc"
@@ -636,6 +646,16 @@ method = "PUT"
 path = "/v1/jobs"
 body = '{"Job":{"ID":"ej","Name":"ej","Type":"batch","Datacenters":["*"],"NodePool":"empty","TaskGroups":[{"Name":"g","Count":1,"Tasks":[{"Name":"t","Driver":"raw_exec","Config":{"command":"/bin/sleep","args":["3600"]},"Resources":{"CPU":50,"MemoryMB":32}}]}]},"Submission":{"Source":"","Format":"","Variables":"","VariableFlags":null}}'
 expect_status = 200
+
+# Every write for ej's evaluation is done before the broker pauses and
+# `del-by-id` deletes: one after that would move the evaluations table's
+# index past the delete's (`pv-evals-after`). 1: its blocked evaluation is
+# written before its completion, and nothing cancels it.
+[[step]]
+name = "ej-settled"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22ej%22%20and%20Status%20%3D%3D%20%22complete%22"
+expect_status = 200
+wait = { pointer = "/Count", equals = 1, attempts = 60, interval_ms = 250 }
 
 [[step]]
 name = "ej-submission"

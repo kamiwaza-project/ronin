@@ -910,6 +910,30 @@
       }
     },
     {
+      "name": "gcj-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22gcj%22%20and%20TriggeredBy%20%3D%3D%20%22job-deregister%22%20and%20Status%20%3D%3D%20%22complete%22"
+      },
+      "response": {
+        "body": {
+          "Count": 1,
+          "Index": "<index:10>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:10>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
       "name": "stop-svc",
       "request": {
         "body": null,
@@ -6799,6 +6823,30 @@
       }
     },
     {
+      "name": "ej-settled",
+      "request": {
+        "body": null,
+        "method": "GET",
+        "path": "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22ej%22%20and%20Status%20%3D%3D%20%22complete%22"
+      },
+      "response": {
+        "body": {
+          "Count": 1,
+          "Index": "<index:41>",
+          "KnownLeader": true,
+          "LastContact": 0,
+          "NextToken": ""
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-nomad-index": "<index:41>",
+          "x-nomad-knownleader": "true",
+          "x-nomad-lastcontact": "0"
+        },
+        "status": 200
+      }
+    },
+    {
       "name": "ej-submission",
       "request": {
         "body": null,
@@ -6974,12 +7022,12 @@
       },
       "response": {
         "body": {
-          "Index": "<index:41>",
+          "Index": "<index:42>",
           "Updated": true
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:41>"
+          "x-nomad-index": "<index:42>"
         },
         "status": 200
       }
@@ -6998,11 +7046,11 @@
       "response": {
         "body": {
           "Count": 1,
-          "Index": "<index:42>"
+          "Index": "<index:43>"
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:42>"
+          "x-nomad-index": "<index:43>"
         },
         "status": 200
       }
@@ -7179,11 +7227,11 @@
       "response": {
         "body": {
           "Count": 18,
-          "Index": "<index:43>"
+          "Index": "<index:44>"
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:43>"
+          "x-nomad-index": "<index:44>"
         },
         "status": 200
       }
@@ -7199,7 +7247,7 @@
         "body": [],
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:42>",
+          "x-nomad-index": "<index:43>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },
@@ -7242,12 +7290,12 @@
       },
       "response": {
         "body": {
-          "Index": "<index:44>",
+          "Index": "<index:45>",
           "Updated": true
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:44>"
+          "x-nomad-index": "<index:45>"
         },
         "status": 200
       }
@@ -7261,14 +7309,14 @@
       },
       "response": {
         "body": {
-          "Index": "<index:44>",
+          "Index": "<index:45>",
           "KnownLeader": true,
           "LastContact": 0,
           "NextToken": "",
           "SchedulerConfig": {
             "CreateIndex": "<index:1>",
             "MemoryOversubscriptionEnabled": false,
-            "ModifyIndex": "<index:44>",
+            "ModifyIndex": "<index:45>",
             "NodeLimitForFeasibilityChecks": 0,
             "PauseEvalBroker": false,
             "PreemptionConfig": {
@@ -7283,7 +7331,7 @@
         },
         "headers": {
           "content-type": "application/json",
-          "x-nomad-index": "<index:44>",
+          "x-nomad-index": "<index:45>",
           "x-nomad-knownleader": "true",
           "x-nomad-lastcontact": "0"
         },

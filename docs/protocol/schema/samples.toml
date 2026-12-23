@@ -409,6 +409,7 @@
 "system/reg-svc" = "JobRegisterResponse"
 "system/svc-deploying" = "Deployment"
 "system/stop-gcj" = "JobDeregisterResponse"
+"system/gcj-settled" = "EvalCountResponse"
 "system/stop-svc" = "JobDeregisterResponse"
 "system/gcj-dead" = "Job"
 "system/svc-dead" = "Job"
@@ -452,6 +453,7 @@
 "system/pv-submission-3" = "JobSubmission"
 "system/pv-submission-8" = "JobSubmission"
 "system/ej" = "JobRegisterResponse"
+"system/ej-settled" = "EvalCountResponse"
 "system/ej-submission" = "JobSubmission"
 "system/sched-read" = "-" # operator reply: type not extracted yet
 "system/broker-pause" = "-" # operator reply: type not extracted yet
