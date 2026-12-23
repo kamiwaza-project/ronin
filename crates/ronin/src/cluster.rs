@@ -151,14 +151,14 @@ pub fn other_groups(
 }
 
 /// What a leader without a group ID does about it (raft safety plan Q1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
     /// Take this ID: its group has one that this server lost.
     Take([u8; GROUP_LEN]),
     /// Propose a new one: no member has any.
     Propose,
-    /// Neither yet: a member may have one.
-    Wait,
+    /// Neither yet: these members may have one.
+    Wait(Vec<u64>),
 }
 
 /// How the leader `me` of a group without an ID gets one: what an alive
@@ -184,10 +184,12 @@ pub fn name_group(
         let mut shown = servers.iter().filter(|(_, t)| id_of(t) == Some(*id));
         shown.clone().next().is_some() && shown.all(|(_, t)| t.group.is_none())
     };
-    if members.keys().filter(|id| **id != me).all(unnamed) {
+    let others = members.keys().copied().filter(|id| *id != me);
+    let waiting: Vec<u64> = others.filter(|id| !unnamed(id)).collect();
+    if waiting.is_empty() {
         Naming::Propose
     } else {
-        Naming::Wait
+        Naming::Wait(waiting)
     }
 }
 
@@ -234,6 +236,17 @@ pub struct Reconcile {
 }
 
 impl Reconcile {
+    /// Drops the servers to add that gossip a group while `group`, our own,
+    /// is unknown: one of another group would become a member whose ID a
+    /// leader without one then takes ([`name_group`]; raft safety plan Q3).
+    pub fn withhold_grouped(&mut self, servers: &[(SerfMember, ServerTags)], group: Option<&str>) {
+        let grouped = |id: u64| {
+            let mut tags = servers.iter().map(|(_, t)| t);
+            tags.any(|t| id_of(t) == Some(id) && t.group.is_some())
+        };
+        self.add.retain(|(id, _)| group.is_some() || !grouped(*id));
+    }
+
     /// The IDs it changes.
     #[must_use]
     pub fn ids(&self) -> BTreeSet<u64> {
@@ -446,6 +459,7 @@ fn say(line: &impl AsRef<str>) {
 struct Reported {
     foreign: BTreeSet<String>,
     groups: BTreeSet<String>,
+    waiting: BTreeSet<u64>,
     failed: BTreeSet<u64>,
 }
 
@@ -467,6 +481,15 @@ impl Reported {
             .into_iter()
             .filter(|(n, _)| self.groups.insert(n.clone()))
             .map(|(n, g)| format!("cluster: ignoring server {n}: Raft group {g} is not ours"))
+            .collect()
+    }
+
+    /// The lines for the members `ids` a leader without a group ID waits
+    /// for, not reported yet: one per member (raft safety plan Q1).
+    fn waiting_lines(&mut self, ids: Vec<u64>) -> Vec<String> {
+        ids.into_iter()
+            .filter(|id| self.waiting.insert(*id))
+            .map(|id| format!("cluster: no Raft group ID yet: waiting for server {id} in gossip"))
             .collect()
     }
 
@@ -579,7 +602,7 @@ async fn tend(
                         };
                         reported.report(me, "naming the group of", named.await);
                     }
-                    Naming::Wait => {}
+                    Naming::Wait(ids) => reported.waiting_lines(ids).iter().for_each(say),
                 }
             }
             reconcile((log, cluster), &servers, (region, hold), me, &mut reported).await;
@@ -673,7 +696,8 @@ async fn reconcile(
         hold.observe(nodes.clone(), &cands, Instant::now());
         hold.held(Instant::now())
     };
-    let plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, &kept_out, me);
+    let mut plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, &kept_out, me);
+    plan.withhold_grouped(servers, group.as_deref());
     let touched = plan.ids();
     // Each change is one membership entry; a node already in the membership
     // is never added again, since every entry restarts all replication.
@@ -905,6 +929,17 @@ mod tests {
         assert_eq!(announcement(&both, true, g), None);
         // Neither is taken back.
         assert_eq!(announcement(&both, false, None), None);
+    }
+
+    // req: RFT-002 (raft safety Q1: a leader that waits for members to name
+    // its group says so once per member)
+    #[test]
+    fn a_missing_member_is_reported_once() {
+        let mut r = Reported::default();
+        let line = |id| format!("cluster: no Raft group ID yet: waiting for server {id} in gossip");
+        assert_eq!(r.waiting_lines(vec![7]), [line(7)]);
+        assert_eq!(r.waiting_lines(vec![7, 8]), [line(8)]);
+        assert_eq!(r.waiting_lines(vec![8, 7]), Vec::<String>::new());
     }
 
     // req: RFT-004 (a failed membership change is reported once per peer,
