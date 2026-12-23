@@ -87,7 +87,8 @@
     - Its leader proposes a ronin-internal log entry carrying a new ID (`crates/ronin-server/src/raft/entry.rs`, applied in `machine.rs`).
     - Applying it sets and persists the ID on every server that knows none. The first applied entry wins, and later ones are ignored.
     - A leader takes its ID from that apply, never from its own proposal.
-    - Before it proposes, a leader with no ID looks at the `ronin_group` tags of the alive servers in its own membership. If one gossips an ID, it takes that one and proposes nothing: its group already has an ID that this server lost.
+    - Before it proposes, a leader with no ID looks at the `ronin_group` tags of the servers in its own membership. If an alive one gossips an ID, it takes that one: its group already has an ID that this server lost.
+    - It proposes only once gossip has shown every other member and none carries an ID. Until then it waits, and the group runs without an ID, as before this plan. A restarted leader that proposed at once split its group for good.
   - **A failed store** leaves the ID in memory, marked as not stored. Every tick retries the write until it succeeds. The failure is logged once, not per attempt.
 - **Q2. Wire.**
   - The dialer writes the 16 bytes right after `0x52`; the kiyome-raft frame follows unchanged.
