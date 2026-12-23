@@ -59,7 +59,8 @@ use ronin_state::{Decoded, SnapshotError, StateReader, StateStore};
 use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 use tokio::sync::{oneshot, watch};
 
-use super::entry::{Entry, decode};
+use super::entry::{Entry, GROUP_KIND, decode};
+use super::log::GroupFile;
 use crate::commit::{self, Applied};
 use crate::events::{self, EventBroker};
 use crate::log::LogError;
@@ -283,6 +284,8 @@ pub struct Machine {
     halts: watch::Sender<Option<String>>,
     /// What a snapshot from the leader must fit.
     limits: Limits,
+    /// Where an applied group entry goes; `None` ignores it.
+    group: Option<GroupFile>,
 }
 
 impl Machine {
@@ -323,6 +326,7 @@ impl Machine {
             events,
             halts: watch::Sender::new(None),
             limits: Limits::DEFAULT,
+            group: None,
         };
         let mut loaded = Ok(());
         let mut unreadable = Vec::new();
@@ -356,6 +360,14 @@ impl Machine {
     #[must_use]
     pub const fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// The machine, taking the Raft group ID of the first group entry it
+    /// applies into `group` (raft safety plan Q1).
+    #[must_use]
+    pub(crate) fn with_group(mut self, group: GroupFile) -> Self {
+        self.group = Some(group);
         self
     }
 
@@ -424,6 +436,12 @@ impl Machine {
     fn apply_one(&self, inner: &mut Inner, entry: kiyome_raft::openraft::Entry<TypeConfig>) {
         let log_id = entry.log_id;
         let outcome = match entry.payload {
+            EntryPayload::Normal(e) if e.kind == GROUP_KIND => {
+                if let Some(group) = &self.group {
+                    group.adopt(&e.payload);
+                }
+                None
+            }
             EntryPayload::Normal(e) => {
                 Some((e.proposer, self.apply_write(inner, log_id.index, &e)))
             }
@@ -625,7 +643,7 @@ fn tidy(dir: &Path) -> io::Result<()> {
 
 /// Writes `data` to `to` through its own synced temporary file and a
 /// rename.
-fn write_atomic(dir: &Path, to: &Path, data: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(dir: &Path, to: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = OsString::from(to);
     tmp.push(".tmp");
     let mut file = fs::File::create(&tmp)?;

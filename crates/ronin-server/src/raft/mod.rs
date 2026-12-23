@@ -10,7 +10,7 @@ pub mod listener;
 pub mod log;
 pub mod machine;
 
-pub use entry::{DecodeError, EncodeError, Entry, Proposal, decode, encode};
+pub use entry::{DecodeError, EncodeError, Entry, GROUP_KIND, Proposal, decode, encode};
 pub use listener::{
     Heard, REPLY_WRITE_DEADLINE, REQUEST_DEADLINE, SESSION_IDLE, refusal, serve_raft,
     serve_raft_with, serve_rpc, serve_rpc_with,

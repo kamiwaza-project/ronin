@@ -39,6 +39,7 @@ fn tags(region: &str, id: &str) -> ServerTags {
         bootstrap: true,
         ronin: None,
         raft: false,
+        group: None,
     }
 }
 
@@ -140,6 +141,29 @@ fn the_ronin_marker_tag() {
     assert_eq!(raft.to_map()["ronin_raft"], "1");
     m.insert("ronin_raft".into(), "0".into());
     assert!(!ServerTags::parse(&m).unwrap().raft);
+}
+
+// req: WIRE-005, RFT-002 (a ronin server's Raft group travels as
+// `ronin_group`; a member without the tag has no group)
+#[test]
+fn ronin_group_round_trips_in_the_tags() {
+    let hex = "0123456789abcdef0123456789abcdef";
+    let grouped = ServerTags {
+        ronin: Some(1),
+        raft: true,
+        group: Some(hex.into()),
+        ..tags("global", "id")
+    };
+    let map = grouped.to_map();
+    assert_eq!(map["ronin_group"], hex);
+    assert_eq!(ServerTags::parse(&map), Some(grouped));
+    assert!(!tags("global", "id").to_map().contains_key("ronin_group"));
+    assert_eq!(
+        ServerTags::parse(&tags("global", "id").to_map())
+            .unwrap()
+            .group,
+        None
+    );
 }
 
 // req: RFT-002 (a peer's Raft ID is its agent UUID's first 8 bytes,

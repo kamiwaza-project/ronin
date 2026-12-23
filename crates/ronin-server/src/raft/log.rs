@@ -16,6 +16,12 @@
 //!   while openraft's metrics show this server leading and having applied
 //!   the first entry of its term, so the leader starts from every earlier
 //!   commit; `None` otherwise.
+//! - **Group (raft safety plan Q1).** The group's ID, 16 random bytes, is
+//!   kept in `<data_dir>/server/raft-group`. The bootstrapper creates it
+//!   before it initializes the group; a follower adopts it from the first
+//!   Raft request that carries it; a group without one gets it through the
+//!   log ([`RaftLog::propose_group`]), and every server takes the first one
+//!   it applies. It is never overwritten.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -32,28 +38,29 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
-use std::io::{self, Read};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::io::{self, Read, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
 use kiyome_raft::log_store::{RedbLogStore, StoreError};
 use kiyome_raft::network::StreamNetworkFactory;
-use kiyome_raft::openraft::error::{Fatal, InitializeError, RaftError};
+use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
 use kiyome_raft::openraft::{
     BasicNode, Config, ConfigError, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
     SnapshotPolicy,
 };
 use ronin_fsm::{ArchiveStateError, Limits};
-use ronin_rpc::{Contacts, RpcConnector};
+use ronin_rpc::{Contacts, GROUP_LEN, Group, RpcConnector, group_hex};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::entry::{Proposal, encode};
+use super::entry::{Entry, GROUP_KIND, Proposal, encode};
 use super::listener::Heard;
-use super::machine::{Machine, MachineError, TypeConfig, Waiters};
+use super::machine::{Machine, MachineError, TypeConfig, Waiters, write_atomic};
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
 use crate::log::{
@@ -152,6 +159,93 @@ pub enum OpenError {
     Initialize(#[from] Box<RaftError<u64, InitializeError<u64, BasicNode>>>),
 }
 
+/// This server's Raft group ID and the file it is kept in,
+/// `<data_dir>/server/raft-group`: 32 hex digits and a newline (raft
+/// safety plan Q1). Clones share both.
+#[derive(Debug, Clone)]
+pub(crate) struct GroupFile {
+    group: Group,
+    dir: PathBuf,
+    /// Held while the file is written, so the file and `group` agree.
+    turn: Arc<Mutex<()>>,
+}
+
+impl GroupFile {
+    /// The group stored in `dir`; unknown without a file.
+    fn open(dir: &Path) -> io::Result<Self> {
+        let group = Group::default();
+        let path = dir.join("raft-group");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let id = parse_group(&text).ok_or_else(|| {
+                    let what = format!("{} holds no Raft group ID", path.display());
+                    io::Error::new(io::ErrorKind::InvalidData, what)
+                })?;
+                // A new group: it was unknown.
+                let _ = group.set(id);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Self {
+            group,
+            dir: dir.to_path_buf(),
+            turn: Arc::default(),
+        })
+    }
+
+    pub(crate) fn group(&self) -> &Group {
+        &self.group
+    }
+
+    /// Stores `id`, then sets it, if no group is known; true if it did.
+    pub(crate) fn join(&self, id: [u8; GROUP_LEN]) -> io::Result<bool> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.group.get().is_some() {
+            return Ok(false);
+        }
+        let text = format!("{}\n", group_hex(&id));
+        write_atomic(&self.dir, &self.dir.join("raft-group"), text.as_bytes())?;
+        Ok(self.group.set(id))
+    }
+
+    /// The group, created and stored first if none is known.
+    fn found(&self) -> io::Result<[u8; GROUP_LEN]> {
+        let id = Uuid::new_v4().into_bytes();
+        self.join(id)?;
+        Ok(self.group.get().unwrap_or(id))
+    }
+
+    /// Takes the ID of an applied group entry, `payload`, if none is known.
+    /// One it cannot store is still set: a leader that knew none would
+    /// otherwise propose another.
+    pub(crate) fn adopt(&self, payload: &[u8]) {
+        // Only ronin proposes the entry, always with 16 bytes.
+        let Ok(id) = <[u8; GROUP_LEN]>::try_from(payload) else {
+            return;
+        };
+        let line = match self.join(id) {
+            Ok(true) => format!("raft: joined group {}", group_hex(&id)),
+            Ok(false) => return,
+            Err(e) => {
+                // An ID set meanwhile stays: the first wins.
+                let _ = self.group.set(id);
+                format!("raft: cannot store the Raft group: {e}")
+            }
+        };
+        let _ = writeln!(io::stderr().lock(), "{line}");
+    }
+}
+
+/// The ID in a group file's `text`.
+fn parse_group(text: &str) -> Option<[u8; GROUP_LEN]> {
+    let hex = text.trim();
+    let id = u128::from_str_radix(hex, 16)
+        .ok()
+        .filter(|_| hex.len() == 32)?;
+    Some(id.to_be_bytes())
+}
+
 /// The log of a server in a Raft group. See the module docs.
 pub struct RaftLog {
     raft: Raft<TypeConfig>,
@@ -161,6 +255,7 @@ pub struct RaftLog {
     deps: LogDeps,
     contacts: Contacts,
     heard: Heard,
+    groups: GroupFile,
     halt: watch::Sender<Option<String>>,
     /// Held by the restore that runs, and by an outbox batch.
     restoring: Arc<tokio::sync::Mutex<()>>,
@@ -199,6 +294,7 @@ impl RaftLog {
         .validate()
         .map_err(Box::new)?;
         let store = RedbLogStore::open(dir.join("raft.db"))?;
+        let groups = GroupFile::open(&dir)?;
         let mut state = StateStore::new();
         node_pools::bootstrap(&mut state);
         let (lead, leadership) = watch::channel(None);
@@ -212,17 +308,22 @@ impl RaftLog {
             leadership.clone(),
             Arc::clone(&deps.events),
         )?
-        .with_limits(deps.limits);
+        .with_limits(deps.limits)
+        .with_group(groups.clone());
+        let connector = RpcConnector::default()
+            .with_contacts(cfg.contacts.clone())
+            .with_group(groups.group().clone());
         let raft = Raft::new(
             cfg.node,
             Arc::new(config),
-            StreamNetworkFactory::new(RpcConnector::default().with_contacts(cfg.contacts.clone())),
+            StreamNetworkFactory::new(connector),
             store,
             machine.clone(),
         )
         .await
         .map_err(Box::new)?;
         if cfg.bootstrap && !raft.is_initialized().await.map_err(Box::new)? {
+            groups.found()?;
             let members = BTreeMap::from([(cfg.node, BasicNode::new(cfg.addr))]);
             raft.initialize(members).await.map_err(Box::new)?;
         }
@@ -236,6 +337,7 @@ impl RaftLog {
             deps,
             contacts: cfg.contacts,
             heard: Heard::default(),
+            groups,
             halt,
             restoring: Arc::default(),
         };
@@ -253,6 +355,59 @@ impl RaftLog {
     #[must_use]
     pub fn heard(&self) -> &Heard {
         &self.heard
+    }
+
+    /// This server's Raft group ID (raft safety plan Q1).
+    #[must_use]
+    pub fn group(&self) -> &Group {
+        self.groups.group()
+    }
+
+    /// The group ID and its file, for the RPC listener.
+    pub(crate) fn groups(&self) -> &GroupFile {
+        &self.groups
+    }
+
+    /// The group ID, created and stored first if none is known: the
+    /// bootstrapper's, before it initializes the group.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn found_group(&self) -> io::Result<[u8; GROUP_LEN]> {
+        self.groups.found()
+    }
+
+    /// Stores `id`, then sets it, if no group is known; true if it did.
+    ///
+    /// # Errors
+    /// When the file cannot be written; the group stays unknown.
+    pub fn join_group(&self, id: [u8; GROUP_LEN]) -> io::Result<bool> {
+        self.groups.join(id)
+    }
+
+    /// Proposes a new group ID through the log when the group is
+    /// initialized and knows none, as one of R2b does. Every server takes
+    /// the first one applied, the leader too (raft safety plan Q1).
+    pub fn propose_group(&self) -> BoxFuture<'_, Result<(), LogError>> {
+        Box::pin(async move {
+            let initialized = self.raft.is_initialized().await;
+            let initialized = initialized.map_err(|e| LogError::Halted(e.to_string()))?;
+            if self.group().get().is_some() || !initialized {
+                return Ok(());
+            }
+            let entry = Entry {
+                kind: GROUP_KIND,
+                ignore_unknown: true,
+                now: 0,
+                proposer: None,
+                payload: Uuid::new_v4().into_bytes().to_vec(),
+            };
+            self.raft
+                .client_write(entry)
+                .await
+                .map(drop)
+                .map_err(|e| unwritten(&e))
+        })
     }
 
     /// The Raft group's handle, for membership and metrics.
@@ -394,6 +549,18 @@ async fn follow_leadership(
     }
 }
 
+/// Why openraft did not write an entry: the leader to go to, or the error.
+fn unwritten(e: &RaftError<u64, ClientWriteError<u64, BasicNode>>) -> LogError {
+    match e.forward_to_leader() {
+        Some(to) => LogError::NotLeader(
+            to.leader_node
+                .as_ref()
+                .map_or_else(String::new, |n| n.addr.clone()),
+        ),
+        None => LogError::Halted(e.to_string()),
+    }
+}
+
 impl Log for RaftLog {
     fn write(&self, write: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
         Box::pin(async move {
@@ -418,14 +585,7 @@ impl Log for RaftLog {
                 }
                 Err(e) = self.raft.client_write(entry) => {
                     self.waiters.take(seq);
-                    Err(match e.forward_to_leader() {
-                        Some(to) => LogError::NotLeader(
-                            to.leader_node
-                                .as_ref()
-                                .map_or_else(String::new, |n| n.addr.clone()),
-                        ),
-                        None => LogError::Halted(e.to_string()),
-                    })
+                    Err(unwritten(&e))
                 }
             }
         })

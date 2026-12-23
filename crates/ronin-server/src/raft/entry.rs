@@ -33,10 +33,17 @@
 //! | 16 | `SchedulerConfig` | 34 | `ReconcileSummaries` |
 //! | 17 | `AutopilotConfig` | 35 | `DeleteEvals` |
 //! | 18 | `LapseLocks` | 36 | `Stability` |
+//!
+//! Kind [`GROUP_KIND`], 37, is no [`Write`]: its payload is the 16 bytes of
+//! a Raft group ID the leader of a group without one proposes (raft safety
+//! plan Q1). It carries `ignore_unknown`, and [`decode`] does not know it.
 
 use serde::{Deserialize, Serialize};
 
 use crate::commit::Write;
+
+/// The kind of the entry that names the Raft group (module docs).
+pub const GROUP_KIND: u8 = 37;
 
 /// One Raft log entry: a write, with what every server applies it with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

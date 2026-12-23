@@ -2,17 +2,23 @@
 //! RFT-004; ADR-0017, WIRE-005; raft cluster plan Q9, Q10).
 //!
 //! A **candidate** is an `alive` member of [`ServerPool::servers`] in our
-//! region that carries the ronin marker tag; its Raft ID comes from its `id`
-//! tag ([`raft_id`]), its address from its `rpc_addr` and `port` tags.
+//! region that carries the ronin marker tag and no other Raft group than
+//! ours in `ronin_group` (raft safety plan Q3); its Raft ID comes from its
+//! `id` tag ([`raft_id`]), its address from its `rpc_addr` and `port` tags.
 //! [`run_cluster`] looks at the pool once a second:
 //!
 //! - **Bootstrap.** While this server's Raft is not initialized and it
 //!   expects peers (`-bootstrap-expect` above 0), the lowest of at least
 //!   that many candidates initializes the group with all of them
 //!   ([`bootstrapper`]). A restart with existing state never bootstraps.
-//!   Once its Raft is initialized, a server gossips `ronin_raft=1`; while a
-//!   candidate does, a group has formed and nobody bootstraps another: a
-//!   server started later waits for the leader to add it.
+//!   The bootstrapper creates the group's ID first. Once its Raft is
+//!   initialized, a server gossips `ronin_raft=1`, and its group's ID once
+//!   known; while a candidate does, a group has formed and nobody
+//!   bootstraps another: a server started later waits for the leader to
+//!   add it.
+//! - **Group.** A leader whose group has no ID yet proposes one through
+//!   the log (raft safety plan Q1). A ronin server of another group gets
+//!   one warning line per name.
 //! - **Reconcile.** While this server leads, it adds every candidate that
 //!   is no member yet as a learner, without waiting for it; on a later tick
 //!   it promotes the learner to a voter once the learner holds the latest
@@ -64,17 +70,24 @@ use uuid::Uuid;
 /// How often the pool is looked at (plan Q9, Q10).
 const TICK: Duration = Duration::from_secs(1);
 
+/// How long a tick waits for the group entry to commit (provisional).
+const PROPOSE_WAIT: Duration = Duration::from_secs(10);
+
 /// The Raft ID of the server with `tags`; `None` for an `id` that is no
 /// UUID.
 fn id_of(tags: &ServerTags) -> Option<u64> {
     Uuid::parse_str(&tags.id).ok().map(|id| raft_id(&id))
 }
 
-/// The candidates among `servers` for a group in `region`, sorted by Raft
-/// ID.
+/// The candidates among `servers` for a group in `region` whose ID, when
+/// known, is `group`, sorted by Raft ID.
 #[must_use]
-pub fn candidates(servers: &[(SerfMember, ServerTags)], region: &str) -> Vec<(u64, BasicNode)> {
-    let mut found: Vec<(u64, BasicNode)> = eligible(servers, region)
+pub fn candidates(
+    servers: &[(SerfMember, ServerTags)],
+    region: &str,
+    group: Option<&str>,
+) -> Vec<(u64, BasicNode)> {
+    let mut found: Vec<(u64, BasicNode)> = eligible(servers, region, group)
         .filter_map(|(_, t)| {
             let addr = SocketAddr::new(t.rpc_addr, t.port).to_string();
             id_of(t).map(|id| (id, BasicNode::new(addr)))
@@ -95,8 +108,8 @@ pub fn foreign(servers: &[(SerfMember, ServerTags)], region: &str) -> Vec<String
         .collect()
 }
 
-/// The tags of the alive ronin servers of `region` among `servers`.
-fn eligible<'a>(
+/// The alive ronin servers of `region` among `servers`.
+fn ronin_servers<'a>(
     servers: &'a [(SerfMember, ServerTags)],
     region: &'a str,
 ) -> impl Iterator<Item = &'a (SerfMember, ServerTags)> {
@@ -105,11 +118,46 @@ fn eligible<'a>(
     })
 }
 
-/// Whether a group has formed among `servers` of `region`: a candidate
-/// gossips `ronin_raft=1`, so its Raft is initialized.
+/// Whether a server with `tags` may be of `group`: its group or ours is
+/// unknown, or they are equal (raft safety plan Q3).
+fn same_group(tags: &ServerTags, group: Option<&str>) -> bool {
+    tags.group.as_deref().zip(group).is_none_or(|(a, b)| a == b)
+}
+
+/// The tags of the alive ronin servers of `region` among `servers` that
+/// may be of `group`.
+fn eligible<'a>(
+    servers: &'a [(SerfMember, ServerTags)],
+    region: &'a str,
+    group: Option<&'a str>,
+) -> impl Iterator<Item = &'a (SerfMember, ServerTags)> {
+    ronin_servers(servers, region).filter(move |(_, t)| same_group(t, group))
+}
+
+/// The names and groups of the alive ronin servers of `region` among
+/// `servers` that are of another group than `group`, never added.
 #[must_use]
-pub fn formed_group(servers: &[(SerfMember, ServerTags)], region: &str) -> bool {
-    eligible(servers, region).any(|(_, t)| t.raft)
+pub fn other_groups(
+    servers: &[(SerfMember, ServerTags)],
+    region: &str,
+    group: Option<&str>,
+) -> Vec<(String, String)> {
+    ronin_servers(servers, region)
+        .filter(|(_, t)| !same_group(t, group))
+        .map(|(m, t)| (m.name.clone(), t.group.clone().unwrap_or_default()))
+        .collect()
+}
+
+/// Whether a group has formed among `servers` of `region` that may be
+/// `group`: a candidate gossips `ronin_raft=1`, so its Raft is
+/// initialized.
+#[must_use]
+pub fn formed_group(
+    servers: &[(SerfMember, ServerTags)],
+    region: &str,
+    group: Option<&str>,
+) -> bool {
+    eligible(servers, region, group).any(|(_, t)| t.raft)
 }
 
 /// The group server `me` initializes: all `candidates` (sorted by ID), once
@@ -353,6 +401,7 @@ fn say(line: &impl AsRef<str>) {
 #[derive(Debug, Default)]
 struct Reported {
     foreign: BTreeSet<String>,
+    groups: BTreeSet<String>,
     failed: BTreeSet<u64>,
 }
 
@@ -364,6 +413,16 @@ impl Reported {
             .into_iter()
             .filter(|n| self.foreign.insert(n.clone()))
             .map(|n| format!("not adding {n} to Raft: it is not a ronin server (ADR-0017)"))
+            .collect()
+    }
+
+    /// The warning lines for the servers of another group, `others` (name,
+    /// group), not warned about yet: one per name (raft safety plan Q3).
+    fn group_lines(&mut self, others: Vec<(String, String)>) -> Vec<String> {
+        others
+            .into_iter()
+            .filter(|(n, _)| self.groups.insert(n.clone()))
+            .map(|(n, g)| format!("cluster: ignoring server {n}: Raft group {g} is not ours"))
             .collect()
     }
 
@@ -406,7 +465,9 @@ pub async fn run_cluster(
         let mut hold = lock(&hold);
         if !hold.noted(&nodes) {
             let servers = pool.upgrade().map(|p| p.servers()).unwrap_or_default();
-            hold.observe(nodes, &candidates(&servers, &region), Instant::now());
+            let group = log.group().hex();
+            let cands = candidates(&servers, &region, group.as_deref());
+            hold.observe(nodes, &cands, Instant::now());
         }
         false
     });
@@ -450,30 +511,48 @@ async fn tend(
         // A pool that is gone has no servers: the agent is stopping.
         let servers = pool.upgrade().map(|p| p.servers()).unwrap_or_default();
         let initialized = log.raft().is_initialized().await.ok();
-        // Once initialized, it gossips that its group formed (`ronin_raft=1`).
-        let unmarked = servers
-            .iter()
-            .find(|(_, t)| id_of(t) == Some(me) && !t.raft && initialized == Some(true));
-        if let (Some((_, own)), Some(pool)) = (unmarked, pool.upgrade()) {
-            let tags = ServerTags {
-                raft: true,
-                ..own.clone()
-            };
+        let group = log.group().hex();
+        let own = servers.iter().find(|(_, t)| id_of(t) == Some(me));
+        let news =
+            own.and_then(|(_, t)| announcement(t, initialized == Some(true), group.as_deref()));
+        if let (Some(tags), Some(pool)) = (news, pool.upgrade()) {
             let done = pool.set_tags(&tags).await.map_err(anyhow::Error::from);
             reported.report(me, "announcing", done);
         }
         if leadership.borrow().is_some() {
+            // A group of R2b has no ID yet (raft safety plan Q1).
+            let named = async {
+                tokio::time::timeout(PROPOSE_WAIT, log.propose_group()).await??;
+                anyhow::Ok(())
+            };
+            reported.report(me, "naming the group of", named.await);
             reconcile((log, cluster), &servers, (region, hold), me, &mut reported).await;
         } else if expect > 0 && initialized == Some(false) {
-            let cands = candidates(&servers, region);
-            let formed = formed_group(&servers, region);
+            let cands = candidates(&servers, region, group.as_deref());
+            let formed = formed_group(&servers, region, group.as_deref());
             if let Some(members) = bootstrapper(&cands, me, expect, formed) {
-                let done = log.raft().initialize(members).await;
-                let done = done.map(drop).map_err(anyhow::Error::from);
-                reported.report(me, "bootstrapping with", done);
+                // The group's ID comes first: every request carries it.
+                let done = async {
+                    log.found_group()?;
+                    log.raft().initialize(members).await?;
+                    anyhow::Ok(())
+                };
+                reported.report(me, "bootstrapping with", done.await);
             }
         }
     }
+}
+
+/// The tags `own` gossips next, if they change: once its Raft is
+/// `initialized` its group formed (`ronin_raft=1`), and its `group` once
+/// known (`ronin_group`).
+fn announcement(own: &ServerTags, initialized: bool, group: Option<&str>) -> Option<ServerTags> {
+    let tags = ServerTags {
+        raft: own.raft || initialized,
+        group: group.map(str::to_owned).or_else(|| own.group.clone()),
+        ..own.clone()
+    };
+    (tags != *own).then_some(tags)
 }
 
 /// The last entry the leader's metrics `m` show replicated to `peer`; `None`
@@ -501,7 +580,11 @@ async fn reconcile(
     me: u64,
     reported: &mut Reported,
 ) {
+    let group = log.group().hex();
     for line in reported.foreign_lines(foreign(servers, region)) {
+        say(&line);
+    }
+    for line in reported.group_lines(other_groups(servers, region, group.as_deref())) {
         say(&line);
     }
     let raft = log.raft();
@@ -526,7 +609,7 @@ async fn reconcile(
         .filter(|(m, _)| m.status == MemberStatus::Left)
         .filter_map(|(_, t)| id_of(t))
         .collect();
-    let cands = candidates(servers, region);
+    let cands = candidates(servers, region, group.as_deref());
     // From the membership the plan is made from: a removal that completed
     // since the tick began is held back, not added again.
     let kept_out = {
@@ -719,6 +802,53 @@ mod tests {
             r.foreign_lines(names(&["n2.global", "n1.global"])),
             Vec::<String>::new()
         );
+    }
+
+    // req: WIRE-005 (raft safety Q3: a server of another Raft group is
+    // warned about once per name)
+    #[test]
+    fn a_server_of_another_group_is_warned_about_once() {
+        let mut r = Reported::default();
+        let other = |n: &str| (n.to_owned(), "bb".to_owned());
+        let line = |n: &str| format!("cluster: ignoring server {n}: Raft group bb is not ours");
+        assert_eq!(r.group_lines(vec![other("x.global")]), [line("x.global")]);
+        assert_eq!(
+            r.group_lines(vec![other("x.global"), other("y.global")]),
+            [line("y.global")]
+        );
+        assert_eq!(r.group_lines(vec![other("y.global")]), Vec::<String>::new());
+    }
+
+    // req: RFT-004, RFT-002 (a server announces `ronin_raft` once
+    // initialized and its group once known, and only what changed)
+    #[test]
+    fn a_server_announces_what_changed() {
+        let own = ServerTags {
+            region: "global".into(),
+            dc: "dc1".into(),
+            build: "2.0.7".into(),
+            revision: None,
+            id: "id".into(),
+            rpc_addr: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 1,
+            expect: 3,
+            bootstrap: false,
+            ronin: Some(1),
+            raft: false,
+            group: None,
+        };
+        let g = Some("aa");
+        let hex = Some("aa".to_owned());
+        assert_eq!(announcement(&own, false, None), None);
+        let raft = announcement(&own, true, None).unwrap();
+        assert_eq!((raft.raft, raft.group.clone()), (true, None));
+        let grouped = announcement(&own, false, g).unwrap();
+        assert_eq!((grouped.raft, grouped.group.clone()), (false, hex.clone()));
+        let both = announcement(&grouped, true, g).unwrap();
+        assert_eq!((both.raft, both.group.clone()), (true, hex));
+        assert_eq!(announcement(&both, true, g), None);
+        // Neither is taken back.
+        assert_eq!(announcement(&both, false, None), None);
     }
 
     // req: RFT-004 (a failed membership change is reported once per peer,

@@ -10,13 +10,21 @@
 //! `rpc: refused <peer>: <reason>`; one served, or closed before its byte,
 //! is not, nor is an accept error.
 //!
+//! **Group (raft safety plan Q2).** After the Raft byte a peer sends the 16
+//! bytes of its Raft group ID, all zero while it knows none. A server that
+//! knows none adopts the first non-zero one, stored before it serves
+//! (`raft: joined group <hex>`); one that cannot be stored is refused. A
+//! server that knows one closes a request of another unanswered, and
+//! reports `Raft group <hex> is not ours` once per peer IP.
+//!
 //! Each `AppendEntries` whose vote this server accepts is noted in the log's
 //! [`Heard`]: the leader's last contact (raft safety plan Q8). openraft's
 //! own vote time does not serve, since a candidate's elections touch it.
 
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::io::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,13 +36,13 @@ use kiyome_rpc::{
     Closed, Conn, Handler, ListenerConfig, Reply, Report, Router, SessionConfig, TokioNet,
     serve_session,
 };
-use ronin_rpc::{MAX_VALUE, Route, dispatch_table, unknown_method};
-use tokio::io::{AsyncRead, AsyncWrite};
+use ronin_rpc::{GROUP_LEN, MAX_VALUE, Route, dispatch_table, group_hex, unknown_method};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::log::RaftLog;
+use super::log::{GroupFile, RaftLog};
 use super::machine::TypeConfig;
 
 /// How long a routed peer gets for its request and the answer:
@@ -146,6 +154,8 @@ fn serve_with(
         Serve {
             raft: log.raft().clone(),
             heard: log.heard().clone(),
+            groups: log.groups().clone(),
+            refused: Arc::default(),
             router,
             deadline,
             idle,
@@ -182,6 +192,9 @@ fn line(peer: SocketAddr, reason: impl Display) -> String {
 struct Serve<R> {
     raft: Raft<TypeConfig>,
     heard: Heard,
+    groups: GroupFile,
+    /// The peer IPs refused for another group: reported once each.
+    refused: Arc<Mutex<HashSet<IpAddr>>>,
     router: R,
     deadline: Duration,
     idle: Duration,
@@ -207,11 +220,8 @@ impl<R: Router> Handler<Route> for Serve<R> {
                 }
             }
             Route::Raft => {
-                let served = tokio::time::timeout(
-                    self.deadline,
-                    answer_raft(&self.raft, &self.heard, conn.io),
-                )
-                .await;
+                let served =
+                    tokio::time::timeout(self.deadline, self.in_group(conn.peer, conn.io)).await;
                 let reason = match served {
                     Ok(Ok(())) => return,
                     Ok(Err(e)) => format!("raft request failed: {e}"),
@@ -220,6 +230,42 @@ impl<R: Router> Handler<Route> for Serve<R> {
                 (self.lines)(line(conn.peer, reason));
             }
         }
+    }
+}
+
+impl<R> Serve<R> {
+    /// Reads `peer`'s group, then answers its Raft request on `io` unless
+    /// the group is another (module docs); a refusal reports itself.
+    async fn in_group(
+        &self,
+        peer: SocketAddr,
+        mut io: impl AsyncRead + AsyncWrite + Unpin,
+    ) -> std::io::Result<()> {
+        let mut theirs = [0; GROUP_LEN];
+        io.read_exact(&mut theirs).await?;
+        if theirs != [0; GROUP_LEN] {
+            match self.groups.join(theirs) {
+                Ok(true) => (self.lines)(format!("raft: joined group {}", group_hex(&theirs))),
+                Ok(false) if self.groups.group().get() != Some(theirs) => {
+                    let first = self
+                        .refused
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(peer.ip());
+                    if first {
+                        let reason = format!("Raft group {} is not ours", group_hex(&theirs));
+                        (self.lines)(line(peer, reason));
+                    }
+                    return Ok(());
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    (self.lines)(line(peer, format!("cannot store the Raft group: {e}")));
+                    return Ok(());
+                }
+            }
+        }
+        answer_raft(&self.raft, &self.heard, io).await
     }
 }
 

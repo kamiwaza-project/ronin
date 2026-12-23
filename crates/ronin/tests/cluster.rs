@@ -18,7 +18,7 @@ use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{
     HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Reconcile, bootstrapper, candidates, foreign,
-    formed_group, plan_cleanup, plan_reconcile,
+    formed_group, other_groups, plan_cleanup, plan_reconcile,
 };
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
@@ -56,6 +56,7 @@ fn tags(id: Uuid, region: &str, ronin: Option<u32>, port: u16) -> ServerTags {
         bootstrap: false,
         ronin,
         raft: false,
+        group: None,
     }
 }
 
@@ -138,12 +139,15 @@ async fn candidates_are_alive_ronin_servers_of_the_region() {
         ),
         server(&t, "b", alive, tags(uuid(0), "global", Some(1), 9)),
     ];
-    assert_eq!(candidates(&servers, "global"), [(0, node(9)), (5, node(5))]);
+    assert_eq!(
+        candidates(&servers, "global", None),
+        [(0, node(9)), (5, node(5))]
+    );
     assert_eq!(raft_id(&uuid(5)), 5);
     let mut bad = servers[0].clone();
     bad.1.id = "not-a-uuid".into();
-    assert_eq!(candidates(&[bad], "global"), []);
-    assert_eq!(candidates(&servers, "eu"), [(1, node(1))]);
+    assert_eq!(candidates(&[bad], "global", None), []);
+    assert_eq!(candidates(&servers, "eu", None), [(1, node(1))]);
 }
 
 // req: WIRE-005 (a same-region server without the marker is named for the
@@ -158,6 +162,53 @@ async fn foreign_servers_are_named() {
         server(&t, "nomad.eu", alive, tags(uuid(1), "eu", None, 1)),
     ];
     assert_eq!(foreign(&servers, "global"), ["nomad.global"]);
+}
+
+// req: RFT-004, WIRE-005 (raft safety Q3: a ronin server of another Raft
+// group is no candidate and forms no group of ours; one whose group or ours
+// is unknown still is; the others are named for the warning)
+#[tokio::test]
+async fn servers_of_another_group_are_not_candidates() {
+    let t = template().await;
+    let alive = MemberStatus::Alive;
+    let grouped = |n: u64, group: Option<&str>| ServerTags {
+        raft: true,
+        group: group.map(Into::into),
+        ..tags(uuid(n), "global", Some(1), u16::try_from(n).unwrap())
+    };
+    let servers = [
+        server(&t, "ours", alive, grouped(1, Some("aa"))),
+        server(&t, "theirs", alive, grouped(2, Some("bb"))),
+        server(&t, "unknown", alive, grouped(3, None)),
+        server(&t, "gone", MemberStatus::Left, grouped(4, Some("bb"))),
+        server(
+            &t,
+            "nomad",
+            alive,
+            ServerTags {
+                ronin: None,
+                ..grouped(5, Some("bb"))
+            },
+        ),
+    ];
+    let ids = |group| -> Vec<u64> {
+        candidates(&servers, "global", group)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    };
+    assert_eq!(ids(Some("aa")), [1, 3]);
+    assert_eq!(ids(Some("bb")), [2, 3]);
+    assert_eq!(ids(None), [1, 2, 3]);
+    assert!(!formed_group(&servers[1..2], "global", Some("aa")));
+    assert!(formed_group(&servers[1..2], "global", Some("bb")));
+    assert!(formed_group(&servers[1..2], "global", None));
+    assert_eq!(
+        other_groups(&servers, "global", Some("aa")),
+        [("theirs".to_owned(), "bb".to_owned())]
+    );
+    assert_eq!(other_groups(&servers, "eu", Some("aa")), []);
+    assert_eq!(other_groups(&servers, "global", None), []);
 }
 
 // req: RFT-004 (only the lowest of at least `expect` candidates bootstraps,
@@ -190,7 +241,7 @@ async fn a_formed_group_is_seen_in_the_tags() {
         ..tags(uuid(3), region, ronin, 3)
     };
     let fresh = server(&t, "a", alive, tags(uuid(5), "global", Some(1), 5));
-    assert!(!formed_group(std::slice::from_ref(&fresh), "global"));
+    assert!(!formed_group(std::slice::from_ref(&fresh), "global", None));
     for (other, formed) in [
         (server(&t, "b", alive, raft("global", Some(1))), true),
         (server(&t, "b", alive, raft("eu", Some(1))), false),
@@ -200,7 +251,10 @@ async fn a_formed_group_is_seen_in_the_tags() {
         ),
         (server(&t, "b", alive, raft("global", None)), false),
     ] {
-        assert_eq!(formed_group(&[fresh.clone(), other], "global"), formed);
+        assert_eq!(
+            formed_group(&[fresh.clone(), other], "global", None),
+            formed
+        );
     }
 }
 
@@ -994,6 +1048,126 @@ async fn a_same_region_server_without_the_marker_is_not_added() {
     let config = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
     assert_eq!(config["Servers"].as_array().unwrap().len(), 3, "{config}");
     nomad.shutdown().await;
+    stop_all(agents).await;
+}
+
+/// `name`'s arguments for a group of its own (`-bootstrap-expect=1`).
+fn lone(name: &str, dir: &std::path::Path, join: Option<SocketAddr>) -> AgentArgs {
+    AgentArgs {
+        bootstrap_expect: 1,
+        ..args(name, dir, join)
+    }
+}
+
+/// Waits up to 10 s until `agent` lists `name` in gossip with a
+/// `ronin_group` tag.
+async fn sees_grouped(agent: &Agent, name: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let v = json_at(agent, "/v1/agent/members").await;
+            let seen = v["Members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["Name"] == name && m["Tags"]["ronin_group"].is_string());
+            if seen {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name} is seen with its group"));
+}
+
+// req: RFT-004, WIRE-005 (raft safety Q3: two single-server groups of one
+// region, gossip-joined: neither adds the other, and both keep their own
+// leader)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_group_in_the_region_is_not_added() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let join = Some(a.serf_addr());
+    let b = Agent::start(&lone("b", dirs[1].path(), join), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    sees_grouped(&a, "b.global").await;
+    sees_grouped(&b, "a.global").await;
+    // Three reconcile ticks.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for agent in [&a, &b] {
+        formed(&[agent], 1).await;
+        let config = json_at(agent, "/v1/operator/raft/configuration").await;
+        assert_eq!(config["Servers"].as_array().unwrap().len(), 1, "{config}");
+    }
+    stop_all(vec![a, b]).await;
+}
+
+// req: RFT-002, RFT-004 (raft safety Q1: a group whose data directories
+// hold no `raft-group`, as R2b left them, gets one ID on every server
+// within 10 s)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_group_gets_an_id() {
+    let (dirs, agents) = three().await;
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let files: Vec<_> = dirs
+        .iter()
+        .map(|d| d.path().join("server").join("raft-group"))
+        .collect();
+    let mut ports = Vec::new();
+    for agent in agents {
+        ports.push(Ports {
+            rpc: agent.rpc_addr().port(),
+            serf: agent.serf_addr().port(),
+            http: 0,
+        });
+        agent.crash().await;
+    }
+    for file in &files {
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut agents = Vec::new();
+    for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
+        let join = agents.first().map(Agent::serf_addr);
+        let args = args(name, dirs[n].path(), join);
+        agents.push(Agent::start(&args, ports[n], rng()).await.unwrap());
+    }
+    let stored = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ids: Vec<_> = files
+                .iter()
+                .filter_map(|f| std::fs::read_to_string(f).ok())
+                .collect();
+            if ids.len() == 3 && ids.iter().all(|id| *id == ids[0]) {
+                return ids[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("every server stores one group within 10 s");
+    assert_eq!(stored.len(), 33, "{stored:?}");
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    // Each server gossips the group it took.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let v = json_at(&agents[0], "/v1/agent/members").await;
+            let tagged = v["Members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["Tags"]["ronin_group"] == stored.trim())
+                .count();
+            if tagged == 3 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("every server gossips the group");
     stop_all(agents).await;
 }
 

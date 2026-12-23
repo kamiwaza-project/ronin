@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use kiyome_rpc::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// The preamble byte of a Raft connection between ronin servers. It is
 /// ronin-internal (WIRE-005, ADR-0017): Nomad servers do not speak it.
@@ -172,21 +172,59 @@ impl Contacts {
     }
 }
 
-/// Dials a peer's RPC port for one Raft request, behind [`RAFT_BYTE`], and
-/// records in its [`Contacts`] when the response's first byte arrives.
+/// The length of a Raft group ID (raft safety plan Q1).
+pub const GROUP_LEN: usize = 16;
+
+/// A Raft group's ID as 32 lowercase hex digits.
+#[must_use]
+pub fn group_hex(id: &[u8; GROUP_LEN]) -> String {
+    format!("{:032x}", u128::from_be_bytes(*id))
+}
+
+/// This server's Raft group ID, once known: set once, never overwritten
+/// (raft safety plan Q1, ronin-internal). Clones share it.
+#[derive(Clone, Default, Debug)]
+pub struct Group(Arc<OnceLock<[u8; GROUP_LEN]>>);
+
+impl Group {
+    /// The ID; `None` while unknown.
+    #[must_use]
+    pub fn get(&self) -> Option<[u8; GROUP_LEN]> {
+        self.0.get().copied()
+    }
+
+    /// Sets the ID; true only if it was unknown.
+    #[must_use]
+    pub fn set(&self, id: [u8; GROUP_LEN]) -> bool {
+        self.0.set(id).is_ok()
+    }
+
+    /// The ID as [`group_hex`]; `None` while unknown.
+    #[must_use]
+    pub fn hex(&self) -> Option<String> {
+        self.get().as_ref().map(group_hex)
+    }
+}
+
+/// Dials a peer's RPC port for one Raft request, behind [`RAFT_BYTE`] and
+/// its [`Group`] (all zero while unknown), and records in its [`Contacts`]
+/// when the response's first byte arrives.
 #[derive(Clone, Debug)]
 pub struct RpcConnector {
     /// For the connect and the preamble together.
     timeout: Duration,
     contacts: Contacts,
+    group: Group,
 }
 
 impl Default for RpcConnector {
-    /// A 5 s dial timeout, recording into a [`Contacts`] of its own.
+    /// A 5 s dial timeout, recording into a [`Contacts`] of its own, in a
+    /// [`Group`] of its own.
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(5),
             contacts: Contacts::default(),
+            group: Group::default(),
         }
     }
 }
@@ -196,6 +234,12 @@ impl RpcConnector {
     #[must_use]
     pub fn with_contacts(self, contacts: Contacts) -> Self {
         Self { contacts, ..self }
+    }
+
+    /// This connector, dialling as a member of `group`.
+    #[must_use]
+    pub fn with_group(self, group: Group) -> Self {
+        Self { group, ..self }
     }
 }
 
@@ -207,7 +251,8 @@ impl Connector for RpcConnector {
             tls: None,
             byte: RAFT_BYTE,
         };
-        let io = dial(&TokioNet, addr, &preamble, self.timeout).await?;
+        let mut io = dial(&TokioNet, addr, &preamble, self.timeout).await?;
+        io.write_all(&self.group.get().unwrap_or_default()).await?;
         Ok(Box::new(Contacted {
             io,
             addr: Some((addr.to_owned(), self.contacts.clone())),
@@ -270,18 +315,51 @@ mod tests {
         assert_eq!(RpcConnector::default().timeout, Duration::from_secs(5));
     }
 
-    // req: WIRE-005 (a Raft dial opens with ronin's own byte)
-    #[tokio::test]
-    async fn a_raft_dial_writes_the_raft_byte_first() {
+    /// What `connector` sends a peer for a Raft request `frame`.
+    async fn dialled(connector: RpcConnector) -> Vec<u8> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let mut stream = RpcConnector::default().connect(&addr).await.unwrap();
+        let mut stream = connector.connect(&addr).await.unwrap();
         stream.write_all(b"frame").await.unwrap();
         drop(stream);
         let (mut peer, _) = listener.accept().await.unwrap();
         let mut got = Vec::new();
         peer.read_to_end(&mut got).await.unwrap();
-        assert_eq!(got, b"\x52frame");
+        got
+    }
+
+    // req: WIRE-005, RFT-002 (a Raft dial opens with ronin's own byte, then
+    // the 16 bytes of its group, then the frame)
+    #[tokio::test]
+    async fn a_raft_dial_writes_the_group_after_the_raft_byte() {
+        let group = Group::default();
+        assert!(group.set([7; GROUP_LEN]));
+        let got = dialled(RpcConnector::default().with_group(group)).await;
+        assert_eq!(got, [&[RAFT_BYTE][..], &[7; GROUP_LEN], b"frame"].concat());
+    }
+
+    // req: WIRE-005, RFT-002 (a server that knows no group dials zeros)
+    #[tokio::test]
+    async fn an_unknown_group_dials_zeros() {
+        let got = dialled(RpcConnector::default()).await;
+        assert_eq!(got, [&[RAFT_BYTE][..], &[0; GROUP_LEN], b"frame"].concat());
+    }
+
+    // req: RFT-002 (a group is set once and never overwritten; clones share
+    // it; its hex is 32 lowercase digits)
+    #[test]
+    fn a_group_is_set_once() {
+        let group = Group::default();
+        assert_eq!((group.get(), group.hex()), (None, None));
+        let mut id = [0; GROUP_LEN];
+        id[0] = 0xab;
+        id[15] = 1;
+        assert!(group.clone().set(id));
+        assert!(!group.set([9; GROUP_LEN]));
+        assert_eq!(group.get(), Some(id));
+        let hex = group.hex().unwrap();
+        assert_eq!(hex, "ab000000000000000000000000000001");
+        assert_eq!(hex, group_hex(&id));
     }
 
     /// What `io` gives within 5 s: a mutant that never writes fails, not
@@ -302,7 +380,7 @@ mod tests {
         let mut stream = connector.connect(&addr).await.unwrap();
         stream.write_all(b"request").await.unwrap();
         let (mut peer, _) = listener.accept().await.unwrap();
-        let mut got = [0; 8];
+        let mut got = [0; 1 + GROUP_LEN + 7];
         within(peer.read_exact(&mut got)).await;
         // A read still waiting for the response records nothing.
         let mut answer = [0; 8];

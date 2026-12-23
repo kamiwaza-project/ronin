@@ -22,14 +22,14 @@ use kiyome_raft::openraft::{BasicNode, Raft, ServerState, Vote};
 use kiyome_rpc::{Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
-use ronin_rpc::{METHOD_HTTP, RAFT_BYTE, SESSION_BYTE};
+use ronin_rpc::{GROUP_LEN, METHOD_HTTP, RAFT_BYTE, SESSION_BYTE, group_hex};
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{Log, LogError};
 use ronin_server::raft::{
-    Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft, serve_raft_with,
-    serve_rpc_with,
+    Entry, GROUP_KIND, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft,
+    serve_raft_with, serve_rpc_with,
 };
 use ronin_server::snapshot::RestoreError;
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
@@ -476,10 +476,22 @@ async fn three_servers_apply_the_same_writes() {
     );
 }
 
-/// Sends a Raft vote request to `addr` behind `byte`; the reply bytes.
+/// Sends a Raft vote request to `addr` behind `byte` and no group; the
+/// reply bytes.
 async fn ask(addr: &str, byte: u8) -> io::Result<Vec<u8>> {
+    ask_as(addr, (byte, [0; GROUP_LEN]), Vote::new(0, 9)).await
+}
+
+/// Sends a request for `vote` to `addr` behind `byte` and `group`; the
+/// reply bytes.
+async fn ask_as(
+    addr: &str,
+    (byte, group): (u8, [u8; GROUP_LEN]),
+    vote: Vote<u64>,
+) -> io::Result<Vec<u8>> {
     let mut frame = vec![byte];
-    let vote = VoteRequest::new(Vote::new(0, 9), None);
+    frame.extend(group);
+    let vote = VoteRequest::new(vote, None);
     write_frame(&mut frame, &Request::<TypeConfig>::Vote(vote)).await?;
     let mut conn = TcpStream::connect(addr).await?;
     conn.write_all(&frame).await?;
@@ -730,9 +742,10 @@ async fn refused_connections_are_reported() {
         .expect("cut at the deadline")
         .unwrap();
     reported(&lines, ": no Raft request within 200ms").await;
-    // One that ends its request early.
+    // One that ends its request early, after its group.
     let mut early = TcpStream::connect(&addr).await.unwrap();
-    early.write_all(&[RAFT_BYTE, 0]).await.unwrap();
+    let cut = [&[RAFT_BYTE][..], &[0; GROUP_LEN], &[0]].concat();
+    early.write_all(&cut).await.unwrap();
     early.shutdown().await.unwrap();
     let _ = early.read_to_end(&mut rest).await;
     let line = reported(&lines, "unexpected end of file").await;
@@ -751,6 +764,253 @@ async fn refused_connections_are_reported() {
     let line = lines.lock().unwrap()[3].clone();
     assert!(line.contains(": session failed: yamux: "), "{line}");
     assert_eq!(lines.lock().unwrap().len(), 4, "{lines:?}");
+}
+
+// --- Group identity (raft safety plan Q1, Q2) ---
+
+/// Waits until one of `lines` contains `text`; returns it.
+async fn reported_with(lines: &Mutex<Vec<String>>, text: &str) -> String {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let found = lines
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|l| l.contains(text))
+                .cloned();
+            if let Some(line) = found {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no line with {text:?}: {lines:?}"))
+}
+
+/// What `s`'s Raft shows of its log and vote, once it applied its log.
+async fn log_state(s: &Server) -> impl PartialEq + std::fmt::Debug {
+    let m = s
+        .raft()
+        .wait(Some(WAIT))
+        .metrics(
+            |m| m.last_applied.map(|id| id.index) == m.last_log_index,
+            "the log is applied",
+        )
+        .await
+        .unwrap();
+    (
+        m.vote,
+        m.last_log_index,
+        m.last_applied,
+        m.membership_config,
+    )
+}
+
+/// The group file in `dir`.
+fn group_file(dir: &Path) -> PathBuf {
+    dir.join("server").join("raft-group")
+}
+
+// req: RFT-002, WIRE-005 (a Raft request of another group is closed
+// unanswered and changes nothing; the refusal prints one line per peer IP;
+// our own group and an unknown one are served)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_foreign_group_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let ours = s
+        .log
+        .group()
+        .get()
+        .expect("the bootstrapper founds the group");
+    let (addr, lines, _serving) = reporting(&s, WAIT).await;
+    let before = log_state(&s).await;
+    let theirs = [0x5a; GROUP_LEN];
+    for _ in 0..3 {
+        // Served, the higher term would take the vote.
+        assert_unanswered(ask_as(&addr, (RAFT_BYTE, theirs), Vote::new(99, 9)).await);
+    }
+    let reason = format!(": Raft group {} is not ours", group_hex(&theirs));
+    let line = reported(&lines, &reason).await;
+    assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
+    let answered = ask_as(&addr, (RAFT_BYTE, ours), Vote::new(0, 9)).await;
+    assert!(!answered.unwrap().is_empty(), "our group is served");
+    let answered = ask(&addr, RAFT_BYTE).await;
+    assert!(!answered.unwrap().is_empty(), "no group is served");
+    assert_eq!(log_state(&s).await, before);
+    assert_eq!(s.log.group().get(), Some(ours));
+    assert_eq!(*lines.lock().unwrap(), [line]);
+}
+
+// req: RFT-002 (a server that knows no group adopts the first one a peer
+// sends, stores it before it serves, then refuses any other; a group it
+// cannot store is refused and not adopted)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_server_adopts_the_first_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    assert_eq!(s.log.group().get(), None);
+    let (addr, lines, _serving) = reporting(&s, WAIT).await;
+    let file = group_file(dir.path());
+    std::fs::create_dir(&file).unwrap();
+    let first = [0x11; GROUP_LEN];
+    assert_unanswered(ask_as(&addr, (RAFT_BYTE, first), Vote::new(0, 9)).await);
+    let line = reported_with(&lines, ": cannot store the Raft group: ").await;
+    assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
+    assert_eq!(s.log.group().get(), None);
+    std::fs::remove_dir(&file).unwrap();
+    let answered = ask_as(&addr, (RAFT_BYTE, first), Vote::new(0, 9)).await;
+    assert!(!answered.unwrap().is_empty(), "the adopted group is served");
+    let hex = group_hex(&first);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{hex}\n"));
+    assert_eq!(s.log.group().hex(), Some(hex.clone()));
+    assert_eq!(
+        lines.lock().unwrap()[1],
+        format!("raft: joined group {hex}")
+    );
+    assert_unanswered(ask_as(&addr, (RAFT_BYTE, [0x22; GROUP_LEN]), Vote::new(0, 9)).await);
+    reported(&lines, " is not ours").await;
+    // Nothing overwrites it.
+    assert!(!s.log.join_group([0x33; GROUP_LEN]).unwrap());
+    assert_eq!(s.log.found_group().unwrap(), first);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{hex}\n"));
+}
+
+// req: RFT-002 (every server of a group stores its ID, and a restarted
+// server keeps it and still serves its group)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_group_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    let ours = s.log.group().get().unwrap();
+    s.reopen().await;
+    assert_eq!(s.log.group().get(), Some(ours));
+    s.stop().await;
+
+    let dirs = dirs();
+    let mut servers = group(&dirs, default_policy()).await;
+    let ours = servers[0].log.group().hex().unwrap();
+    for d in &dirs {
+        let stored = std::fs::read_to_string(group_file(d.path())).unwrap();
+        assert_eq!(stored, format!("{ours}\n"));
+    }
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let f = (l + 1) % 3;
+    servers[f].reopen().await;
+    assert_eq!(servers[f].log.group().hex(), Some(ours));
+    let l = leader(&servers, &[0, 1, 2]).await;
+    servers[l].log.write(eval_write("after")).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+}
+
+// req: RFT-002, WIRE-005 (a leader dialling an address now served by
+// another group's server leaves that server's log untouched)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_foreign_leader_is_refused() {
+    let (dx, dy) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let x = single(dx.path()).await;
+    let y = single(dy.path()).await;
+    assert_ne!(x.log.group().get(), y.log.group().get());
+    let before = log_state(&y).await;
+    x.raft()
+        .add_learner(2, BasicNode::new(&y.addr), false)
+        .await
+        .unwrap();
+    // Many heartbeats.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(log_state(&y).await, before);
+    assert!(y.raft().metrics().borrow().state.is_leader());
+    let reached = x.raft().metrics().borrow().replication.clone().unwrap();
+    assert_eq!(reached.get(&2), Some(&None), "{reached:?}");
+}
+
+// req: RFT-002 (Q1: an initialized group without an ID gets one through
+// the log: its leader proposes it, every server takes the first applied
+// one, a later one is ignored, and a log nobody initialized proposes
+// nothing)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_takes_its_group_from_the_log() {
+    let fresh = tempfile::tempdir().unwrap();
+    let alone = Server::start(2, fresh.path(), default_policy()).await;
+    alone.log.propose_group().await.unwrap();
+    assert_eq!(alone.log.group().get(), None);
+    // A server that knows none joins the first group it is given.
+    assert!(alone.log.join_group([5; GROUP_LEN]).unwrap());
+    assert_eq!(alone.log.group().get(), Some([5; GROUP_LEN]));
+
+    let dirs = dirs();
+    let mut servers = group(&dirs, default_policy()).await;
+    // As R2b left them: no group file anywhere.
+    for s in &servers {
+        s.stop().await;
+    }
+    for (s, d) in servers.iter_mut().zip(&dirs) {
+        std::fs::remove_file(group_file(d.path())).unwrap();
+        s.reopen().await;
+        assert_eq!(s.log.group().get(), None);
+    }
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let refused = servers[(l + 1) % 3].log.propose_group().await;
+    assert!(
+        matches!(refused, Err(LogError::NotLeader(_))),
+        "{refused:?}"
+    );
+    servers[l].log.propose_group().await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    let ours = servers[l].log.group().get().expect("the leader applied it");
+    let last = servers[l].raft().metrics().borrow().last_log_index;
+    // Known now: no second proposal.
+    servers[l].log.propose_group().await.unwrap();
+    assert_eq!(servers[l].raft().metrics().borrow().last_log_index, last);
+    let later = Entry {
+        kind: GROUP_KIND,
+        ignore_unknown: true,
+        now: 0,
+        proposer: None,
+        payload: vec![0x77; GROUP_LEN],
+    };
+    servers[l].raft().client_write(later).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    for (s, d) in servers.iter().zip(&dirs) {
+        assert_eq!(s.log.group().get(), Some(ours), "node {}", s.node);
+        let stored = std::fs::read_to_string(group_file(d.path())).unwrap();
+        assert_eq!(stored, format!("{}\n", group_hex(&ours)));
+    }
+}
+
+// req: RFT-002 (Q1: a group entry whose ID cannot be stored still sets
+// it, so the leader proposes no other; one that holds no ID is passed by)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_applied_group_that_cannot_be_stored_still_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let members = std::collections::BTreeMap::from([(2, BasicNode::new(&s.addr))]);
+    s.raft().initialize(members).await.unwrap();
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "it leads")
+        .await
+        .unwrap();
+    let group = |payload| Entry {
+        kind: GROUP_KIND,
+        ignore_unknown: true,
+        now: 0,
+        proposer: None,
+        payload,
+    };
+    s.raft().client_write(group(vec![1, 2, 3])).await.unwrap();
+    assert_eq!(s.log.group().get(), None);
+    std::fs::create_dir(group_file(dir.path())).unwrap();
+    s.log.propose_group().await.unwrap();
+    let id = s.log.group().get().expect("set though not stored");
+    assert!(group_file(dir.path()).is_dir());
+    let last = s.raft().metrics().borrow().last_log_index;
+    s.log.propose_group().await.unwrap();
+    assert_eq!(s.raft().metrics().borrow().last_log_index, last);
+    assert_eq!(s.log.group().get(), Some(id));
+    s.stop().await;
 }
 
 // req: RFT-003 (a log that cannot open says why)
@@ -774,6 +1034,23 @@ async fn a_log_that_cannot_open_says_why() {
     std::fs::write(&file, b"x").unwrap();
     let file = open(file).await.map(drop);
     assert!(matches!(file, Err(OpenError::Io(_))), "{file:?}");
+    // req: RFT-002 (a group file that holds no ID, or cannot be read)
+    for bad in ["x\n", "abc\n"] {
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("server")).unwrap();
+        std::fs::write(group_file(other.path()), bad).unwrap();
+        let Err(OpenError::Io(e)) = open(other.path().to_path_buf()).await else {
+            panic!("{bad:?} opens");
+        };
+        assert!(
+            e.to_string().ends_with("raft-group holds no Raft group ID"),
+            "{e}"
+        );
+    }
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(group_file(other.path())).unwrap();
+    let unread = open(other.path().to_path_buf()).await.map(drop);
+    assert!(matches!(unread, Err(OpenError::Io(_))), "{unread:?}");
 }
 
 // req: RFT-002, FSM-1 (a refused write answers its writer and changes no

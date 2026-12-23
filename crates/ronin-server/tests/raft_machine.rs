@@ -27,7 +27,7 @@ use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{LocalLog, Log, LogError};
 use ronin_server::raft::{
-    ArchiveBuf, Entry, Machine, Outcome, Proposal, TypeConfig, Waiters, encode,
+    ArchiveBuf, Entry, GROUP_KIND, Machine, Outcome, Proposal, TypeConfig, Waiters, encode,
 };
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
 use ronin_state::{StateExt, StateStore};
@@ -233,6 +233,9 @@ async fn unknown_ignorable_kinds_are_skipped() {
         .apply([
             at(1, unknown(200, true, Some(mine(seq)))),
             write_at(2, &eval_write("e1"), 0, None),
+            // req: RFT-002 (a group entry changes no state; a machine
+            // without a group file passes it by)
+            at(3, unknown(GROUP_KIND, false, None)),
         ])
         .await
         .unwrap();

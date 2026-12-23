@@ -2609,12 +2609,14 @@ async fn raft_node(agent: &Agent) -> u64 {
     ronin_gossip::raft_id(&uuid::Uuid::parse_str(id.as_str().unwrap()).unwrap())
 }
 
-/// Sends a Raft vote request to `addr` behind ronin's byte; the reply.
+/// Sends a Raft vote request to `addr` behind ronin's byte and no group;
+/// the reply.
 async fn ask_vote(addr: std::net::SocketAddr) -> Vec<u8> {
     use kiyome_raft::network::{Request, write_frame};
     use kiyome_raft::openraft::Vote;
     use kiyome_raft::openraft::raft::VoteRequest;
     let mut frame = vec![ronin_rpc::RAFT_BYTE];
+    frame.extend([0; ronin_rpc::GROUP_LEN]);
     let vote = VoteRequest::new(Vote::new(0, 9), None);
     write_frame(
         &mut frame,

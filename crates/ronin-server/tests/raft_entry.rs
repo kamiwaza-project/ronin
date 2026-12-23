@@ -14,7 +14,7 @@ use ronin_server::commit::{Submission, VarOp, VersionRef, Write, apply};
 use ronin_server::dispatch::DispatchRequest;
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
-use ronin_server::raft::{Entry, Proposal, decode, encode};
+use ronin_server::raft::{Entry, GROUP_KIND, Proposal, decode, encode};
 use ronin_server::variables::LockLapse;
 use ronin_server::{
     AllocHealth, DeploymentUpdate, DeploymentWrites, DrainCompletion, DrainWrites, Expired, GcPlan,
@@ -405,6 +405,8 @@ fn kind_table_is_pinned() {
     // req: FSM-1
     let kinds: Vec<u8> = every_write().iter().map(Write::kind).collect();
     assert_eq!(kinds, (1..=36).collect::<Vec<u8>>());
+    // req: RFT-002 (the group entry's kind is no write's)
+    assert!(!kinds.contains(&GROUP_KIND));
 }
 
 #[test]

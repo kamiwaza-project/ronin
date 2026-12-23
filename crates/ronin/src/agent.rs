@@ -220,15 +220,15 @@ pub(crate) async fn lone_log(dir: &Path) -> Arc<RaftLog> {
     log
 }
 
-/// Starts the server gossip pool for `agent` in `region` on `serf`,
-/// advertising its IP with the server tags (plan Q4, Q8): its RPC address
-/// `rpc`, `expect`, and in server mode the ronin marker. Prints the
-/// plaintext warning when it applies.
+/// Starts the server gossip pool for `agent` in `region` on `serf` with
+/// `key`, advertising its IP with the server tags (plan Q4, Q8): its RPC
+/// address `rpc`, `expect`, its Raft `group` once known, and in server
+/// mode the ronin marker. Prints the plaintext warning when it applies.
 async fn start_pool(
     agent: &AgentInfo,
     region: &str,
     (serf, rpc, expect): (SocketAddr, SocketAddr, u32),
-    key: Option<Vec<u8>>,
+    (key, group): (Option<Vec<u8>>, Option<String>),
     env: Env,
 ) -> anyhow::Result<Arc<ServerPool>> {
     let warning = plaintext_warning(serf.ip(), key.is_some());
@@ -249,6 +249,7 @@ async fn start_pool(
                 bootstrap: expect == 1,
                 ronin: (!agent.dev).then_some(RONIN_TAG),
                 raft: false,
+                group,
             },
             key,
         },
@@ -453,8 +454,6 @@ impl Agent {
             (ids.generate().to_string(), NODE, 1)
         };
         let agent = Arc::new(agent_info(args, http_addr, agent_id, !server));
-        let serf = SocketAddr::new(http_addr.ip(), ports.serf);
-        let pool = start_pool(&agent, &region, (serf, rpc_addr, expect), key, env.clone()).await?;
         // The server: the leader, its runtime, the Raft log driving it, and
         // the scheduler workers (plan Task 21).
         let handle = LeaderHandle::new(
@@ -463,6 +462,12 @@ impl Agent {
         );
         let raft = (node, rpc_addr.to_string(), expect == 1);
         let (log, leadership) = open_log(&data_dir, raft, &handle, &clock, &ids).await?;
+        // Before the pool starts, so no peer sees this server without the
+        // group it knows (raft safety plan Q3).
+        let group = log.group().hex().filter(|_| server);
+        let serf = SocketAddr::new(http_addr.ip(), ports.serf);
+        let addrs = (serf, rpc_addr, expect);
+        let pool = start_pool(&agent, &region, addrs, (key, group), env.clone()).await?;
         // Peers are served before anything waits on this server's Raft; a
         // start that fails from here drops the guard, which stops them. The
         // session answers forwarded requests once the routes are built.

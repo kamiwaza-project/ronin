@@ -95,6 +95,9 @@ pub struct ServerTags {
     /// `ronin_raft=1`: this ronin server's Raft is initialized, so its group has formed
     /// (`docs/protocol/gossip.md` §6).
     pub raft: bool,
+    /// `ronin_group`, this ronin server's Raft group ID in hex, once known
+    /// (raft safety plan Q3).
+    pub group: Option<String>,
 }
 
 /// A server's Raft node ID: the first 8 bytes of its agent UUID, big-endian, so every peer
@@ -136,6 +139,9 @@ impl ServerTags {
         if self.raft {
             m.insert("ronin_raft".into(), "1".into());
         }
+        if let Some(g) = &self.group {
+            m.insert("ronin_group".into(), g.clone());
+        }
         m
     }
 
@@ -160,6 +166,7 @@ impl ServerTags {
             bootstrap: tags.get("bootstrap").is_some_and(|v| v == "1"),
             ronin: tags.get("ronin").and_then(|v| v.parse().ok()),
             raft: tags.get("ronin_raft").is_some_and(|v| v == "1"),
+            group: get("ronin_group"),
         })
     }
 }
