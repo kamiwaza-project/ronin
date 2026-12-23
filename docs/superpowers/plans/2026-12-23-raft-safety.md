@@ -1,0 +1,306 @@
+# Raft safety (R2c: group identity, membership guard, forwarding semantics, RPC limits) Implementation Plan
+
+**Status:** planned 2026-12-23. It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
+- multi-server snapshot restore, which needs a replicated restore path;
+- a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
+- forwarding the event stream and snapshot routes;
+- R1's parked items;
+- a crashed server that comes back on a new serf address (gossip reclaim; record Nomad 2.0.7's behaviour first);
+- the stale own address of a single-voter group;
+- a graceful leave that removes the server from Raft first;
+- `stream_byte` for Phase 2 clients;
+- the RPC listener stopping last while spawned forwarded writes are untracked;
+- `HoldBack::observe` with a stale membership snapshot restarting a hold-back.
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** a ronin cluster cannot be disturbed by another group's servers, never wedges itself on a membership change, and answers reads without a leader the way Nomad 2.0.7 does:
+- Raft traffic carries a group ID, and a server refuses Raft requests from another group.
+- Servers of another group in the same region are not added.
+- No membership change starts unless its joint configuration can commit, and none blocks the reconcile loop.
+- A dead voter that gossip pruned is cleaned up.
+- Forwarded requests are marked in a way a client cannot forge.
+- Reads with no known leader, and `X-Nomad-LastContact` on followers, match the 2.0.7 reference.
+- The RPC listener has one memory budget, and long-polls cannot starve forwarded writes.
+
+**Architecture:**
+- **The group ID is 16 random bytes.** The bootstrapper creates it before `initialize`; a leader of an older group without one creates it on its next tick. Every server persists it in `<data_dir>/server/raft-group`.
+  - After the `0x52` byte, the dialer writes the 16 bytes (all zero while it knows none). The listener reads them before `kiyome_raft::network::serve`.
+  - A server that knows no ID adopts the first non-zero ID it receives. A server that knows one refuses a different non-zero ID.
+  - Gossip carries the ID as the tag `ronin_group`, and reconcile ignores candidates of another group.
+- **One guard decides every joint change.** `commits(old, new, up)` requires a healthy majority of both the old and the new voter set. Promote, remove-left, readdress, cleanup and `remove-peer` all pass through it. Every membership change is spawned and awaited at most `CHANGE_TIMEOUT`, so `tend` never stalls.
+- **Forwarding marks with a request extension.** The leader inserts `Forwarded` into the request it answers for a follower. The middleware reads only the extension, and `?stale` keeps only GET and HEAD local.
+- **No kiyome-crates change.** The group prefix lives in ronin's `RpcConnector` and listener, both of which own the stream before kiyome-raft does.
+
+**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.9.0 (`kiyome-rpc`, `kiyome-raft`, `kiyome-gossip`), axum, tokio.
+
+**Spec:**
+- `docs/spec/05-server.md` RFT-002, RFT-004, RFT-005;
+- `docs/spec/04-compatibility.md` WIRE-004, WIRE-005;
+- `docs/adr/0017-internal-raft-log.md`;
+- `docs/protocol/gossip.md`, `rpc.md`, `http-api.md`.
+
+## Global Constraints
+
+- **Clean room (02 §2).** Never read HashiCorp Nomad or Consul source: BUSL code after v1.6.5, GitHub main, the Go SDK, or pages that quote them.
+  - Facts come from:
+    - `docs/`;
+    - recordings;
+    - public docs pages;
+    - black-box probes of the 2.0.7 reference.
+  - The group prefix, the `ronin_group` tag and `Forwarded` are ronin-internal (ADR-0017).
+  - kiyome-crates and openraft may be read.
+- **Production network (binding).**
+  - Rust tests bind and dial `127.0.0.1` only.
+  - Any run with a real Nomad uses the `devenv/scripts/gossip-interop.sh` isolation:
+    - internal podman network;
+    - no DNS search domains;
+    - IP joins only;
+    - fresh gossip key;
+    - `egress_start` with the probe and inspection passing;
+    - `down_all` on every exit.
+  - Never touch anything on the user's network.
+- **No mixed Raft groups (D-03, ADR-0017, WIRE-005).** Forwarding goes only to the leader of our own Raft group. Membership changes touch only ronin servers of our own group.
+- **RFT-001.** Reach openraft only through `kiyome_raft::openraft`, and kiyome-rpc only through `kiyome-rpc`.
+- **Cancel-safety (kiyome-rpc).** A `Router` future is dropped when the client resets its stream. A write or a membership change in flight is spawned, so a dropped future cannot abort it halfway.
+- **Privacy.** The repo is public. No internal hostnames, IPs or personal details go into tracked files. Before each push, run the privacy grep over the added lines of `git log -p origin/main..HEAD`; its pattern is kept outside the repo. It must print nothing.
+- **Gates before each commit:**
+  - fmt, clippy `-D warnings`, `./dev test`;
+  - layers, machete, typos, trace, deny, `structs-gen --check`, `exemptions --check`;
+  - schema-check whenever a scenario gains a step;
+  - `UPDATE_BASELINE=1 ./dev cov`, committing the baseline. The drop stays at most 0.1 pp per crate over the whole plan.
+  - `./dev compat-api` and `./dev compat-cli`;
+  - for new logic, mutants with `-j 1`, `--timeout 300`, `CARGO_TARGET_DIR` unset, `RONIN_REVISION` set to a full 40-character hash, and `--test-package` for every covering crate;
+  - cluster integration tests run 5 times in a row; a flake is fixed at its cause.
+- **Traceability.** Tests carry `// req: <ID>`: RFT-002, RFT-004, RFT-005, WIRE-004, WIRE-005 or API-003.
+- **Commits.** On main, conventional commits, no attribution lines. Tracked files never cite `.superpowers/`. Run cargo only inside `./dev`. Stage only your own files.
+- **Disk.** Stop when the podman VM has less than 10 GB free. Delete nothing yourself.
+
+## Open Questions (provisional decisions)
+
+- **Q1. Group ID.**
+  - It is 16 bytes from `uuid::Uuid::new_v4().into_bytes()`. All zero means "unknown".
+  - The file `<data_dir>/server/raft-group` holds 32 lowercase hex characters and a newline. It is written to a temporary file and renamed. `-dev` keeps the ID in memory only.
+  - **Who creates it:** the bootstrapper, before `initialize`. The leader of an initialized group with no ID (an R2a or R2b data dir) creates one on its next tick. Followers adopt it from the leader's next request.
+- **Q2. Wire.**
+  - The dialer writes the 16 bytes right after `0x52`; the kiyome-raft frame follows unchanged.
+  - The listener reads exactly 16 bytes within `REQUEST_DEADLINE`, then compares:
+    - its ID is unknown and the received one is not zero: adopt and persist it, log `raft: joined group <hex>`, serve;
+    - both are known and differ: close without a reply. Log `rpc: refused <peer>: Raft group <theirs> is not ours` once per peer IP for the listener's lifetime;
+    - otherwise (equal, or either is zero): serve.
+  - Persisting must succeed before the request is served. If it fails, the listener closes the connection and logs `rpc: refused <peer>: cannot store the Raft group: <e>`.
+- **Q3. Gossip.**
+  - Tag `ronin_group=<32 hex>`, announced once the ID is known (with `ronin_raft`).
+  - `eligible` also requires: the candidate's group is unknown, or ours is unknown, or they are equal.
+  - A server of another group is warned about once: `cluster: ignoring server <name>: Raft group <hex> is not ours`.
+- **Q4. The guard.**
+  - `up` = `me` plus every voter whose autopilot health is healthy, from the same rows `RaftCluster::checks` uses. IDs are distinct.
+  - `commits(old, new, up)` = `2·|old ∩ up| > |old|` and `2·|new ∩ up| > |new|`.
+  - The guard applies to:
+    - promote (`AddVoterIds`);
+    - remove-left (`RemoveVoters`);
+    - readdress;
+    - cleanup;
+    - operator `remove-peer`.
+  - `add_learner` makes no joint change and is not guarded.
+  - Readdress skips an ID that gossip shows at more than one address.
+- **Q5. Timeouts.**
+  - `CHANGE_TIMEOUT = 10 s` (provisional). Every `change_membership`/`add_learner` is spawned and its handle awaited at most that long.
+  - On timeout, reconcile reports it once per ID and moves on; the spawned change keeps running.
+  - `remove-peer` answers 500 in two provisional cases:
+    - when the guard refuses: `removing <id> would leave no healthy majority`;
+    - on timeout: `the membership change did not commit within 10s`.
+- **Q6. Pruned voter.** `plan_cleanup` treats a voter with gossip status `none` (pruned or reaped) like `failed`: same stabilization time and same guard. Provisional; Nomad's behaviour is unrecorded.
+- **Q7. Reads without a leader.** Task 2 records the answer. Task 3 matches it.
+  - If the probe cannot run, the fallback (provisional) is:
+    - a default read on a server with no known leader answers 500 `No cluster leader`;
+    - `?stale` answers locally with `X-Nomad-KnownLeader: false`.
+- **Q8. LastContact.** On a follower, `X-Nomad-LastContact` is the milliseconds since openraft's `vote_last_modified()`. Verify in Task 3 that every accepted AppendEntries touches it; if not, record the contact in the listener's Raft arm instead. The leader reports 0.
+  - Sites:
+    - `blocking.rs` `with_last_contact`;
+    - `job_routes.rs` revert;
+    - `search.rs`;
+    - `/v1/agent/self` `last_contact`.
+- **Q9. RPC limits.**
+  - One `Arc<Semaphore>` of `RPC_READ_BUDGET = 256 MiB` per listener is shared by every `0x06` session (`SessionConfig::budget`).
+  - Replies of `Ronin.Http` hold permits of a second `RPC_REPLY_BUDGET = 256 MiB` semaphore sized to the reply, through `Router::call_charged` and `Body::hold`.
+  - The follower forwards GETs carrying `index` over a second pool, `blocking_pool`, so long-polls never take a stream from writes.
+  - All values are provisional.
+- **Q10. Forwarded marker.**
+  - `pub struct Forwarded;` is inserted into the request extensions by `Local::answer`. `forward::forwards` checks the extension, never a header.
+  - The follower no longer sends `X-Ronin-Forwarded`, and a client's header is ignored.
+  - `?stale` keeps only GET and HEAD local.
+
+## Review Focus
+
+- An R2b data dir with no `raft-group` file keeps working: the leader creates an ID and the followers adopt it (Task 4 `an_old_group_gets_an_id`).
+- A restarted server keeps its group ID and still serves its group (Task 4 `the_group_survives_a_restart`).
+- Two voters, one leaves gracefully: no `RemoveVoters` starts, and the reconcile loop keeps ticking (Task 5 `a_left_voter_of_two_starts_no_change`).
+- A client sending `X-Ronin-Forwarded: 1` to a follower is still forwarded (Task 3 `a_client_cannot_forge_the_forwarded_mark`).
+- A leader dialling a reused address now served by another group's server leaves that server's log untouched (Task 4 `a_foreign_leader_is_refused`).
+
+---
+
+### Task 1: Released-port flakes
+
+**Files:**
+- Modify:
+  - `crates/ronin/tests/agent.rs` (`the_server_gossips_its_rpc_port_and_the_ronin_tag` ~2420, `a_halted_log_ends_the_agent` ~671);
+  - `crates/ronin-cli/src/commands/status.rs` (`matches_list_refuse_or_wait` ~444);
+  - `crates/ronin-cli/src/commands/mod.rs` (`serve` ~1130) if the fix needs it.
+
+**Interfaces:** none produced.
+
+- [ ] **Step 1: Remove every assertion that a released port refuses.**
+  - In the agent tests, assert instead that `stop()` returned, which already joins the listeners.
+  - In `matches_list_refuse_or_wait`, keep the fake server bound until the test ends. After its bodies are consumed it accepts and drops every connection. Assert the CLI error ronin-cli gives for a closed connection; read it from the code, do not guess.
+- [ ] **Step 2: Run** `./dev test` three times; both tests pass each time.
+- [ ] **Step 3: Gates and commit** `test: stop assuming a released port stays unused`.
+
+### Task 2: Probe Nomad 2.0.7 without a leader
+
+**Files:**
+- Create: `fixtures/api/probes/no-leader.json`.
+- Modify: `docs/protocol/http-api.md`, near line 63 and the forwarding paragraph near line 67.
+
+**Interfaces:**
+- Produces: the recorded facts that Task 3 matches, and the fixture.
+
+- [ ] **Step 1: Start the reference cluster** with the `reference-cluster` compose profile under the full isolation of `devenv/scripts/gossip-interop.sh`. `egress_start` must pass its probe and inspection, and `down_all` must run on every exit.
+- [ ] **Step 2: Record through the loopback relay to `nomad-server1`, with a leader.**
+  - Transfer leadership away from `nomad-server1`.
+  - Record `GET /v1/jobs`, `GET /v1/jobs?stale` and `PUT /v1/system/gc?stale` on it.
+- [ ] **Step 3: Record with no leader.**
+  - Stop `nomad-server2` and `nomad-server3`, and wait until `/v1/status/leader` on `nomad-server1` answers `""`.
+  - Record:
+    - `GET /v1/jobs`;
+    - `GET /v1/jobs?stale`;
+    - `GET /v1/jobs?index=1&wait=2s`;
+    - `PUT /v1/system/gc`;
+    - `GET /v1/agent/self`, keeping its `stats.raft.last_contact` only.
+- [ ] **Step 4: Write the fixture** as `{"exchanges":[{"request":{"method","path"},"status","headers":{only x-nomad-*},"body"}]}`, with every request and the time it took.
+- [ ] **Step 5: Write the facts into `http-api.md`.**
+  - Cover: status and body for each case, `X-Nomad-KnownLeader`, `X-Nomad-LastContact` (value or shape), and how long the blocking read waited.
+  - Mark each fact "probed 2026-12-23 against 2.0.7".
+- [ ] **Step 6: Commit** `docs(http): record how 2.0.7 answers without a leader`.
+
+### Task 3: Forwarding semantics
+
+**Files:**
+- Modify:
+  - `crates/ronin-http/src/forward.rs`;
+  - `crates/ronin-http/src/blocking.rs`, `job_routes.rs`, `search.rs`, `agent.rs` (LastContact);
+  - `crates/ronin-http/src/lib.rs` (`ClusterStatus`), `crates/ronin-http/src/raft.rs` (`RaftCluster`);
+  - `docs/protocol/http-api.md`.
+- Test: `crates/ronin-http/tests/forward.rs`, `crates/ronin/tests/cluster.rs`.
+
+**Interfaces:**
+- Consumes: Task 2's recorded answers.
+- Produces:
+  - `pub struct Forwarded;` in `ronin_http::forward`;
+  - `ClusterStatus::last_contact(&self) -> Duration`, which is zero on the leader.
+
+- [ ] **Step 1: Failing tests** (req: WIRE-004, API-003):
+  - `a_client_cannot_forge_the_forwarded_mark`: a follower forwards a GET that carries `X-Ronin-Forwarded: 1`.
+  - Rewrite `a_forwarded_request_is_not_forwarded_again`: the leader's `Local::answer` marks the request with `Forwarded`, and a request carrying the extension is answered locally.
+  - `stale_keeps_only_reads_local`: `PUT ...?stale` on a follower is forwarded, and `GET ...?stale` is answered locally.
+  - Replace `without_a_leader_nothing_is_forwarded` with `a_default_read_without_a_leader` (Task 2's status, body and headers) and `a_stale_read_without_a_leader_is_answered`.
+  - `a_follower_reports_its_last_contact`: cluster test; a stale GET on a follower has `X-Nomad-LastContact` below 1000, and the leader's is `0`.
+- [ ] **Step 2: Implement per Q7, Q8 and Q10.** Delete `HEADER_FORWARDED`, and update the doc comments at `forward.rs:1-19` and `blocking.rs:11-13`.
+- [ ] **Step 3: Gates and mutants.**
+- [ ] **Step 4: Commit** `fix(forward): mark forwarded requests internally and answer reads without a leader like 2.0.7`.
+
+### Task 4: Raft group identity
+
+**Files:**
+- Modify:
+  - `crates/ronin-rpc/src/lib.rs`: `Group`, and `RpcConnector` writing the prefix;
+  - `crates/ronin-server/src/raft/log.rs`: load, persist, create and adopt;
+  - `crates/ronin-server/src/raft/listener.rs`: read and check the prefix;
+  - `crates/ronin-gossip/src/lib.rs`: the `ronin_group` tag;
+  - `crates/ronin/src/cluster.rs`: create at bootstrap and on upgrade; `eligible`;
+  - `crates/ronin/src/agent.rs`: wiring;
+  - `docs/protocol/rpc.md` (around line 16), `docs/protocol/gossip.md` (the tag table around 166-175, and line 179).
+- Test:
+  - `crates/ronin-rpc` unit tests;
+  - `crates/ronin-server/tests/raft_log.rs`;
+  - `crates/ronin-gossip` tests;
+  - `crates/ronin/tests/cluster.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub const GROUP_LEN: usize = 16;`
+  - `#[derive(Clone, Default, Debug)] pub struct Group` in `ronin_rpc`, with:
+    - `get(&self) -> Option<[u8; GROUP_LEN]>`;
+    - `set(&self, id: [u8; GROUP_LEN]) -> bool` (true only if it was unknown; it never overwrites);
+    - `hex(&self) -> Option<String>`;
+  - `RpcConnector::with_group(self, Group) -> Self`;
+  - `RaftLog::group(&self) -> &Group`;
+  - `RaftLog::found_group(&self) -> io::Result<[u8; GROUP_LEN]>`, which creates and persists an ID if none is known and returns the current one;
+  - `RaftLog::join_group(&self, id: [u8; GROUP_LEN]) -> io::Result<bool>`, which sets and persists;
+  - `ServerTags.group: Option<String>`.
+  - `serve_rpc`, `serve_raft`, `serve_raft_with` and `serve_rpc_with` take `log: Arc<RaftLog>` where they now take the openraft handle.
+
+- [ ] **Step 1: Failing tests** (req: RFT-002, WIRE-005):
+  - `a_raft_dial_writes_the_group_after_the_raft_byte`: the bytes are `0x52`, then 16 group bytes, then the frame.
+  - `an_unknown_group_dials_zeros`.
+  - `a_foreign_group_is_refused`: the listener closes, the openraft log is unchanged, and exactly one refusal line appears for repeated dials.
+  - `an_unknown_server_adopts_the_first_group`: the file holds the hex.
+  - `the_group_survives_a_restart`.
+  - `ronin_group_round_trips_in_the_tags`, and an absent tag parses as `None`.
+  - `a_second_group_in_the_region_is_not_added`: cluster test, two single-server groups gossip-joined; neither adds the other, and both keep their own leader.
+  - `an_old_group_gets_an_id`: start a group whose data dirs have no `raft-group`. Within 10 s every server's file holds the same ID.
+  - `a_foreign_leader_is_refused`.
+- [ ] **Step 2: Implement per Q1–Q3.**
+- [ ] **Step 3: Gates, the 5× cluster run, and mutants.**
+- [ ] **Step 4: Commit** `feat(raft): a group ID on the Raft transport and in gossip`.
+
+### Task 5: Membership guard, timeouts and pruned voters
+
+**Files:**
+- Modify:
+  - `crates/ronin/src/cluster.rs` (`plan_reconcile`, `readdress`, `removal`, `plan_cleanup`, `tend`, `RaftControl::remove`);
+  - `crates/ronin-http/src/raft.rs` (the `remove-peer` route);
+  - `docs/protocol/gossip.md` (line 181 and around 183), `docs/protocol/http-api.md` (`remove-peer` around 173, autopilot around 179).
+- Test: `crates/ronin/tests/cluster.rs`.
+
+**Interfaces:**
+- Produces:
+  - `pub(crate) fn commits(old: &BTreeSet<u64>, new: &BTreeSet<u64>, up: &BTreeSet<u64>) -> bool`;
+  - `pub(crate) const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);`
+
+- [ ] **Step 1: Failing tests** (req: RFT-004, RFT-005):
+  - Pure tests for `commits`:
+    - 3 voters with 1 down: removing the down one passes, removing an up one fails;
+    - 2 voters with 1 down: every change fails;
+    - 5 voters with 2 down: removing one down passes;
+    - a promotion where the new voter is down fails.
+  - `a_left_voter_of_two_starts_no_change`: the reconcile plan is empty, and the cluster test sees `tend` keep announcing.
+  - `readdress_skips_an_id_at_two_addresses`.
+  - `a_pruned_dead_voter_is_cleaned_up`: cluster test; crash a server, `force-leave -prune` it, and it leaves the configuration.
+  - `remove_peer_without_a_healthy_majority_is_refused`: 500 with the Q5 text.
+  - `a_stuck_change_does_not_stall_reconcile`: unit test with a change that never resolves; the loop moves on after `CHANGE_TIMEOUT`.
+- [ ] **Step 2: Implement per Q4–Q6.** `plan_cleanup` keeps its own checks and calls `commits`.
+- [ ] **Step 3: Gates, the 5× cluster run, and mutants.**
+- [ ] **Step 4: Commit** `fix(cluster): guard every joint change and bound it in time`.
+
+### Task 6: RPC session limits
+
+**Files:**
+- Modify:
+  - `crates/ronin-server/src/raft/listener.rs`: read budget; fix the `serve_raft_with` doc (its `deadline` is also the write deadline);
+  - `crates/ronin/src/rpc.rs`: `Methods::call_charged`, `blocking_pool`, `PoolForwarder`;
+  - `docs/protocol/rpc.md`.
+- Test: `crates/ronin-server/tests/raft_log.rs`, `crates/ronin/tests/cluster.rs` or a `crates/ronin` unit test.
+
+**Interfaces:**
+- Produces: `RPC_READ_BUDGET` and `RPC_REPLY_BUDGET` (`usize`, 256 MiB each), and `forward_pool()` plus `blocking_pool()`.
+
+- [ ] **Step 1: Failing tests** (req: WIRE-004):
+  - `sessions_share_one_read_budget`: with a small budget set through the `_with` path, a second session's read over the budget fails, and the first session keeps working.
+  - `a_forwarded_reply_holds_its_charge_until_written`: the reply semaphore's available permits drop while a reply waits on a non-reading peer, and come back when the write deadline cuts it.
+  - `a_long_poll_does_not_hold_up_a_write`: with the pools' stream limit lowered for the test, the forwarded long-polls fill `blocking_pool`, and a forwarded write still succeeds.
+  - Tests that kill the surviving `listener.rs` mutants: a value over `max_value` is refused; connections over `max_conns` are refused; a stopping listener drains within `drain`.
+- [ ] **Step 2: Implement per Q9.**
+- [ ] **Step 3: Gates and mutants.** Update this plan's Status line to done, with the R2d list.
+- [ ] **Step 4: Commit** `feat(rpc): one memory budget per listener and a separate pool for long-polls`.
