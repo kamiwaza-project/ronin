@@ -408,6 +408,7 @@
 "system/gcj-queued" = "JobSummary"
 "system/reg-svc" = "JobRegisterResponse"
 "system/svc-deploying" = "Deployment"
+"system/svc-settled" = "EvalCountResponse"
 "system/stop-gcj" = "JobDeregisterResponse"
 "system/gcj-settled" = "EvalCountResponse"
 "system/stop-svc" = "JobDeregisterResponse"

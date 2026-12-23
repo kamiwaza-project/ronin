@@ -238,6 +238,16 @@ path = "/v1/job/svc/deployment"
 expect_status = 200
 wait = { pointer = "/Status", equals = "running", attempts = 60, interval_ms = 250 }
 
+# The deployment is written before the evaluation completes. Wait for the
+# completion too, so that it comes before `gcj` stops: `events-after-gc`
+# reads from that stop on. 1: the registration's; the one it leaves stays
+# blocked until `svc` stops.
+[[step]]
+name = "svc-settled"
+path = "/v1/evaluations/count?filter=JobID%20%3D%3D%20%22svc%22%20and%20Status%20%3D%3D%20%22complete%22"
+expect_status = 200
+wait = { pointer = "/Count", equals = 1, attempts = 60, interval_ms = 250 }
+
 [[step]]
 name = "stop-gcj"
 method = "DELETE"
