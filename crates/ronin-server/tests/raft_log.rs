@@ -928,7 +928,8 @@ async fn a_stopping_listener_drains_calls_for_a_second() {
         }
         task.await.unwrap();
         assert_eq!(call.await.unwrap().is_ok(), finishes);
-        assert!(stopped.elapsed() < WAIT / 2, "{:?}", stopped.elapsed());
+        let took = stopped.elapsed().as_secs_f32();
+        assert!(finishes || (1.0..3.0).contains(&took), "{took}");
     }
 }
 

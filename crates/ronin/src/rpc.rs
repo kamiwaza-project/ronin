@@ -16,20 +16,23 @@ use ronin_rpc::{
     ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE, METHOD_ELECT, METHOD_HTTP, SESSION_BYTE,
     decode, encode, forward_error, unknown_method,
 };
-use ronin_server::raft::{REPLY_WRITE_DEADLINE, RaftLog};
+use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
 use tokio::sync::Semaphore;
 
 /// No forwarded request is answered before the routes are built.
 const ERR_NOT_SERVING: &str = "the HTTP API is not serving yet";
-/// The answers waiting for their peers left no room for this one in time;
-/// the request was carried out (provisional).
-const ERR_REPLIES_FULL: &str = "too many answers are waiting to be read; this one was dropped";
+/// Unread answers left no room for this read's (provisional).
+const ERR_NO_ROOM: &str = "the leader is short of room for answers; repeat the read";
 
 /// The bytes the answers of [`METHOD_HTTP`] may hold while they wait for
 /// their peers to read them (provisional). One answer is at most
-/// [`MAX_VALUE`] and its headers, so it always fits.
+/// [`MAX_VALUE`] and its headers, so it fits when nothing else is held.
 pub(crate) const RPC_REPLY_BUDGET: usize = 256 << 20;
+
+/// How long a forwarded request that is no long-poll may take
+/// (provisional): 30 s for its body, the commit, 30 s for its answer.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The RPC session's methods (WIRE-004): [`METHOD_HTTP`], answered by this
 /// server's routes once they are built, and [`METHOD_ELECT`], which starts
@@ -54,16 +57,18 @@ impl Default for Methods {
 
 impl Methods {
     /// `reply`, holding its size of the reply budget until the session has
-    /// written it. It waits for room as long as a reply may take to be
-    /// written: by then every reply that held room before has gone.
-    async fn charged(&self, reply: Vec<u8>) -> ChargedReply {
+    /// written it. It never waits: without room, a `read` is refused and
+    /// any other answer goes uncharged, since its write is committed and an
+    /// error would invite a second one.
+    fn charged(&self, reply: Vec<u8>, read: bool) -> ChargedReply {
         let bytes = u32::try_from(reply.len()).unwrap_or(u32::MAX);
-        let room = Arc::clone(&self.replies).acquire_many_owned(bytes);
-        let Ok(Ok(room)) = tokio::time::timeout(REPLY_WRITE_DEADLINE, room).await else {
-            return Err(ERR_REPLIES_FULL.into());
-        };
+        let room = Arc::clone(&self.replies).try_acquire_many_owned(bytes);
         let mut body = Body::new(reply);
-        body.hold(room);
+        match room {
+            Ok(room) => body.hold(room),
+            Err(_) if read => return Err(ERR_NO_ROOM.into()),
+            Err(_) => {}
+        }
         Ok(body)
     }
 }
@@ -97,7 +102,7 @@ impl Router for Methods {
                     let panicked = encode(&HttpResponse::default());
                     tokio::spawn(answer).await.unwrap_or(panicked)
                 };
-                self.charged(answer?).await
+                self.charged(answer?, read)
             }
             METHOD_ELECT => {
                 let () = decode(&body).map_err(ErrorReply::from)?;
@@ -115,22 +120,22 @@ impl Router for Methods {
 /// The pool a server forwards and asks for elections through: one session
 /// to the leader. Long-polls have their own, [`blocking_pool`].
 pub(crate) fn forward_pool() -> Pool<TokioNet> {
-    Pool::new(TokioNet, pool_config())
+    Pool::new(TokioNet, pool_config(FORWARD_TIMEOUT))
 }
 
 /// The pool a server forwards long-polls through, so that they never take
-/// a stream from the requests of [`forward_pool`].
+/// a stream from the requests of [`forward_pool`]. Its calls outlast the
+/// longest blocking query (its wait and jitter) by 30 s.
 pub(crate) fn blocking_pool() -> Pool<TokioNet> {
-    Pool::new(TokioNet, pool_config())
+    let longest = ronin_http::blocking::MAX_WAIT + ronin_http::blocking::MAX_WAIT / 16;
+    Pool::new(TokioNet, pool_config(longest + Duration::from_secs(30)))
 }
 
-/// Values up to [`MAX_VALUE`], and calls that outlast the longest blocking
-/// query (its wait and jitter) by 30 s.
-fn pool_config() -> PoolConfig {
-    let longest = ronin_http::blocking::MAX_WAIT + ronin_http::blocking::MAX_WAIT / 16;
+/// Values up to [`MAX_VALUE`], and calls of at most `call_timeout`.
+fn pool_config(call_timeout: Duration) -> PoolConfig {
     PoolConfig {
         max_value: MAX_VALUE,
-        call_timeout: longest + Duration::from_secs(30),
+        call_timeout,
         ..PoolConfig::new(Preamble {
             tls: None,
             byte: SESSION_BYTE,
@@ -238,14 +243,15 @@ mod tests {
         assert!(elect(methods, unit).await.is_err());
     }
 
-    // req: WIRE-004 (a forward outlasts the longest blocking query, its
-    // jitter and 30 s; it reads answers up to 16 MiB on the session byte)
+    // req: WIRE-004 (a forwarded long-poll outlasts the longest blocking
+    // query, its jitter and 30 s, every other forward ends after 90 s; both
+    // read answers up to 16 MiB on the session byte)
     #[test]
-    fn the_pools_outlast_the_longest_blocking_query() {
-        for pool in [forward_pool(), blocking_pool()] {
+    fn only_the_blocking_pool_outlasts_a_blocking_query() {
+        // 10 min, 10 min / 16 of jitter, 30 s.
+        for (pool, timeout) in [(forward_pool(), "90s"), (blocking_pool(), "667.5s")] {
             let cfg = format!("{pool:?}");
-            // 10 min, 10 min / 16 of jitter, 30 s.
-            assert!(cfg.contains("call_timeout: 667.5s"), "{cfg}");
+            assert!(cfg.contains(&format!("call_timeout: {timeout}")), "{cfg}");
             assert!(cfg.contains("max_value: 16777216"), "{cfg}");
             assert!(cfg.contains("byte: 6"), "{cfg}");
         }
@@ -433,27 +439,32 @@ mod tests {
         log.shutdown().await;
     }
 
-    // req: WIRE-004 (an answer waits for its part of the reply budget at
-    // most as long as another may take to be written, then is an error; it
-    // is answered once there is room)
-    #[tokio::test(start_paused = true)]
-    async fn a_reply_waits_a_bounded_time_for_the_budget() {
-        let methods = methods(Arc::new(Gated::default()), 1 << 10);
-        let request = || Body::new(encode(&get("/v1/namespace/none")).unwrap());
-        let held = Arc::clone(&methods.replies).acquire_many_owned(1 << 10);
-        let held = held.await.unwrap();
-        let start = tokio::time::Instant::now();
-        let call = methods.call_charged(METHOD_HTTP.into(), request(), PEER);
-        assert_eq!(call.await.unwrap_err().text, ERR_REPLIES_FULL);
-        assert_eq!(start.elapsed(), REPLY_WRITE_DEADLINE);
-        let call = methods.call_charged(METHOD_HTTP.into(), request(), PEER);
-        let free = async {
-            tokio::time::sleep(REPLY_WRITE_DEADLINE / 2).await;
-            drop(held);
+    // req: WIRE-004 (raft safety Q9: no answer waits for room in the reply
+    // budget: without it a committed write is still answered, and a read is
+    // refused, both at once; with room a read is answered again)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_answer_waits_for_the_reply_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = lone_log(dir.path()).await;
+        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, 1 << 10);
+        let call = |req: HttpRequest| {
+            let body = Body::new(encode(&req).unwrap());
+            let call = methods.call_charged(METHOD_HTTP.into(), body, PEER);
+            async { tokio::time::timeout(WAIT, call).await.expect("at once") }
         };
-        let (reply, ()) = tokio::join!(call, free);
-        let answer: HttpResponse = decode(&reply.unwrap()).unwrap();
-        assert_eq!(answer.status, 404);
+        let status = |reply: Body| decode::<HttpResponse>(&reply).unwrap().status;
+        let full = Arc::clone(&methods.replies).try_acquire_many_owned(1 << 10);
+        let full = full.unwrap();
+        let written = call(put()).await.unwrap();
+        assert_eq!(written.charged(), 0);
+        assert_eq!(status(written), 200);
+        let read = || call(get("/v1/namespace/n"));
+        assert_eq!(read().await.unwrap_err().text, ERR_NO_ROOM);
+        drop(full);
+        let answer = read().await.unwrap();
+        assert_eq!(answer.charged(), answer.len());
+        assert_eq!(status(answer), 200);
+        log.shutdown().await;
     }
 
     // req: WIRE-004 (raft safety Q9: only a GET carrying `index` is a
@@ -499,7 +510,7 @@ mod tests {
         let one = || {
             let cfg = PoolConfig {
                 max_streams: 1,
-                ..pool_config()
+                ..pool_config(FORWARD_TIMEOUT)
             };
             Pool::new(TokioNet, cfg)
         };
