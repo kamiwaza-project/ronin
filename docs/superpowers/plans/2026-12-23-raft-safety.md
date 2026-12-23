@@ -86,14 +86,18 @@
   - **An initialized group with no ID** (an R2a or R2b data dir) gets one through the log, because two leaders in a row could otherwise create two different IDs.
     - Its leader proposes a ronin-internal log entry carrying a new ID (`crates/ronin-server/src/raft/entry.rs`, applied in `machine.rs`).
     - Applying it sets and persists the ID on every server that knows none. The first applied entry wins, and later ones are ignored.
-    - A leader takes its ID only from that apply, never from its own proposal.
+    - A leader takes its ID from that apply, never from its own proposal.
+    - Before it proposes, a leader with no ID looks at the `ronin_group` tags of the alive servers in its own membership. If one gossips an ID, it takes that one and proposes nothing: its group already has an ID that this server lost.
+  - **A failed store** leaves the ID in memory, marked as not stored. Every tick retries the write until it succeeds. The failure is logged once, not per attempt.
 - **Q2. Wire.**
   - The dialer writes the 16 bytes right after `0x52`; the kiyome-raft frame follows unchanged.
   - The listener reads exactly 16 bytes within `REQUEST_DEADLINE`, then compares:
-    - its ID is unknown and the received one is not zero: adopt and persist it, log `raft: joined group <hex>`, serve;
-    - both are known and differ: close without a reply. Log `rpc: refused <peer>: Raft group <theirs> is not ours` once per peer IP for the listener's lifetime;
-    - otherwise (equal, or either is zero): serve.
-  - Persisting must succeed before the request is served. If it fails, the listener closes the connection and logs `rpc: refused <peer>: cannot store the Raft group: <e>`.
+    - both IDs are known and differ: close without a reply. Log `rpc: refused <peer>: Raft group <theirs> is not ours` once per peer IP for the listener's lifetime;
+    - otherwise (equal, or either is unknown): serve.
+  - **Adoption comes after the answer, not from the prefix.** A server that knows no ID adopts a non-zero one only when it answered an AppendEntries of that connection with `Success` or `PartialSuccess`, and logs `raft: joined group <hex>`.
+    - Such an answer means the sender's log matches ours, so a stray connection, a vote or a foreign leader's conflicting append adopts nothing.
+    - A lagging server whose group entry was compacted into a snapshot learns the ID from the first append after the install.
+    - Remaining gap: a fresh server at an address that a foreign leader still dials can be filled by that leader. The target node ID in kiyome-raft v0.10.0 closes it.
 - **Q3. Gossip.**
   - Tag `ronin_group=<32 hex>`, announced once the ID is known (with `ronin_raft`).
   - `eligible` also requires: the candidate's group is unknown, or ours is unknown, or they are equal.
