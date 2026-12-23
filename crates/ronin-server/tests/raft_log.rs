@@ -16,13 +16,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kiyome_core::Env;
-use kiyome_raft::network::{Request, write_frame};
-use kiyome_raft::openraft::raft::VoteRequest;
+use kiyome_raft::network::StreamNetworkFactory;
+use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
+use kiyome_raft::openraft::raft::{VoteRequest, VoteResponse};
 use kiyome_raft::openraft::{BasicNode, Raft, ServerState, Vote};
 use kiyome_rpc::{Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
-use ronin_rpc::{GROUP_LEN, METHOD_HTTP, RAFT_BYTE, SESSION_BYTE, group_hex};
+use ronin_rpc::{GROUP_LEN, Group, METHOD_HTTP, RAFT_BYTE, RpcConnector, SESSION_BYTE, group_hex};
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
@@ -476,25 +477,38 @@ async fn three_servers_apply_the_same_writes() {
     );
 }
 
-/// Sends a Raft vote request to `addr` behind `byte` and no group; the
-/// reply bytes.
-async fn ask(addr: &str, byte: u8) -> io::Result<Vec<u8>> {
-    ask_as(addr, (byte, [0; GROUP_LEN]), Vote::new(0, 9)).await
+/// Asks node `target` at `addr` for `vote` through kiyome-raft's client
+/// on ronin's connector, as a member of `group` (`None`: no group); the
+/// answer, or why there is none.
+async fn vote_as(
+    (addr, target): (&str, u64),
+    group: Option<[u8; GROUP_LEN]>,
+    vote: Vote<u64>,
+) -> Result<VoteResponse<u64>, String> {
+    let known = Group::default();
+    if let Some(id) = group {
+        assert!(known.set(id));
+    }
+    let connector = RpcConnector::default().with_group(known);
+    let mut client = StreamNetworkFactory::<TypeConfig, _>::new(connector)
+        .new_client(target, &BasicNode::new(addr))
+        .await;
+    let request = VoteRequest::new(vote, None);
+    let answered = client.vote(request, RPCOption::new(WAIT)).await;
+    answered.map_err(|e| e.to_string())
 }
 
-/// Sends a request for `vote` to `addr` behind `byte` and `group`; the
-/// reply bytes.
-async fn ask_as(
-    addr: &str,
-    (byte, group): (u8, [u8; GROUP_LEN]),
-    vote: Vote<u64>,
-) -> io::Result<Vec<u8>> {
-    let mut frame = vec![byte];
-    frame.extend(group);
-    let vote = VoteRequest::new(vote, None);
-    write_frame(&mut frame, &Request::<TypeConfig>::Vote(vote)).await?;
+/// Asks node 1 at `addr`, without a group, for a vote that changes
+/// nothing.
+async fn ask(addr: &str) -> Result<VoteResponse<u64>, String> {
+    vote_as((addr, 1), None, Vote::new(0, 9)).await
+}
+
+/// Sends the preamble `byte` alone to `addr`; what comes back before the
+/// listener closes.
+async fn send_byte(addr: &str, byte: u8) -> io::Result<Vec<u8>> {
     let mut conn = TcpStream::connect(addr).await?;
-    conn.write_all(&frame).await?;
+    conn.write_all(&[byte]).await?;
     let mut reply = Vec::new();
     conn.read_to_end(&mut reply).await.map(|_| reply)
 }
@@ -520,9 +534,8 @@ fn assert_unanswered(asked: io::Result<Vec<u8>>) {
 async fn an_unknown_preamble_byte_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
-    let answered = ask(&s.addr, RAFT_BYTE).await.unwrap();
-    assert!(!answered.is_empty(), "ronin's byte gets a vote reply");
-    assert_unanswered(ask(&s.addr, 0x01).await);
+    ask(&s.addr).await.expect("ronin's byte gets a vote reply");
+    assert_unanswered(send_byte(&s.addr, 0x01).await);
 }
 
 // req: WIRE-004 (behind the session byte the listener serves msgpack-RPC;
@@ -552,13 +565,10 @@ async fn one_address_holds_at_most_256_connections() {
     for _ in 0..256 {
         held.push(TcpStream::connect(&s.addr).await.unwrap());
     }
-    assert_unanswered(ask(&s.addr, RAFT_BYTE).await);
+    assert!(ask(&s.addr).await.is_err(), "the 257th is closed");
     drop(held);
     tokio::time::timeout(WAIT, async {
-        while !ask(&s.addr, RAFT_BYTE)
-            .await
-            .is_ok_and(|reply| !reply.is_empty())
-        {
+        while ask(&s.addr).await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -726,10 +736,9 @@ async fn refused_connections_are_reported() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
     let (addr, lines, _serving) = reporting(&s, Duration::from_millis(200)).await;
-    let answered = ask(&addr, RAFT_BYTE).await.unwrap();
-    assert!(!answered.is_empty(), "a served request");
+    ask(&addr).await.expect("a served request");
     drop(TcpStream::connect(&addr).await.unwrap());
-    assert_unanswered(ask(&addr, 0x01).await);
+    assert_unanswered(send_byte(&addr, 0x01).await);
     let line = reported(&lines, ": unrecognized RPC byte 0x01").await;
     assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
     // A peer that sends the Raft byte and then nothing is cut at the
@@ -829,15 +838,15 @@ async fn a_foreign_group_is_refused() {
     let theirs = [0x5a; GROUP_LEN];
     for _ in 0..3 {
         // Served, the higher term would take the vote.
-        assert_unanswered(ask_as(&addr, (RAFT_BYTE, theirs), Vote::new(99, 9)).await);
+        let refused = vote_as((&addr, 1), Some(theirs), Vote::new(99, 9)).await;
+        assert!(refused.is_err(), "{refused:?}");
     }
     let reason = format!(": Raft group {} is not ours", group_hex(&theirs));
     let line = reported(&lines, &reason).await;
     assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
-    let answered = ask_as(&addr, (RAFT_BYTE, ours), Vote::new(0, 9)).await;
-    assert!(!answered.unwrap().is_empty(), "our group is served");
-    let answered = ask(&addr, RAFT_BYTE).await;
-    assert!(!answered.unwrap().is_empty(), "no group is served");
+    let answered = vote_as((&addr, 1), Some(ours), Vote::new(0, 9)).await;
+    answered.expect("our group is served");
+    ask(&addr).await.expect("no group is served");
     assert_eq!(log_state(&s).await, before);
     assert_eq!(s.log.group().get(), Some(ours));
     assert_eq!(*lines.lock().unwrap(), [line]);
@@ -855,13 +864,14 @@ async fn an_unknown_server_adopts_the_first_group() {
     let file = group_file(dir.path());
     std::fs::create_dir(&file).unwrap();
     let first = [0x11; GROUP_LEN];
-    assert_unanswered(ask_as(&addr, (RAFT_BYTE, first), Vote::new(0, 9)).await);
+    let refused = vote_as((&addr, 2), Some(first), Vote::new(0, 9)).await;
+    assert!(refused.is_err(), "{refused:?}");
     let line = reported_with(&lines, ": cannot store the Raft group: ").await;
     assert!(line.starts_with("rpc: refused 127.0.0.1:"), "{line}");
     assert_eq!(s.log.group().get(), None);
     std::fs::remove_dir(&file).unwrap();
-    let answered = ask_as(&addr, (RAFT_BYTE, first), Vote::new(0, 9)).await;
-    assert!(!answered.unwrap().is_empty(), "the adopted group is served");
+    let answered = vote_as((&addr, 2), Some(first), Vote::new(0, 9)).await;
+    answered.expect("the adopted group is served");
     let hex = group_hex(&first);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{hex}\n"));
     assert_eq!(s.log.group().hex(), Some(hex.clone()));
@@ -869,7 +879,9 @@ async fn an_unknown_server_adopts_the_first_group() {
         lines.lock().unwrap()[1],
         format!("raft: joined group {hex}")
     );
-    assert_unanswered(ask_as(&addr, (RAFT_BYTE, [0x22; GROUP_LEN]), Vote::new(0, 9)).await);
+    let other = Some([0x22; GROUP_LEN]);
+    let refused = vote_as((&addr, 2), other, Vote::new(0, 9)).await;
+    assert!(refused.is_err(), "{refused:?}");
     reported(&lines, " is not ours").await;
     // Nothing overwrites it.
     assert!(!s.log.join_group([0x33; GROUP_LEN]).unwrap());

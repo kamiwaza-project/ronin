@@ -2609,26 +2609,26 @@ async fn raft_node(agent: &Agent) -> u64 {
     ronin_gossip::raft_id(&uuid::Uuid::parse_str(id.as_str().unwrap()).unwrap())
 }
 
-/// Sends a Raft vote request to `addr` behind ronin's byte and no group;
-/// the reply.
-async fn ask_vote(addr: std::net::SocketAddr) -> Vec<u8> {
-    use kiyome_raft::network::{Request, write_frame};
-    use kiyome_raft::openraft::Vote;
+/// Asks node `target` at `addr` for a vote through kiyome-raft's client on
+/// ronin's connector, without a group; the answer.
+async fn ask_vote(
+    addr: std::net::SocketAddr,
+    target: u64,
+) -> Result<kiyome_raft::openraft::raft::VoteResponse<u64>, String> {
+    use kiyome_raft::network::StreamNetworkFactory;
+    use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
     use kiyome_raft::openraft::raft::VoteRequest;
-    let mut frame = vec![ronin_rpc::RAFT_BYTE];
-    frame.extend([0; ronin_rpc::GROUP_LEN]);
-    let vote = VoteRequest::new(Vote::new(0, 9), None);
-    write_frame(
-        &mut frame,
-        &Request::<ronin_server::raft::TypeConfig>::Vote(vote),
-    )
-    .await
-    .unwrap();
-    let mut conn = TcpStream::connect(addr).await.unwrap();
-    conn.write_all(&frame).await.unwrap();
-    let mut reply = Vec::new();
-    conn.read_to_end(&mut reply).await.unwrap();
-    reply
+    use kiyome_raft::openraft::{BasicNode, Vote};
+    let mut factory = StreamNetworkFactory::<ronin_server::raft::TypeConfig, _>::new(
+        ronin_rpc::RpcConnector::default(),
+    );
+    let mut client = factory
+        .new_client(target, &BasicNode::new(addr.to_string()))
+        .await;
+    let request = VoteRequest::new(Vote::new(0, 9), None);
+    let timeout = RPCOption::new(std::time::Duration::from_secs(5));
+    let answered = client.vote(request, timeout).await;
+    answered.map_err(|e| e.to_string())
 }
 
 /// Registers `job` through whichever of `agents` leads, within 15 s.
@@ -2710,10 +2710,8 @@ async fn a_restarted_member_of_a_larger_group_does_not_wait_to_lead() {
     .await
     .expect("the start does not wait to lead")
     .unwrap();
-    assert!(
-        !ask_vote(again.rpc_addr()).await.is_empty(),
-        "it serves Raft"
-    );
+    let answered = ask_vote(again.rpc_addr(), a_id).await;
+    answered.expect("it serves Raft");
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         while status(&request(again.http_addr, "GET", "/v1/job/lagged", "").await) != 200 {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
