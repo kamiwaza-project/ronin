@@ -111,6 +111,7 @@
 - **Q4. The guard.**
   - `up` = `me` plus every member, voter or learner, that answered a Raft request within `UP_WITHIN = 2 s` (provisional), from the leader's `Contacts`. IDs are distinct.
     - Only Raft contact decides whether a change can commit. Gossip status and `LastContactThreshold` do not: a leaving server still answers for a moment, so of two voters the leaver can be removed, and a threshold of 0 must not block every change.
+    - One exception: contact is known by address, so when two members have the same address, one other than `me` is `up` only if gossip shows it alive. Otherwise the dead ID of a server that came back with an empty data directory would count through its successor.
     - `plan_cleanup` keeps its own autopilot health checks and passes the guard as well.
   - `commits(old, new, up)` = `2·|old ∩ up| > |old|` and `2·|new ∩ up| > |new|`.
   - `old` is the last set of the effective membership, `get_joint_config().last()`, never the union: openraft builds the next change from it, also when an earlier leader left a joint configuration behind.
@@ -131,7 +132,8 @@
     - when the guard refuses: `removing <id> would leave no healthy majority`;
     - on timeout: `the membership change did not commit within 10s`.
 - **Q6. Pruned voter.** `plan_cleanup` treats a voter with gossip status `none` (pruned or reaped) like `failed`: same stabilization time and same guard. Provisional; Nomad's behaviour is unrecorded.
-  - Cleanup never removes a voter that is `up`, whatever gossip says: a restarted server's own gossip can be empty or partial while Raft works.
+  - Cleanup never removes a voter that is `up` or that answered Raft within `ServerStabilizationTime`, whatever gossip says: a restarted server's own gossip can be empty or partial while Raft works, and a short gap in contact is not a dead server. The exception for a shared address in Q4 applies here too.
+  - This is judged again right before each removal, not once per tick.
 - **Q7. Without a known leader** (recorded in Task 2, `fixtures/api/probes/no-leader.json`, http-api.md ~70-74):
   - A request that would be forwarded — a default read, a blocking read, a write, and `/v1/status/leader` and `/v1/status/peers` — first waits up to `LEADER_WAIT = 5 s` for a leader. If a leader appears, it is forwarded (the status routes are then answered locally as today). Otherwise it answers 500 `No cluster leader` (text) with no `X-Nomad-Index`, `X-Nomad-KnownLeader` or `X-Nomad-LastContact`.
   - A blocking read without a leader is the same 500 after 5 s, whatever its `wait`.
