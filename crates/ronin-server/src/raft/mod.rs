@@ -12,8 +12,8 @@ pub mod machine;
 
 pub use entry::{DecodeError, EncodeError, Entry, GROUP_KIND, Proposal, decode, encode};
 pub use listener::{
-    Heard, REPLY_WRITE_DEADLINE, REQUEST_DEADLINE, SESSION_IDLE, refusal, serve_raft,
-    serve_raft_with, serve_rpc, serve_rpc_with,
+    Heard, REPLY_WRITE_DEADLINE, REQUEST_DEADLINE, RPC_READ_BUDGET, RpcLimits, SESSION_IDLE,
+    refusal, serve_raft, serve_raft_with, serve_rpc, serve_rpc_with,
 };
 pub use log::{LogDeps, OpenError, RaftLog, RaftLogConfig};
 pub use machine::{ArchiveBuf, Machine, MachineError, Outcome, TypeConfig, Waiters};

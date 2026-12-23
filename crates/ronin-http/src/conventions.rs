@@ -29,7 +29,8 @@ use crate::response::{TEXT_PLAIN, pretty_flag};
 
 /// The value of the query parameter `key` in `query`: `Some("")` for a bare
 /// key, `None` when it is absent.
-pub(crate) fn query_value<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+#[must_use]
+pub fn query_value<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     query?
         .split('&')
         .map(|pair| pair.split_once('=').unwrap_or((pair, "")))

@@ -35,12 +35,13 @@ use kiyome_raft::network::{self, Response};
 use kiyome_raft::openraft::raft::AppendEntriesResponse;
 use kiyome_raft::openraft::{BasicNode, Membership, Raft, Vote};
 use kiyome_rpc::{
-    Closed, Conn, Handler, ListenerConfig, Reply, Report, Router, SessionConfig, TokioNet,
-    serve_session,
+    BodyDeadline, Closed, Conn, Handler, ListenerConfig, Reply, Report, Router, SessionConfig,
+    TokioNet, serve_session,
 };
 use ronin_rpc::{GROUP_LEN, MAX_VALUE, Route, dispatch_table, group_hex, unknown_method};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -59,6 +60,41 @@ pub const SESSION_IDLE: Duration = Duration::from_secs(90);
 /// buffers for ever.
 pub const REPLY_WRITE_DEADLINE: Duration = Duration::from_secs(30);
 
+/// The bytes all sessions of a listener may buffer of the requests they
+/// read and serve (provisional). A read it cannot cover ends its stream at
+/// once.
+pub const RPC_READ_BUDGET: usize = 256 << 20;
+
+/// What a listener allows its peers; the default is what [`serve_rpc`]
+/// uses, tests shorten it.
+#[derive(Debug, Clone, Copy)]
+pub struct RpcLimits {
+    /// After the Raft byte, for the request and its answer; in a session,
+    /// for a request's body after its header: a peer that stalls must not
+    /// hold the read budget for ever.
+    pub deadline: Duration,
+    /// A session without a stream.
+    pub idle: Duration,
+    /// Each session reply.
+    pub write: Duration,
+    /// Shared by every session.
+    pub read_budget: usize,
+    /// Open connections in all.
+    pub max_conns: NonZeroUsize,
+}
+
+impl Default for RpcLimits {
+    fn default() -> Self {
+        Self {
+            deadline: REQUEST_DEADLINE,
+            idle: SESSION_IDLE,
+            write: REPLY_WRITE_DEADLINE,
+            read_budget: RPC_READ_BUDGET,
+            max_conns: const { NonZeroUsize::new(1024).unwrap() },
+        }
+    }
+}
+
 /// Where the listener's lines go.
 pub type Lines = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -74,13 +110,7 @@ pub fn serve_rpc(
     let stderr: Lines = Arc::new(|line| {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     });
-    serve_with(
-        listener,
-        (log, router),
-        stop,
-        (REQUEST_DEADLINE, SESSION_IDLE, REPLY_WRITE_DEADLINE),
-        stderr,
-    )
+    serve_rpc_with(listener, (log, router), stop, RpcLimits::default(), stderr)
 }
 
 /// [`serve_rpc`] with sessions that serve no method.
@@ -88,9 +118,10 @@ pub fn serve_raft(listener: TcpListener, log: &RaftLog, stop: CancellationToken)
     serve_rpc(listener, log, Unrouted, stop)
 }
 
-/// [`serve_raft`] with `deadline` after the Raft byte and as a session's
-/// idle timeout, reporting to `lines` (tests shorten the one and collect
-/// the other).
+/// [`serve_raft`] with `deadline` as every time limit of [`RpcLimits`]: after
+/// the Raft byte, for a session request's body, as a session's idle timeout
+/// and as the write deadline of its replies; reporting to `lines` (tests
+/// shorten the one and collect the other).
 pub fn serve_raft_with(
     listener: TcpListener,
     log: &RaftLog,
@@ -98,25 +129,13 @@ pub fn serve_raft_with(
     deadline: Duration,
     lines: Lines,
 ) -> JoinHandle<()> {
-    serve_rpc_with(listener, (log, Unrouted), stop, (deadline, deadline), lines)
-}
-
-/// [`serve_rpc`] with `deadline` after the Raft byte and as a session's
-/// idle timeout, `write` for each session reply, reporting to `lines`.
-pub fn serve_rpc_with(
-    listener: TcpListener,
-    (log, router): (&RaftLog, impl Router),
-    stop: CancellationToken,
-    (deadline, write): (Duration, Duration),
-    lines: Lines,
-) -> JoinHandle<()> {
-    serve_with(
-        listener,
-        (log, router),
-        stop,
-        (deadline, deadline, write),
-        lines,
-    )
+    let limits = RpcLimits {
+        deadline,
+        idle: deadline,
+        write: deadline,
+        ..RpcLimits::default()
+    };
+    serve_rpc_with(listener, (log, Unrouted), stop, limits, lines)
 }
 
 /// A session [`Router`] that serves no method.
@@ -134,15 +153,16 @@ impl Router for Unrouted {
     }
 }
 
-fn serve_with(
+/// [`serve_rpc`] within `limits`, reporting to `lines`.
+pub fn serve_rpc_with(
     listener: TcpListener,
     (log, router): (&RaftLog, impl Router),
     stop: CancellationToken,
-    (deadline, idle, write): (Duration, Duration, Duration),
+    limits: RpcLimits,
     lines: Lines,
 ) -> JoinHandle<()> {
     let cfg = ListenerConfig {
-        max_conns: NonZeroUsize::new(1024),
+        max_conns: Some(limits.max_conns),
         max_conns_per_ip: NonZeroUsize::new(256),
         drain: Duration::from_secs(1),
         ..ListenerConfig::default()
@@ -160,9 +180,8 @@ fn serve_with(
             node: log.node(),
             refused: Arc::default(),
             router,
-            deadline,
-            idle,
-            write,
+            limits,
+            reads: Arc::new(Semaphore::new(limits.read_budget)),
             lines,
         },
         move |r| {
@@ -201,9 +220,9 @@ struct Serve<R> {
     /// The peer IPs refused for another group: reported once each.
     refused: Arc<Mutex<HashSet<IpAddr>>>,
     router: R,
-    deadline: Duration,
-    idle: Duration,
-    write: Duration,
+    limits: RpcLimits,
+    /// The read budget every session shares.
+    reads: Arc<Semaphore>,
     lines: Lines,
 }
 
@@ -212,11 +231,15 @@ impl<R: Router> Handler<Route> for Serve<R> {
         match conn.route {
             Route::Session => {
                 let cfg = SessionConfig {
-                    // max_session_bytes keeps its default, 64 MiB.
                     max_value: MAX_VALUE,
+                    budget: Some(Arc::clone(&self.reads)),
+                    body_deadline: Some(BodyDeadline {
+                        after: self.limits.deadline,
+                        text: format!("no request body within {:?}", self.limits.deadline),
+                    }),
                     draining: Some(conn.draining),
-                    idle_timeout: Some(self.idle),
-                    write_deadline: Some(self.write),
+                    idle_timeout: Some(self.limits.idle),
+                    write_deadline: Some(self.limits.write),
                     ..SessionConfig::default()
                 };
                 let served = serve_session(conn.io, conn.peer, self.router.clone(), cfg).await;
@@ -225,12 +248,13 @@ impl<R: Router> Handler<Route> for Serve<R> {
                 }
             }
             Route::Raft => {
+                let deadline = self.limits.deadline;
                 let served =
-                    tokio::time::timeout(self.deadline, self.in_group(conn.peer, conn.io)).await;
+                    tokio::time::timeout(deadline, self.in_group(conn.peer, conn.io)).await;
                 let reason = match served {
                     Ok(Ok(())) => return,
                     Ok(Err(e)) => format!("raft request failed: {e}"),
-                    Err(_) => format!("no Raft request within {:?}", self.deadline),
+                    Err(_) => format!("no Raft request within {deadline:?}"),
                 };
                 (self.lines)(line(conn.peer, reason));
             }

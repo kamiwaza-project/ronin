@@ -64,7 +64,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
 use crate::cluster::{RaftControl, run_cluster};
-use crate::rpc::{Methods, PoolForwarder, forward_pool};
+use crate::rpc::{Methods, PoolForwarder, blocking_pool, forward_pool};
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
 pub const HTTP_PORT: u16 = 4646;
@@ -209,14 +209,21 @@ async fn lead_alone(
 /// A dev agent's log in `dir`, leading alone.
 #[cfg(test)]
 pub(crate) async fn lone_log(dir: &Path) -> Arc<RaftLog> {
+    test_log(dir, (NODE, "127.0.0.1:1".to_owned(), true)).await
+}
+
+/// The log in `dir` of server `raft`: its node, address and whether it
+/// bootstraps, and so leads alone.
+#[cfg(test)]
+pub(crate) async fn test_log(dir: &Path, raft: (u64, String, bool)) -> Arc<RaftLog> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
     let rng: Arc<dyn Rng> = Arc::new(SystemRng::with_seed(1));
     let env = Env::new(Arc::clone(&clock), rng, Arc::clone(&ids));
     let handle = LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock.clone());
-    let raft = (NODE, "127.0.0.1:1".to_owned(), true);
+    let bootstrap = raft.2;
     let (log, leadership) = open_log(dir, raft, &handle, &clock, &ids).await.unwrap();
-    lead_alone(&log, &leadership, true).await.unwrap();
+    lead_alone(&log, &leadership, bootstrap).await.unwrap();
     log
 }
 
@@ -555,7 +562,8 @@ impl Agent {
                 }
             })
         });
-        // One session pool to the other servers: forwarding and elections.
+        // The session pool to the other servers: forwarding, but for
+        // long-polls, and elections.
         let rpc_pool = Arc::new(forward_pool());
         let api = Api {
             log: Arc::clone(&log) as Arc<dyn Log>,
@@ -572,6 +580,7 @@ impl Agent {
                 Arc::new(PoolForwarder {
                     log: Arc::clone(&log),
                     pool: Arc::clone(&rpc_pool),
+                    blocking_pool: blocking_pool(),
                 }) as Arc<dyn Forwarder>
             }),
             control: server.then(|| {

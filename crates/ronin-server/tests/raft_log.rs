@@ -27,17 +27,19 @@ use kiyome_raft::openraft::{
     BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, Membership, Raft,
     ServerState, Vote,
 };
-use kiyome_rpc::{Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
+use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
-use ronin_rpc::{GROUP_LEN, Group, METHOD_HTTP, RAFT_BYTE, RpcConnector, SESSION_BYTE, group_hex};
+use ronin_rpc::{
+    GROUP_LEN, Group, MAX_VALUE, METHOD_HTTP, RAFT_BYTE, RpcConnector, SESSION_BYTE, group_hex,
+};
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{Log, LogError};
 use ronin_server::raft::{
-    Entry, GROUP_KIND, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft,
-    serve_raft_with, serve_rpc_with,
+    Entry, GROUP_KIND, LogDeps, OpenError, RaftLog, RaftLogConfig, RpcLimits, TypeConfig,
+    serve_raft, serve_raft_with, serve_rpc_with,
 };
 use ronin_server::snapshot::RestoreError;
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
@@ -46,7 +48,7 @@ use ronin_structs::Evaluation;
 use ronin_structs::variable::Items;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -662,14 +664,10 @@ async fn an_unknown_preamble_byte_is_refused() {
 async fn a_raft_listener_session_refuses_every_method() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
-    let pool = Pool::new(
-        TokioNet,
-        PoolConfig::new(Preamble {
-            tls: None,
-            byte: SESSION_BYTE,
-        }),
-    );
-    let called = pool.call(&s.addr, METHOD_HTTP, &[0xc0]).await.unwrap_err();
+    let called = sessions()
+        .call(&s.addr, METHOD_HTTP, &[0xc0])
+        .await
+        .unwrap_err();
     assert_eq!(called.to_string(), "unknown method Ronin.Http");
 }
 
@@ -710,6 +708,230 @@ async fn an_idle_session_is_closed() {
         .unwrap();
 }
 
+/// Serves `s`'s Raft and sessions with `router` within `limits` on a
+/// second listener: its address, the token that stops it and its task.
+async fn limited(
+    s: &Server,
+    router: impl Router,
+    limits: RpcLimits,
+) -> (String, CancellationToken, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let stop = CancellationToken::new();
+    let task = serve_rpc_with(
+        listener,
+        (&s.log, router),
+        stop.clone(),
+        limits,
+        Arc::new(|_| {}),
+    );
+    (addr, stop, task)
+}
+
+/// The session byte, then a yamux data frame (SYN, stream 1) holding the
+/// header `{Seq: 0, ServiceMethod: "A.B"}` and `body`.
+fn opening(body: &[u8]) -> Vec<u8> {
+    let request = [
+        &[0x82, 0xa3][..],
+        b"Seq",
+        &[0x00, 0xad],
+        b"ServiceMethod",
+        &[0xa3],
+        b"A.B",
+        body,
+    ]
+    .concat();
+    let mut frame = vec![SESSION_BYTE, 0, 0, 0, 1, 0, 0, 0, 1];
+    frame.extend(u32::try_from(request.len()).unwrap().to_be_bytes());
+    frame.extend(request);
+    frame
+}
+
+/// The stream data a raw session client gets until a yamux frame carries
+/// `flag` (4 FIN, 8 RST).
+async fn until_flag(client: &mut TcpStream, flag: u16) -> Vec<u8> {
+    let read = async {
+        let mut got = Vec::new();
+        loop {
+            let mut head = [0u8; 12];
+            client.read_exact(&mut head).await.unwrap();
+            let length = u32::from_be_bytes(head[8..].try_into().unwrap()) as usize;
+            if head[1] == 0 {
+                let mut data = vec![0; length];
+                client.read_exact(&mut data).await.unwrap();
+                got.extend(data);
+            }
+            if u16::from_be_bytes([head[2], head[3]]) & flag != 0 {
+                return got;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, read)
+        .await
+        .expect("a frame with the flag")
+}
+
+/// A pool of sessions with the default limits.
+fn sessions() -> Pool<TokioNet> {
+    Pool::new(
+        TokioNet,
+        PoolConfig::new(Preamble {
+            tls: None,
+            byte: SESSION_BYTE,
+        }),
+    )
+}
+
+/// A msgpack bin 32 value of `len` bytes in all.
+fn bin32(len: usize) -> Vec<u8> {
+    let mut v = vec![0xc6];
+    v.extend(u32::try_from(len - 5).unwrap().to_be_bytes());
+    v.resize(len, 0);
+    v
+}
+
+/// A session router whose `Hold` keeps its request until `open`; every
+/// other call is answered `nil` at once.
+#[derive(Clone, Default)]
+struct Holding {
+    held: Arc<Notify>,
+    open: Arc<Notify>,
+}
+
+impl Router for Holding {
+    async fn call(&self, method: String, _: Vec<u8>, _: std::net::SocketAddr) -> Reply {
+        if method == "Hold" {
+            self.held.notify_one();
+            self.open.notified().await;
+        }
+        Ok(vec![0xc0])
+    }
+}
+
+// req: WIRE-004 (raft safety Q9: the sessions of a listener share one read
+// budget: while one session's request holds most of it, a large request of
+// another fails, and small ones and the first session go on)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_share_one_read_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let router = Holding::default();
+    // A read needs up to twice its value, a request being served once.
+    let limits = RpcLimits {
+        read_budget: 2 << 20,
+        ..RpcLimits::default()
+    };
+    let (addr, stop, task) = limited(&s, router.clone(), limits).await;
+    let (first, second) = (Arc::new(sessions()), sessions());
+    let large = bin32(900 << 10);
+    second.call(&addr, "Any", &large).await.expect("it fits");
+    let hold = {
+        let (first, addr, large) = (Arc::clone(&first), addr.clone(), large.clone());
+        tokio::spawn(async move { first.call(&addr, "Hold", &large).await })
+    };
+    tokio::time::timeout(WAIT, router.held.notified())
+        .await
+        .expect("the first session's request is served");
+    let over = second.call(&addr, "Any", &large).await;
+    assert!(matches!(over, Err(CallError::Io(_))), "{over:?}");
+    first.call(&addr, "Any", &[0xc0]).await.unwrap();
+    second.call(&addr, "Any", &[0xc0]).await.unwrap();
+    router.open.notify_one();
+    assert_eq!(hold.await.unwrap().unwrap(), [0xc0]);
+    second.call(&addr, "Any", &large).await.expect("it is free");
+    stop.cancel();
+    task.await.unwrap();
+}
+
+// req: WIRE-004 (a request whose body stalls is refused at the deadline
+// instead of holding the shared read budget for ever)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_body_that_stalls_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let limits = RpcLimits {
+        deadline: Duration::from_millis(200),
+        ..RpcLimits::default()
+    };
+    let (addr, stop, task) = limited(&s, Holding::default(), limits).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    // The body announces 100 bytes and ends after one.
+    client.write_all(&opening(&[0xc4, 100, 0])).await.unwrap();
+    let got = until_flag(&mut client, 4).await;
+    let text: &[u8] = b"no request body within 200ms";
+    assert!(got.windows(text.len()).any(|w| w == text), "{got:?}");
+    stop.cancel();
+    task.await.unwrap();
+}
+
+// req: WIRE-004 (a session reads values up to 16 MiB and none above)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_value_over_16_mib_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let pool = sessions();
+    let most = pool.call(&s.addr, "A.B", &bin32(MAX_VALUE)).await;
+    assert_eq!(most.unwrap_err().to_string(), "unknown method A.B");
+    // Ended unanswered as soon as the body announces its size.
+    let mut client = TcpStream::connect(&s.addr).await.unwrap();
+    let head = &bin32(MAX_VALUE + 1)[..5];
+    client.write_all(&opening(head)).await.unwrap();
+    assert_eq!(until_flag(&mut client, 4).await, b"");
+}
+
+// req: WIRE-005 (a connection over the listener's limit is closed; a slot
+// frees when one closes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connections_over_the_limit_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let limits = RpcLimits {
+        max_conns: 2.try_into().unwrap(),
+        ..RpcLimits::default()
+    };
+    let (addr, stop, task) = limited(&s, Big, limits).await;
+    let held = [
+        TcpStream::connect(&addr).await.unwrap(),
+        TcpStream::connect(&addr).await.unwrap(),
+    ];
+    assert!(ask(&addr).await.is_err(), "the third is closed");
+    drop(held);
+    tokio::time::timeout(WAIT, async {
+        while ask(&addr).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a slot is free again");
+    stop.cancel();
+    task.await.unwrap();
+}
+
+// req: WIRE-004 (a stopping listener lets a call in progress finish for up
+// to 1 s, then cuts it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopping_listener_drains_calls_for_a_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    for finishes in [true, false] {
+        let router = Holding::default();
+        let (addr, stop, task) = limited(&s, router.clone(), RpcLimits::default()).await;
+        let call = tokio::spawn(async move { sessions().call(&addr, "Hold", &[0xc0]).await });
+        tokio::time::timeout(WAIT, router.held.notified())
+            .await
+            .expect("the call is served");
+        let stopped = std::time::Instant::now();
+        stop.cancel();
+        if finishes {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            router.open.notify_one();
+        }
+        task.await.unwrap();
+        assert_eq!(call.await.unwrap().is_ok(), finishes);
+        assert!(stopped.elapsed() < WAIT / 2, "{:?}", stopped.elapsed());
+    }
+}
+
 /// A session router that answers every call with a reply far over a yamux
 /// stream window (256 KiB).
 #[derive(Clone)]
@@ -732,52 +954,17 @@ impl Router for Big {
 async fn a_reply_the_peer_does_not_read_is_cut_at_the_write_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let stop = CancellationToken::new();
-    let task = serve_rpc_with(
-        listener,
-        (&s.log, Big),
-        stop.clone(),
-        (Duration::from_secs(60), Duration::from_millis(300)),
-        Arc::new(|_| {}),
-    );
+    let limits = RpcLimits {
+        write: Duration::from_millis(300),
+        ..RpcLimits::default()
+    };
+    let (addr, stop, task) = limited(&s, Big, limits).await;
     let mut client = TcpStream::connect(addr).await.unwrap();
-    // The session byte, then a yamux data frame (SYN, stream 1) holding
-    // the header {Seq: 0, ServiceMethod: "A.B"} and a nil body.
-    let request = [
-        &[0x82, 0xa3][..],
-        b"Seq",
-        &[0x00, 0xad],
-        b"ServiceMethod",
-        &[0xa3],
-        b"A.B",
-        &[0xc0],
-    ]
-    .concat();
-    let mut frame = vec![SESSION_BYTE, 0, 0, 0, 1, 0, 0, 0, 1];
-    frame.extend(u32::try_from(request.len()).unwrap().to_be_bytes());
-    frame.extend(request);
-    client.write_all(&frame).await.unwrap();
+    client.write_all(&opening(&[0xc0])).await.unwrap();
     // The client reads only now, after the reply stalled on the window:
     // the stream must end in a reset (flag 8) rather than hang.
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let reset = tokio::time::timeout(WAIT, async {
-        loop {
-            let mut head = [0u8; 12];
-            client.read_exact(&mut head).await.unwrap();
-            let length = u32::from_be_bytes(head[8..].try_into().unwrap()) as usize;
-            if head[1] == 0 {
-                let mut data = vec![0; length];
-                client.read_exact(&mut data).await.unwrap();
-            }
-            if u16::from_be_bytes([head[2], head[3]]) & 8 != 0 {
-                return;
-            }
-        }
-    })
-    .await;
-    assert!(reset.is_ok(), "the stalled reply is reset");
+    until_flag(&mut client, 8).await;
     stop.cancel();
     task.await.unwrap();
 }
