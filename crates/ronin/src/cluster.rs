@@ -21,6 +21,13 @@
 //!   another name), and never itself ([`plan_reconcile`]). A `failed`
 //!   member stays. A server of our region without the marker, a Nomad
 //!   server, is never added; it gets one warning line per name.
+//! - **Hold-back.** A server removed from the membership while it was a
+//!   candidate (`remove-peer`) is not added again for [`HOLD_BACK`]. Every
+//!   server notes such removals each tick ([`HoldBack`]), so a new leader
+//!   holds back what its predecessor removed, itself included.
+//!
+//! [`RaftControl`] makes the operator's changes: `remove-peer` and
+//! `transfer-leadership` (raft operations plan Q6, Q7).
 //!
 //! A failed membership change is retried on the next tick and reported once
 //! per peer until it succeeds.
@@ -28,13 +35,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::net::SocketAddr;
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
+use kiyome_raft::openraft::metrics::WaitError;
 use kiyome_raft::openraft::{BasicNode, ChangeMembers, LogId, RaftMetrics};
+use kiyome_rpc::{Pool, TokioNet};
 use ronin_gossip::{MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
+use ronin_http::ClusterControl;
+use ronin_rpc::{METHOD_ELECT, encode};
 use ronin_server::Leadership;
 use ronin_server::raft::RaftLog;
+use ronin_server::worker::BoxFuture;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -118,10 +130,10 @@ pub struct Reconcile {
 }
 
 /// What leader `me` changes in the membership: it adds the `candidates`
-/// that are no member of `nodes` (voters and learners) as learners,
-/// promotes those learners that `caught_up`, and removes the `voters` that
-/// `left`, unless an alive candidate carries the same ID under another
-/// member name, and never itself.
+/// that are no member of `nodes` (voters and learners) and not `held`
+/// back as learners, promotes those learners that `caught_up`, and removes
+/// the `voters` that `left`, unless an alive candidate carries the same ID
+/// under another member name, and never itself.
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
@@ -129,13 +141,14 @@ pub fn plan_reconcile(
     caught_up: &BTreeSet<u64>,
     candidates: &[(u64, BasicNode)],
     left: &[u64],
+    held: &BTreeSet<u64>,
     me: u64,
 ) -> Reconcile {
     let candidate = |id: &u64| candidates.iter().any(|(c, _)| c == id);
     Reconcile {
         add: candidates
             .iter()
-            .filter(|(id, _)| !nodes.contains_key(id))
+            .filter(|(id, _)| !nodes.contains_key(id) && !held.contains(id))
             .cloned()
             .collect(),
         promote: candidates
@@ -148,6 +161,51 @@ pub fn plan_reconcile(
             .copied()
             .filter(|id| *id != me && voters.contains(id) && !candidate(id))
             .collect(),
+    }
+}
+
+/// How long a server removed while it was a candidate stays out (plan
+/// Q6; the recording kept one out for at least 30 s).
+// shortcut: 60 s hold-back is provisional, align with Nomad's reconcile interval once recorded
+pub const HOLD_BACK: Duration = Duration::from_secs(60);
+
+/// The servers removed from the membership while they were candidates,
+/// each with when that was seen (plan Q6).
+#[derive(Debug, Default)]
+pub struct HoldBack {
+    members: BTreeSet<u64>,
+    removed: BTreeMap<u64, Instant>,
+}
+
+impl HoldBack {
+    /// Whether `nodes` is the membership noted last.
+    #[must_use]
+    pub fn noted(&self, nodes: &BTreeSet<u64>) -> bool {
+        self.members == *nodes
+    }
+
+    /// Notes the membership `nodes` at `now`: an ID of the one noted last
+    /// that is gone while it is one of the `candidates` is held back from
+    /// `now` for [`HOLD_BACK`].
+    pub fn observe(&mut self, nodes: BTreeSet<u64>, candidates: &[(u64, BasicNode)], now: Instant) {
+        for id in self.members.difference(&nodes) {
+            if candidates.iter().any(|(c, _)| c == id) {
+                self.removed.insert(*id, now);
+            }
+        }
+        self.removed
+            .retain(|_, at| now.saturating_duration_since(*at) < HOLD_BACK);
+        self.members = nodes;
+    }
+
+    /// The IDs held back at `now`.
+    #[must_use]
+    pub fn held(&self, now: Instant) -> BTreeSet<u64> {
+        self.removed
+            .iter()
+            .filter(|(_, at)| now.saturating_duration_since(**at) < HOLD_BACK)
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 
@@ -196,9 +254,7 @@ impl Reported {
 
 /// Bootstraps and reconciles the group of `log`, server `me` expecting
 /// `expect` servers in `region`, from `pool` once a second until `stop` is
-/// cancelled. See the module docs.
-// shortcut: polls servers() each second, switch to the gossip event stream if
-// the leader's load matters
+/// cancelled or the log stops. See the module docs.
 pub async fn run_cluster(
     pool: Weak<ServerPool>,
     log: Arc<RaftLog>,
@@ -207,45 +263,74 @@ pub async fn run_cluster(
     (me, expect): (u64, u32),
     stop: CancellationToken,
 ) {
+    let hold = Mutex::new(HoldBack::default());
+    let mut metrics = log.raft().metrics();
+    // Every server notes each membership, also one that lasts less than a
+    // tick: one that comes to lead holds back what its predecessor removed.
+    let notes = metrics.wait_for(|m| {
+        let nodes = members(m);
+        let mut hold = lock(&hold);
+        if !hold.noted(&nodes) {
+            let servers = pool.upgrade().map(|p| p.servers()).unwrap_or_default();
+            hold.observe(nodes, &candidates(&servers, &region), Instant::now());
+        }
+        false
+    });
+    let tended = tend(&pool, &log, &leadership, &region, (me, expect), &hold);
+    tokio::select! {
+        () = stop.cancelled() => {}
+        _ = notes => {}
+        () = tended => {}
+    }
+}
+
+/// `hold`, also when a panic poisoned it.
+fn lock(hold: &Mutex<HoldBack>) -> MutexGuard<'_, HoldBack> {
+    hold.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`run_cluster`]'s ticks: once a second, the announcement, then the
+/// reconcile of a leader or the bootstrap of a server not initialized.
+// shortcut: polls servers() each second, switch to the gossip event stream if
+// the leader's load matters
+async fn tend(
+    pool: &Weak<ServerPool>,
+    log: &RaftLog,
+    leadership: &watch::Receiver<Leadership>,
+    region: &str,
+    (me, expect): (u64, u32),
+    hold: &Mutex<HoldBack>,
+) {
     let mut reported = Reported::default();
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            () = stop.cancelled() => return,
-            _ = tick.tick() => {}
-        }
+        tick.tick().await;
         // A pool that is gone has no servers: the agent is stopping.
         let servers = pool.upgrade().map(|p| p.servers()).unwrap_or_default();
-        let work = async {
-            let initialized = log.raft().is_initialized().await.ok();
-            // Once initialized, it gossips that its group formed (`ronin_raft=1`).
-            let unmarked = servers
-                .iter()
-                .find(|(_, t)| id_of(t) == Some(me) && !t.raft && initialized == Some(true));
-            if let (Some((_, own)), Some(pool)) = (unmarked, pool.upgrade()) {
-                let tags = ServerTags {
-                    raft: true,
-                    ..own.clone()
-                };
-                let done = pool.set_tags(&tags).await.map_err(anyhow::Error::from);
-                reported.report(me, "announcing", done);
+        let initialized = log.raft().is_initialized().await.ok();
+        // Once initialized, it gossips that its group formed (`ronin_raft=1`).
+        let unmarked = servers
+            .iter()
+            .find(|(_, t)| id_of(t) == Some(me) && !t.raft && initialized == Some(true));
+        if let (Some((_, own)), Some(pool)) = (unmarked, pool.upgrade()) {
+            let tags = ServerTags {
+                raft: true,
+                ..own.clone()
+            };
+            let done = pool.set_tags(&tags).await.map_err(anyhow::Error::from);
+            reported.report(me, "announcing", done);
+        }
+        if leadership.borrow().is_some() {
+            reconcile(log, &servers, (region, hold), me, &mut reported).await;
+        } else if expect > 0 && initialized == Some(false) {
+            let cands = candidates(&servers, region);
+            let formed = formed_group(&servers, region);
+            if let Some(members) = bootstrapper(&cands, me, expect, formed) {
+                let done = log.raft().initialize(members).await;
+                let done = done.map(drop).map_err(anyhow::Error::from);
+                reported.report(me, "bootstrapping with", done);
             }
-            if leadership.borrow().is_some() {
-                reconcile(&log, &servers, &region, me, &mut reported).await;
-            } else if expect > 0 && initialized == Some(false) {
-                let cands = candidates(&servers, &region);
-                let formed = formed_group(&servers, &region);
-                if let Some(members) = bootstrapper(&cands, me, expect, formed) {
-                    let done = log.raft().initialize(members).await;
-                    let done = done.map(drop).map_err(anyhow::Error::from);
-                    reported.report(me, "bootstrapping with", done);
-                }
-            }
-        };
-        tokio::select! {
-            () = stop.cancelled() => return,
-            () = work => {}
         }
     }
 }
@@ -256,11 +341,21 @@ fn replicated(m: &RaftMetrics<u64, BasicNode>, peer: u64) -> Option<LogId<u64>> 
     m.replication.as_ref()?.get(&peer).copied().flatten()
 }
 
-/// One reconcile of the leader `me` (plan Q10).
+/// The IDs of the membership `m` shows, voters and learners.
+fn members(m: &RaftMetrics<u64, BasicNode>) -> BTreeSet<u64> {
+    m.membership_config
+        .membership()
+        .nodes()
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// One reconcile of the leader `me` (plan Q10) in `region`, adding none of
+/// the IDs `hold` holds back.
 async fn reconcile(
     log: &RaftLog,
     servers: &[(SerfMember, ServerTags)],
-    region: &str,
+    (region, hold): (&str, &Mutex<HoldBack>),
     me: u64,
     reported: &mut Reported,
 ) {
@@ -290,7 +385,14 @@ async fn reconcile(
         .filter_map(|(_, t)| id_of(t))
         .collect();
     let cands = candidates(servers, region);
-    let plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, me);
+    // From the membership the plan is made from: a removal that completed
+    // since the tick began is held back, not added again.
+    let kept_out = {
+        let mut hold = lock(hold);
+        hold.observe(nodes.keys().copied().collect(), &cands, Instant::now());
+        hold.held(Instant::now())
+    };
+    let plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, &kept_out, me);
     // Each change is one membership entry; a node already in the membership
     // is never added again, since every entry restarts all replication.
     for (id, node) in plan.add {
@@ -317,9 +419,115 @@ async fn reconcile(
     }
 }
 
+/// How long a transfer waits for one election (provisional).
+const ELECTION_WAIT: Duration = Duration::from_secs(2);
+
+/// A server the transfer names that the membership does not hold
+/// (provisional).
+const ERR_NOT_A_MEMBER: &str = "server is not in the Raft configuration";
+
+/// `e`'s text: the 500 a failed change answers.
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// The operator's changes on this server's Raft log (plan Q6, Q7); the
+/// elections it asks for go through `pool`, the one the server forwards
+/// through.
+#[derive(Debug)]
+pub struct RaftControl {
+    /// The log whose membership changes.
+    pub log: Arc<RaftLog>,
+    /// The RPC session pool to the other servers.
+    pub pool: Arc<Pool<TokioNet>>,
+}
+
+impl ClusterControl for RaftControl {
+    /// A voter leaves with `RemoveVoters`, a learner with `RemoveNodes`;
+    /// neither stays a learner. The change is spawned: a client that goes
+    /// away does not abort it halfway.
+    fn remove(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>> {
+        let raft = self.log.raft().clone();
+        Box::pin(async move {
+            let ids = BTreeSet::from([raft_id]);
+            let voter = raft
+                .metrics()
+                .borrow()
+                .membership_config
+                .membership()
+                .voter_ids()
+                .any(|v| v == raft_id);
+            let change = if voter {
+                ChangeMembers::RemoveVoters(ids)
+            } else {
+                ChangeMembers::RemoveNodes(ids)
+            };
+            let changed = tokio::spawn(async move { raft.change_membership(change, false).await });
+            let changed = changed.await.map_err(text)?;
+            changed.map(drop).map_err(text)
+        })
+    }
+
+    /// Calls `Ronin.Elect` on the target, then waits until this server's
+    /// Raft names it the leader, asking again every [`ELECTION_WAIT`]: an
+    /// election the target lost, say to a voter with a longer log, is
+    /// retried. The route bounds the wait.
+    fn transfer(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let raft = self.log.raft();
+            let addr = raft
+                .metrics()
+                .borrow()
+                .membership_config
+                .membership()
+                .get_node(&raft_id)
+                .map(|n| n.addr.clone());
+            let addr = addr.ok_or(ERR_NOT_A_MEMBER)?;
+            let body = encode(&())?;
+            loop {
+                let asked = self.pool.call(&addr, METHOD_ELECT, &body).await;
+                asked.map_err(text)?;
+                let led = raft
+                    .wait(Some(ELECTION_WAIT))
+                    .metrics(|m| m.current_leader == Some(raft_id), "the target leads")
+                    .await;
+                if !matches!(led, Err(WaitError::Timeout(..))) {
+                    return led.map(drop).map_err(text);
+                }
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Reported;
+    #![allow(clippy::unwrap_used)] // test-only
+
+    use super::*;
+    use crate::agent::lone_log;
+    use crate::rpc::forward_pool;
+
+    // req: RFT-004 (a change Raft refuses is the 500 with its text: a server
+    // not in the configuration, one whose RPC port is closed, the last
+    // voter)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_change_answers_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = lone_log(dir.path()).await;
+        let control = RaftControl {
+            log: Arc::clone(&log),
+            pool: Arc::new(forward_pool()),
+        };
+        assert_eq!(control.transfer(7).await.unwrap_err(), ERR_NOT_A_MEMBER);
+        // Node 1 is itself, at a closed port.
+        let refused = control.transfer(1).await.unwrap_err();
+        assert!(refused.contains("Connection refused"), "{refused}");
+        assert_eq!(
+            control.remove(1).await.unwrap_err(),
+            "new membership can not be empty"
+        );
+        log.shutdown().await;
+    }
 
     // req: WIRE-005 (the leader warns once per name about a same-region
     // server without the ronin marker)

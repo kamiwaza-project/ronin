@@ -93,6 +93,9 @@ pub struct Api {
     /// The leader requests are forwarded to (WIRE-004); `None` forwards
     /// nothing (dev mode).
     pub forwarder: Option<Arc<dyn Forwarder>>,
+    /// What changes the Raft configuration (RFT-004); `None` refuses every
+    /// change (dev mode).
+    pub control: Option<Arc<dyn ClusterControl>>,
 }
 
 /// One scheduler worker, as `GET /v1/agent/schedulers` lists it (plan
@@ -317,6 +320,17 @@ pub trait Forwarder: Send + Sync + Debug {
     fn leader(&self) -> Option<String>;
     /// `req`, answered by the leader; the error is the text of the 500.
     fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>>;
+}
+
+/// The changes of the Raft configuration the operator routes make
+/// ([`raft`]); the agent implements them over its Raft log. A server is
+/// named by its Raft ID; the error is the text of the 500.
+pub trait ClusterControl: Send + Sync + Debug {
+    /// Removes server `raft_id`, a voter or a learner.
+    fn remove(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>>;
+    /// Asks voter `raft_id` to start an election, then completes once it
+    /// leads.
+    fn transfer(&self, raft_id: u64) -> BoxFuture<'_, Result<(), String>>;
 }
 
 /// A [`Membership`] of this agent alone, as the routes reported it before

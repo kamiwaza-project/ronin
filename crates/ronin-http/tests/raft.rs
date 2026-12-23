@@ -560,3 +560,212 @@ async fn a_server_gone_from_gossip_shows_its_raft_id() {
     );
     log.shutdown().await;
 }
+
+/// What a [`Control`] answers a transfer with.
+#[derive(Debug, Clone)]
+enum Outcome {
+    Done,
+    Fails(&'static str),
+    Never,
+}
+
+/// A cluster control that records its calls and answers with `outcome`.
+#[derive(Debug)]
+struct Control {
+    calls: std::sync::Mutex<Vec<(&'static str, u64)>>,
+    outcome: Outcome,
+}
+
+impl Control {
+    fn new(outcome: Outcome) -> Arc<Self> {
+        Arc::new(Self {
+            calls: std::sync::Mutex::default(),
+            outcome,
+        })
+    }
+
+    fn answer(
+        &self,
+        call: &'static str,
+        raft_id: u64,
+    ) -> ronin_server::worker::BoxFuture<'_, Result<(), String>> {
+        self.calls.lock().unwrap().push((call, raft_id));
+        let outcome = self.outcome.clone();
+        Box::pin(async move {
+            match outcome {
+                Outcome::Done => Ok(()),
+                Outcome::Fails(e) => Err(e.to_owned()),
+                Outcome::Never => std::future::pending().await,
+            }
+        })
+    }
+
+    fn calls(&self) -> Vec<(&'static str, u64)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl ronin_http::ClusterControl for Control {
+    fn remove(&self, raft_id: u64) -> ronin_server::worker::BoxFuture<'_, Result<(), String>> {
+        self.answer("remove", raft_id)
+    }
+
+    fn transfer(&self, raft_id: u64) -> ronin_server::worker::BoxFuture<'_, Result<(), String>> {
+        self.answer("transfer", raft_id)
+    }
+}
+
+const FOLLOWER_ID: &str = "00000000-0000-0000-0000-00000000000f";
+
+/// [`two_servers`] with the recorded server leading, a learner `learner`
+/// at `10.89.5.4:4647`, a server gossip does not know (`2`, at
+/// `10.89.5.5:4647`) and `control`.
+fn controlled(control: &Arc<Control>) -> ronin_http::Api {
+    let base = two_servers(true);
+    let mut servers = base.cluster.servers();
+    servers.push(RaftServer {
+        id: "learner".into(),
+        address: "10.89.5.4:4647".into(),
+        voter: false,
+        ..servers[1].clone()
+    });
+    servers.push(RaftServer {
+        id: "2".into(),
+        address: "10.89.5.5:4647".into(),
+        ..servers[1].clone()
+    });
+    ronin_http::Api {
+        cluster: Arc::new(StaticCluster {
+            servers,
+            ..StaticCluster::default()
+        }),
+        control: Some(Arc::clone(control) as Arc<dyn ronin_http::ClusterControl>),
+        ..base
+    }
+}
+
+/// The Raft ID of `uuid`.
+fn raft_of(uuid: &str) -> u64 {
+    ronin_gossip::raft_id(&uuid::Uuid::parse_str(uuid).unwrap())
+}
+
+// req: RFT-004 (remove-peer removes a server through the cluster control,
+// named by the Raft ID of its UUID or by its decimal one, and answers 200
+// with an empty body as recorded)
+#[tokio::test]
+async fn remove_peer_goes_to_the_cluster_control() {
+    let control = Control::new(Outcome::Done);
+    for id in [FOLLOWER_ID, "2"] {
+        let uri = format!("/v1/operator/raft/peer?id={id}");
+        let r = common::send_raw(controlled(&control), "DELETE", &uri, b"").await;
+        assert_eq!(r.status(), 200, "{id}");
+        assert_eq!(text(r).await, "", "{id}");
+    }
+    assert_eq!(
+        control.calls(),
+        [("remove", raft_of(FOLLOWER_ID)), ("remove", 2)]
+    );
+}
+
+// req: RFT-004 (transfer-leadership to another voter goes through the
+// cluster control and answers `Noop: false` from the leader to the target,
+// by ID, by decimal ID and by address)
+#[tokio::test]
+async fn transfer_leadership_goes_to_the_cluster_control() {
+    let control = Control::new(Outcome::Done);
+    for (query, address, id) in [
+        (format!("id={FOLLOWER_ID}"), "10.89.5.3:4647", FOLLOWER_ID),
+        ("id=2".to_owned(), "10.89.5.5:4647", "2"),
+        (
+            "address=10.89.5.3:4647".to_owned(),
+            "10.89.5.3:4647",
+            FOLLOWER_ID,
+        ),
+    ] {
+        let uri = format!("/v1/operator/raft/transfer-leadership?{query}");
+        let r = common::send_raw(controlled(&control), "PUT", &uri, b"").await;
+        assert_eq!(r.status(), 200, "{query}");
+        let v: Value = serde_json::from_str(&text(r).await).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "Err": null,
+                "From": {"Address": SERVER_ADDR, "ID": SERVER_ID},
+                "Noop": false,
+                "To": {"Address": address, "ID": id},
+            }),
+            "{query}"
+        );
+    }
+    let f = raft_of(FOLLOWER_ID);
+    assert_eq!(
+        control.calls(),
+        [("transfer", f), ("transfer", 2), ("transfer", f)]
+    );
+}
+
+// req: RFT-004 (a change the cluster control refuses is a 500 with its
+// text; a transfer to a learner is refused before it; provisional, plan
+// Q6, Q7)
+#[tokio::test]
+async fn a_refused_change_is_a_500() {
+    let control = Control::new(Outcome::Fails("boom"));
+    for (method, uri, want) in [
+        (
+            "DELETE",
+            format!("/v1/operator/raft/peer?id={FOLLOWER_ID}"),
+            "boom",
+        ),
+        (
+            "PUT",
+            format!("/v1/operator/raft/transfer-leadership?id={FOLLOWER_ID}"),
+            "boom",
+        ),
+        (
+            "PUT",
+            "/v1/operator/raft/transfer-leadership?id=learner".to_owned(),
+            "server learner is not a voter",
+        ),
+    ] {
+        let r = common::send_raw(controlled(&control), method, &uri, b"").await;
+        assert_eq!(r.status(), 500, "{uri}");
+        assert_eq!(text(r).await, want, "{uri}");
+    }
+    let f = raft_of(FOLLOWER_ID);
+    assert_eq!(control.calls(), [("remove", f), ("transfer", f)]);
+}
+
+// req: RFT-004 (a transfer that does not happen within 10 s is the 500
+// `leadership transfer to <id> timed out`; provisional, plan Q7)
+#[tokio::test(start_paused = true)]
+async fn a_transfer_that_never_completes_times_out_after_10_s() {
+    let control = Control::new(Outcome::Never);
+    let start = tokio::time::Instant::now();
+    let uri = format!("/v1/operator/raft/transfer-leadership?id={FOLLOWER_ID}");
+    let r = common::send_raw(controlled(&control), "PUT", &uri, b"").await;
+    assert_eq!(start.elapsed(), std::time::Duration::from_secs(10));
+    assert_eq!(r.status(), 500);
+    assert_eq!(
+        text(r).await,
+        format!("leadership transfer to {FOLLOWER_ID} timed out")
+    );
+}
+
+// req: RFT-004 (with a cluster control but no leader, a transfer is the
+// 500 `No cluster leader`)
+#[tokio::test]
+async fn a_transfer_without_a_leader_needs_one() {
+    let control = Control::new(Outcome::Done);
+    let mut api = controlled(&control);
+    let mut servers = api.cluster.servers();
+    servers[0].leader = false;
+    api.cluster = Arc::new(StaticCluster {
+        servers,
+        ..StaticCluster::default()
+    });
+    let uri = format!("/v1/operator/raft/transfer-leadership?id={FOLLOWER_ID}");
+    let r = common::send_raw(api, "PUT", &uri, b"").await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(text(r).await, "No cluster leader");
+    assert_eq!(control.calls(), []);
+}

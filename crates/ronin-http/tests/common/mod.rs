@@ -428,6 +428,7 @@ pub fn api(store: &StateStore) -> Api {
             "global",
         )),
         forwarder: None,
+        control: None,
     }
 }
 

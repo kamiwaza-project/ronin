@@ -135,6 +135,7 @@ fn api() -> (Api, StateStore) {
             "global",
         )),
         forwarder: None,
+        control: None,
     };
     (api, store)
 }

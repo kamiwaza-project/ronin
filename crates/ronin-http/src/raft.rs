@@ -6,24 +6,32 @@
 //! - `GET /v1/operator/raft/configuration`: `{Index: 0, Servers}`, no index
 //!   headers; it does not block. `PUT` is a bare 405.
 //! - `DELETE /v1/operator/raft/peer`: by `id` only. Removing the last voter
-//!   is the recorded 500, and nothing changes. `GET`, `POST` and `PUT` are
-//!   the 404 `Invalid method`.
+//!   is the recorded 500, and nothing changes; any other server is removed
+//!   through [`crate::ClusterControl`] (200, empty). `GET`, `POST` and `PUT`
+//!   are the 404 `Invalid method`.
 //! - `PUT`/`POST /v1/operator/raft/transfer-leadership`: by `id` (a UUID,
 //!   or a server's decimal Raft ID while gossip does not know it; compared
-//!   exactly) or `address`; to the leader itself a `Noop`.
+//!   exactly) or `address`; to the leader itself a `Noop`. To another voter
+//!   it goes through [`crate::ClusterControl`] and waits up to 10 s for it
+//!   to lead (raft operations plan Q7).
+//!
+//! Without a cluster control (a dev agent) every change is refused.
 //!
 //! [`RaftCluster`] is the cluster a server's Raft log reports.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
 use ronin_structs::go::quote;
 use serde::{Deserialize, Serialize};
 
+use crate::job_routes::ERR_NO_LEADER;
 use crate::response::ApiError;
 use crate::{Api, ClusterStatus, Membership, RaftServer, RaftStats};
 
@@ -228,8 +236,12 @@ pub struct PeerQuery {
     pub address: Option<String>,
 }
 
-/// The refusal of a change of the configuration, which waits for servers
-/// that join each other (R2; provisional, plan Q103).
+/// How long a transfer waits for the target to lead (raft operations plan
+/// Q7).
+const TRANSFER_WAIT: Duration = Duration::from_secs(10);
+
+/// The refusal of a change of the configuration on a server without a
+/// Raft cluster, a dev agent (provisional, plan Q103).
 const NEEDS_RAFT: &str = "ronin: changing the Raft configuration needs a Raft cluster";
 
 /// `DELETE /v1/operator/raft/peer` (module docs).
@@ -264,7 +276,23 @@ pub async fn remove_peer(
             "need at least one voter in configuration: {[]}".into(),
         ));
     }
-    Err(ApiError::Refused(NEEDS_RAFT.into()))
+    let control = api
+        .control
+        .ok_or_else(|| ApiError::Refused(NEEDS_RAFT.into()))?;
+    control
+        .remove(raft_of(&id))
+        .await
+        .map_err(ApiError::Refused)?;
+    Ok(StatusCode::OK.into_response())
+}
+
+/// The Raft ID of the server shown as `id`: its agent UUID's, or the
+/// decimal Raft ID shown for one gossip does not know.
+fn raft_of(id: &str) -> u64 {
+    match uuid::Uuid::parse_str(id) {
+        Ok(uuid) => ronin_gossip::raft_id(&uuid),
+        Err(_) => id.parse().unwrap_or_default(),
+    }
 }
 
 /// Why `id` is not a UUID, in the words of the reference's parser
@@ -326,7 +354,7 @@ struct Transfer<'a> {
 /// `PUT`/`POST /v1/operator/raft/transfer-leadership` (module docs).
 ///
 /// # Errors
-/// The recorded 400s.
+/// The recorded 400s, and the 500s of a transfer that fails (module docs).
 pub async fn transfer_leadership(
     State(api): State<Api>,
     Query(q): Query<PeerQuery>,
@@ -358,11 +386,30 @@ pub async fn transfer_leadership(
                 })?
         }
     };
+    let control = api.control.as_ref();
     let Some(leader) = servers.iter().find(|s| s.leader) else {
-        return Err(ApiError::Refused(NEEDS_RAFT.into()));
+        let why = if control.is_some() {
+            ERR_NO_LEADER
+        } else {
+            NEEDS_RAFT
+        };
+        return Err(ApiError::Refused(why.into()));
     };
-    if leader.id != target.id {
-        return Err(ApiError::Refused(NEEDS_RAFT.into()));
+    let noop = leader.id == target.id;
+    if !noop {
+        let control = control.ok_or_else(|| ApiError::Refused(NEEDS_RAFT.into()))?;
+        if !target.voter {
+            return Err(ApiError::Refused(format!(
+                "server {} is not a voter",
+                target.id
+            )));
+        }
+        tokio::time::timeout(TRANSFER_WAIT, control.transfer(raft_of(&target.id)))
+            .await
+            .map_err(|_| {
+                ApiError::Refused(format!("leadership transfer to {} timed out", target.id))
+            })?
+            .map_err(ApiError::Refused)?;
     }
     Ok(Json(Transfer {
         err: None,
@@ -370,7 +417,7 @@ pub async fn transfer_leadership(
             address: &leader.address,
             id: &leader.id,
         },
-        noop: true,
+        noop,
         to: End {
             address: &target.address,
             id: &target.id,

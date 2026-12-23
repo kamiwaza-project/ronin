@@ -1,5 +1,5 @@
-//! The RPC session's methods and the pool a server forwards through
-//! (WIRE-004; raft operations plan Q2–Q4).
+//! The RPC session's methods and the pool a server forwards and asks for
+//! elections through (WIRE-004; raft operations plan Q2–Q4, Q7).
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -10,8 +10,8 @@ use ronin_http::Forwarder;
 use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_rpc::{
-    ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE, METHOD_HTTP, SESSION_BYTE, decode, encode,
-    forward_error, unknown_method,
+    ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE, METHOD_ELECT, METHOD_HTTP, SESSION_BYTE,
+    decode, encode, forward_error, unknown_method,
 };
 use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
@@ -20,10 +20,12 @@ use ronin_server::worker::BoxFuture;
 const ERR_NOT_SERVING: &str = "the HTTP API is not serving yet";
 
 /// The RPC session's methods (WIRE-004): [`METHOD_HTTP`], answered by this
-/// server's routes once they are built.
+/// server's routes once they are built, and [`METHOD_ELECT`], which starts
+/// an election on this server's Raft `log`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Methods {
     pub(crate) http: Arc<OnceLock<Local>>,
+    pub(crate) log: Option<Arc<RaftLog>>,
 }
 
 impl Router for Methods {
@@ -42,6 +44,14 @@ impl Router for Methods {
                     tokio::spawn(local.answer(req)).await.unwrap_or_default()
                 };
                 encode(&answer).map_err(ErrorReply::from)
+            }
+            METHOD_ELECT => {
+                let () = decode(&body).map_err(ErrorReply::from)?;
+                let log = self.log.as_ref().ok_or(ERR_NOT_SERVING)?;
+                // A leader or a learner ignores it (openraft's trigger).
+                let elected = log.raft().trigger().elect().await;
+                elected.map_err(|e| ErrorReply::from(e.to_string()))?;
+                encode(&()).map_err(ErrorReply::from)
             }
             _ => Err(unknown_method(&method)),
         }
@@ -71,7 +81,7 @@ pub(crate) fn forward_pool() -> Pool<TokioNet> {
 #[derive(Debug)]
 pub(crate) struct PoolForwarder {
     pub(crate) log: Arc<RaftLog>,
-    pub(crate) pool: Pool<TokioNet>,
+    pub(crate) pool: Arc<Pool<TokioNet>>,
 }
 
 impl Forwarder for PoolForwarder {
@@ -101,11 +111,10 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test-only
 
     use super::*;
-    use crate::agent::{NODE, lead_alone, open_log};
-    use kiyome_core::{Clock, Env, IdGen, RandomIdGen, Rng, SystemClock};
+    use crate::agent::lone_log;
+    use kiyome_core::{RandomIdGen, SystemClock};
     use ronin_http::{AgentInfo, Api};
     use ronin_server::log::Log;
-    use ronin_server::{Leader, LeaderConfig, LeaderHandle};
 
     // req: WIRE-004 (a forwarded request before the routes are built is
     // refused, not lost)
@@ -118,6 +127,29 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(refused.text, ERR_NOT_SERVING);
+    }
+
+    // req: RFT-004 (`Ronin.Elect` takes `()` and needs this server's Raft:
+    // before it, with another body or once it stopped, it is refused)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_election_needs_a_running_raft() {
+        let peer = SocketAddr::from(([127, 0, 0, 1], 1));
+        let unit = encode(&()).unwrap();
+        let elect = |methods: Methods, body: Vec<u8>| async move {
+            methods.call(METHOD_ELECT.into(), body, peer).await
+        };
+        let refused = elect(Methods::default(), unit.clone()).await.unwrap_err();
+        assert_eq!(refused.text, ERR_NOT_SERVING);
+        let dir = tempfile::tempdir().unwrap();
+        let methods = Methods {
+            log: Some(lone_log(dir.path()).await),
+            ..Methods::default()
+        };
+        // A leader ignores it.
+        assert_eq!(elect(methods.clone(), unit.clone()).await.unwrap(), unit);
+        assert!(elect(methods.clone(), encode(&1).unwrap()).await.is_err());
+        methods.log.as_ref().unwrap().shutdown().await;
+        assert!(elect(methods, unit).await.is_err());
     }
 
     // req: WIRE-004 (a forward outlasts the longest blocking query, its
@@ -176,6 +208,7 @@ mod tests {
             agent: Arc::new(agent),
             schedulers: Arc::new(ronin_http::NoSchedulers),
             forwarder: None,
+            control: None,
         };
         let methods = Methods::default();
         methods.http.set(Local::new(api)).unwrap();
@@ -210,19 +243,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_forward_needs_a_small_request_and_a_leader() {
         let dir = tempfile::tempdir().unwrap();
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-        let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
-        let rng: Arc<dyn Rng> = Arc::new(kiyome_core::SystemRng::with_seed(1));
-        let env = Env::new(Arc::clone(&clock), rng, Arc::clone(&ids));
-        let handle = LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock.clone());
-        let raft = (NODE, "127.0.0.1:1".to_owned(), true);
-        let (log, leadership) = open_log(dir.path(), raft, &handle, &clock, &ids)
-            .await
-            .unwrap();
-        lead_alone(&log, &leadership, true).await.unwrap();
+        let log = lone_log(dir.path()).await;
         let forwarder = PoolForwarder {
             log: Arc::clone(&log),
-            pool: forward_pool(),
+            pool: Arc::new(forward_pool()),
         };
         assert_eq!(forwarder.leader(), None, "it leads");
         let huge = HttpRequest {

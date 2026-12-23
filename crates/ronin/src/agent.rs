@@ -45,8 +45,8 @@ use ronin_gossip::{
 use ronin_http::forward::Local;
 use ronin_http::raft::RaftCluster;
 use ronin_http::{
-    AgentInfo, Api, Forwarder, GossipMember, Membership, SchedulerSettings, SchedulerWorker,
-    Schedulers, serve,
+    AgentInfo, Api, ClusterControl, Forwarder, GossipMember, Membership, SchedulerSettings,
+    SchedulerWorker, Schedulers, serve,
 };
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
@@ -63,7 +63,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
-use crate::cluster::run_cluster;
+use crate::cluster::{RaftControl, run_cluster};
 use crate::rpc::{Methods, PoolForwarder, forward_pool};
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
@@ -133,7 +133,7 @@ pub fn plaintext_warning(bind: IpAddr, key: bool) -> Option<String> {
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The dev agent's Raft node ID (plan Q7).
-pub(crate) const NODE: u64 = 1;
+const NODE: u64 = 1;
 
 /// The agent UUID kept in `<dir>/server/node-id`: created on the first
 /// start, read afterwards (plan Q7).
@@ -161,7 +161,7 @@ pub fn read_or_create_node_id(dir: &Path) -> anyhow::Result<Uuid> {
 /// Opens the agent's log in `data_dir` as Raft `node` at `addr`, reporting
 /// to `handle`; with `bootstrap` it starts a group of its own if nothing
 /// was initialized (plan Q7).
-pub(crate) async fn open_log(
+async fn open_log(
     data_dir: &Path,
     (node, addr, bootstrap): (u64, String, bool),
     handle: &LeaderHandle,
@@ -191,7 +191,7 @@ pub(crate) async fn open_log(
 /// With `bootstrap`, waits until a log that is its group's only voter
 /// leads, so the first request finds a leader; one voter of several only
 /// serves its peers.
-pub(crate) async fn lead_alone(
+async fn lead_alone(
     log: &RaftLog,
     leadership: &watch::Receiver<Leadership>,
     bootstrap: bool,
@@ -204,6 +204,20 @@ pub(crate) async fn lead_alone(
             .context("the Raft log stopped before it led")?;
     }
     Ok(())
+}
+
+/// A dev agent's log in `dir`, leading alone.
+#[cfg(test)]
+pub(crate) async fn lone_log(dir: &Path) -> Arc<RaftLog> {
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+    let ids: Arc<dyn IdGen> = Arc::new(RandomIdGen);
+    let rng: Arc<dyn Rng> = Arc::new(SystemRng::with_seed(1));
+    let env = Env::new(Arc::clone(&clock), rng, Arc::clone(&ids));
+    let handle = LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock.clone());
+    let raft = (NODE, "127.0.0.1:1".to_owned(), true);
+    let (log, leadership) = open_log(dir, raft, &handle, &clock, &ids).await.unwrap();
+    lead_alone(&log, &leadership, true).await.unwrap();
+    log
 }
 
 /// Starts the server gossip pool for `agent` in `region` on `serf`,
@@ -452,7 +466,10 @@ impl Agent {
         // Peers are served before anything waits on this server's Raft; a
         // start that fails from here drops the guard, which stops them. The
         // session answers forwarded requests once the routes are built.
-        let methods = Methods::default();
+        let methods = Methods {
+            log: Some(Arc::clone(&log)),
+            ..Methods::default()
+        };
         let rpc = rpc_listener.map(|l| {
             let stop = CancellationToken::new();
             let task = serve_rpc(l, log.raft().clone(), methods.clone(), stop.clone());
@@ -532,6 +549,8 @@ impl Agent {
                 }
             })
         });
+        // One session pool to the other servers: forwarding and elections.
+        let rpc_pool = Arc::new(forward_pool());
         let api = Api {
             log: Arc::clone(&log) as Arc<dyn Log>,
             region,
@@ -546,8 +565,14 @@ impl Agent {
             forwarder: server.then(|| {
                 Arc::new(PoolForwarder {
                     log: Arc::clone(&log),
-                    pool: forward_pool(),
+                    pool: Arc::clone(&rpc_pool),
                 }) as Arc<dyn Forwarder>
+            }),
+            control: server.then(|| {
+                Arc::new(RaftControl {
+                    log: Arc::clone(&log),
+                    pool: Arc::clone(&rpc_pool),
+                }) as Arc<dyn ClusterControl>
             }),
         };
         let _ = methods.http.set(Local::new(api.clone()));

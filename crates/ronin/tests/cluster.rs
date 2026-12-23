@@ -16,7 +16,9 @@ use std::time::Duration;
 use kiyome_raft::openraft::BasicNode;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
-use ronin::cluster::{Reconcile, bootstrapper, candidates, foreign, formed_group, plan_reconcile};
+use ronin::cluster::{
+    HOLD_BACK, HoldBack, Reconcile, bootstrapper, candidates, foreign, formed_group, plan_reconcile,
+};
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
 use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
@@ -220,7 +222,15 @@ fn reconcile_adds_promotes_and_removes() {
         (6, node(6)),
     ];
     assert_eq!(
-        plan_reconcile(&nodes, &voters, &BTreeSet::from([5]), &cands, &[2, 1, 9], 1),
+        plan_reconcile(
+            &nodes,
+            &voters,
+            &BTreeSet::from([5]),
+            &cands,
+            &[2, 1, 9],
+            &BTreeSet::new(),
+            1
+        ),
         Reconcile {
             add: vec![(6, node(6))],
             promote: vec![5],
@@ -230,12 +240,28 @@ fn reconcile_adds_promotes_and_removes() {
     // A learner that has not caught up is left alone: neither re-added nor
     // promoted.
     assert_eq!(
-        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands[..4], &[], 1),
+        plan_reconcile(
+            &nodes,
+            &voters,
+            &BTreeSet::new(),
+            &cands[..4],
+            &[],
+            &BTreeSet::new(),
+            1
+        ),
         Reconcile::default()
     );
     // A caught-up voter is not promoted again.
     assert_eq!(
-        plan_reconcile(&nodes, &voters, &BTreeSet::from([3]), &cands[..2], &[], 1),
+        plan_reconcile(
+            &nodes,
+            &voters,
+            &BTreeSet::from([3]),
+            &cands[..2],
+            &[],
+            &BTreeSet::new(),
+            1
+        ),
         Reconcile::default()
     );
 }
@@ -248,13 +274,65 @@ fn an_id_alive_under_another_name_is_not_removed() {
     let voters = BTreeSet::from([1, 2, 3]);
     let cands = [(1, node(1)), (2, node(2)), (3, node(3))];
     assert_eq!(
-        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands, &[3], 1),
+        plan_reconcile(
+            &nodes,
+            &voters,
+            &BTreeSet::new(),
+            &cands,
+            &[3],
+            &BTreeSet::new(),
+            1
+        ),
         Reconcile::default()
     );
     assert_eq!(
-        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands[..2], &[3], 1).remove,
+        plan_reconcile(
+            &nodes,
+            &voters,
+            &BTreeSet::new(),
+            &cands[..2],
+            &[3],
+            &BTreeSet::new(),
+            1
+        )
+        .remove,
         [3]
     );
+}
+
+// req: RFT-004 (a server removed while it is a candidate is held back
+// for 60 s: reconcile does not add it again; one removed after it left is
+// not held back)
+#[test]
+fn a_removed_candidate_is_held_back_for_60_s() {
+    let t0 = std::time::Instant::now();
+    let cands = [(1, node(1)), (2, node(2)), (3, node(3))];
+    let mut hold = HoldBack::default();
+    hold.observe(BTreeSet::from([1, 2, 3, 4]), &cands, t0);
+    assert!(hold.noted(&BTreeSet::from([1, 2, 3, 4])));
+    assert!(!hold.noted(&BTreeSet::from([1, 2, 3])));
+    // 3 is a candidate, 4 is not (it left).
+    let later = t0 + Duration::from_secs(5);
+    hold.observe(BTreeSet::from([1, 2]), &cands, later);
+    assert_eq!(hold.held(later), BTreeSet::from([3]));
+    let edge = later + HOLD_BACK;
+    assert_eq!(
+        hold.held(later + Duration::from_millis(59_999)),
+        BTreeSet::from([3])
+    );
+    assert_eq!(hold.held(edge), BTreeSet::new());
+    assert_eq!(HOLD_BACK, Duration::from_secs(60));
+    // Held back, it is not added; once the hold-back ends, it is.
+    let nodes = BTreeMap::from([(1, node(1)), (2, node(2))]);
+    let voters = BTreeSet::from([1, 2]);
+    let plan = |held: &BTreeSet<u64>| {
+        plan_reconcile(&nodes, &voters, &BTreeSet::new(), &cands, &[], held, 1).add
+    };
+    assert_eq!(plan(&hold.held(later)), []);
+    assert_eq!(plan(&hold.held(edge)), [(3, node(3))]);
+    // An expired hold-back is dropped once a later membership is noted.
+    hold.observe(BTreeSet::from([1, 2, 3]), &cands, edge);
+    assert_eq!(hold.held(later), BTreeSet::new());
 }
 
 // --- Three agents on loopback ---
@@ -1025,4 +1103,315 @@ async fn an_unknown_rpc_method_is_refused() {
     // Answered: the routes refuse a body over their own limit.
     assert_eq!(answer.status, 413, "{answer:?}");
     agent.stop().await.unwrap();
+}
+
+// --- remove-peer and transfer-leadership ---
+
+/// The agent UUID of `agent`.
+fn uuid_of(agent: &Agent) -> String {
+    ronin::agent::read_or_create_node_id(agent.data_dir())
+        .unwrap()
+        .to_string()
+}
+
+/// The sorted agent UUIDs of `agents`.
+fn uuids(agents: &[&Agent]) -> Vec<String> {
+    let mut ids: Vec<String> = agents.iter().map(|a| uuid_of(a)).collect();
+    ids.sort();
+    ids
+}
+
+/// The sorted IDs of `agent`'s own Raft configuration.
+async fn config_ids(agent: &Agent) -> Vec<String> {
+    peer_rows(agent)
+        .await
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The body of the raw `response`.
+fn body(response: &str) -> &str {
+    response.split_once("\r\n\r\n").unwrap().1
+}
+
+/// The gossip status `agent` sees for the member with agent UUID `id`.
+async fn gossip_status(agent: &Agent, id: &str) -> String {
+    json_at(agent, "/v1/agent/members").await["Members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["Tags"]["id"] == id)
+        .map(|m| m["Status"].as_str().unwrap().to_owned())
+        .unwrap_or_default()
+}
+
+/// Asserts for `secs` that every one of `agents` keeps exactly `want` in
+/// its Raft configuration.
+async fn kept_out(agents: &[&Agent], want: &[String], secs: u64) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < until {
+        for agent in agents {
+            assert_eq!(config_ids(agent).await, want, "{}", agent.rpc_addr());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+// req: RFT-004 (remove-peer of a follower answers 200 with an empty body;
+// the configuration lists two, and the removed server stays out for 30 s
+// although it is alive in gossip)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_peer_takes_a_follower_out() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let gone = uuid_of(&agents[f]);
+    let path = format!("/v1/operator/raft/peer?id={gone}");
+    let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    assert_eq!(body(&r), "", "{r}");
+    let rest: Vec<&Agent> = (0..3).filter(|i| *i != f).map(|i| &agents[i]).collect();
+    let want = uuids(&rest);
+    // Every remaining server applies the change.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for agent in &rest {
+            while config_ids(agent).await != want {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    })
+    .await
+    .expect("the configuration lists two");
+    assert_eq!(gossip_status(&agents[leader], &gone).await, "alive");
+    kept_out(&rest, &want, 30).await;
+    assert_eq!(gossip_status(&agents[leader], &gone).await, "alive");
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (remove-peer of the leader itself: the other two elect a
+// leader among them and keep the removed server out)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_leader_elects_another() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let gone = uuid_of(&agents[leader]);
+    let path = format!("/v1/operator/raft/peer?id={gone}");
+    let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let rest: Vec<&Agent> = (0..3)
+        .filter(|i| *i != leader)
+        .map(|i| &agents[i])
+        .collect();
+    formed(&rest, 15).await;
+    kept_out(&rest, &uuids(&rest), 10).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (removing the only voter is the recorded 500, and nothing
+// changes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_last_voter_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = AgentArgs {
+        bootstrap_expect: 1,
+        ..args("one", dir.path(), None)
+    };
+    let agent = Agent::start(&one, Ports::ephemeral(), rng()).await.unwrap();
+    let me = uuid_of(&agent);
+    let path = format!("/v1/operator/raft/peer?id={me}");
+    let r = request(agent.http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), "need at least one voter in configuration: {[]}");
+    assert_eq!(config_ids(&agent).await, [me]);
+    agent.stop().await.unwrap();
+}
+
+/// Waits up to 10 s until every one of `agents` names `leader`'s RPC
+/// address as the leader.
+async fn all_follow(agents: &[Agent], leader: SocketAddr) {
+    let want = leader.to_string();
+    let followed = tokio::time::timeout(Duration::from_secs(10), async {
+        for agent in agents {
+            while json_at(agent, "/v1/status/leader").await != want.as_str() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    })
+    .await;
+    if followed.is_err() {
+        let mut views = Vec::new();
+        for agent in agents {
+            views.push(json_at(agent, "/v1/status/leader").await);
+        }
+        panic!("every server follows {want} within 10 s: {views:?}");
+    }
+}
+
+// req: RFT-004 (transfer-leadership to a follower answers `Noop: false`
+// from the old leader to the target, and every server follows the target)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transfer_leadership_moves_the_leader() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let t = follower(leader);
+    let path = format!(
+        "/v1/operator/raft/transfer-leadership?id={}",
+        uuid_of(&agents[t])
+    );
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let v: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    let end =
+        |a: &Agent| serde_json::json!({"Address": a.rpc_addr().to_string(), "ID": uuid_of(a)});
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "Err": null,
+            "From": end(&agents[leader]),
+            "Noop": false,
+            "To": end(&agents[t]),
+        })
+    );
+    all_follow(&agents, agents[t].rpc_addr()).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a transfer to a learner is refused, and the leader stays;
+// provisional text, plan Q7; remove-peer takes the learner out)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_to_a_learner_is_refused() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let id = Uuid::new_v4();
+    let ghost = ghost(&agents, leader, id).await;
+    let path = format!("/v1/operator/raft/transfer-leadership?id={id}");
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), format!("server {id} is not a voter"));
+    all_follow(&agents, agents[leader].rpc_addr()).await;
+    let path = format!("/v1/operator/raft/peer?id={id}");
+    let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let refs: Vec<&Agent> = agents.iter().collect();
+    kept_out(&[&agents[leader]], &uuids(&refs), 3).await;
+    ghost.shutdown().await;
+    stop_all(agents).await;
+}
+
+/// An RPC session router that drops every call: it answers `nil`, and an
+/// election it is asked for never starts.
+#[derive(Clone)]
+struct Mute;
+
+impl kiyome_rpc::Router for Mute {
+    fn call(
+        &self,
+        _: String,
+        _: Vec<u8>,
+        _: SocketAddr,
+    ) -> impl Future<Output = kiyome_rpc::Reply> + Send {
+        std::future::ready(Ok(vec![0xc0]))
+    }
+}
+
+/// A Raft voter outside any agent: its log, served on its RPC port with
+/// [`Mute`], and its gossip pool.
+struct MuteVoter {
+    log: Arc<ronin_server::raft::RaftLog>,
+    stop: CancellationToken,
+    served: tokio::task::JoinHandle<()>,
+    pool: ServerPool,
+    _dir: tempfile::TempDir,
+}
+
+/// Joins a [`MuteVoter`] with agent UUID `id` to `agents[leader]`, and
+/// waits until the leader made it a voter.
+async fn mute_voter(agents: &[Agent], leader: usize, id: Uuid) -> MuteVoter {
+    use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_rpc};
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let env = env();
+    let clock: Arc<dyn kiyome_core::Clock> = Arc::new(kiyome_core::SystemClock::new());
+    let leader_handle = ronin_server::LeaderHandle::new(
+        ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
+        Arc::clone(&clock),
+    );
+    let (log, _) = RaftLog::open(
+        RaftLogConfig {
+            data_dir: dir.path().to_path_buf(),
+            node: raft_id(&id),
+            addr: addr.to_string(),
+            ..RaftLogConfig::default()
+        },
+        LogDeps {
+            leader: leader_handle,
+            clock,
+            ids: Arc::new(kiyome_core::RandomIdGen),
+            events: Arc::new(ronin_server::events::EventBroker::new(
+                ronin_server::events::BUFFER_FRAMES,
+            )),
+            limits: ronin_fsm::Limits::DEFAULT,
+        },
+    )
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    let served = serve_rpc(listener, log.raft().clone(), Mute, stop.clone());
+    let pool = raw_pool("mute.global", tags(id, "global", Some(1), addr.port())).await;
+    pool.join(&[agents[leader].serf_addr().to_string()])
+        .await
+        .unwrap();
+    let voter = serde_json::json!(id.to_string());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let v = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
+            if v["Servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["ID"] == voter && s["Voter"] == true)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the leader makes it a voter");
+    MuteVoter {
+        log,
+        stop,
+        served,
+        pool,
+        _dir: dir,
+    }
+}
+
+// req: RFT-004 (a transfer whose target never starts an election is the
+// 500 `leadership transfer to <id> timed out` after 10 s, and the leader
+// stays; provisional text, plan Q7)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_that_does_not_happen_times_out() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let id = Uuid::new_v4();
+    let mute = mute_voter(&agents, leader, id).await;
+    let path = format!("/v1/operator/raft/transfer-leadership?id={id}");
+    let start = std::time::Instant::now();
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    let took = start.elapsed();
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), format!("leadership transfer to {id} timed out"));
+    assert!(
+        took >= Duration::from_secs(10) && took < Duration::from_secs(15),
+        "{took:?}"
+    );
+    all_follow(&agents, agents[leader].rpc_addr()).await;
+    stop_all(agents).await;
+    mute.stop.cancel();
+    let _ = mute.served.await;
+    mute.log.shutdown().await;
+    mute.pool.shutdown().await;
 }
