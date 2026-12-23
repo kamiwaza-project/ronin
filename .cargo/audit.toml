@@ -7,4 +7,9 @@ ignore = [
   # does not flag it either (`unmaintained = "workspace"`: transitive only).
   # Drop when askama moves off basic-toml.
   "RUSTSEC-2026-0374",
+  # chrono unmaintained: only openraft 0.9 uses it (RFT-001 pins that line).
+  # An unmaintained notice, not a vulnerability; cargo-deny does not flag it
+  # either, and kiyome-crates ignores it for the same reason. Drop when
+  # openraft moves off chrono.
+  "RUSTSEC-2026-0543",
 ]
