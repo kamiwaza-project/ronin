@@ -45,7 +45,7 @@ use kiyome_raft::openraft::{
     SnapshotPolicy,
 };
 use ronin_fsm::{ArchiveStateError, Limits};
-use ronin_rpc::RpcConnector;
+use ronin_rpc::{Contacts, RpcConnector};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -89,6 +89,9 @@ pub struct RaftLogConfig {
     /// The range a follower's election timeout is drawn from, in
     /// milliseconds.
     pub election_timeout_ms: (u64, u64),
+    /// Where each peer's last Raft response is recorded (raft operations
+    /// plan Q10).
+    pub contacts: Contacts,
 }
 
 impl Default for RaftLogConfig {
@@ -105,6 +108,7 @@ impl Default for RaftLogConfig {
             trailing_logs: 10240,
             heartbeat_ms: 50,
             election_timeout_ms: (150, 300),
+            contacts: Contacts::default(),
         }
     }
 }
@@ -154,6 +158,7 @@ pub struct RaftLog {
     waiters: Waiters,
     node: u64,
     deps: LogDeps,
+    contacts: Contacts,
     halt: watch::Sender<Option<String>>,
     /// Held by the restore that runs, and by an outbox batch.
     restoring: Arc<tokio::sync::Mutex<()>>,
@@ -209,7 +214,7 @@ impl RaftLog {
         let raft = Raft::new(
             cfg.node,
             Arc::new(config),
-            StreamNetworkFactory::new(RpcConnector::default()),
+            StreamNetworkFactory::new(RpcConnector::default().with_contacts(cfg.contacts.clone())),
             store,
             machine.clone(),
         )
@@ -227,10 +232,17 @@ impl RaftLog {
             waiters,
             node: cfg.node,
             deps,
+            contacts: cfg.contacts,
             halt,
             restoring: Arc::default(),
         };
         Ok((Arc::new(log), leadership))
+    }
+
+    /// When each peer last answered this server's Raft requests.
+    #[must_use]
+    pub fn contacts(&self) -> &Contacts {
+        &self.contacts
     }
 
     /// The Raft group's handle, for membership and metrics.

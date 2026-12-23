@@ -11,6 +11,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::text;
 use ronin_http::{RaftServer, StaticCluster};
@@ -37,7 +38,9 @@ fn api() -> ronin_http::Api {
                 leader: true,
                 voter: true,
                 term: 2,
+                last_index: 1,
                 stable_since: jiff::Timestamp::from_second(1_797_407_213).unwrap(),
+                ..ronin_http::RaftServer::default()
             }],
         }),
         ..common::api(&store)
@@ -324,6 +327,7 @@ fn two_servers(leading: bool) -> ronin_http::Api {
         voter: true,
         term: 2,
         stable_since: jiff::Timestamp::UNIX_EPOCH,
+        ..ronin_http::RaftServer::default()
     });
     ronin_http::Api {
         cluster: Arc::new(StaticCluster {
@@ -452,9 +456,9 @@ impl ronin_http::Membership for Members {
     }
 }
 
-/// A Raft log of node 1 in `dir`, initialized with voters 1, 2 and 3 at
-/// refused loopback addresses: nobody leads.
-async fn three_node_log(dir: &std::path::Path) -> Arc<ronin_server::raft::RaftLog> {
+/// A Raft log of node 1 in `dir`, initialized with voters 1 to `voters` at
+/// refused loopback addresses: with more than one, nobody leads.
+async fn node_log(dir: &std::path::Path, voters: u64) -> Arc<ronin_server::raft::RaftLog> {
     use kiyome_raft::openraft::BasicNode;
     use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig};
     let clock = Arc::new(kiyome_testkit::FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
@@ -483,7 +487,7 @@ async fn three_node_log(dir: &std::path::Path) -> Arc<ronin_server::raft::RaftLo
     )
     .await
     .unwrap();
-    let nodes = (1..=3).map(|n| (n, BasicNode::new(format!("127.0.0.1:{n}"))));
+    let nodes = (1..=voters).map(|n| (n, BasicNode::new(format!("127.0.0.1:{n}"))));
     log.raft()
         .initialize(nodes.collect::<std::collections::BTreeMap<_, _>>())
         .await
@@ -491,7 +495,9 @@ async fn three_node_log(dir: &std::path::Path) -> Arc<ronin_server::raft::RaftLo
     log.raft()
         .wait(Some(std::time::Duration::from_secs(5)))
         .metrics(
-            |m| m.membership_config.membership().nodes().count() == 3,
+            |m| {
+                m.membership_config.membership().nodes().count() == usize::try_from(voters).unwrap()
+            },
             "the membership is known",
         )
         .await
@@ -499,13 +505,14 @@ async fn three_node_log(dir: &std::path::Path) -> Arc<ronin_server::raft::RaftLo
     log
 }
 
-// req: RFT-004 (a member gossip knows shows its agent UUID and node name,
-// its alive one when it came back under another; one gossip does not know
-// its decimal Raft ID and address, which the transfer route also takes)
+// req: RFT-004, RFT-005 (a member gossip knows shows its agent UUID and
+// node name, its alive one when it came back under another, and that
+// status; one gossip does not know its decimal Raft ID and address, which
+// the transfer route also takes, and status `none`)
 #[tokio::test]
 async fn a_server_gone_from_gossip_shows_its_raft_id() {
     let dir = tempfile::tempdir().unwrap();
-    let log = three_node_log(dir.path()).await;
+    let log = node_log(dir.path(), 3).await;
     // Raft ID 3, which left as c-old and is alive as c; gossip knows
     // nothing of 2.
     let c = "00000000-0000-0003-0000-000000000007";
@@ -542,6 +549,36 @@ async fn a_server_gone_from_gossip_shows_its_raft_id() {
             row(c, "c.global", 3),
         ]
     );
+    // Without a leader there is no replication: alive is healthy, and the
+    // others' last entry is unknown (raft operations plan Q11).
+    let checks = cluster.checks();
+    let health: Vec<(&str, bool, Option<Duration>, u64)> = checks
+        .iter()
+        .map(|c| {
+            let s = &c.server;
+            (
+                s.serf_status.as_str(),
+                s.healthy,
+                s.last_contact,
+                s.last_index,
+            )
+        })
+        .collect();
+    assert_eq!(
+        health,
+        [
+            ("alive", true, Some(Duration::ZERO), 0),
+            ("none", false, None, 0),
+            ("alive", true, None, 0),
+        ]
+    );
+    assert_eq!(checks[0].server.stable_since, jiff::Timestamp::UNIX_EPOCH);
+    assert_eq!(checks[2].unhealthy_for, Duration::ZERO);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let later = cluster.checks();
+    assert!(later[1].unhealthy_for >= Duration::from_millis(10));
+    assert_eq!(later[1].server.stable_since, checks[1].server.stable_since);
+    assert!(later[1].server.stable_since > jiff::Timestamp::UNIX_EPOCH);
     let api = ronin_http::Api {
         cluster: Arc::new(cluster),
         ..api()
@@ -768,4 +805,38 @@ async fn a_transfer_without_a_leader_needs_one() {
     assert_eq!(r.status(), 500);
     assert_eq!(text(r).await, "No cluster leader");
     assert_eq!(control.calls(), []);
+}
+
+// req: RFT-005 (a server removed from the configuration is forgotten: added
+// back, it is unhealthy from then, not since its first time; raft
+// operations plan Q11)
+#[tokio::test]
+async fn a_readded_server_starts_its_health_anew() {
+    use kiyome_raft::openraft::{BasicNode, ChangeMembers};
+    let dir = tempfile::tempdir().unwrap();
+    let log = node_log(dir.path(), 1).await;
+    log.raft()
+        .wait(Some(Duration::from_secs(5)))
+        .metrics(|m| m.state.is_leader(), "it leads")
+        .await
+        .unwrap();
+    let cluster = ronin_http::raft::RaftCluster::new(
+        Arc::clone(&log),
+        Arc::new(Members(Vec::new())),
+        SERVER_ID.into(),
+        "a.global".into(),
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    let learner = || BasicNode::new("127.0.0.1:2");
+    log.raft().add_learner(2, learner(), false).await.unwrap();
+    // Never in contact: unhealthy from the first look.
+    assert!(!cluster.checks()[1].server.healthy);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let gone = ChangeMembers::RemoveNodes([2].into());
+    log.raft().change_membership(gone, false).await.unwrap();
+    assert_eq!(cluster.checks().len(), 1);
+    log.raft().add_learner(2, learner(), false).await.unwrap();
+    let back = &cluster.checks()[1];
+    assert!(back.unhealthy_for < Duration::from_millis(200), "{back:?}");
+    log.shutdown().await;
 }

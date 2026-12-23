@@ -119,6 +119,7 @@ async fn the_save_names_the_cluster() {
         voter: true,
         term,
         stable_since: jiff::Timestamp::UNIX_EPOCH,
+        ..ronin_http::RaftServer::default()
     };
     let api = ronin_http::Api {
         cluster: std::sync::Arc::new(ronin_http::StaticCluster {
@@ -233,6 +234,7 @@ async fn replay_from(first: &str) {
                 voter: true,
                 term: 1,
                 stable_since: jiff::Timestamp::UNIX_EPOCH,
+                ..ronin_http::RaftServer::default()
             }],
             leader: "127.0.0.1:4647".into(),
             peers: vec!["127.0.0.1:4647".into()],

@@ -203,7 +203,7 @@ impl Api {
 }
 
 /// One server of the Raft configuration, as the Raft and autopilot routes
-/// report it (plan Q102).
+/// report it (plan Q102; raft operations plan Q10, Q11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RaftServer {
     /// The server's ID (the agent ID).
@@ -216,10 +216,39 @@ pub struct RaftServer {
     pub leader: bool,
     /// Whether it votes.
     pub voter: bool,
-    /// The Raft term it last saw.
+    /// The term of the last entry it holds (autopilot's `LastTerm`).
     pub term: u64,
+    /// The index of the last entry it holds (autopilot's `LastIndex`).
+    pub last_index: u64,
+    /// Its gossip status: `alive`, `failed`, `left`, …; `none` when gossip
+    /// does not know it.
+    pub serf_status: String,
+    /// How long ago it last answered the leader; zero for the leader
+    /// itself, `None` when it never did.
+    pub last_contact: Option<std::time::Duration>,
+    /// Whether autopilot counts it healthy ([`autopilot::healthy`]).
+    pub healthy: bool,
     /// Since when it is stable (autopilot's `StableSince`).
     pub stable_since: jiff::Timestamp,
+}
+
+impl Default for RaftServer {
+    /// A healthy, alive non-voter in contact now, with empty names.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            address: String::new(),
+            leader: false,
+            voter: false,
+            term: 0,
+            last_index: 0,
+            serf_status: "alive".into(),
+            last_contact: Some(std::time::Duration::ZERO),
+            healthy: true,
+            stable_since: jiff::Timestamp::UNIX_EPOCH,
+        }
+    }
 }
 
 /// The cluster's leader and servers: the one place the routes learn them

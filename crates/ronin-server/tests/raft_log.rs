@@ -169,6 +169,7 @@ async fn open_log(
             // Slow enough that a loaded machine does not start elections.
             heartbeat_ms: 100,
             election_timeout_ms: (1000, 2000),
+            ..RaftLogConfig::default()
         },
         deps,
     )

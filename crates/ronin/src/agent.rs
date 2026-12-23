@@ -478,11 +478,20 @@ impl Agent {
         lead_alone(&log, &leadership, expect == 1).await?;
         let supervisor = Supervisor::new("agent");
         let following = leadership.clone();
+        let membership: Arc<dyn Membership> = Arc::new(PoolMembership(Arc::downgrade(&pool)));
+        let cluster = Arc::new(RaftCluster::new(
+            Arc::clone(&log),
+            Arc::clone(&membership),
+            agent.agent_id.clone(),
+            format!("{}.{region}", agent.node_name),
+            clock.now(),
+        ));
         if server {
             drop(supervisor.spawn({
-                let (pool, log) = (Arc::downgrade(&pool), Arc::clone(&log));
-                let (leadership, region) = (leadership.clone(), region.clone());
-                move |stop| run_cluster(pool, log, leadership, region, (node, expect), stop)
+                let views = (Arc::clone(&log), Arc::clone(&cluster));
+                let (pool, leadership) = (Arc::downgrade(&pool), leadership.clone());
+                let region = region.clone();
+                move |stop| run_cluster(pool, views, leadership, region, (node, expect), stop)
             }));
         }
         let runtime = supervisor.spawn({
@@ -526,14 +535,6 @@ impl Agent {
         // Q123), a follower every worker (plan Q12).
         workers.follow(following);
         let workers = Arc::new(tokio::sync::Mutex::new(workers));
-        let membership: Arc<dyn Membership> = Arc::new(PoolMembership(Arc::downgrade(&pool)));
-        let cluster = Arc::new(RaftCluster::new(
-            Arc::clone(&log),
-            Arc::clone(&membership),
-            agent.agent_id.clone(),
-            format!("{}.{region}", agent.node_name),
-            clock.now(),
-        ));
         let gave_up = watch::Sender::new(None);
         let joining = (!args.retry_join.is_empty()).then(|| {
             let (membership, addrs) = (Arc::clone(&membership), args.retry_join.clone());

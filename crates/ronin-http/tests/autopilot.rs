@@ -306,26 +306,144 @@ async fn duplicate_keys_and_null_follow_go() {
     assert_eq!(read["CleanupDeadServers"], true);
 }
 
-// req: API-009 (a cluster without a voter is unhealthy and tolerates no
-// failure; one voter is healthy and tolerates none, three tolerate one;
-// plan Q105, Q107)
+// req: API-009, RFT-005 (a cluster without a voter is unhealthy and
+// tolerates no failure; one healthy voter is healthy and tolerates none,
+// three tolerate one; an unhealthy voter makes the cluster unhealthy and
+// counts for nothing, an unhealthy non-voter changes nothing; plan Q105,
+// Q107, raft operations plan Q11)
 #[test]
 fn health_counts_voters() {
-    let server = |voter| ronin_http::RaftServer {
-        id: String::new(),
-        name: String::new(),
-        address: String::new(),
-        leader: false,
+    let server = |voter, healthy| ronin_http::RaftServer {
         voter,
-        term: 0,
-        stable_since: jiff::Timestamp::UNIX_EPOCH,
+        healthy,
+        ..ronin_http::RaftServer::default()
     };
     let health = ronin_http::autopilot::health_of;
     assert_eq!(health(&[]), (false, 0));
-    assert_eq!(health(&[server(false)]), (false, 0));
-    assert_eq!(health(&[server(true)]), (true, 0));
+    assert_eq!(health(&[server(false, true)]), (false, 0));
+    assert_eq!(health(&[server(true, true)]), (true, 0));
+    let three = [server(true, true), server(true, true), server(true, true)];
+    assert_eq!(health(&three), (true, 1));
+    let one_down = [server(true, true), server(true, true), server(true, false)];
+    assert_eq!(health(&one_down), (false, 0));
+    let two_down = [server(true, true), server(true, false), server(true, false)];
+    assert_eq!(health(&two_down), (false, 0));
+    let five = [true, true, true, true, false].map(|h| server(true, h));
+    assert_eq!(health(&five), (false, 1));
+    let learner_down = [server(true, true), server(false, false)];
+    assert_eq!(health(&learner_down), (true, 0));
+}
+
+// req: RFT-005 (a server is healthy while it is alive in gossip, in
+// contact within LastContactThreshold, at the leader's term and within
+// MaxTrailingLogs of its last index, the leader whatever the threshold;
+// raft operations plan Q11)
+#[test]
+fn a_server_is_healthy_within_every_limit() {
+    use ronin_http::autopilot::healthy;
+    let cfg = ronin_structs::autopilot::AutopilotConfig::default();
+    let ok = ronin_http::RaftServer {
+        last_contact: Some(Duration::from_millis(199)),
+        term: 3,
+        last_index: 750,
+        ..ronin_http::RaftServer::default()
+    };
+    let leader = (3, 1000);
+    assert!(healthy(&ok, leader, &cfg));
+    let unhealthy = [
+        ronin_http::RaftServer {
+            serf_status: "failed".into(),
+            ..ok.clone()
+        },
+        ronin_http::RaftServer {
+            last_contact: None,
+            ..ok.clone()
+        },
+        ronin_http::RaftServer {
+            last_contact: Some(Duration::from_millis(200)),
+            ..ok.clone()
+        },
+        ronin_http::RaftServer {
+            term: 2,
+            ..ok.clone()
+        },
+        ronin_http::RaftServer {
+            last_index: 749,
+            ..ok.clone()
+        },
+    ];
+    for s in unhealthy {
+        assert!(!healthy(&s, leader, &cfg), "{s:?}");
+    }
+    // Ahead of the leader's index counts as caught up.
+    let ahead = ronin_http::RaftServer {
+        last_index: 1001,
+        ..ok
+    };
+    assert!(healthy(&ahead, leader, &cfg));
+    // At a zero threshold only the leader is in contact (recorded
+    // `autopilot-health` after `autopilot-final`).
+    let zero = ronin_structs::autopilot::AutopilotConfig {
+        last_contact_threshold: 0,
+        ..cfg
+    };
+    let me = ronin_http::RaftServer {
+        last_contact: Some(Duration::ZERO),
+        ..ahead
+    };
+    assert!(!healthy(&me, leader, &zero));
+    let me = ronin_http::RaftServer { leader: true, ..me };
+    assert!(healthy(&me, leader, &zero));
+}
+
+// req: RFT-005 (each row reports its own gossip status, health, last index
+// and term, its last contact as a Go duration, a server never in contact as
+// Go's longest; top-level Healthy and FailureTolerance follow the voters;
+// raft operations plan Q10, Q11)
+#[tokio::test]
+async fn health_reports_each_servers_contact() {
+    let row = |id: &str, healthy| ronin_http::RaftServer {
+        id: id.into(),
+        voter: true,
+        healthy,
+        ..ronin_http::RaftServer::default()
+    };
+    let servers = vec![
+        ronin_http::RaftServer {
+            leader: true,
+            last_index: 9,
+            term: 4,
+            ..row("a", true)
+        },
+        ronin_http::RaftServer {
+            last_contact: Some(Duration::from_micros(12_500)),
+            ..row("b", true)
+        },
+        ronin_http::RaftServer {
+            serf_status: "failed".into(),
+            last_contact: None,
+            ..row("c", false)
+        },
+    ];
+    let api = ronin_http::Api {
+        cluster: std::sync::Arc::new(ronin_http::StaticCluster {
+            servers,
+            ..ronin_http::StaticCluster::default()
+        }),
+        ..common::api(&ronin_state::StateStore::new())
+    };
+    let v = common::json_of(get(api, "/v1/operator/autopilot/health").await).await;
+    assert_eq!(v["Healthy"], false);
+    assert_eq!(v["FailureTolerance"], 0);
+    assert_eq!(v["Leader"], "a");
+    let rows = v["Servers"].as_array().unwrap();
+    let field = |key: &str| rows.iter().map(|r| r[key].clone()).collect::<Vec<_>>();
     assert_eq!(
-        health(&[server(true), server(true), server(true)]),
-        (true, 1)
+        field("LastContact"),
+        ["0s", "12.5ms", "2562047h47m16.854775807s"]
     );
+    assert_eq!(field("SerfStatus"), ["alive", "alive", "failed"]);
+    assert_eq!(field("Healthy"), [true, true, false]);
+    assert_eq!(field("LastIndex"), [9, 0, 0]);
+    assert_eq!(field("LastTerm"), [4, 0, 0]);
 }

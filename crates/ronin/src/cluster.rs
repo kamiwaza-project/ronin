@@ -28,6 +28,10 @@
 //!   [`HOLD_BACK`]. Every server notes such removals with each membership
 //!   change ([`HoldBack`]), so a new leader holds back what its predecessor
 //!   removed, itself included.
+//! - **Cleanup.** With `CleanupDeadServers` on, the leader then removes
+//!   the dead servers the cluster's health shows ([`plan_cleanup`], plan
+//!   Q12): failed voters while quorum stays safe, learners that left,
+//!   failed or never catch up; never one the reconcile just changed.
 //!
 //! [`RaftControl`] makes the operator's changes: `remove-peer` and
 //! `transfer-leadership` (raft operations plan Q6, Q7).
@@ -46,10 +50,13 @@ use kiyome_raft::openraft::{BasicNode, ChangeMembers, LogId, RaftMetrics};
 use kiyome_rpc::{Pool, TokioNet};
 use ronin_gossip::{MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
 use ronin_http::ClusterControl;
+use ronin_http::raft::{Check, RaftCluster};
 use ronin_rpc::{METHOD_ELECT, encode};
 use ronin_server::Leadership;
+use ronin_server::log::Log as _;
 use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
+use ronin_structs::autopilot::AutopilotConfig;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -132,6 +139,17 @@ pub struct Reconcile {
     pub remove: Vec<u64>,
     /// Members to remove and add again as learners at their new address.
     pub readdress: Vec<(u64, BasicNode)>,
+}
+
+impl Reconcile {
+    /// The IDs it changes.
+    #[must_use]
+    pub fn ids(&self) -> BTreeSet<u64> {
+        let added = self.add.iter().chain(&self.readdress).map(|(id, _)| *id);
+        added
+            .chain(self.promote.iter().chain(&self.remove).copied())
+            .collect()
+    }
 }
 
 /// What leader `me` changes in the membership: it adds the `candidates`
@@ -261,6 +279,61 @@ impl HoldBack {
     }
 }
 
+/// How long a learner may stay unhealthy before cleanup removes it (plan
+/// Q12).
+// shortcut: learner give-up after 5 min is provisional
+pub const LEARNER_GIVE_UP: Duration = Duration::from_secs(300);
+
+/// The members leader `me` removes as dead under `cfg` (plan Q12), from
+/// their `checks`; none with `CleanupDeadServers` off, never `me`, never
+/// one this tick's reconcile `touched` ([`Reconcile::ids`]). A voter goes when its gossip status is `failed` and it has been
+/// unhealthy for longer than `ServerStabilizationTime`, only while the
+/// voters left are at least `max(MinQuorum, 1)` and a majority of them is
+/// healthy. A learner goes when it `left` or `failed`, or has been
+/// unhealthy for longer than [`LEARNER_GIVE_UP`].
+#[must_use]
+pub fn plan_cleanup(
+    checks: &[Check],
+    cfg: &AutopilotConfig,
+    touched: &BTreeSet<u64>,
+    me: u64,
+) -> Vec<u64> {
+    if !cfg.cleanup_dead_servers {
+        return Vec::new();
+    }
+    let stabilization =
+        Duration::from_nanos(u64::try_from(cfg.server_stabilization_time).unwrap_or(0));
+    let floor = usize::try_from(cfg.min_quorum.max(1)).unwrap_or(usize::MAX);
+    let removable = checks
+        .iter()
+        .filter(|c| c.node != me && !touched.contains(&c.node));
+    let mut voters: Vec<&Check> = checks.iter().filter(|c| c.server.voter).collect();
+    let mut gone = Vec::new();
+    for c in removable {
+        let status = c.server.serf_status.as_str();
+        if !c.server.voter {
+            if matches!(status, "left" | "failed") || c.unhealthy_for > LEARNER_GIVE_UP {
+                gone.push(c.node);
+            }
+            continue;
+        }
+        if status != "failed" || c.unhealthy_for <= stabilization {
+            continue;
+        }
+        let rest: Vec<&Check> = voters
+            .iter()
+            .copied()
+            .filter(|v| v.node != c.node)
+            .collect();
+        let healthy = rest.iter().filter(|v| v.server.healthy).count();
+        if rest.len() >= floor && healthy * 2 > rest.len() {
+            voters = rest;
+            gone.push(c.node);
+        }
+    }
+    gone
+}
+
 /// One line on stderr.
 fn say(line: &impl AsRef<str>) {
     let _ = writeln!(std::io::stderr().lock(), "{}", line.as_ref());
@@ -309,7 +382,7 @@ impl Reported {
 /// cancelled or the log stops. See the module docs.
 pub async fn run_cluster(
     pool: Weak<ServerPool>,
-    log: Arc<RaftLog>,
+    (log, cluster): (Arc<RaftLog>, Arc<RaftCluster>),
     leadership: watch::Receiver<Leadership>,
     region: String,
     (me, expect): (u64, u32),
@@ -328,7 +401,14 @@ pub async fn run_cluster(
         }
         false
     });
-    let tended = tend(&pool, &log, &leadership, &region, (me, expect), &hold);
+    let tended = tend(
+        &pool,
+        (&log, &cluster),
+        &leadership,
+        &region,
+        (me, expect),
+        &hold,
+    );
     tokio::select! {
         () = stop.cancelled() => {}
         _ = notes => {}
@@ -347,7 +427,7 @@ fn lock(hold: &Mutex<HoldBack>) -> MutexGuard<'_, HoldBack> {
 // the leader's load matters
 async fn tend(
     pool: &Weak<ServerPool>,
-    log: &RaftLog,
+    (log, cluster): (&RaftLog, &RaftCluster),
     leadership: &watch::Receiver<Leadership>,
     region: &str,
     (me, expect): (u64, u32),
@@ -374,7 +454,7 @@ async fn tend(
             reported.report(me, "announcing", done);
         }
         if leadership.borrow().is_some() {
-            reconcile(log, &servers, (region, hold), me, &mut reported).await;
+            reconcile((log, cluster), &servers, (region, hold), me, &mut reported).await;
         } else if expect > 0 && initialized == Some(false) {
             let cands = candidates(&servers, region);
             let formed = formed_group(&servers, region);
@@ -403,9 +483,10 @@ fn members(m: &RaftMetrics<u64, BasicNode>) -> BTreeMap<u64, BasicNode> {
 }
 
 /// One reconcile of the leader `me` (plan Q10) in `region`, adding none of
-/// the IDs `hold` holds back.
+/// the IDs `hold` holds back, then the cleanup of dead servers by the
+/// `cluster`'s health (plan Q12).
 async fn reconcile(
-    log: &RaftLog,
+    (log, cluster): (&RaftLog, &RaftCluster),
     servers: &[(SerfMember, ServerTags)],
     (region, hold): (&str, &Mutex<HoldBack>),
     me: u64,
@@ -445,6 +526,7 @@ async fn reconcile(
         hold.held(Instant::now())
     };
     let plan = plan_reconcile(&nodes, &voters, &caught_up, &cands, &left, &kept_out, me);
+    let touched = plan.ids();
     // Each change is one membership entry; a node already in the membership
     // is never added again, since every entry restarts all replication.
     for (id, node) in plan.add {
@@ -483,6 +565,15 @@ async fn reconcile(
             anyhow::Ok(())
         };
         reported.report(id, "readdressing", moved.await);
+    }
+    let state = log.reader().snapshot();
+    let cfg = state
+        .autopilot_config()
+        .map_or_else(AutopilotConfig::default, |c| **c);
+    for id in plan_cleanup(&cluster.checks(), &cfg, &touched, me) {
+        let gone = raft.change_membership(removal(voters.contains(&id), id), false);
+        let gone = gone.await.map(drop).map_err(anyhow::Error::from);
+        reported.report(id, "removing dead", gone);
     }
 }
 

@@ -17,11 +17,14 @@ use kiyome_raft::openraft::BasicNode;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{
-    HOLD_BACK, HoldBack, Reconcile, bootstrapper, candidates, foreign, formed_group, plan_reconcile,
+    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Reconcile, bootstrapper, candidates, foreign,
+    formed_group, plan_cleanup, plan_reconcile,
 };
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
+use ronin_http::raft::Check;
 use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
+use ronin_structs::autopilot::AutopilotConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -267,6 +270,19 @@ fn reconcile_adds_promotes_and_removes() {
     );
 }
 
+// req: RFT-005 (the IDs a reconcile changes: cleanup leaves them alone)
+#[test]
+fn a_reconcile_names_the_ids_it_changes() {
+    let plan = Reconcile {
+        add: vec![(6, node(6))],
+        promote: vec![5],
+        remove: vec![2],
+        readdress: vec![(3, node(30))],
+    };
+    assert_eq!(plan.ids(), BTreeSet::from([2, 3, 5, 6]));
+    assert_eq!(Reconcile::default().ids(), BTreeSet::new());
+}
+
 // req: RFT-004 (a server that left under one name and is alive under
 // another, with the same agent ID, stays a voter)
 #[test]
@@ -460,6 +476,129 @@ fn readdress_waits_without_a_majority() {
         plan(&[(1, node(1)), (2, node(2)), (3, node(30)), (4, node(4))]),
         [(3, node(30))]
     );
+}
+
+// --- Dead-server cleanup ---
+
+/// Member `node` as the leader's health check sees it: a voter or a
+/// learner, its gossip `status`, unhealthy for `down` (healthy when zero).
+fn check(node: u64, voter: bool, status: &str, down: Duration) -> Check {
+    Check {
+        node,
+        server: ronin_http::RaftServer {
+            voter,
+            serf_status: status.into(),
+            healthy: down.is_zero(),
+            ..ronin_http::RaftServer::default()
+        },
+        unhealthy_for: down,
+    }
+}
+
+/// The fresh autopilot configuration (10 s stabilization, cleanup on),
+/// with `min_quorum`.
+fn autopilot(min_quorum: u64) -> AutopilotConfig {
+    AutopilotConfig {
+        min_quorum,
+        ..AutopilotConfig::default()
+    }
+}
+
+/// No removal.
+const NO: [u64; 0] = [];
+
+const SECS: fn(u64) -> Duration = Duration::from_secs;
+
+// req: RFT-005 (the leader removes a failed voter unhealthy for longer
+// than ServerStabilizationTime while the rest keep MinQuorum and a healthy
+// majority; never itself, never one alive under another name, never one
+// that left or is alive, none the reconcile just changed, nothing with
+// CleanupDeadServers off; raft operations plan Q12)
+#[test]
+fn cleanup_removes_dead_voters_only_while_quorum_is_safe() {
+    let alive = |n| check(n, true, "alive", Duration::ZERO);
+    let dead = |n, secs| check(n, true, "failed", SECS(secs));
+    let none = &BTreeSet::new();
+    let plan = |checks: &[Check], cfg: &AutopilotConfig| plan_cleanup(checks, cfg, none, 1);
+    let three = [alive(1), alive(2), dead(3, 11)];
+    assert_eq!(plan(&three, &autopilot(0)), [3]);
+    assert_eq!(plan(&three, &autopilot(2)), [3]);
+    assert_eq!(plan(&three, &autopilot(3)), NO);
+    let off = AutopilotConfig {
+        cleanup_dead_servers: false,
+        ..autopilot(0)
+    };
+    assert_eq!(plan(&three, &off), NO);
+    // Not longer than the stabilization time yet.
+    assert_eq!(plan(&[alive(1), alive(2), dead(3, 10)], &autopilot(0)), NO);
+    // A negative stabilization time is none.
+    let negative = AutopilotConfig {
+        server_stabilization_time: -1,
+        ..autopilot(0)
+    };
+    let fresh = [
+        alive(1),
+        alive(2),
+        check(3, true, "failed", Duration::from_nanos(1)),
+    ];
+    assert_eq!(plan(&fresh, &negative), [3]);
+    // The rest would have no healthy majority.
+    let sick = check(2, true, "alive", SECS(60));
+    assert_eq!(plan(&[alive(1), sick, dead(3, 11)], &autopilot(0)), NO);
+    // Five voters lose two dead ones, unless MinQuorum keeps four.
+    let five = [alive(1), alive(2), alive(3), dead(4, 11), dead(5, 11)];
+    assert_eq!(plan(&five, &autopilot(0)), [4, 5]);
+    assert_eq!(plan(&five, &autopilot(4)), [4]);
+    // Never one this tick's reconcile changed.
+    assert_eq!(
+        plan_cleanup(&three, &autopilot(0), &BTreeSet::from([3]), 1),
+        NO
+    );
+    // Itself, one that left (reconcile's), an unhealthy alive one: never.
+    assert_eq!(plan_cleanup(&three, &autopilot(0), none, 3), NO);
+    let left = [alive(1), alive(2), check(3, true, "left", SECS(11))];
+    assert_eq!(plan(&left, &autopilot(0)), NO);
+    let slow = [alive(1), alive(2), check(3, true, "alive", SECS(60))];
+    assert_eq!(plan(&slow, &autopilot(0)), NO);
+    // Of two voters a dead one goes; the last never (MinQuorum 0 is one).
+    assert_eq!(plan(&[alive(1), dead(2, 11)], &autopilot(0)), [2]);
+    assert_eq!(plan(&[dead(2, 11)], &autopilot(0)), NO);
+}
+
+// req: RFT-005 (a learner that left or failed is removed at once, one that
+// has been unhealthy for 5 minutes too (an alive server whose Raft port
+// never answers), whatever the quorum; raft operations plan Q12)
+#[test]
+fn cleanup_gives_up_on_learners() {
+    let none = &BTreeSet::new();
+    let voters = [
+        check(1, true, "alive", Duration::ZERO),
+        check(2, true, "alive", Duration::ZERO),
+    ];
+    let with = |learner: Check| {
+        let mut all = voters.to_vec();
+        all.push(learner);
+        plan_cleanup(&all, &autopilot(5), none, 1)
+    };
+    assert_eq!(with(check(4, false, "left", Duration::ZERO)), [4]);
+    assert_eq!(with(check(4, false, "failed", Duration::ZERO)), [4]);
+    assert_eq!(with(check(4, false, "alive", SECS(300))), NO);
+    assert_eq!(with(check(4, false, "alive", SECS(301))), [4]);
+    assert_eq!(with(check(4, false, "alive", Duration::ZERO)), NO);
+    assert_eq!(LEARNER_GIVE_UP, SECS(300));
+    // A learner the reconcile just readdressed stays.
+    let all = [voters[0].clone(), check(4, false, "failed", Duration::ZERO)];
+    assert_eq!(
+        plan_cleanup(&all, &autopilot(0), &BTreeSet::from([4]), 1),
+        NO
+    );
+    // Off, nothing.
+    let off = AutopilotConfig {
+        cleanup_dead_servers: false,
+        ..autopilot(0)
+    };
+    let all = [voters[0].clone(), check(4, false, "left", Duration::ZERO)];
+    assert_eq!(plan_cleanup(&all, &off, none, 1), NO);
 }
 
 // --- Three agents on loopback ---
@@ -738,18 +877,28 @@ async fn a_crashed_server_does_not_stop_writes() {
     stop_all(agents).await;
 }
 
-// req: RFT-004 (a crashed server that comes back on its address rejoins
-// and catches up)
+// req: RFT-004 (a crashed server that comes back on its RPC and serf
+// address rejoins, catches up and is alive in gossip again)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_crashed_server_rejoins_on_the_same_address() {
     let (dirs, mut agents) = three().await;
     let (f, ports, leader) = crash_a_follower(&mut agents).await;
     register(&agents[leader], "while-crashed").await;
     let join = agents[leader].serf_addr();
-    let back = restart(["a", "b", "c"][f], dirs[f].path(), ports.rpc, join).await;
+    // Gossip takes the crashed member back at its serf address.
+    let args = args(["a", "b", "c"][f], dirs[f].path(), Some(join));
+    let back = Agent::start(&args, ports, rng()).await.unwrap();
     has_job(&back, "while-crashed", 15).await;
+    let id = uuid_of(&back);
     agents.push(back);
-    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while gossip_status(&agents[leader], &id).await != "alive" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the rejoined member is alive");
     stop_all(agents).await;
 }
 
@@ -1629,4 +1778,172 @@ async fn a_transfer_that_does_not_happen_times_out() {
     let _ = mute.served.await;
     mute.log.shutdown().await;
     mute.pool.shutdown().await;
+}
+
+// --- Autopilot ---
+
+/// PUTs the autopilot configuration `config` (JSON) through `agent`.
+async fn configure(agent: &Agent, config: &str) {
+    let path = "/v1/operator/autopilot/configuration";
+    let r = request(agent.http_addr, "PUT", path, config).await;
+    assert_eq!(body(&r), "true", "{r}");
+}
+
+/// The fresh configuration with `CleanupDeadServers` `cleanup`,
+/// `ServerStabilizationTime` 1 s, and `MinQuorum` `min_quorum`.
+fn quick(cleanup: bool, min_quorum: u64) -> String {
+    format!(
+        r#"{{"CleanupDeadServers": {cleanup}, "LastContactThreshold": "200ms",
+            "MaxTrailingLogs": 250, "MinQuorum": {min_quorum},
+            "ServerStabilizationTime": "1s"}}"#
+    )
+}
+
+/// Waits up to `secs` until `agent`'s autopilot health satisfies `ok`;
+/// that health.
+async fn health_until(
+    agent: &Agent,
+    secs: u64,
+    ok: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let path = "/v1/operator/autopilot/health";
+    let found = tokio::time::timeout(Duration::from_secs(secs), async {
+        loop {
+            let v = json_at(agent, path).await;
+            if ok(&v) {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if let Ok(v) = found {
+        return v;
+    }
+    panic!("not within {secs} s: {}", json_at(agent, path).await)
+}
+
+/// The row of server `id` in `health`.
+fn row<'a>(health: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    health["Servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["ID"] == id)
+        .unwrap_or_else(|| panic!("no row {id}: {health}"))
+}
+
+// req: RFT-005 (three servers in contact are all healthy: each row alive,
+// in contact within LastContactThreshold, and the cluster tolerates one
+// failure; a follower answers through the leader)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn health_reports_every_server() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let v = health_until(&agents[follower(leader)], 10, |v| v["Healthy"] == true).await;
+    assert_eq!(v["FailureTolerance"], 1, "{v}");
+    assert_eq!(v["Leader"], uuid_of(&agents[leader]), "{v}");
+    let mut voters: Vec<String> = v["Voters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    voters.sort();
+    assert_eq!(voters, uuids(&agents.iter().collect::<Vec<_>>()));
+    for agent in &agents {
+        let r = row(&v, &uuid_of(agent));
+        assert_eq!(r["SerfStatus"], "alive", "{v}");
+        assert_eq!(r["Healthy"], true, "{v}");
+        let contact = r["LastContact"].as_str().unwrap();
+        let nanos = ronin_structs::duration::parse_go_signed(contact).unwrap();
+        assert!((0..200_000_000).contains(&nanos), "{v}");
+    }
+    assert_eq!(row(&v, &uuid_of(&agents[leader]))["LastContact"], "0s");
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (a crashed server turns unhealthy within 10 s: its row
+// failed and unhealthy, the cluster unhealthy and tolerating no failure)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crashed_server_turns_unhealthy() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(false, 0)).await;
+    let gone = uuid_of(&agents[follower(leader)]);
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    let v = health_until(&agents[leader], 10, |v| {
+        row(v, &gone)["SerfStatus"] == "failed"
+    })
+    .await;
+    assert_eq!(row(&v, &gone)["Healthy"], false, "{v}");
+    assert_eq!(v["Healthy"], false, "{v}");
+    assert_eq!(v["FailureTolerance"], 0, "{v}");
+    stop_all(agents).await;
+}
+
+/// Waits up to `secs` until `agent` sees member `id` as failed in gossip.
+async fn failed(agent: &Agent, id: &str, secs: u64) {
+    tokio::time::timeout(Duration::from_secs(secs), async {
+        while gossip_status(agent, id).await != "failed" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the crashed member fails in gossip");
+}
+
+// req: RFT-005 (with ServerStabilizationTime lowered, the leader removes
+// the crashed server: two voters remain, healthy, and writes commit)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn autopilot_removes_a_dead_server_and_keeps_quorum() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    let want = uuids(&agents.iter().collect::<Vec<_>>());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for agent in &agents {
+            while config_ids(agent).await != want {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .expect("the dead server leaves the configuration");
+    let v = health_until(&agents[leader], 5, |v| v["Healthy"] == true).await;
+    assert_eq!(v["Voters"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["FailureTolerance"], 0, "{v}");
+    register(&agents[leader], "after-cleanup").await;
+    for agent in &agents {
+        has_job(agent, "after-cleanup", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+/// Crashes a follower of three with cleanup `on` and `min_quorum`, and
+/// asserts that the configuration keeps all three for 5 s after the
+/// crashed server failed in gossip.
+async fn dead_server_stays(on: bool, min_quorum: u64) {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(on, min_quorum)).await;
+    let all = uuids(&agents.iter().collect::<Vec<_>>());
+    let gone = uuid_of(&agents[follower(leader)]);
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    failed(&agents[leader], &gone, 15).await;
+    kept_out(&agents.iter().collect::<Vec<_>>(), &all, 5).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (with MinQuorum 3, the crashed server of three stays)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn autopilot_respects_min_quorum() {
+    dead_server_stays(true, 3).await;
+}
+
+// req: RFT-005 (with CleanupDeadServers off, the crashed server stays)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_off_keeps_dead_servers() {
+    dead_server_stays(false, 0).await;
 }

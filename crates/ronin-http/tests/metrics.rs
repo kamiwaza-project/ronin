@@ -30,6 +30,7 @@ fn api() -> ronin_http::Api {
                 voter: true,
                 term: 2,
                 stable_since: jiff::Timestamp::UNIX_EPOCH,
+                ..ronin_http::RaftServer::default()
             }],
         }),
         agent: Arc::new(AgentInfo {

@@ -19,18 +19,22 @@
 //!
 //! [`RaftCluster`] is the cluster a server's Raft log reports.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use ronin_server::log::Log as _;
 use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
+use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::go::quote;
 use serde::{Deserialize, Serialize};
 
+use crate::autopilot::healthy;
 use crate::job_routes::ERR_NO_LEADER;
 use crate::response::ApiError;
 use crate::{Api, ClusterStatus, Membership, RaftServer, RaftStats};
@@ -40,6 +44,13 @@ use crate::{Api, ClusterStatus, Membership, RaftServer, RaftStats};
 /// server shows the agent UUID and name of the gossip member whose `id` tag
 /// gives its Raft ID; one gossip does not know shows its decimal Raft ID
 /// and its address.
+///
+/// Each server's health is the leader's view (raft operations plan Q10,
+/// Q11): its gossip status, its last contact from the log's
+/// [`ronin_rpc::Contacts`], its last entry from the leader's replication,
+/// judged by [`crate::autopilot::healthy`] under the stored autopilot
+/// configuration. A server that does not lead knows no replication: it
+/// counts a server healthy while it is alive.
 #[derive(Debug)]
 pub struct RaftCluster {
     log: Arc<RaftLog>,
@@ -47,6 +58,21 @@ pub struct RaftCluster {
     id: String,
     name: String,
     since: jiff::Timestamp,
+    started: Instant,
+    /// Each member's health when last seen, since when, at what instant.
+    stable: Mutex<BTreeMap<u64, (bool, jiff::Timestamp, Instant)>>,
+}
+
+/// One member of the configuration with its health (raft operations plan
+/// Q11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// Its Raft ID.
+    pub node: u64,
+    /// How the routes report it.
+    pub server: RaftServer,
+    /// How long it has been unhealthy; zero while it is healthy.
+    pub unhealthy_for: Duration,
 }
 
 impl RaftCluster {
@@ -67,7 +93,120 @@ impl RaftCluster {
             id,
             name,
             since,
+            started: Instant::now(),
+            stable: Mutex::default(),
         }
+    }
+
+    /// Every member of the configuration with its health now. A member
+    /// whose health changed is stable from now; one seen first is stable
+    /// since now, this server since it started.
+    #[must_use]
+    pub fn checks(&self) -> Vec<Check> {
+        let state = self.log.reader().snapshot();
+        let cfg = state
+            .autopilot_config()
+            .map_or_else(AutopilotConfig::default, |c| **c);
+        let rows = self.rows(&cfg);
+        let now = Instant::now();
+        let stamp = self
+            .since
+            .checked_add(now.duration_since(self.started))
+            .unwrap_or(self.since);
+        let mut stable = self.stable.lock().unwrap_or_else(PoisonError::into_inner);
+        stable.retain(|node, _| rows.iter().any(|(n, _, _)| n == node));
+        rows.into_iter()
+            .map(|(node, me, mut server)| {
+                let first = if me { self.since } else { stamp };
+                let seen = stable.entry(node).or_insert((server.healthy, first, now));
+                if seen.0 != server.healthy {
+                    *seen = (server.healthy, stamp, now);
+                }
+                server.stable_since = seen.1;
+                let unhealthy_for = if server.healthy {
+                    Duration::ZERO
+                } else {
+                    now.duration_since(seen.2)
+                };
+                Check {
+                    node,
+                    server,
+                    unhealthy_for,
+                }
+            })
+            .collect()
+    }
+
+    /// Each member's Raft ID, whether it is this server, and its row with
+    /// its health under `cfg`; `stable_since` is left to [`Self::checks`].
+    fn rows(&self, cfg: &AutopilotConfig) -> Vec<(u64, bool, RaftServer)> {
+        let contacts = self.log.contacts();
+        let metrics = self.log.raft().metrics();
+        let m = metrics.borrow();
+        let members = m.membership_config.membership();
+        let voters: Vec<u64> = members.voter_ids().collect();
+        let last_index = m.last_log_index.unwrap_or_default();
+        // (Raft ID, UUID, name, status) of every member gossip knows.
+        let known: Vec<(u64, String, String, String)> = self
+            .membership
+            .members()
+            .into_iter()
+            .filter_map(|g| {
+                let id = uuid::Uuid::parse_str(g.tags.get("id")?).ok()?;
+                Some((ronin_gossip::raft_id(&id), id.to_string(), g.name, g.status))
+            })
+            .collect();
+        members
+            .nodes()
+            .map(|(&node, n)| {
+                // One that came back under another name shows its alive name.
+                let gossip = known
+                    .iter()
+                    .filter(|k| k.0 == node)
+                    .min_by_key(|k| k.3 != "alive");
+                let me = node == m.id;
+                let (id, name) = if me {
+                    (self.id.clone(), self.name.clone())
+                } else if let Some((_, id, name, _)) = gossip {
+                    (id.clone(), name.clone())
+                } else {
+                    (node.to_string(), n.addr.clone())
+                };
+                let matched = m
+                    .replication
+                    .as_ref()
+                    .and_then(|r| r.get(&node).copied().flatten());
+                let (term, index, status, contact) = if me {
+                    (m.current_term, last_index, "alive", Some(Duration::ZERO))
+                } else {
+                    (
+                        matched.map_or(0, |l| l.leader_id.term),
+                        matched.map_or(0, |l| l.index),
+                        gossip.map_or("none", |k| k.3.as_str()),
+                        contacts.since(&n.addr),
+                    )
+                };
+                let mut server = RaftServer {
+                    id,
+                    name,
+                    address: n.addr.clone(),
+                    leader: m.current_leader == Some(node),
+                    voter: voters.contains(&node),
+                    term,
+                    last_index: index,
+                    serf_status: status.to_owned(),
+                    last_contact: contact,
+                    healthy: false,
+                    stable_since: self.since,
+                };
+                server.healthy = if m.replication.is_some() {
+                    healthy(&server, (m.current_term, last_index), cfg)
+                } else {
+                    server.serf_status == "alive"
+                };
+                (node, me, server)
+            })
+            .collect()
     }
 }
 
@@ -93,44 +232,7 @@ impl ClusterStatus for RaftCluster {
     }
 
     fn servers(&self) -> Vec<RaftServer> {
-        let metrics = self.log.raft().metrics();
-        let m = metrics.borrow();
-        let members = m.membership_config.membership();
-        let voters: Vec<u64> = members.voter_ids().collect();
-        // (Raft ID, UUID, name, alive) of every member gossip knows.
-        let known: Vec<(u64, String, String, bool)> = self
-            .membership
-            .members()
-            .into_iter()
-            .filter_map(|g| {
-                let id = uuid::Uuid::parse_str(g.tags.get("id")?).ok()?;
-                let alive = g.status == "alive";
-                Some((ronin_gossip::raft_id(&id), id.to_string(), g.name, alive))
-            })
-            .collect();
-        members
-            .nodes()
-            .map(|(&node, n)| {
-                // One that came back under another name shows its alive name.
-                let gossip = known.iter().filter(|k| k.0 == node).min_by_key(|k| !k.3);
-                let (id, name) = if node == m.id {
-                    (self.id.clone(), self.name.clone())
-                } else if let Some((_, id, name, _)) = gossip {
-                    (id.clone(), name.clone())
-                } else {
-                    (node.to_string(), n.addr.clone())
-                };
-                RaftServer {
-                    id,
-                    name,
-                    address: n.addr.clone(),
-                    leader: m.current_leader == Some(node),
-                    voter: voters.contains(&node),
-                    term: m.current_term,
-                    stable_since: self.since,
-                }
-            })
-            .collect()
+        self.checks().into_iter().map(|c| c.server).collect()
     }
 
     fn raft_stats(&self) -> BoxFuture<'_, Option<RaftStats>> {

@@ -53,7 +53,7 @@
       "branch": null
     },
     "ronin-http": {
-      "line": 99.74,
+      "line": 99.75,
       "branch": 100.0
     },
     "ronin-identity": {
@@ -74,7 +74,7 @@
     },
     "ronin-rpc": {
       "line": 100.0,
-      "branch": null
+      "branch": 100.0
     },
     "ronin-scheduler": {
       "line": 99.97,

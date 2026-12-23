@@ -1,12 +1,15 @@
 # Raft operations (R2b: forwarding, peer view, operator raft, autopilot) Implementation Plan
 
-**Status:** planned 2026-12-22. It follows R2a (`2026-12-22-raft-cluster.md`). R2c, a later plan, takes:
-- multi-server restore, which needs a replicated restore path;
-- `-config` with `advertise {}` and default-interface selection, which needs an HCL/JSON agent-config parser in `ronin-config`;
-- the group-identity tag;
-- a follower's own `LastContact` on stale reads;
+**Status:** done 2026-12-23 (Tasks 1–5). It follows R2a (`2026-12-22-raft-cluster.md`). R2c, a later plan, takes:
+- multi-server snapshot restore, which needs a replicated restore path;
+- a `-config` file with `advertise {}`, which needs an HCL parser;
+- a group-identity tag, so that a second group in one region is detected;
+- `LastContact` for a stale or unreachable follower;
 - forwarding the event stream and snapshot routes;
-- R1's parked items.
+- R1's parked items;
+- a crashed server that comes back on a new serf address (gossip reclaim; record Nomad 2.0.7's behaviour first);
+- the stale own address of a single-voter group;
+- adopting kiyome-crates v0.9.0: `SessionConfig::write_deadline` on the `0x06` session, `stream_byte` for Phase 2 clients.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

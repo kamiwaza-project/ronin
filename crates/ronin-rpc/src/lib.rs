@@ -6,8 +6,12 @@
 //! ([`METHOD_HTTP`], [`METHOD_ELECT`]; WIRE-004, ADR-0017); every other byte
 //! is refused.
 
+use std::collections::HashMap;
 use std::io;
-use std::time::Duration;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use kiyome_raft::network::Connector;
 use kiyome_rpc::{
@@ -15,6 +19,7 @@ use kiyome_rpc::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// The preamble byte of a Raft connection between ronin servers. It is
 /// ronin-internal (WIRE-005, ADR-0017): Nomad servers do not speak it.
@@ -147,19 +152,50 @@ pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
     kiyome_codec::from_slice_with(body, opts).map_err(|e| e.to_string())
 }
 
-/// Dials a peer's RPC port for one Raft request, behind [`RAFT_BYTE`].
+/// When each peer last answered a Raft request, by its address (raft
+/// operations plan Q10). Clones share one record.
+#[derive(Clone, Debug, Default)]
+pub struct Contacts(Arc<Mutex<HashMap<String, Instant>>>);
+
+impl Contacts {
+    /// Records that `addr` answered now.
+    pub fn record(&self, addr: &str) {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.insert(addr.to_owned(), Instant::now());
+    }
+
+    /// How long ago `addr` last answered; `None` if it never did.
+    #[must_use]
+    pub fn since(&self, addr: &str) -> Option<Duration> {
+        let seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.get(addr).map(Instant::elapsed)
+    }
+}
+
+/// Dials a peer's RPC port for one Raft request, behind [`RAFT_BYTE`], and
+/// records in its [`Contacts`] when the response's first byte arrives.
 #[derive(Clone, Debug)]
 pub struct RpcConnector {
     /// For the connect and the preamble together.
     timeout: Duration,
+    contacts: Contacts,
 }
 
 impl Default for RpcConnector {
-    /// A 5 s dial timeout.
+    /// A 5 s dial timeout, recording into a [`Contacts`] of its own.
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(5),
+            contacts: Contacts::default(),
         }
+    }
+}
+
+impl RpcConnector {
+    /// This connector, recording into `contacts`.
+    #[must_use]
+    pub fn with_contacts(self, contacts: Contacts) -> Self {
+        Self { contacts, ..self }
     }
 }
 
@@ -171,7 +207,53 @@ impl Connector for RpcConnector {
             tls: None,
             byte: RAFT_BYTE,
         };
-        dial(&TokioNet, addr, &preamble, self.timeout).await
+        let io = dial(&TokioNet, addr, &preamble, self.timeout).await?;
+        Ok(Box::new(Contacted {
+            io,
+            addr: Some((addr.to_owned(), self.contacts.clone())),
+        }))
+    }
+}
+
+/// A Raft stream that records its peer's contact on the first byte read.
+struct Contacted {
+    io: BoxIo,
+    /// Taken by the first byte read.
+    addr: Option<(String, Contacts)>,
+}
+
+impl AsyncRead for Contacted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.io).poll_read(cx, buf);
+        if buf.filled().len() > before
+            && let Some((addr, contacts)) = self.addr.take()
+        {
+            contacts.record(&addr);
+        }
+        read
+    }
+}
+
+impl AsyncWrite for Contacted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 
@@ -200,6 +282,62 @@ mod tests {
         let mut got = Vec::new();
         peer.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, b"\x52frame");
+    }
+
+    /// What `io` gives within 5 s: a mutant that never writes fails, not
+    /// hangs.
+    async fn within<T>(io: impl Future<Output = io::Result<T>>) -> T {
+        let done = tokio::time::timeout(Duration::from_secs(5), io).await;
+        done.expect("within 5 s").unwrap()
+    }
+
+    // req: RFT-005 (the first byte of a Raft response records the peer's
+    // contact; the request alone does not)
+    #[tokio::test]
+    async fn a_raft_response_records_contact() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let contacts = Contacts::default();
+        let connector = RpcConnector::default().with_contacts(contacts.clone());
+        let mut stream = connector.connect(&addr).await.unwrap();
+        stream.write_all(b"request").await.unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut got = [0; 8];
+        within(peer.read_exact(&mut got)).await;
+        // A read still waiting for the response records nothing.
+        let mut answer = [0; 8];
+        let waiting = tokio::time::timeout(Duration::from_millis(50), stream.read(&mut answer));
+        assert!(waiting.await.is_err());
+        assert_eq!(contacts.since(&addr), None);
+        peer.write_all(b"response").await.unwrap();
+        stream.read_exact(&mut answer).await.unwrap();
+        let since = contacts.since(&addr).expect("in contact");
+        assert!(since < Duration::from_secs(1), "{since:?}");
+        assert_eq!(contacts.since("127.0.0.1:1"), None);
+        // A later response moves the record forward.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(contacts.since(&addr).unwrap() >= Duration::from_millis(20));
+        contacts.record(&addr);
+        assert!(contacts.since(&addr).unwrap() < Duration::from_millis(20));
+        // The stream closes as the one it wraps.
+        stream.shutdown().await.unwrap();
+        assert_eq!(within(peer.read(&mut got)).await, 0);
+    }
+
+    // req: RFT-005 (the recording stream writes and flushes through the one
+    // it wraps)
+    #[tokio::test]
+    async fn a_contacted_stream_flushes_through() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut stream = Contacted {
+            io: Box::new(tokio::io::BufWriter::new(near)),
+            addr: None,
+        };
+        stream.write_all(b"frame").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut got = [0; 5];
+        within(far.read_exact(&mut got)).await;
+        assert_eq!(&got, b"frame");
     }
 
     // req: WIRE-004 (a forwarded request and its answer cross a session as

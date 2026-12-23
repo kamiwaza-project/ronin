@@ -15,7 +15,8 @@
 //! `DELETE` are the 404 `Invalid method`.
 //!
 //! `GET /v1/operator/autopilot/health` reports the servers of
-//! [`crate::ClusterStatus::servers`], all healthy (Q105).
+//! [`crate::ClusterStatus::servers`], each with its health ([`healthy`];
+//! Q105, raft operations plan Q10, Q11).
 
 use axum::Json;
 use axum::body::Bytes;
@@ -23,7 +24,7 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
 use ronin_server::commit::Write;
 use ronin_structs::autopilot::AutopilotConfig;
-use ronin_structs::duration::parse_go_signed;
+use ronin_structs::duration::{format_go_signed, parse_go_signed};
 
 use crate::Api;
 use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, value_unmarshal};
@@ -171,12 +172,12 @@ pub async fn set_configuration(
 #[derive(serde::Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct ServerHealth<'a> {
-    last_contact: &'static str,
+    last_contact: String,
     #[serde(rename = "ID")]
     id: &'a str,
     name: &'a str,
     address: &'a str,
-    serf_status: &'static str,
+    serf_status: &'a str,
     version: &'static str,
     leader: bool,
     last_term: u64,
@@ -197,21 +198,21 @@ struct Health<'a> {
     voters: Vec<&'a str>,
 }
 
-/// `GET /v1/operator/autopilot/health`: every server healthy and alive,
-/// last in contact now, at the state's index; the failure tolerance is the
-/// voters beyond a quorum (plan Q105; provisional beyond one server).
+/// `GET /v1/operator/autopilot/health`: each server of
+/// [`crate::ClusterStatus::servers`] with its own health (raft operations
+/// plan Q10, Q11; provisional beyond one server). A server never in
+/// contact shows Go's longest duration (provisional).
 pub async fn health(State(api): State<Api>) -> Response {
     let servers = api.cluster.servers();
-    let index = api.log.reader().snapshot().index();
     let voters: Vec<&str> = servers
         .iter()
         .filter(|s| s.voter)
         .map(|s| s.id.as_str())
         .collect();
-    let (_, failure_tolerance) = health_of(&servers);
+    let (healthy, failure_tolerance) = health_of(&servers);
     Json(Health {
         failure_tolerance,
-        healthy: true,
+        healthy,
         leader: servers
             .iter()
             .find(|s| s.leader)
@@ -219,16 +220,19 @@ pub async fn health(State(api): State<Api>) -> Response {
         servers: servers
             .iter()
             .map(|s| ServerHealth {
-                last_contact: "0s",
+                last_contact: s.last_contact.map_or_else(
+                    || format_go_signed(i64::MAX),
+                    ronin_structs::duration::format_go,
+                ),
                 id: &s.id,
                 name: &s.name,
                 address: &s.address,
-                serf_status: "alive",
+                serf_status: &s.serf_status,
                 version: crate::agent::COMPAT_VERSION,
                 leader: s.leader,
                 last_term: s.term,
-                last_index: index,
-                healthy: true,
+                last_index: s.last_index,
+                healthy: s.healthy,
                 voter: s.voter,
                 stable_since: s.stable_since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
             })
@@ -239,11 +243,35 @@ pub async fn health(State(api): State<Api>) -> Response {
 }
 
 /// Whether the cluster of `servers` is healthy, and how many voters it can
-/// lose: the voters beyond a quorum (plan Q105). Every reported server is
-/// healthy, so the cluster is when it has a voter (plan Q107).
+/// lose: it is healthy when it has a voter and every voter is; it tolerates
+/// the healthy voters beyond a quorum (plan Q105, Q107; raft operations
+/// plan Q11).
 #[must_use]
 pub fn health_of(servers: &[crate::RaftServer]) -> (bool, usize) {
-    let voters = servers.iter().filter(|s| s.voter).count();
-    let quorum = voters / 2 + 1;
-    (voters > 0, voters.saturating_sub(quorum))
+    let voters = servers.iter().filter(|s| s.voter);
+    let (count, healthy) = (voters.clone().count(), voters.filter(|s| s.healthy).count());
+    let quorum = count / 2 + 1;
+    (
+        count > 0 && healthy == count,
+        healthy.saturating_sub(quorum),
+    )
+}
+
+/// Whether `server` is healthy under `cfg` for a leader whose term and last
+/// index are `leader`: alive in gossip, in contact within
+/// `LastContactThreshold`, at the leader's term and within
+/// `MaxTrailingLogs` of its last index (raft operations plan Q11). The
+/// leader is in contact with itself whatever the threshold (recorded
+/// `autopilot-health` after `autopilot-final`: healthy at `0s`).
+#[must_use]
+pub fn healthy(server: &crate::RaftServer, leader: (u64, u64), cfg: &AutopilotConfig) -> bool {
+    let (term, index) = leader;
+    let in_contact = server.leader
+        || server.last_contact.is_some_and(|c| {
+            i64::try_from(c.as_nanos()).is_ok_and(|c| c < cfg.last_contact_threshold)
+        });
+    server.serf_status == "alive"
+        && in_contact
+        && server.term == term
+        && index.saturating_sub(server.last_index) <= cfg.max_trailing_logs
 }

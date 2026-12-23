@@ -13,6 +13,7 @@ kiyome-codec.workspace = true
 kiyome-raft.workspace = true
 kiyome-rpc.workspace = true
 serde.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
