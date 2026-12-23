@@ -22,6 +22,7 @@
 - Forwarded requests are marked in a way a client cannot forge.
 - Reads with no known leader, and `X-Nomad-LastContact` on followers, match the 2.0.7 reference.
 - The RPC listener has one memory budget, and long-polls cannot starve forwarded writes.
+- A snapshot install that fails or is interrupted leaves a data directory that opens again.
 
 **Architecture:**
 - **The group ID is 16 random bytes.** The bootstrapper creates it before `initialize`; a leader of an older group without one creates it on its next tick. Every server persists it in `<data_dir>/server/raft-group`.
@@ -133,6 +134,11 @@
   - `pub struct Forwarded;` is inserted into the request extensions by `Local::answer`. `forward::forwards` checks the extension, never a header.
   - The follower no longer sends `X-Ronin-Forwarded`, and a client's header is ignored.
   - `?stale` keeps only GET and HEAD local. Recorded deviation: 2.0.7 keeps `PUT /v1/system/gc?stale` on the server (200 at once even without a leader) while a `?stale` job register is forwarded; ronin forwards every `?stale` write, so only `gc?stale` without a leader differs (500 after 5 s). Document it in http-api.md as a ronin deviation.
+
+- **Q11. Log purge and snapshot install.** openraft 0.9.26 purges the log durably while the state machine is still installing the snapshot that covers it (`following_handler/mod.rs:321-325`, `raft_core.rs:1662`).
+  - If the install, or an apply queued before it, then fails, the data directory holds neither the log nor the snapshot, and `Raft::new` fails at every later start.
+  - The fix is shared: kiyome-raft (v0.10.0 or v0.10.1) offers a waiting log store and a wrapper around the state machine, passed to `Raft::new` as a pair. ronin writes no wrapper of its own.
+  - While a purge waits, openraft's core on that server answers nothing. Task 7 measures how long that is.
 
 ## Review Focus
 
@@ -307,5 +313,29 @@
   - `a_long_poll_does_not_hold_up_a_write`: with the pools' stream limit lowered for the test, the forwarded long-polls fill `blocking_pool`, and a forwarded write still succeeds.
   - Tests that kill the surviving `listener.rs` mutants: a value over `max_value` is refused; connections over `max_conns` are refused; a stopping listener drains within `drain`.
 - [ ] **Step 2: Implement per Q9.**
-- [ ] **Step 3: Gates and mutants.** Update this plan's Status line to done, with the R2d list.
+- [ ] **Step 3: Gates and mutants.**
 - [ ] **Step 4: Commit** `feat(rpc): one memory budget per listener and a separate pool for long-polls`.
+
+### Task 7: Durable snapshot install
+
+Starts once the kiyome-crates release with the durable purge is tagged.
+
+**Files:**
+- Modify:
+  - the kiyome-crates pins, with the byte copies `dev`, `devenv/tools.toml` and `devenv/scripts/mutants.sh`;
+  - `crates/ronin-server/src/raft/log.rs`: open the pair and pass it to `Raft::new`; the start check;
+  - `crates/ronin-server/src/raft/machine.rs`: `persist`.
+- Test: `crates/ronin-server/tests/raft_log.rs`, `machine.rs` unit tests.
+
+**Interfaces:**
+- Consumes: the waiting log store and the state-machine wrapper of kiyome-raft. Take the signatures from the tag.
+
+- [ ] **Step 1: Failing tests** (req: RFT-003):
+  - `a_failed_install_leaves_a_directory_that_opens`: a follower with log entries gets a snapshot whose install fails; it opens again on the same directory and catches up.
+  - `an_apply_failing_before_an_install_leaves_a_directory_that_opens`.
+  - `a_purged_log_without_its_snapshot_is_refused_clearly`: `RaftLog::open` fails with kiyome-raft's text, not with openraft's missing-entries error.
+  - `an_old_pair_that_cannot_be_deleted_does_not_fail_the_snapshot`: the new pair is durable, so `persist` logs the failed cleanup and returns `Ok`.
+- [ ] **Step 2: Implement per Q11.**
+- [ ] **Step 3: Measure** the install time of a 100 MB snapshot archive, and write it into the report and into the `log.rs` module doc if it exceeds the election timeout.
+- [ ] **Step 4: Gates, the 5× cluster run, and mutants.** Update this plan's Status line to done, with the R2d list.
+- [ ] **Step 5: Commit** `fix(raft): keep the log until a snapshot install is durable`.
