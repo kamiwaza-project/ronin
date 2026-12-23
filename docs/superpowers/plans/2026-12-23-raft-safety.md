@@ -147,7 +147,13 @@
 - **Q9. RPC limits.**
   - One `Arc<Semaphore>` of `RPC_READ_BUDGET = 256 MiB` per listener is shared by every `0x06` session (`SessionConfig::budget`).
   - Replies of `Ronin.Http` hold permits of a second `RPC_REPLY_BUDGET = 256 MiB` semaphore sized to the reply, through `Router::call_charged` and `Body::hold`.
+  - **No answer waits for room.** Permits are taken only if they are free at once:
+    - a `GET` without room is refused at once and its answer freed; a read is safe to repeat;
+    - any other method's answer is always sent, uncharged if there is no room, because its write is already committed and an error would invite a second one.
+    - A waiting answer would sit in memory outside the budget, and one stalled peer's answers would hold up everyone else's.
+    - Cost: more than 256 MiB of unread long-poll answers at once give some 500s.
   - The follower forwards GETs carrying `index` over a second pool, `blocking_pool`, so long-polls never take a stream from writes.
+  - `forward_pool` times a call out after `FORWARD_TIMEOUT = 90 s`: 30 s for the body, the commit, 30 s for the reply. `blocking_pool` keeps the long-poll timeout. A refused large request otherwise hangs its caller for that long, since kiyome-rpc ends the stream without a reset.
   - All values are provisional.
 - **Q10. Forwarded marker.**
   - `pub struct Forwarded;` is inserted into the request extensions by `Local::answer`. `forward::forwards` checks the extension, never a header.
