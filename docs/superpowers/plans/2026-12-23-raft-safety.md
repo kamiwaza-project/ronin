@@ -81,7 +81,11 @@
 - **Q1. Group ID.**
   - It is 16 bytes from `uuid::Uuid::new_v4().into_bytes()`. All zero means "unknown".
   - The file `<data_dir>/server/raft-group` holds 32 lowercase hex characters and a newline. It is written to a temporary file and renamed. `-dev` keeps the ID in memory only.
-  - **Who creates it:** the bootstrapper, before `initialize`. The leader of an initialized group with no ID (an R2a or R2b data dir) creates one on its next tick. Followers adopt it from the leader's next request.
+  - **Who creates it:** the bootstrapper, before `initialize`; followers adopt it from the leader's first request (Q2).
+  - **An initialized group with no ID** (an R2a or R2b data dir) gets one through the log, because two leaders in a row could otherwise create two different IDs.
+    - Its leader proposes a ronin-internal log entry carrying a new ID (`crates/ronin-server/src/raft/entry.rs`, applied in `machine.rs`).
+    - Applying it sets and persists the ID on every server that knows none. The first applied entry wins, and later ones are ignored.
+    - A leader takes its ID only from that apply, never from its own proposal.
 - **Q2. Wire.**
   - The dialer writes the 16 bytes right after `0x52`; the kiyome-raft frame follows unchanged.
   - The listener reads exactly 16 bytes within `REQUEST_DEADLINE`, then compares:
@@ -215,7 +219,7 @@
 **Files:**
 - Modify:
   - `crates/ronin-rpc/src/lib.rs`: `Group`, and `RpcConnector` writing the prefix;
-  - `crates/ronin-server/src/raft/log.rs`: load, persist, create and adopt;
+  - `crates/ronin-server/src/raft/log.rs`, `entry.rs`, `machine.rs`: load, persist, create and adopt, and the upgrade entry;
   - `crates/ronin-server/src/raft/listener.rs`: read and check the prefix;
   - `crates/ronin-gossip/src/lib.rs`: the `ronin_group` tag;
   - `crates/ronin/src/cluster.rs`: create at bootstrap and on upgrade; `eligible`;
@@ -238,6 +242,7 @@
   - `RaftLog::group(&self) -> &Group`;
   - `RaftLog::found_group(&self) -> io::Result<[u8; GROUP_LEN]>`, which creates and persists an ID if none is known and returns the current one;
   - `RaftLog::join_group(&self, id: [u8; GROUP_LEN]) -> io::Result<bool>`, which sets and persists;
+  - `RaftLog::propose_group(&self) -> BoxFuture<'_, Result<(), LogError>>`, which writes the Q1 log entry when the group is initialized and knows no ID;
   - `ServerTags.group: Option<String>`.
   - `serve_rpc`, `serve_raft`, `serve_raft_with` and `serve_rpc_with` take `log: Arc<RaftLog>` where they now take the openraft handle.
 
