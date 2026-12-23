@@ -37,6 +37,11 @@ pub const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 /// How long a session may sit without a stream before it is closed.
 pub const SESSION_IDLE: Duration = Duration::from_secs(90);
 
+/// How long a session reply may take to be written, flush and FIN
+/// included (provisional): a peer that stops reading must not pin reply
+/// buffers for ever.
+pub const REPLY_WRITE_DEADLINE: Duration = Duration::from_secs(30);
+
 /// Where the listener's lines go.
 pub type Lines = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -56,7 +61,7 @@ pub fn serve_rpc(
         listener,
         (raft, router),
         stop,
-        (REQUEST_DEADLINE, SESSION_IDLE),
+        (REQUEST_DEADLINE, SESSION_IDLE, REPLY_WRITE_DEADLINE),
         stderr,
     )
 }
@@ -80,11 +85,29 @@ pub fn serve_raft_with(
     deadline: Duration,
     lines: Lines,
 ) -> JoinHandle<()> {
-    serve_with(
+    serve_rpc_with(
         listener,
         (raft, Unrouted),
         stop,
         (deadline, deadline),
+        lines,
+    )
+}
+
+/// [`serve_rpc`] with `deadline` after the Raft byte and as a session's
+/// idle timeout, `write` for each session reply, reporting to `lines`.
+pub fn serve_rpc_with(
+    listener: TcpListener,
+    (raft, router): (Raft<TypeConfig>, impl Router),
+    stop: CancellationToken,
+    (deadline, write): (Duration, Duration),
+    lines: Lines,
+) -> JoinHandle<()> {
+    serve_with(
+        listener,
+        (raft, router),
+        stop,
+        (deadline, deadline, write),
         lines,
     )
 }
@@ -108,7 +131,7 @@ fn serve_with(
     listener: TcpListener,
     (raft, router): (Raft<TypeConfig>, impl Router),
     stop: CancellationToken,
-    (deadline, idle): (Duration, Duration),
+    (deadline, idle, write): (Duration, Duration, Duration),
     lines: Lines,
 ) -> JoinHandle<()> {
     let cfg = ListenerConfig {
@@ -128,6 +151,7 @@ fn serve_with(
             router,
             deadline,
             idle,
+            write,
             lines,
         },
         move |r| {
@@ -162,6 +186,7 @@ struct Serve<R> {
     router: R,
     deadline: Duration,
     idle: Duration,
+    write: Duration,
     lines: Lines,
 }
 
@@ -174,6 +199,7 @@ impl<R: Router> Handler<Route> for Serve<R> {
                     max_value: MAX_VALUE,
                     draining: Some(conn.draining),
                     idle_timeout: Some(self.idle),
+                    write_deadline: Some(self.write),
                     ..SessionConfig::default()
                 };
                 let served = serve_session(conn.io, conn.peer, self.router.clone(), cfg).await;

@@ -19,7 +19,7 @@ use kiyome_core::Env;
 use kiyome_raft::network::{Request, write_frame};
 use kiyome_raft::openraft::raft::VoteRequest;
 use kiyome_raft::openraft::{BasicNode, Raft, ServerState, Vote};
-use kiyome_rpc::{Pool, PoolConfig, Preamble, TokioNet};
+use kiyome_rpc::{Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
 use ronin_rpc::{METHOD_HTTP, RAFT_BYTE, SESSION_BYTE};
@@ -29,6 +29,7 @@ use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{Log, LogError};
 use ronin_server::raft::{
     Entry, LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft, serve_raft_with,
+    serve_rpc_with,
 };
 use ronin_server::snapshot::RestoreError;
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
@@ -552,6 +553,78 @@ async fn an_idle_session_is_closed() {
         .await
         .expect("closed when idle")
         .unwrap();
+}
+
+/// A session router that answers every call with a reply far over a yamux
+/// stream window (256 KiB).
+#[derive(Clone)]
+struct Big;
+
+impl Router for Big {
+    fn call(
+        &self,
+        _: String,
+        _: Vec<u8>,
+        _: std::net::SocketAddr,
+    ) -> impl Future<Output = Reply> + Send {
+        std::future::ready(Ok(vec![0; 1 << 20]))
+    }
+}
+
+// req: WIRE-004 (a session reply a peer does not read is cut at the write
+// deadline instead of being held for ever)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reply_the_peer_does_not_read_is_cut_at_the_write_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    let task = serve_rpc_with(
+        listener,
+        (s.raft().clone(), Big),
+        stop.clone(),
+        (Duration::from_secs(60), Duration::from_millis(300)),
+        Arc::new(|_| {}),
+    );
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    // The session byte, then a yamux data frame (SYN, stream 1) holding
+    // the header {Seq: 0, ServiceMethod: "A.B"} and a nil body.
+    let request = [
+        &[0x82, 0xa3][..],
+        b"Seq",
+        &[0x00, 0xad],
+        b"ServiceMethod",
+        &[0xa3],
+        b"A.B",
+        &[0xc0],
+    ]
+    .concat();
+    let mut frame = vec![SESSION_BYTE, 0, 0, 0, 1, 0, 0, 0, 1];
+    frame.extend(u32::try_from(request.len()).unwrap().to_be_bytes());
+    frame.extend(request);
+    client.write_all(&frame).await.unwrap();
+    // The client reads only now, after the reply stalled on the window:
+    // the stream must end in a reset (flag 8) rather than hang.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let reset = tokio::time::timeout(WAIT, async {
+        loop {
+            let mut head = [0u8; 12];
+            client.read_exact(&mut head).await.unwrap();
+            let length = u32::from_be_bytes(head[8..].try_into().unwrap()) as usize;
+            if head[1] == 0 {
+                let mut data = vec![0; length];
+                client.read_exact(&mut data).await.unwrap();
+            }
+            if u16::from_be_bytes([head[2], head[3]]) & 8 != 0 {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(reset.is_ok(), "the stalled reply is reset");
+    stop.cancel();
+    task.await.unwrap();
 }
 
 // req: WIRE-004 (a stopping listener closes an idle session at once
