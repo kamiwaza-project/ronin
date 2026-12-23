@@ -1000,7 +1000,7 @@ async fn an_unknown_rpc_method_is_refused() {
     assert!(matches!(garbled, CallError::Remote(_)), "{garbled}");
     let req = HttpRequest {
         method: "GET".into(),
-        path_and_query: "/v1/status/leader".into(),
+        path_and_query: "/v1/jobs".into(),
         ..HttpRequest::default()
     };
     let reply = pool
@@ -1009,7 +1009,7 @@ async fn an_unknown_rpc_method_is_refused() {
         .unwrap();
     let answer: HttpResponse = ronin_rpc::decode(&reply).unwrap();
     assert_eq!(answer.status, 200);
-    assert_eq!(answer.body, format!("\"{addr}\"").into_bytes());
+    assert_eq!(answer.body, b"[]");
     // The session reads requests above kiyome-rpc's 4 MiB default.
     let large = HttpRequest {
         method: "PUT".into(),

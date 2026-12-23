@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::Request;
 use common::{bytes, get, text};
-use ronin_http::forward::{HEADER_FORWARDED, Local};
+use ronin_http::forward::{ERR_NOT_FORWARDED, HEADER_FORWARDED, Local};
 use ronin_http::{Api, Forwarder, router};
 use ronin_rpc::{ERR_TIMED_OUT, ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE};
 use ronin_server::worker::BoxFuture;
@@ -291,4 +291,62 @@ async fn the_leader_answers_a_forwarded_request() {
         .await;
     assert_eq!(bad.status, 400);
     assert_eq!(String::from_utf8(bad.body).unwrap(), "invalid HTTP method");
+}
+
+/// A forwarded `GET path`.
+fn get_req(path: &str) -> HttpRequest {
+    HttpRequest {
+        method: "GET".into(),
+        path_and_query: path.into(),
+        ..HttpRequest::default()
+    }
+}
+
+// req: WIRE-004 (the leader refuses a forwarded request to a path each
+// server answers itself: an endless event stream is never started)
+#[tokio::test]
+async fn the_leader_refuses_local_only_paths() {
+    let local = Local::new(common::api(&StateStore::new()));
+    for path in [
+        "/v1/event/stream",
+        "/v1/operator/snapshot",
+        "/v1/agent/self",
+        "/v1/status/leader",
+        "/ui/",
+    ] {
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            local.clone().answer(get_req(path)),
+        )
+        .await
+        .expect("answered at once");
+        assert_eq!(answer.status, 400, "{path}");
+        assert_eq!(answer.body, ERR_NOT_FORWARDED.as_bytes(), "{path}");
+    }
+}
+
+// req: WIRE-004 (the leader reads its answer to a forwarded request up to
+// 16 MiB: a larger one is the 500 `forwarded request exceeds 16 MiB`)
+#[tokio::test]
+async fn the_leaders_answer_over_16_mib_is_refused() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_job(ronin_structs::Job {
+        id: "big".into(),
+        name: "big".into(),
+        namespace: "default".into(),
+        r#type: "service".into(),
+        meta: Some(
+            [("k".to_owned(), "x".repeat(MAX_VALUE))]
+                .into_iter()
+                .collect(),
+        ),
+        ..Default::default()
+    });
+    txn.commit();
+    let answer = Local::new(common::api(&store))
+        .answer(get_req("/v1/job/big"))
+        .await;
+    assert_eq!(answer.status, 500);
+    assert_eq!(answer.body, ERR_TOO_LARGE.as_bytes());
 }

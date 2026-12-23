@@ -34,6 +34,8 @@ use crate::{Api, router};
 
 /// Marks a forwarded request: the server it reaches answers it itself.
 pub const HEADER_FORWARDED: &str = "x-ronin-forwarded";
+/// A forwarded request to a path each server answers itself (provisional).
+pub const ERR_NOT_FORWARDED: &str = "this path is answered by each server, not forwarded";
 
 /// The paths this server answers itself.
 const LOCAL: [&str; 4] = [
@@ -45,16 +47,19 @@ const LOCAL: [&str; 4] = [
 /// The prefixes of the paths this server answers itself.
 const LOCAL_PREFIXES: [&str; 2] = ["/v1/agent/", "/v1/status/"];
 
+/// Whether each server answers `path` itself: it is outside `/v1/` or one
+/// of [`LOCAL`] and [`LOCAL_PREFIXES`].
+fn local_only(path: &str) -> bool {
+    !path.starts_with("/v1/")
+        || LOCAL.contains(&path)
+        || LOCAL_PREFIXES.iter().any(|p| path.starts_with(p))
+}
+
 /// Whether `request` goes to the leader, if there is one (module docs).
 fn forwards(request: &Request) -> bool {
-    let path = request.uri().path();
     let stale = query_value(request.uri().query(), "stale")
         .is_some_and(|v| v.is_empty() || !matches!(go_bool("stale", v), Ok(false)));
-    path.starts_with("/v1/")
-        && !LOCAL.contains(&path)
-        && !LOCAL_PREFIXES.iter().any(|p| path.starts_with(p))
-        && !stale
-        && !request.headers().contains_key(HEADER_FORWARDED)
+    !local_only(request.uri().path()) && !stale && !request.headers().contains_key(HEADER_FORWARDED)
 }
 
 /// Hands a request to the leader when this server does not lead (module
@@ -136,7 +141,10 @@ impl Local {
     }
 
     /// The routes' answer to `req`, which is marked forwarded so that it is
-    /// never forwarded again; a 400 when it is no HTTP request.
+    /// never forwarded again. A request that is no HTTP request, or that
+    /// names a path each server answers itself, is a 400 (an event stream
+    /// would never end); an answer over [`MAX_VALUE`] is the 500
+    /// [`ERR_TOO_LARGE`], read no further than that.
     pub async fn answer(self, req: HttpRequest) -> HttpResponse {
         let builder = axum::http::Request::builder()
             .method(req.method.as_str())
@@ -147,14 +155,11 @@ impl Local {
             .fold(builder, |b, (k, v)| b.header(k, v))
             .body(Body::from(req.body));
         let mut request = match built {
-            Ok(request) => request,
-            Err(e) => {
-                return HttpResponse {
-                    status: 400,
-                    headers: Vec::new(),
-                    body: e.to_string().into_bytes(),
-                };
+            Ok(request) if local_only(request.uri().path()) => {
+                return plain(400, ERR_NOT_FORWARDED);
             }
+            Ok(request) => request,
+            Err(e) => return plain(400, &e.to_string()),
         };
         request.headers_mut().insert(
             HeaderName::from_static(HEADER_FORWARDED),
@@ -162,12 +167,22 @@ impl Local {
         );
         let Ok(response) = self.0.oneshot(request).await;
         let (parts, body) = response.into_parts();
-        // Answers are built in memory, so reading them back cannot fail.
-        let body = to_bytes(body, usize::MAX).await.unwrap_or_default();
+        let Ok(body) = to_bytes(body, MAX_VALUE).await else {
+            return plain(500, ERR_TOO_LARGE);
+        };
         HttpResponse {
             status: parts.status.as_u16(),
             headers: pairs(&parts.headers),
             body: body.to_vec(),
         }
+    }
+}
+
+/// An answer of `status` with the text `body`.
+fn plain(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
     }
 }
