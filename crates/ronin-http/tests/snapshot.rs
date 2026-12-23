@@ -139,6 +139,59 @@ async fn the_save_names_the_cluster() {
     assert_eq!(meta.configuration.servers[0].suffrage, 0);
 }
 
+/// A follower: its leader row carries no term (`LastTerm` is the leader's
+/// replication view), while Raft's numbers know the current term.
+#[derive(Debug)]
+struct Follower(ronin_http::StaticCluster);
+
+impl ronin_http::ClusterStatus for Follower {
+    fn leader(&self) -> String {
+        self.0.leader()
+    }
+    fn peers(&self) -> Vec<String> {
+        self.0.peers()
+    }
+    fn servers(&self) -> Vec<ronin_http::RaftServer> {
+        self.0.servers()
+    }
+    fn raft_stats(&self) -> ronin_server::worker::BoxFuture<'_, Option<ronin_http::RaftStats>> {
+        Box::pin(async {
+            Some(ronin_http::RaftStats {
+                state: "Follower".into(),
+                term: 9,
+                last_log_index: 0,
+                last_log_term: 0,
+                commit_index: 0,
+                applied_index: 0,
+                num_peers: 1,
+                latest_configuration: String::new(),
+            })
+        })
+    }
+}
+
+// req: SNAP-002 (a snapshot saved through a follower carries Raft's
+// current term, not the leader row's)
+#[tokio::test]
+async fn the_save_through_a_follower_carries_the_current_term() {
+    let (base, _log) = common::writable_api_with_pools();
+    let api = ronin_http::Api {
+        cluster: std::sync::Arc::new(Follower(ronin_http::StaticCluster {
+            servers: vec![ronin_http::RaftServer {
+                id: "a".into(),
+                leader: true,
+                voter: true,
+                term: 0,
+                ..ronin_http::RaftServer::default()
+            }],
+            ..ronin_http::StaticCluster::default()
+        })),
+        ..base
+    };
+    let bytes = common::bytes(common::get(api, SNAPSHOT).await).await;
+    assert_eq!(read_archive(bytes.as_slice()).unwrap().meta.term, 9);
+}
+
 /// The steps of `snapshot.toml`, in order.
 fn scenario_steps() -> Vec<toml::Value> {
     let text = std::fs::read_to_string(concat!(

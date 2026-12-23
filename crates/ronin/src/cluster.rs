@@ -180,7 +180,9 @@ pub fn plan_reconcile(
     let reachable = candidates
         .iter()
         .filter(|c| voters.contains(&c.0) && !moved(c))
-        .count();
+        .map(|(id, _)| *id)
+        .collect::<BTreeSet<_>>()
+        .len();
     // A moved leader still leads the old configuration: only the new one,
     // without it, needs a majority of the others.
     // shortcut: only a single-voter group keeps its stale own address, until a second
@@ -286,11 +288,14 @@ pub const LEARNER_GIVE_UP: Duration = Duration::from_secs(300);
 
 /// The members leader `me` removes as dead under `cfg` (plan Q12), from
 /// their `checks`; none with `CleanupDeadServers` off, never `me`, never
-/// one this tick's reconcile `touched` ([`Reconcile::ids`]). A voter goes when its gossip status is `failed` and it has been
-/// unhealthy for longer than `ServerStabilizationTime`, only while the
-/// voters left are at least `max(MinQuorum, 1)` and a majority of them is
-/// healthy. A learner goes when it `left` or `failed`, or has been
-/// unhealthy for longer than [`LEARNER_GIVE_UP`].
+/// one this tick's reconcile `touched` ([`Reconcile::ids`]). A voter goes
+/// when its gossip status is `failed` and it has been unhealthy for longer
+/// than `ServerStabilizationTime`, only while the voters left are at least
+/// `max(MinQuorum, 1)` and a majority of the current voters, the dead one
+/// included, is healthy: Raft's joint configuration must commit in the old
+/// set too. Each removal counts the voters the earlier ones left. A
+/// learner goes when it `left` or `failed`, or has been unhealthy for
+/// longer than [`LEARNER_GIVE_UP`].
 #[must_use]
 pub fn plan_cleanup(
     checks: &[Check],
@@ -307,7 +312,15 @@ pub fn plan_cleanup(
     let removable = checks
         .iter()
         .filter(|c| c.node != me && !touched.contains(&c.node));
-    let mut voters: Vec<&Check> = checks.iter().filter(|c| c.server.voter).collect();
+    let voters_where = |f: fn(&Check) -> bool| -> BTreeSet<u64> {
+        checks
+            .iter()
+            .filter(|c| c.server.voter && f(c))
+            .map(|c| c.node)
+            .collect()
+    };
+    let mut voters = voters_where(|_| true);
+    let healthy = voters_where(|c| c.server.healthy);
     let mut gone = Vec::new();
     for c in removable {
         let status = c.server.serf_status.as_str();
@@ -320,14 +333,10 @@ pub fn plan_cleanup(
         if status != "failed" || c.unhealthy_for <= stabilization {
             continue;
         }
-        let rest: Vec<&Check> = voters
-            .iter()
-            .copied()
-            .filter(|v| v.node != c.node)
-            .collect();
-        let healthy = rest.iter().filter(|v| v.server.healthy).count();
-        if rest.len() >= floor && healthy * 2 > rest.len() {
-            voters = rest;
+        // The joint configuration must commit in the current voters too.
+        let up = voters.intersection(&healthy).count();
+        if voters.len() > floor && up * 2 > voters.len() {
+            voters.remove(&c.node);
             gone.push(c.node);
         }
     }

@@ -47,10 +47,12 @@ const CONFIGURATION_INDEX: u64 = 1;
 pub async fn save(State(api): State<Api>) -> Result<Response, ApiError> {
     let state = api.log.reader().snapshot();
     let servers = api.cluster.servers();
-    let term = servers
-        .iter()
-        .find(|s| s.leader)
-        .map_or(1, |s| s.term.max(1));
+    // Raft's current term; the leader row's only without Raft's numbers.
+    let term = match api.cluster.raft_stats().await {
+        Some(raft) => raft.term,
+        None => servers.iter().find(|s| s.leader).map_or(1, |s| s.term),
+    }
+    .max(1);
     let configuration = Configuration {
         servers: servers
             .iter()

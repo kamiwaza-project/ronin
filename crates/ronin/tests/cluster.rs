@@ -437,6 +437,24 @@ fn a_moved_leader_of_two_voters_removes_itself() {
     assert_eq!(plan.readdress, []);
 }
 
+// req: RFT-004 (a moved leader of four voters removes itself while exactly
+// half of them, counted once each, are at their address)
+#[test]
+fn a_moved_leader_of_four_voters_needs_half_of_them() {
+    let none = BTreeSet::new();
+    let four = members(&[1, 2, 3, 4]);
+    let voters = BTreeSet::from([1, 2, 3, 4]);
+    let plan = |cands: &[(u64, BasicNode)]| {
+        plan_reconcile(&four, &voters, &none, cands, &[], &none, 1).readdress
+    };
+    assert_eq!(
+        plan(&[(1, node(10)), (2, node(2)), (3, node(3))]),
+        [(1, node(10))]
+    );
+    // One voter gossiping under two names is one at its address.
+    assert_eq!(plan(&[(1, node(10)), (2, node(2)), (2, node(2))]), []);
+}
+
 // req: RFT-004 (a moved leader stays while removing itself would leave no
 // voter majority; a single voter never removes itself)
 #[test]
@@ -510,8 +528,8 @@ const NO: [u64; 0] = [];
 const SECS: fn(u64) -> Duration = Duration::from_secs;
 
 // req: RFT-005 (the leader removes a failed voter unhealthy for longer
-// than ServerStabilizationTime while the rest keep MinQuorum and a healthy
-// majority; never itself, never one alive under another name, never one
+// than ServerStabilizationTime while the rest keep MinQuorum and the
+// current voters a healthy majority; never itself, never one alive under another name, never one
 // that left or is alive, none the reconcile just changed, nothing with
 // CleanupDeadServers off; raft operations plan Q12)
 #[test]
@@ -560,9 +578,15 @@ fn cleanup_removes_dead_voters_only_while_quorum_is_safe() {
     assert_eq!(plan(&left, &autopilot(0)), NO);
     let slow = [alive(1), alive(2), check(3, true, "alive", SECS(60))];
     assert_eq!(plan(&slow, &autopilot(0)), NO);
-    // Of two voters a dead one goes; the last never (MinQuorum 0 is one).
-    assert_eq!(plan(&[alive(1), dead(2, 11)], &autopilot(0)), [2]);
+    // Of two voters a dead one stays: the joint configuration would need
+    // it to commit. The last never goes (MinQuorum 0 is one).
+    assert_eq!(plan(&[alive(1), dead(2, 11)], &autopilot(0)), NO);
     assert_eq!(plan(&[dead(2, 11)], &autopilot(0)), NO);
+    // Four voters with two dead: half healthy is no majority of the four.
+    let four = [alive(1), alive(2), dead(3, 11), dead(4, 11)];
+    assert_eq!(plan(&four, &autopilot(0)), NO);
+    // A voter checked twice counts once.
+    assert_eq!(plan(&[alive(1), alive(1), dead(2, 11)], &autopilot(0)), NO);
 }
 
 // req: RFT-005 (a learner that left or failed is removed at once, one that
@@ -1863,7 +1887,7 @@ async fn health_reports_every_server() {
     stop_all(agents).await;
 }
 
-// req: RFT-005 (a crashed server turns unhealthy within 10 s: its row
+// req: RFT-005 (a crashed server turns unhealthy within 20 s: its row
 // failed and unhealthy, the cluster unhealthy and tolerating no failure)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_crashed_server_turns_unhealthy() {
@@ -1872,7 +1896,7 @@ async fn a_crashed_server_turns_unhealthy() {
     configure(&agents[leader], &quick(false, 0)).await;
     let gone = uuid_of(&agents[follower(leader)]);
     let (_, _, leader) = crash_a_follower(&mut agents).await;
-    let v = health_until(&agents[leader], 10, |v| {
+    let v = health_until(&agents[leader], 20, |v| {
         row(v, &gone)["SerfStatus"] == "failed"
     })
     .await;

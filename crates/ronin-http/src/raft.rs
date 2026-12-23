@@ -272,7 +272,7 @@ impl RaftCluster {
             last_log_term: last_log.map_or(0, |id| id.leader_id.term),
             // A stopped Raft has no state to ask: what it applied was
             // committed.
-            commit_index: committed.unwrap_or(applied),
+            commit_index: committed.map_or(applied, |c| c.max(applied)),
             applied_index: applied,
             num_peers: servers
                 .iter()
@@ -500,6 +500,8 @@ pub async fn transfer_leadership(
     let noop = leader.id == target.id;
     if !noop {
         let control = control.ok_or_else(|| ApiError::Refused(NEEDS_RAFT.into()))?;
+        // The refusal and the timeout texts are ronin's own (provisional,
+        // plan Q7).
         if !target.voter {
             return Err(ApiError::Refused(format!(
                 "server {} is not a voter",

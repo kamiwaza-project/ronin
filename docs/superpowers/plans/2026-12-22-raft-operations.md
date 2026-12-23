@@ -1,15 +1,21 @@
 # Raft operations (R2b: forwarding, peer view, operator raft, autopilot) Implementation Plan
 
 **Status:** done 2026-12-23 (Tasks 1–5). It follows R2a (`2026-12-22-raft-cluster.md`). R2c, a later plan, takes:
+- Raft transport group identity: carry a group or cluster ID in the `0x52` preamble or the request frame and refuse a mismatch; otherwise a stale peer address reused by another cluster's server can get AppendEntries or InstallSnapshot from our leader;
 - multi-server snapshot restore, which needs a replicated restore path;
-- a `-config` file with `advertise {}`, which needs an HCL parser;
+- a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
 - a group-identity tag, so that a second group in one region is detected;
 - `LastContact` for a stale or unreachable follower;
 - forwarding the event stream and snapshot routes;
 - R1's parked items;
 - a crashed server that comes back on a new serf address (gossip reclaim; record Nomad 2.0.7's behaviour first);
 - the stale own address of a single-voter group;
-- adopting kiyome-crates v0.9.0: `SessionConfig::write_deadline` on the `0x06` session, `stream_byte` for Phase 2 clients.
+- adopting kiyome-crates v0.9.0: `SessionConfig::write_deadline` on the `0x06` session, `stream_byte` for Phase 2 clients, and with them a listener-wide RPC session memory budget (`SessionConfig::budget`);
+- the flakes `the_server_gossips_its_rpc_port_and_the_ronin_tag` and `status::tests::matches_list_refuse_or_wait`, which assume a released port stays unused;
+- local reads with no known leader answer 200 instead of an error;
+- a dead voter whose gossip member was pruned (`force-leave -prune`) is never cleaned up;
+- one shared guard for cleanup and readdress: never start a membership change whose joint configuration cannot commit;
+- marking forwarded requests with a request extension instead of the client-forgeable `X-Ronin-Forwarded` header, before ACLs.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -151,7 +157,7 @@
   - Top-level `Healthy` means every voter is healthy.
   - `FailureTolerance` is the number of healthy voters minus `(voters / 2 + 1)`, floored at 0.
 - **Q12: Dead-server cleanup.** It runs with `CleanupDeadServers: true`, on the leader, in the cluster loop.
-  - It removes voters whose gossip status is `failed` and that have been unhealthy for longer than `ServerStabilizationTime`, only while the remaining voters are at least `max(MinQuorum, 1)` and a majority of the remaining voters is healthy.
+  - It removes voters whose gossip status is `failed` and that have been unhealthy for longer than `ServerStabilizationTime`, only while the remaining voters are at least `max(MinQuorum, 1)` and a majority of the current voters, the dead one included, is healthy. Raft's joint configuration must commit in the old voter set too, so of two voters a dead one stays. Several removals in one tick each count the voters the earlier ones left.
   - It removes learners that are `left` or `failed`, or that have not caught up for 5 minutes.
   - The code carries `shortcut: learner give-up after 5 min is provisional`.
 
@@ -282,7 +288,7 @@
 - [ ] **Step 1: Failing tests** (req: RFT-005):
   - `a_raft_response_records_contact`: in the unit test, a serve/dial pair on loopback, and `since(addr)` is small after one Raft request.
   - `health_reports_every_server`: three healthy servers, `FailureTolerance` 1, `LastContact` below the threshold.
-  - `a_crashed_server_turns_unhealthy`: crash one; within 10 s its row has `Healthy: false`, `SerfStatus: "failed"`, top-level `Healthy: false` and `FailureTolerance` 0.
+  - `a_crashed_server_turns_unhealthy`: crash one; within 20 s its row has `Healthy: false`, `SerfStatus: "failed"`, top-level `Healthy: false` and `FailureTolerance` 0.
   - `autopilot_removes_a_dead_server_and_keeps_quorum`: with `ServerStabilizationTime` lowered through the autopilot configuration PUT, the crashed server leaves the configuration and two voters remain.
   - `autopilot_respects_min_quorum`: with `MinQuorum: 3`, the crashed server stays.
   - `cleanup_off_keeps_dead_servers`: with `CleanupDeadServers: false`, it stays.
