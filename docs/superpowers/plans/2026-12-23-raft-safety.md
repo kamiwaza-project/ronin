@@ -106,6 +106,7 @@
   - Tag `ronin_group=<32 hex>`, announced once the ID is known (with `ronin_raft`).
   - `eligible` also requires: the candidate's group is unknown, or ours is unknown, or they are equal.
   - While our own ID is unknown, a leader adds no server that gossips a `ronin_group` and is not a member yet. Otherwise it could add another group's server and then take that group's ID (Q1).
+  - Task 5 replaces that rule with a stricter one: a leader adds a non-member only if it gossips our known `ronin_group`, or gossips neither `ronin_group` nor `ronin_raft`, which means it has no Raft log yet. Any other server already belongs to some group, named or not. It is skipped and warned about once: `cluster: not adding server <name>: it already belongs to a Raft group`.
   - A server of another group is warned about once: `cluster: ignoring server <name>: Raft group <hex> is not ours`.
 - **Q4. The guard.**
   - `up` = `me` plus every voter whose autopilot health is healthy, from the same rows `RaftCluster::checks` uses. IDs are distinct.
@@ -297,6 +298,9 @@
     - a promotion where the new voter is down fails.
   - `a_left_voter_of_two_starts_no_change`: the reconcile plan is empty, and the cluster test sees `tend` keep announcing.
   - `readdress_skips_an_id_at_two_addresses`.
+  - `only_our_group_or_a_fresh_server_is_added`: a pure test over our group known or unknown, and a candidate that is fresh, of our group, of another group, or with `ronin_raft` but no group. It replaces the `withhold_grouped` filter.
+  - `a_leader_without_an_id_adds_no_grouped_server` also adds an ungrouped fresh server and waits until it is a member, which proves that reconcile ran.
+  - `a_group_without_quorum_queues_one_group_entry`: `propose_group` runs under `CHANGE_TIMEOUT` like a membership change, and a retry does not append another entry while one is pending.
   - `a_pruned_dead_voter_is_cleaned_up`: cluster test; crash a server, `force-leave -prune` it, and it leaves the configuration.
   - `remove_peer_without_a_healthy_majority_is_refused`: 500 with the Q5 text.
   - `a_stuck_change_does_not_stall_reconcile`: unit test with a change that never resolves; the loop moves on after `CHANGE_TIMEOUT`.
