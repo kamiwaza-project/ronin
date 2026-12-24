@@ -22,7 +22,8 @@
 //! **Target.** A request names the server it is for. One for another ID, as
 //! a leader sends that dials a server replaced at its address, is closed
 //! unanswered, and `frame for another node` is reported once per peer IP: a
-//! leader repeats it with every heartbeat.
+//! leader repeats it with every heartbeat. "Once" holds for 1024
+//! refusals.
 //!
 //! Each `AppendEntries` and each snapshot chunk whose vote this server accepts
 //! is noted in the log's [`Heard`]: the leader's last contact (raft safety
@@ -103,6 +104,13 @@ impl Default for RpcLimits {
 
 /// How kiyome-raft refuses a request for another server.
 const OTHER_NODE: &str = "frame for another node";
+
+/// A peer IP refused, and why.
+type Refusal = (IpAddr, &'static str);
+
+/// How many refusals a listener remembers; one more, and it forgets them all
+/// and reports each again (provisional).
+const REFUSALS: usize = 1024;
 
 /// Where the listener's lines go.
 pub type Lines = Arc<dyn Fn(String) + Send + Sync>;
@@ -228,7 +236,7 @@ struct Serve<R> {
     node: u64,
     /// The peer IPs refused for another group or [`OTHER_NODE`]: reported
     /// once each.
-    refused: Arc<Mutex<HashSet<(IpAddr, &'static str)>>>,
+    refused: Arc<Mutex<HashSet<Refusal>>>,
     router: R,
     limits: RpcLimits,
     /// The read budget every session shares.
@@ -283,7 +291,7 @@ impl<R> Serve<R> {
     /// Whether `peer`'s IP is refused for `why` for the first time.
     fn first(&self, peer: SocketAddr, why: &'static str) -> bool {
         let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        refused.insert((peer.ip(), why))
+        note(&mut refused, (peer.ip(), why))
     }
 
     /// Reads `peer`'s group, then answers its Raft request on `io` unless
@@ -345,6 +353,15 @@ impl<R> Serve<R> {
     }
 }
 
+/// Notes `refusal` in `refused`, forgetting all others when that is full;
+/// whether it is new there.
+fn note(refused: &mut HashSet<Refusal>, refusal: Refusal) -> bool {
+    if refused.len() >= REFUSALS && !refused.contains(&refusal) {
+        refused.clear();
+    }
+    refused.insert(refusal)
+}
+
 /// Whether server `me` with `vote` follows a leader other than itself that
 /// `members` holds. Node IDs come from agent UUIDs, so another group's
 /// leader is no member unless its log replaced ours.
@@ -378,6 +395,23 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
+
+    // req: WIRE-005 (a listener remembers the refusals of 1024 peers: one
+    // more forgets them all, so peers with ever new addresses cost no memory)
+    #[test]
+    fn refusals_are_remembered_for_1024_peers() {
+        let mut refused = HashSet::new();
+        let peer = |n: u32| (IpAddr::from((n + 1).to_be_bytes()), "group");
+        for n in 0..1024 {
+            assert!(note(&mut refused, peer(n)), "{n}");
+        }
+        // The set is full: a peer in it is still known.
+        assert!(!note(&mut refused, peer(0)));
+        assert_eq!(refused.len(), 1024);
+        assert!(note(&mut refused, peer(1024)));
+        assert_eq!(refused, HashSet::from([peer(1024)]));
+        assert!(note(&mut refused, peer(0)), "reported again");
+    }
 
     // req: RFT-002 (raft safety Q2: a group is adopted only from an
     // elected leader in this server's membership, a learner too, and never
