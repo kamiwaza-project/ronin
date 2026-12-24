@@ -5,8 +5,11 @@
 //! leader through the [`Forwarder`] when all of these hold:
 //!
 //! - a route takes its path and method: [`forward`] sits on the routes, so
-//!   an unknown path, a refused method and a redirect are answered here and
-//!   at once (recorded: `fixtures/api/probes/no-leader-paths.json`);
+//!   an unknown path, a refused method and the redirect of a bare prefix
+//!   (`/v1/job`) are answered here and at once (recorded:
+//!   `fixtures/api/probes/no-leader-paths.json`). The 307 for a `//` in a
+//!   variable's path (`/v1/var/a//b`) is a handler's answer, so that request
+//!   is forwarded and needs a leader;
 //! - it is no stale read: a `GET` or `HEAD` with `stale` present and no Go
 //!   false (`?stale` alone is a stale read); a stale write is forwarded;
 //! - it is none of `/v1/agent/*`, `/v1/status/*`, `/v1/event/stream`,

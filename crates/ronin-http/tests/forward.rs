@@ -577,6 +577,67 @@ fn get_req(path: &str) -> HttpRequest {
     }
 }
 
+// req: WIRE-004, API-003 (a job ID with a `/` or a space survives the
+// forwarding: the leader reads the job the client named)
+#[tokio::test]
+async fn a_forwarded_job_path_reaches_the_job_it_names() {
+    let mut store = StateStore::new();
+    let mut txn = store.txn(5).unwrap();
+    for id in ["a", "a/b", "a b"] {
+        let job = ronin_structs::Job {
+            id: id.into(),
+            name: id.into(),
+            namespace: "default".into(),
+            r#type: "service".into(),
+            ..Default::default()
+        };
+        txn.upsert_job(job.clone());
+        txn.upsert_job_version(job);
+    }
+    txn.commit();
+    let leader = Local::new(common::api(&store));
+    for (asked, sent, job, id) in [
+        (
+            "/v1/job/a/b/versions",
+            "/v1/job/a%2Fb/versions",
+            "/Versions/0/ID",
+            "a/b",
+        ),
+        ("/v1/job/a%2Fb", "/v1/job/a%2Fb", "/ID", "a/b"),
+        ("/v1/job/a%20b", "/v1/job/a%20b", "/ID", "a b"),
+    ] {
+        let f = leader_answers(Ok(ok(b"forwarded")));
+        assert_eq!(text(get(api_with(&f), asked).await).await, "forwarded");
+        let req = f.seen.lock().unwrap().remove(0);
+        assert_eq!(req.path_and_query, sent, "{asked}");
+        let answer = leader.clone().answer(req).await;
+        assert_eq!(answer.status, 200, "{asked}");
+        let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(body.pointer(job).unwrap(), id, "{asked}");
+    }
+}
+
+// req: API-003, WIRE-004 (a forwarded request that no route takes is
+// answered at once, also by a server without a leader)
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_request_no_route_takes_does_not_wait() {
+    for (method, path, status, body) in [
+        ("GET", "/v1/nope", 404, ""),
+        ("DELETE", "/v1/jobs", 405, "Invalid method"),
+    ] {
+        let (_f, api) = leaderless();
+        let started = tokio::time::Instant::now();
+        let req = HttpRequest {
+            method: method.into(),
+            ..get_req(path)
+        };
+        let answer = Local::new(api).answer(req).await;
+        assert_eq!(started.elapsed(), Duration::ZERO, "{path}");
+        assert_eq!(answer.status, status, "{path}");
+        assert_eq!(String::from_utf8(answer.body).unwrap(), body, "{path}");
+    }
+}
+
 // req: WIRE-004 (the leader refuses a forwarded request to a path each
 // server answers itself: an endless event stream is never started)
 #[tokio::test]

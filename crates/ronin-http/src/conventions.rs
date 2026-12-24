@@ -5,7 +5,8 @@
 //! and marks every answer `Vary: Accept-Encoding`; [`protocol_and_methods`],
 //! on matched paths only, names the HTTP version in `X-Nomad-Protocol` and
 //! refuses `HEAD` and any method the path does not take with
-//! [`INVALID_METHOD`] (an unknown path is axum's empty 404 without it);
+//! [`INVALID_METHOD`] (an unknown path is axum's empty 404 without it, and
+//! [`bare_method_not_allowed`] does not name the version either);
 //! [`pretty`] formats a JSON body with a 4-space indent and a trailing
 //! newline, keeping its key order. The middlewares buffer whole bodies.
 //! Formatting and compressing run on tokio's blocking pool, so a large
@@ -387,13 +388,13 @@ pub fn protocol_value(version: Version) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("HTTP/1.1"))
 }
 
-/// On a matched path (a route layer): adds [`HEADER_PROTOCOL`] and refuses
-/// `HEAD` (which axum would answer from `GET`) and every method the path
-/// does not take with [`invalid_method`] (Q53, Q54; recorded steps
-/// `head-*`, `options-jobs`, `method-refused*`). hyper drops a HEAD
-/// answer's body and keeps its length. A refused method keeps the `Vary`
-/// lines the path's own layers set (the variables routes' `Origin`,
-/// recorded `list-delete`).
+/// On a matched path (a route layer): adds [`HEADER_PROTOCOL`] to every
+/// answer but [`bare_method_not_allowed`], and refuses `HEAD` (which axum
+/// would answer from `GET`) and every method the path does not take with
+/// [`invalid_method`] (Q53, Q54; recorded steps `head-*`, `options-jobs`,
+/// `method-refused*`). hyper drops a HEAD answer's body and keeps its
+/// length. A refused method keeps the `Vary` lines the path's own layers set
+/// (the variables routes' `Origin`, recorded `list-delete`).
 pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
     let protocol = protocol_value(request.version());
     let mut response = if request.method() == Method::HEAD {
