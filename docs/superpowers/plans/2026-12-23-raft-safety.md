@@ -1,6 +1,7 @@
 # Raft safety (R2c: group identity, membership guard, forwarding semantics, RPC limits) Implementation Plan
 
 **Status:** Tasks 1 to 7 done, final review open (2026-12-24). It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
+- first: a follower gets no heartbeat while a snapshot is on its way to it (openraft 0.9.26), so in a group without commits it calls an election after 450 to 600 ms and the transfer starts over, possibly for ever. The fix belongs in kiyome-raft; ronin reconsiders its Raft timeouts (heartbeat 50 ms, election 150 to 300 ms) at the same time;
 - multi-server snapshot restore, which needs a replicated restore path;
 - a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
 - forwarding the event stream and snapshot routes;
@@ -89,7 +90,9 @@
     - A leader takes its ID from that apply, never from its own proposal.
     - Before it proposes, a leader with no ID looks at the `ronin_group` tags of the servers in its own membership. If an alive one gossips an ID, it takes that one: its group already has an ID that this server lost.
     - It proposes only once gossip has shown every other member and none carries an ID. Until then it waits, and the group runs without an ID, as before this plan. A restarted leader that proposed at once split its group for good.
-  - **The file counts only with an initialized Raft log.** A server whose log store holds no vote, no entry and no purge mark ignores a `raft-group` file at open, and a bootstrapper always draws a new ID. Otherwise a server that lost only `raft.db` and bootstraps would found a new group under the live cluster's ID.
+  - **The file counts only with an initialized Raft log.**
+    - `raft-group` present, `raft.db` missing: the server lost its log and does not start (`LostLog`). A crash cannot cause this, because `raft.db` is created and synced first. Such a server would keep its old ID but forget its vote and the entries it confirmed.
+    - `raft.db` present but holding no vote, no entry and no purge mark: a bootstrap crashed before `initialize`. The file is deleted at open and the directory synced; otherwise the old ID would count again as soon as a vote is stored. A bootstrapper always draws a new ID.
   - **A failed store** leaves the ID in memory, marked as not stored. Every tick retries the write until it succeeds. The failure is logged once, not per attempt.
 - **Q2. Wire.**
   - The dialer writes the 16 bytes right after `0x52`; the kiyome-raft frame follows unchanged.
@@ -366,9 +369,10 @@ Pins kiyome-crates v0.10.1 (v0.10.0 plus an additive change to kiyome-snapshot).
   - `a_request_for_another_node_id_is_not_answered` (req: RFT-002): a vote sent through `RpcConnector` to a target ID the server does not have gets no reply, and the server's vote and log are unchanged.
   - `a_follower_replaced_at_its_address_leaves_the_leader_running` (cluster test, req: RFT-002): the leader has replicated to a follower that is crashed and comes back with an empty data directory at the same address, without a leadership transfer. The leader stays leader, commits a write, and the group ends with three voters. On v0.9.1 the new server answers for the old ID with an empty log, and openraft panics in the leader (`follower log reversion is not allowed`). The checked target ID must prevent that; the openraft feature `loosen-follower-log-revert` stays off, because it would accept a voter that forgot its log.
   - `a_snapshot_without_its_log_is_refused` (req: RFT-002): `raft.db` is deleted, the snapshots and `raft-group` stay. `RaftLog::open` fails with a clear text. Otherwise the server starts from the snapshot's membership, which can name it as the only voter: it leads under the right group ID and acknowledges writes beside the live group.
-  - `a_group_file_without_its_log_is_ignored` (req: RFT-002, Q1): only `raft-group` is left. A bootstrap start draws a different ID; a start without bootstrap knows no ID.
+  - `a_group_file_without_its_log_is_ignored` (req: RFT-002, Q1): `raft-group` beside an empty `raft.db`. The file is gone after the start; a bootstrap start draws a different ID; a start without bootstrap knows no ID, also after a vote was stored and it opened again.
+  - `a_group_file_without_raft_db_is_refused` (req: RFT-002, Q1): `raft.db` is deleted, `raft-group` stays, no snapshot exists. `RaftLog::open` fails with `LostLog`.
   - `an_old_pair_that_cannot_be_deleted_does_not_fail_the_snapshot`: the new pair is durable, so `persist` logs the failed cleanup and returns `Ok`.
-- [ ] **Step 2: Implement per Q11 and Q1.** The two start checks read the log store once, before `Raft::new`. The vote is what tells a lost log from a crash: a fresh follower that stored its first snapshot and crashed before the purge has a vote and no entries, and must start. gossip.md documents what cannot be detected: an old copy of the whole `server/` directory put back, and a `node-id` kept without its `raft.db`. `Machine::open` also syncs the snapshot directory once before it reads the stored pairs. Update the Q2 gap note in `rpc.md` and `gossip.md`.
+- [ ] **Step 2: Implement per Q11 and Q1.** The two start checks read the log store once, before `Raft::new`. The vote is what tells a lost log from a crash: a fresh follower that stored its first snapshot and crashed before the purge has a vote and no entries, and must start. gossip.md documents what cannot be detected: an old copy of the whole `server/` directory put back, and a `node-id` kept alone, without `raft.db`, `raft-group` and the snapshots. `Machine::open` also syncs the snapshot directory once before it reads the stored pairs. Update the Q2 gap note in `rpc.md` and `gossip.md`.
 - [ ] **Step 3: Measure** the install time of a 100 MB snapshot archive, and write it into the report and into the `log.rs` module doc if it exceeds the election timeout.
 - [ ] **Step 4: Gates, the 5× cluster run, and mutants.** Update this plan's Status line to done, with the R2d list.
 - [ ] **Step 5: Commit** `fix(raft): keep the log until a snapshot install is durable`.
