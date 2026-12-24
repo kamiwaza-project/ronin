@@ -131,8 +131,8 @@ pub fn name_group(
 }
 
 /// Whether a group has formed among `servers` of `region` that may be
-/// `group`: a candidate gossips `ronin_raft=1`, so its Raft is
-/// initialized, or a group ID while ours is unknown, so it is of a group
+/// `group`: a candidate gossips `ronin_raft=1`, so its Raft knows a
+/// membership, or a group ID while ours is unknown, so it is of a group
 /// that would refuse ours.
 #[must_use]
 pub fn formed_group(
@@ -175,8 +175,8 @@ pub struct Reconcile {
 impl Reconcile {
     /// Drops the `servers` of `region` to add that already belong to a Raft
     /// group, unless they gossip `group`, our own; their names, for the
-    /// warning. Only a server without a Raft log yet is of no group: it
-    /// gossips neither `ronin_group` nor `ronin_raft` (raft safety plan Q3).
+    /// warning. Only a server that knows no Raft membership yet is of no
+    /// group, also when it has voted: it gossips neither `ronin_group` nor `ronin_raft` (raft safety plan Q3).
     /// Without a `group` nothing is readdressed either: the member removed
     /// would be such a server, and never added again.
     pub fn withhold_joined(

@@ -11,8 +11,8 @@
 //!   expects peers (`-bootstrap-expect` above 0), the lowest of at least
 //!   that many candidates initializes the group with all of them
 //!   ([`bootstrapper`]). A restart with existing state never bootstraps.
-//!   The bootstrapper creates the group's ID first. Once its Raft is
-//!   initialized, a server gossips `ronin_raft=1`, and its group's ID once
+//!   The bootstrapper creates the group's ID first. Once its Raft knows a
+//!   membership, a server gossips `ronin_raft=1`, and its group's ID once
 //!   known; while a candidate does, a group has formed and nobody
 //!   bootstraps another: a server started later waits for the leader to
 //!   add it.
@@ -344,8 +344,8 @@ async fn tend(
         let initialized = log.raft().is_initialized().await.ok();
         let group = log.group().hex();
         let own = servers.iter().find(|(_, t)| id_of(t) == Some(me));
-        let news =
-            own.and_then(|(_, t)| announcement(t, initialized == Some(true), group.as_deref()));
+        let member = !members(&log.raft().metrics().borrow()).is_empty();
+        let news = own.and_then(|(_, t)| announcement(t, member, group.as_deref()));
         if let (Some(tags), Some(pool)) = (news, pool.upgrade()) {
             let done = pool.set_tags(&tags).await.map_err(anyhow::Error::from);
             reported.report(me, "announcing", done);
@@ -384,12 +384,14 @@ async fn tend(
     }
 }
 
-/// The tags `own` gossips next, if they change: once its Raft is
-/// `initialized` its group formed (`ronin_raft=1`), and its `group` once
-/// known (`ronin_group`).
-fn announcement(own: &ServerTags, initialized: bool, group: Option<&str>) -> Option<ServerTags> {
+/// The tags `own` gossips next, if they change: once it is a `member`, its
+/// Raft knowing a membership, its group formed (`ronin_raft=1`), and its
+/// `group` once known (`ronin_group`). A vote is no membership: a server
+/// stores one with the first heartbeat, and must look fresh if it leaves
+/// before its first snapshot is installed (raft safety plan Q3).
+fn announcement(own: &ServerTags, member: bool, group: Option<&str>) -> Option<ServerTags> {
     let tags = ServerTags {
-        raft: own.raft || initialized,
+        raft: own.raft || member,
         group: group.map(str::to_owned).or_else(|| own.group.clone()),
         ..own.clone()
     };
@@ -728,8 +730,8 @@ mod tests {
         assert_eq!(r.group_lines(vec![other("y.global")]), Vec::<String>::new());
     }
 
-    // req: RFT-004, RFT-002 (a server announces `ronin_raft` once
-    // initialized and its group once known, and only what changed)
+    // req: RFT-004, RFT-002 (a server announces `ronin_raft` once it knows a
+    // membership and its group once known, and only what changed)
     #[test]
     fn a_server_announces_what_changed() {
         let own = ServerTags {

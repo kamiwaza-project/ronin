@@ -92,7 +92,7 @@ pub struct ServerTags {
     pub bootstrap: bool,
     /// `ronin`, the Raft log format version only ronin servers write (ADR-0017).
     pub ronin: Option<u32>,
-    /// `ronin_raft=1`: this ronin server's Raft is initialized, so its group has formed
+    /// `ronin_raft=1`: this ronin server's Raft knows a membership, so its group has formed
     /// (`docs/protocol/gossip.md` §6).
     pub raft: bool,
     /// `ronin_group`, this ronin server's Raft group ID in hex, once known

@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kiyome_raft::log_store::RedbLogStore;
-use kiyome_raft::openraft::BasicNode;
+use kiyome_raft::openraft::storage::RaftLogStorage as _;
+use kiyome_raft::openraft::{BasicNode, Vote};
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{
@@ -2023,6 +2024,98 @@ async fn a_server_seeing_a_formed_group_waits_to_be_added() {
     for g in group {
         g.shutdown().await;
     }
+}
+
+// req: RFT-004, RFT-002 (raft safety Q3: a new server that stops during its
+// first snapshot and is removed meanwhile has a vote but no membership: back
+// again it still looks like a fresh server, and the leader adds it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_never_got_its_first_snapshot_is_added_again() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    register(&a, "snapped").await;
+    // The log no longer holds the membership.
+    let raft = a.raft_log().raft().clone();
+    raft.trigger().snapshot().await.unwrap();
+    let wait = raft.wait(Some(Duration::from_secs(10)));
+    let m = wait.metrics(|m| m.snapshot.is_some(), "a snapshot").await;
+    let upto = m.unwrap().snapshot.unwrap().index;
+    raft.trigger().purge_log(upto).await.unwrap();
+    let wait = raft.wait(Some(Duration::from_secs(10)));
+    wait.metrics(|m| m.purged.is_some(), "a purged log")
+        .await
+        .unwrap();
+    let alone = joiner("b", dirs[1].path(), None);
+    let b = Agent::start(&alone, Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    // No snapshot can be stored, so the first one stops b's Raft.
+    let snapshots = dirs[1].path().join("server/snapshots");
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    std::fs::write(&snapshots, b"x").unwrap();
+    let join = vec![a.serf_addr().to_string()];
+    b.membership().join(join).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), b.halted())
+        .await
+        .expect("the snapshot reaches b");
+    let id = uuid_of(&b);
+    // Gossip takes the crashed member back at its serf address.
+    let ports = Ports {
+        rpc: b.rpc_addr().port(),
+        serf: b.serf_addr().port(),
+        http: 0,
+    };
+    b.crash().await;
+    std::fs::remove_file(&snapshots).unwrap();
+    failed(&a, &id, 15).await;
+    // The leader's cleanup may be faster.
+    let _ = remove_peer(&a, &id).await;
+    assert_eq!(config_ids(&a).await, uuids(&[&a]));
+    let args = joiner("b", dirs[1].path(), Some(a.serf_addr()));
+    let b = once_closed(|| Agent::start(&args, ports, rng())).await;
+    assert!(b.raft_log().raft().is_initialized().await.unwrap());
+    formed(&[&a, &b], 30).await;
+    has_job(&b, "snapped", 5).await;
+    stop_all(vec![b, a]).await;
+}
+
+// req: RFT-004 (raft safety Q3: a server with a vote and no membership, left
+// from a first snapshot that never ended, starts no group of its own though
+// it is the lowest of enough candidates, gossips no `ronin_raft`, and joins
+// the group that comes along)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_with_only_a_vote_waits_to_be_added() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let server = dirs[1].path().join("server");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(server.join("node-id"), uuid(1).to_string()).unwrap();
+    let mut store = RedbLogStore::<TypeConfig>::open(server.join("raft.db")).unwrap();
+    store.save_vote(&Vote::new_committed(1, 9)).await.unwrap();
+    drop(store);
+    let voted = AgentArgs {
+        bootstrap_expect: 2,
+        ..args("b", dirs[1].path(), None)
+    };
+    let b = once_closed(|| Agent::start(&voted, Ports::ephemeral(), rng())).await;
+    let other = raw_pool("other.global", tags(uuid(9), "global", Some(1), 1)).await;
+    other.join(&[b.serf_addr().to_string()]).await.unwrap();
+    // Three ticks with two candidates, itself the lowest.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let members = json_at(&b, "/v1/agent/members").await;
+    let members = members["Members"].as_array().unwrap();
+    assert_eq!(members.len(), 2, "{members:?}");
+    for m in members {
+        assert!(m["Tags"]["ronin_raft"].is_null(), "{m}");
+    }
+    let metrics = b.raft_log().raft().metrics().borrow().clone();
+    assert_eq!(metrics.membership_config.membership().nodes().count(), 0);
+    other.shutdown().await;
+    let a = lone("a", dirs[0].path(), Some(b.serf_addr()));
+    let a = Agent::start(&a, Ports::ephemeral(), rng()).await.unwrap();
+    formed(&[&a, &b], 15).await;
+    stop_all(vec![b, a]).await;
 }
 
 // req: RFT-004 (a server that leaves gracefully is removed from Raft)
