@@ -211,11 +211,12 @@ impl Reported {
         self.refused = std::mem::take(&mut self.refusing);
     }
 
-    /// Notes the joint configuration that is committed now, if any. Whether an
-    /// earlier change left it behind: it was there on the last tick too, and
-    /// one under way ends its own at once.
-    fn left_behind(&mut self, joint: Option<LogId<u64>>) -> bool {
-        std::mem::replace(&mut self.joint, joint) == joint && joint.is_some()
+    /// Notes the joint configuration that is committed now, if any. Whether to
+    /// `finish` it as planned: only one that an earlier change left behind. It
+    /// was there on the last tick too, and one under way ends its own at once.
+    fn left_behind(&mut self, joint: Option<LogId<u64>>, finish: bool) -> bool {
+        let before = std::mem::replace(&mut self.joint, joint);
+        finish && joint.is_some() && before == joint
     }
 
     /// Notes the `term` this server leads now. A change of another one is
@@ -514,7 +515,6 @@ async fn reconcile(
             .collect();
         (nodes, configs, caught_up)
     };
-    let left_behind = reported.left_behind(joint(&raft.metrics().borrow()));
     let voters: BTreeSet<u64> = configs.iter().flatten().copied().collect();
     let left: Vec<u64> = servers
         .iter()
@@ -538,6 +538,7 @@ async fn reconcile(
         &kept_out,
         (&up, me),
     );
+    plan.finish = reported.left_behind(joint(&raft.metrics().borrow()), plan.finish);
     let joined = plan.withhold_joined(servers, region, group.as_deref());
     reported.joined_lines(joined).iter().for_each(say);
     reported.refused_lines(refused).iter().for_each(say);
@@ -583,7 +584,7 @@ async fn reconcile(
             .guarded(ok, id, "readdressing", Box::pin(moved))
             .await;
     }
-    if plan.finish && left_behind {
+    if plan.finish {
         finish(raft, cluster, me, reported).await;
     }
     let state = log.reader().snapshot();
@@ -988,8 +989,30 @@ mod tests {
         let at = |index| Some(LogId::new(CommittedLeaderId::new(1, 1), index));
         let ticks = [None, None, at(4), at(6), at(6), None, at(6)];
         let mut r = Reported::default();
-        let seen = ticks.map(|joint| r.left_behind(joint));
+        let seen = ticks.map(|joint| r.left_behind(joint, true));
         assert_eq!(seen, [false, false, false, false, true, false, false]);
+        // Noted, but not finished while the plan does not say so.
+        assert!(!r.left_behind(at(6), false));
+        assert!(r.left_behind(at(6), true));
+    }
+
+    // req: RFT-004 (only a joint configuration that is committed can be left
+    // behind)
+    #[test]
+    fn only_a_committed_joint_configuration_counts() {
+        use kiyome_raft::openraft::{CommittedLeaderId, Membership, StoredMembership};
+        let at = |index| Some(LogId::new(CommittedLeaderId::new(1, 1), index));
+        let shown = |sets: &[&[u64]], applied| {
+            let sets = sets.iter().map(|s| s.iter().copied().collect()).collect();
+            let members = Membership::new(sets, ());
+            let mut m = RaftMetrics::new_initial(1);
+            m.membership_config = Arc::new(StoredMembership::new(at(4), members));
+            m.last_applied = applied;
+            joint(&m)
+        };
+        assert_eq!(shown(&[&[1], &[1, 2]], at(4)), at(4));
+        assert_eq!(shown(&[&[1], &[1, 2]], at(3)), None);
+        assert_eq!(shown(&[&[1, 2]], at(4)), None);
     }
 
     // req: RFT-004 (a server that cannot gossip its tags reports that once,
