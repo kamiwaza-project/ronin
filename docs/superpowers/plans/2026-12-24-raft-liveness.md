@@ -52,6 +52,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - **Q4. Bounded writes.** An HTTP write whose server leads but had no majority for `QUORUM_LOST` (2 s) is the recorded 500 `leadership lost while committing log` (`lost-quorum.json`). The write is not called off and may still commit, as in 2.0.7.
   - The whole handler runs in its own task (amended 2026-12-24), so neither the bound nor a client that goes away stops it between two writes: a node purge or a scale whose first write commits late still writes its evaluation.
   - The handler sees no error for it, so nothing is requeued or written a second time.
+  - The same 500 comes after 5 s in a row (`LEADER_WAIT`) in which the server has no confirmed lead and knows no other leader: its leader stepped down and none followed (amended 2026-12-24).
 - **Q5. Large entries** (amended 2026-12-24, before Task 6).
   - One AppendEntries has `heartbeat_interval` for the whole exchange (openraft `replication/mod.rs:452`), and an entry cannot be split. With 60 ms an entry over about 7 MB never crosses a link of 1 Gbit/s, and one over 700 KB none of 100 Mbit/s (calculated). It is sent again for ever, and every later write waits behind it.
   - So the timeout and the heartbeat are taken apart: `heartbeat_interval` becomes 300 ms, and ronin sends the heartbeats itself, `raft.trigger().heartbeat()` every 90 ms while it leads. The tick, and with it the check for an election, comes every 450 ms: a follower elects 1.5 to 2.5 s after the last contact.
@@ -125,7 +126,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 **Interfaces:**
 - Produces:
   - `pub const QUORUM_LOST: Duration` in `ronin_server::raft::log`;
-  - `pub async fn RaftLog::majority_lost(&self)`: ends once this server leads and `confirmed()` is `QUORUM_LOST` ago or more; never for the only voter;
+  - `pub async fn RaftLog::majority_lost(&self)`: ends once this server leads and `confirmed()` is `QUORUM_LOST` ago or more, or after `LEADER_WAIT` in a row without a confirmed lead or another known leader; never for the only voter;
   - a middleware in `bounded.rs` for every request but `GET` and `HEAD`, the paths each server answers itself, and `/v1/operator/raft/*`, which has its own limit of 10 s: it spawns the handler and races it against `majority_lost`, the handler first. When the majority is lost it answers the 500 `leadership lost while committing log` and lets the handler run on. A handler that panicked is a 500.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -175,7 +176,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - `a_joiner_wanted_by_two_groups_costs_one_election` (Q6): the healthy group's term rises by at most one.
 - [ ] **Step 2: Run them.** Expected: the first four fail. The fifth pins Q6; if it fails, stop and report NEEDS_CONTEXT with the terms seen.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: The flake `retry_join_joins_once_the_peer_answers`.** Find the cause first: 100 runs under load, with the failing output in the report. Fix the cause; no longer timeout without one.
+- [ ] **Step 4: The flake `retry_join_joins_once_the_peer_answers`.** Find the cause first: 100 runs under load, with the failing output in the report. Fix the cause; no longer timeout without one. Seen once on 2026-12-24: `Address already in use`, since the test frees a port and binds it again 250 ms later.
 - [ ] **Step 5: Gates, 5× cluster run, mutants.**
 - [ ] **Step 6: Commit.** One commit per item, `fix(raft): …`, `fix(cluster): …`, `test(agent): …`.
 
