@@ -64,7 +64,7 @@
 //!   the machine back; nothing sends one to a single server, so its agent
 //!   stops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -720,7 +720,7 @@ impl RaftLog {
     /// # Errors
     /// [`LogError::Halted`] once the log halted, or the write that failed.
     pub async fn run_outbox(self: Arc<Self>, stop: CancellationToken) -> Result<(), LogError> {
-        let mut named = String::new();
+        let mut named = BTreeSet::new();
         loop {
             let (outbox, generation) = tokio::select! {
                 () = stop.cancelled() => return Ok(()),
@@ -868,11 +868,18 @@ fn submitted(write: &Write) -> Option<(Ticket, String)> {
     }
 }
 
-/// The line that names `eval`, a write of which is too large; none when it is
-/// the one `named` last: each delivery of it fails the same way.
-fn unwritable(named: &mut String, eval: String, why: &LogError) -> Option<String> {
+/// How many evaluations [`unwritable`] remembers; one more, and it forgets
+/// them all.
+const NAMED: usize = 1024;
+
+/// The line that names `eval`, a write of which is too large; none when it was
+/// `named` already: each delivery of it fails the same way.
+fn unwritable(named: &mut BTreeSet<String>, eval: String, why: &LogError) -> Option<String> {
+    if named.len() == NAMED {
+        named.clear();
+    }
     let line = format!("raft: evaluation {eval} cannot be written: {why}");
-    (std::mem::replace(named, eval) != *named).then_some(line)
+    named.insert(eval).then_some(line)
 }
 
 /// Why openraft did not write an entry: the leader to go to, or the error.
@@ -983,13 +990,19 @@ mod tests {
     // named once, not once a delivery)
     #[test]
     fn an_unwritable_evaluation_is_named_once() {
-        let mut named = String::new();
+        let mut named = BTreeSet::new();
         let mut line = |eval: &str| unwritable(&mut named, eval.into(), &LogError::TooLarge(9));
         let why = "the write is too large for the Raft log (9 bytes, at most 16777216)";
         let of = |eval| Some(format!("raft: evaluation {eval} cannot be written: {why}"));
         assert_eq!(line("e1"), of("e1"));
         assert_eq!(line("e1"), None);
         assert_eq!(line("e2"), of("e2"));
+        assert_eq!([line("e1"), line("e2")], [None, None]);
+        // Forgotten once it named as many as it remembers.
+        for i in 2..NAMED {
+            assert!(line(&format!("other{i}")).is_some());
+        }
+        assert_eq!(line("e1"), of("e1"));
     }
 
     // req: RFT-002 (raft safety Q7: a majority's answer grows old also while
