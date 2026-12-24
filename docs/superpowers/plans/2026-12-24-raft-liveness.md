@@ -1,0 +1,160 @@
+# Raft liveness (R2d: snapshot transfers, timers, bounded writes, entry size) Implementation Plan
+
+**Status:** planned 2026-12-24. It follows R2c (`2026-12-23-raft-safety.md`). R2e, a later plan, takes what R2c listed for R2d and this plan does not:
+- multi-server snapshot restore through a replicated path (the migration path SNAP-001 on a cluster, so before the Phase 1 exit);
+- a documented way out for a group that lost its majority for good;
+- a graceful leave that removes the server from Raft first, also when it stops between guard and commit;
+- a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
+- forwarding the event stream and snapshot routes;
+- R1's parked items; a restored state that lives only in snapshots;
+- a crashed server that comes back on a new serf address (record 2.0.7 first);
+- the stale own address of a single-voter group;
+- `stream_byte` for Phase 2 clients; the RPC listener stopping last while forwarded writes are untracked;
+- `HoldBack::observe` with a stale membership snapshot restarting a hold-back;
+- a server removed between its first snapshot and learning the group ID, which is never added again (reasoned, not seen);
+- an unnamed leader taking the tag of a member rebuilt with bootstrap under its old node ID.
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** a ronin cluster keeps its leader while it is healthy, and answers in bounded time when it is not:
+- a long snapshot transfer costs no election and does not start over for ever;
+- one dropped exchange or a short stall costs no election;
+- an HTTP write that waits on a leader without a majority is answered, not held for ever;
+- no entry is proposed that the peers cannot take.
+
+**Architecture:**
+- **kiyome-crates v0.11.0 brings the shared parts:** a heartbeat before each snapshot chunk, pauses between failed exchanges, a pool that sees early refusals, and a header deadline. ronin pins it and sets the timers.
+- **The bound on writes sits between the HTTP API and the log**, not in `RaftLog`: the leader's own subsystems keep waiting, because they must learn the real outcome.
+- **The entry limit sits in `RaftLog`**, the one place every entry passes.
+
+**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.11.0, axum, tokio.
+
+**Spec:** `docs/spec/05-server.md` RFT-001, RFT-002, RFT-004; `docs/spec/04-compatibility.md` WIRE-004; `docs/protocol/http-api.md`, `rpc.md`, `gossip.md`; `docs/adr/0017-internal-raft-log.md`.
+
+## Global Constraints
+
+The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for word: clean room, production network, no mixed Raft groups, RFT-001, cancel-safety, privacy, gates before each commit, traceability, commits, disk. Read that section first.
+
+## Open Questions (provisional decisions)
+
+- **Q1. Timers.** Heartbeat 100 ms, election 500 to 1000 ms, `install_snapshot_timeout` 30 s.
+  - The heartbeat interval is also openraft's timeout of one AppendEntries, so 50 ms loses exchanges on a busy machine. It must stay well under `LastContactThreshold` (default 200 ms), or healthy servers flap in `autopilot/health`; that rules out 200 ms and more.
+  - A follower calls an election only after the lease (the upper bound) plus its own timeout: 1.5 to 2 s after the last contact. That stays below `LEADER_WAIT = 5 s`.
+  - `install_snapshot_timeout` bounds one chunk including, for the last one, the install. openraft's 200 ms is shorter than installing a large state. 30 s is `REQUEST_DEADLINE`, after which the listener ends the exchange anyway.
+- **Q2. Header deadline.** `RpcLimits::deadline` (30 s) also bounds a request header.
+- **Q3. Last contact during a transfer.** An accepted `InstallSnapshot` counts as contact, like an accepted AppendEntries.
+- **Q4. Bounded writes.** An HTTP write whose server leads but had no majority for `QUORUM_LOST` (2 s) is the recorded 500 `leadership lost while committing log` (`lost-quorum.json`). The write is not called off and may still commit, as in 2.0.7.
+  - The write runs in its own task, so a client that goes away does not drop it halfway.
+  - Its outcome is unknown, so nothing may write it a second time: `deployments::write` requeues only writes the log refused.
+- **Q5. Entry size.** `MAX_ENTRY = 32 MiB` of encoded entry, half of kiyome-raft's 64 MiB frame. A larger write fails before it is proposed: `the write is too large for the Raft log (<n> bytes, at most 33554432)`, a 500 (provisional).
+- **Q6. A joiner and two groups.** A fresh server that voted for another group's leader can answer ours with a higher vote and make it step down once. Accepted: it costs one election per fresh server, and once it knows a group ID the listener refuses the other group. Refusing the answer instead would leave a server whose stray leader is gone out of the group for ever. Task 5 pins "at most one".
+
+## Review Focus
+
+- A state so large that its transfer takes longer than an election timeout, in a group without other writes: the follower gets it, the term stays the same. (Task 2)
+- A leader cut off from both followers while an HTTP register waits: a 500 after about 2 s; the job is there once a follower is back. (Task 3)
+- A deployment promotion whose write lost its majority: it is written once, not twice. (Task 3)
+- A single-server group: never a 500 for a lost majority. (Task 3)
+- A job of 33 MiB: a clear 500, and the next write works. (Task 3)
+
+---
+
+### Task 1: Split the two large test files
+
+**Files:**
+- Split: `crates/ronin/tests/cluster.rs` (about 3200 lines) into `cluster_plan.rs` (candidates, bootstrap, reconcile and cleanup planning: no agents), `cluster.rs` (forming, replication, restart, readdress), `cluster_groups.rs` (group ID, joining, bootstrap waits), `cluster_ops.rs` (forwarding, remove-peer, transfer, autopilot).
+- Create: `crates/ronin/tests/support/cluster.rs` for the helpers more than one of them uses.
+- Split: `crates/ronin-server/tests/raft_log.rs` (about 2200 lines) by the same rule: opening and data directory, replication and snapshots, listener and groups.
+
+**Interfaces:**
+- Produces: the file names above; later tasks put their tests there.
+
+- [ ] **Step 1: Record the test names.** `./dev cargo nextest list -p ronin -p ronin-server`, test names only, sorted, to a file in the plan's workspace.
+- [ ] **Step 2: Move.** Tests and helpers move unchanged: no renames, no edits beyond imports and visibility. Update every path to the old files in scripts, CI and nextest configuration (`grep -rn "raft_log\|--test cluster"`).
+- [ ] **Step 3: Compare.** The list from Step 1 is identical but for the binary names. `./dev test` passes; the cluster binaries pass 5 times in a row.
+- [ ] **Step 4: Commit.** `test: split the cluster and raft log tests`
+
+### Task 2: kiyome-crates v0.11.0 and the timers
+
+**Files:**
+- Modify: `Cargo.toml`, `Cargo.lock` (tag v0.11.0)
+- Modify: `crates/ronin-server/src/raft/log.rs` (`RaftLogConfig::default`, `Config` in `open`)
+- Modify: `crates/ronin-server/src/raft/listener.rs` (`SessionConfig`, `in_group`)
+- Modify: `docs/protocol/rpc.md`, `docs/protocol/http-api.md`
+- Test: `crates/ronin-server/tests/` (the listener and snapshot files of Task 1)
+
+**Interfaces:**
+- Produces: `RaftLogConfig { heartbeat_ms: 100, election_timeout_ms: (500, 1000), .. }`; `Heard` is also touched by an accepted snapshot chunk.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `the_timers_are_those_of_the_plan`: the running `Config` has heartbeat 100, election 500 and 1000, `install_snapshot_timeout` 30000.
+  - `a_slow_snapshot_costs_no_election`: two voters, a third added as a learner over a connector that delays each chunk by 1.5 times the longest wait before an election; small chunks, at least 4 of them, no writes meanwhile. The learner is then promoted and gets a second snapshot the same way after its log was purged. Term and leader are unchanged, and the snapshot is installed with one transfer.
+  - `a_snapshot_chunk_counts_as_contact`: during that transfer `heard().since()` stays below two chunk delays.
+  - `a_stalled_header_ends_its_stream`: with `deadline` 200 ms, half a request header gets a FIN without a reply; an idle stream does not.
+- [ ] **Step 2: Run them.** Expected: the first and the last two fail. If `a_slow_snapshot_costs_no_election` already passes with the old pin, the test is wrong; fix it before going on.
+- [ ] **Step 3: Implement.** Pin the tag, set the values of Q1 and Q2, touch `heard` on `Response::Snapshot(Ok(_))` whose vote is not higher than the request's.
+- [ ] **Step 4: Recheck what the old timers shaped.** `UP_WITHIN`, `QUORUM_LOST` (both 2 s) and `LEADER_WAIT` (5 s) stay; say in the report how long a failover takes with three servers (10 runs, minimum and maximum). It must stay under 4 s.
+- [ ] **Step 5: Docs.** `rpc.md` "Timeouts": the timers, the header deadline, the pauses of v0.11.0, and that a refused large request now fails at once. Remove what they replace.
+- [ ] **Step 6: Gates, 5× cluster run, mutants, commit.** `feat(raft): longer timers, and no election during a snapshot`
+
+### Task 3: Bounded writes and entries
+
+**Files:**
+- Modify: `crates/ronin-server/src/log.rs` (`LogError::LeadershipLost`)
+- Modify: `crates/ronin-server/src/raft/log.rs` (`MAX_ENTRY`, `write`, `propose_group`; `QUORUM_LOST` moves here from `crates/ronin-http/src/raft.rs`)
+- Create: `crates/ronin-http/src/bounded.rs`
+- Modify: `crates/ronin-http/src/writes.rs` (`refused`), `deployments.rs` (`write`), the place that builds `Api`
+- Modify: `docs/protocol/http-api.md` (the deviation bullet of `lost-quorum.json`)
+- Test: `crates/ronin-http` unit tests, `crates/ronin/tests/cluster_ops.rs`
+
+**Interfaces:**
+- Produces:
+  - `LogError::LeadershipLost`, displayed as `leadership lost while committing log`;
+  - `pub const QUORUM_LOST: Duration` in `ronin_server::raft::log`;
+  - `pub async fn RaftLog::majority_lost(&self)`: ends once this server leads and `confirmed()` is `QUORUM_LOST` ago or more; never for the only voter;
+  - `pub struct Bounded` in `ronin-http`, `impl Log`: `write` runs the inner write in a task and races it against `majority_lost`; `reader`, `restore` and `events` pass through. The API gets it; the leader's subsystems keep the plain log.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `a_write_without_a_majority_is_answered` (cluster): three servers, both followers crash, a register sent at once. It is the 500 `leadership lost while committing log` within 4 s. One follower restarts: the job is there, once.
+  - `a_forwarded_write_without_a_majority_is_answered`: the same through a follower that still reaches the leader, using the mute-voter helper.
+  - `a_lone_server_never_loses_its_majority`: `majority_lost` is pending after 5 s of paused time.
+  - `a_lost_write_is_not_requeued`: a log that answers `LeadershipLost` leaves the deployment watcher's queue empty; one that answers `Halted` fills it as today.
+  - `a_dropped_request_still_commits`: the client goes away while the write waits; the job is there.
+  - `an_entry_over_the_limit_is_refused`: `MAX_ENTRY + 1` bytes give the text of Q5 and no log entry, exactly `MAX_ENTRY` is written, the next write works.
+- [ ] **Step 2: Run them.** Expected: all but the lone server and `Halted` fail.
+- [ ] **Step 3: Implement.** Check the size on the encoded entry, before a waiter is registered. Grep every match on `LogError` and every caller that retries or requeues after an error; list them in the report with what each does on `LeadershipLost`.
+- [ ] **Step 4: Gates, 5× cluster run, mutants, commit.** `fix(http): answer a write whose leader lost its majority`, and `fix(raft): refuse an entry the peers cannot take`
+
+### Task 4: Unknown paths and refused methods without a leader
+
+**Files:**
+- Modify: `devenv/scripts/` (the recording script behind `no-leader.json`), `fixtures/api/probes/no-leader.json` or a new `no-leader-paths.json`
+- Modify: `crates/ronin-http/src/forward.rs`, `docs/protocol/http-api.md`
+- Test: `crates/ronin-http/src/forward.rs`
+
+**Interfaces:**
+- Consumes: the isolation of `lost-quorum.json`'s recording (`egress_start`, `down_all`).
+
+- [ ] **Step 1: Record 2.0.7 without a leader:** `GET /v1/nope`, `GET /v1/job`, `DELETE /v1/jobs`, `POST /v1/operator/autopilot/configuration`, each with status, body, headers and elapsed time; then the same with a leader. Egress probe and inspection pass first; nothing is left afterwards.
+- [ ] **Step 2: Write the failing test** `paths_no_route_serves_do_not_wait`: each recorded case with the recorded status and body, and under 1 s if the recording was at once. If the recording waits 5 s as ronin does, there is no code change: drop the "provisional" from http-api.md and skip Step 3.
+- [ ] **Step 3: Implement** in `forward.rs`: a request no route or method matches is answered locally. Use axum's own routing; no second route table.
+- [ ] **Step 4: Gates and commit.** `docs(http): record …` for the fixture, `fix(http): answer unknown paths without a leader` for the code.
+
+### Task 5: Loose ends of the membership code
+
+**Files:**
+- Modify: `crates/ronin-server/src/raft/listener.rs` (`Serve::first`), `crates/ronin/src/cluster.rs` (`tend`'s failure key), `crates/ronin-server/src/raft/machine.rs` (unreadable pairs), `crates/ronin/src/cluster/plan.rs`
+- Modify: `docs/protocol/gossip.md`
+- Test: `cluster_groups.rs`, `cluster_plan.rs`, `crates/ronin-server/tests/raft_machine.rs`, `crates/ronin/tests/agent.rs`
+
+- [ ] **Step 1: Write the failing tests.**
+  - `refusals_are_remembered_for_1024_peers`: the 1025th IP clears the set; no more than 1024 entries are kept.
+  - `a_failing_tag_is_reported_once`: `set_tags` fails while `propose_group` succeeds; one line, not one per second.
+  - `an_unreadable_newer_pair_is_kept`: its `.json` is renamed to `.json.unreadable`, not deleted; the older pair loads and openraft is served the older one.
+  - `a_joint_configuration_left_behind_is_finished`: a membership of two sets with nothing else to do plans one change that ends it, guarded as every other.
+  - `a_joiner_wanted_by_two_groups_costs_one_election` (Q6): the healthy group's term rises by at most one.
+- [ ] **Step 2: Run them.** Expected: the first four fail. The fifth pins Q6; if it fails, stop and report NEEDS_CONTEXT with the terms seen.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: The flake `retry_join_joins_once_the_peer_answers`.** Find the cause first: 100 runs under load, with the failing output in the report. Fix the cause; no longer timeout without one.
+- [ ] **Step 5: Gates, 5× cluster run, mutants.** Set this plan's Status line to done, with the R2e list.
+- [ ] **Step 6: Commit.** One commit per item, `fix(raft): …`, `fix(cluster): …`, `test(agent): …`.
