@@ -328,8 +328,11 @@ async fn unnamed_pair() -> ([tempfile::TempDir; 2], Agent, Agent) {
     let b = joiner("b", dirs[1].path(), Some(a.serf_addr()));
     let mut b = Agent::start(&b, Ports::ephemeral(), rng()).await.unwrap();
     formed(&[&a, &b], 15).await;
+    // A learner added between the two steps of b's promotion would leave its
+    // joint configuration behind, which the leader finishes later on.
+    voters(&a, 2).await;
     let raft = a.raft_log().raft().clone();
-    // Refused while b's promotion is under way.
+    // Refused until the end of the promotion is committed.
     tokio::time::timeout(Duration::from_secs(5), async {
         while raft.add_learner(77, node(1), false).await.is_err() {
             tokio::time::sleep(Duration::from_millis(50)).await;
