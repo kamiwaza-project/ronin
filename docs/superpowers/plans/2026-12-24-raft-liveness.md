@@ -1,6 +1,8 @@
 # Raft liveness (R2d: snapshot transfers, timers, bounded writes, entry size) Implementation Plan
 
 **Status:** planned 2026-12-24. It follows R2c (`2026-12-23-raft-safety.md`). R2e, a later plan, takes what R2c listed for R2d and this plan does not:
+- **first:** a server that joins after a snapshot restore silently lacks the restored state (seen 2026-12-24 with one restored server and a learner). The restore keeps the old log, and the joiner replays that instead of getting the snapshot;
+- a log from before the limit of Task 6 that holds an entry over 16 MiB: it never reaches another server, and a group of several can stop (kiyome-raft is to send such an entry alone, and to pause after `entry too large`);
 - a membership change restarts all replication in openraft, and with it a snapshot on its way to another server;
 - multi-server snapshot restore through a replicated path (the migration path SNAP-001 on a cluster, so before the Phase 1 exit);
 - a documented way out for a group that lost its majority for good;
