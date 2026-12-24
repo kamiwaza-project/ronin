@@ -193,8 +193,9 @@ pub async fn try_open_log(
         bootstrap: node == 1,
         snapshot_threshold,
         trailing_logs,
+        // Sent every 75 ms: a lost one is no late contact.
+        heartbeat_ms: 50,
         // Slow enough that a loaded machine does not start elections.
-        heartbeat_ms: 100,
         election_timeout_ms: (1000, 2000),
         ..RaftLogConfig::default()
     };

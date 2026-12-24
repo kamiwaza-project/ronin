@@ -67,7 +67,7 @@ async fn a_single_server_commits_and_answers() {
             config.election_timeout_max,
             config.max_in_snapshot_log_to_keep,
         ),
-        (100, 1000, 2000, 10240)
+        (50, 1000, 2000, 10240)
     );
 
     // The outbox loop commits the leader's writes until it is stopped.
