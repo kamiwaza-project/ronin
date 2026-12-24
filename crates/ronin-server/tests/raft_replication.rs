@@ -768,20 +768,18 @@ async fn slow_installer(
     (raft, reader)
 }
 
-// req: RFT-002, RFT-003 (raft liveness Q1, an accepted limit: a voter whose
-// install takes longer than any wait before an election may call one once it
-// is done. Without entries after the snapshot it wins it. With some it cannot,
-// but its higher term makes the leader step down, which costs a second one.
-// Then the group settles, and the snapshot is sent once)
+// req: RFT-002, RFT-003 (raft liveness Q1: a voter whose install takes longer
+// than any wait before an election calls none, with and without entries after
+// the snapshot, and the snapshot is sent once)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_long_install_costs_at_most_two_elections() {
-    tokio::join!(long_install(0, 1), long_install(3, 2));
+async fn a_long_install_costs_no_election() {
+    tokio::join!(long_install(0), long_install(3));
 }
 
 /// Lets a voter that lags behind the purged log install the snapshot for
 /// longer than any wait before an election, with `later` entries written
-/// after the snapshot; asserts at most `most` elections.
-async fn long_install(later: usize, most: u64) {
+/// after the snapshot; asserts that the term and the leader stay.
+async fn long_install(later: usize) {
     let dirs = dirs();
     let [one, two] = two_voters(&dirs).await;
     let three = Small::start(3, dirs[2].path(), "127.0.0.1:0").await;
@@ -809,29 +807,15 @@ async fn long_install(later: usize, most: u64) {
 
     let install = longest_wait(one.raft()) + Duration::from_secs(1);
     let (three, state) = slow_installer(dirs[2].path(), &behind, one.raft(), install).await;
-    let all = [one.raft(), two.raft(), &three];
     three
         .wait(Some(WAIT))
         .applied_index_at_least(Some(last), "the snapshot is installed")
         .await
         .unwrap();
-    let settled = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let now = seen(&all);
-            if now[0].1.is_some() && now == [now[0]; 3] {
-                return now;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    });
-    let settled = settled.await.expect("a leader within 10 s");
-    // Longer than any wait before a further election.
+    // Longer than any wait before an election.
     tokio::time::sleep(install).await;
-    assert_eq!(seen(&all), settled);
-    // The leader votes for a voter that lacks none of its entries, since its
-    // heartbeats renew the lease of its followers but not its own.
-    let elections = settled[0].0 - before.0;
-    assert!(elections <= most, "{before:?} to {settled:?}");
+    let all = [one.raft(), two.raft(), &three];
+    assert_eq!(seen(&all), [before; 3], "{later} later entries");
     assert!(state.snapshot().eval("b0").is_some());
     assert_one_transfer(&chunks);
 }

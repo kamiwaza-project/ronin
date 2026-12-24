@@ -36,12 +36,11 @@
 //!   fails or is cut off leaves the old log to start from. While it waits,
 //!   openraft's core answers nothing: no vote, no heartbeat, no append.
 //!   Measured 2026-12-24 (release build, dev VM): 3.3 to 3.8 s for a 100 MB
-//!   archive of a million evaluations, far beyond the election timeout.
-//!   Nothing resets a voter's election timer meanwhile, so an install longer
-//!   than 1.5 to 2.1 s may cost an election once it is done, and a second one
-//!   when entries came after the snapshot (more with five voters: `rpc.md`
-//!   §1); a learner calls none (raft liveness plan Q1; the remedy comes with
-//!   R2e).
+//!   archive of a million evaluations, far beyond the election timeout. It
+//!   costs no election: `network::respond` switches them off with openraft's
+//!   `runtime_config().elect()` until the install has ended, so nothing in
+//!   ronin may use that switch. For up to one lease afterwards the voter
+//!   still refuses other candidates (raft liveness plan Q1; `rpc.md` §1).
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
