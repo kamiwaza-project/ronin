@@ -2,6 +2,8 @@
 
 **Status:** Tasks 1 to 7 done, final review open (2026-12-24). It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
 - first: a follower gets no heartbeat while a snapshot is on its way to it (openraft 0.9.26), so in a group without commits it calls an election after 450 to 600 ms and the transfer starts over, possibly for ever. The fix belongs in kiyome-raft; ronin reconsiders its Raft timeouts (heartbeat 50 ms, election 150 to 300 ms) at the same time;
+- a bound for writes that wait on a leader which lost its majority;
+- a documented way out for a group that lost its majority for good;
 - multi-server snapshot restore, which needs a replicated restore path;
 - a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
 - forwarding the event stream and snapshot routes;
@@ -30,11 +32,11 @@
   - After the `0x52` byte, the dialer writes the 16 bytes (all zero while it knows none). The listener reads them before `kiyome_raft::network::serve`.
   - A server that knows no ID adopts the sender's once it follows that sender as a member of its own membership (Q2). A server that knows one refuses a different non-zero ID.
   - Gossip carries the ID as the tag `ronin_group`, and reconcile ignores candidates of another group.
-- **One guard decides every joint change.** `commits(old, new, up)` requires a healthy majority of both the old and the new voter set. Promote, remove-left, readdress, cleanup and `remove-peer` all pass through it. Every membership change is spawned and awaited at most `CHANGE_TIMEOUT`, so `tend` never stalls.
+- **One guard decides every joint change.** `commits(old, new, up)` requires a majority of both the old and the new voter set that lately answered Raft (Q4). Promote, remove-left, readdress, cleanup and `remove-peer` all pass through it. Every membership change is spawned and awaited at most `CHANGE_TIMEOUT`, so `tend` never stalls.
 - **Forwarding marks with a request extension.** The leader inserts `Forwarded` into the request it answers for a follower. The middleware reads only the extension, and `?stale` keeps only GET and HEAD local.
-- **No kiyome-crates change.** The group prefix lives in ronin's `RpcConnector` and listener, both of which own the stream before kiyome-raft does.
+- **kiyome-crates brings the shared parts** (v0.10.1: `serve_with`, target node IDs, `durable::pair`). The group prefix lives in ronin's `RpcConnector` and listener, both of which own the stream before kiyome-raft does.
 
-**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.9.0 (`kiyome-rpc`, `kiyome-raft`, `kiyome-gossip`), axum, tokio.
+**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.10.1 (`kiyome-rpc`, `kiyome-raft`, `kiyome-gossip`), axum, tokio.
 
 **Spec:**
 - `docs/spec/05-server.md` RFT-002, RFT-004, RFT-005;
@@ -107,7 +109,8 @@
     - A lagging server whose group entry was compacted into a snapshot learns the ID from the first append after the install.
     - Remaining gap: a fresh server at an address that a foreign leader still dials can be filled by that leader. The target node ID in kiyome-raft v0.10.0 closes it.
 - **Q3. Gossip.**
-  - Tag `ronin_group=<32 hex>`, announced once the ID is known (with `ronin_raft`).
+  - Tag `ronin_group=<32 hex>`, announced once the ID is known.
+  - Tag `ronin_raft=1` is announced once the server's effective membership is not empty. A vote alone is no membership: a new server stores one with the first heartbeat, long before its first snapshot is installed. If it leaves the configuration in between, it must still look like a fresh server, or it is never added again.
   - `eligible` also requires: the candidate's group is unknown, or ours is unknown, or they are equal.
   - While our own ID is unknown, a leader adds no server that gossips a `ronin_group` and is not a member yet. Otherwise it could add another group's server and then take that group's ID (Q1).
   - Task 5 replaces that rule with a stricter one: a leader adds a non-member only if it gossips our known `ronin_group`, or gossips neither `ronin_group` nor `ronin_raft`, which means it has no Raft log yet. Any other server already belongs to some group, named or not. It is skipped and warned about once: `cluster: not adding server <name>: it already belongs to a Raft group`.
@@ -142,6 +145,7 @@
   - A request that would be forwarded — a default read, a blocking read, a write, and `/v1/status/leader` and `/v1/status/peers` — first waits up to `LEADER_WAIT = 5 s` for a leader. If a leader appears, it is forwarded (the status routes are then answered locally as today). Otherwise it answers 500 `No cluster leader` (text) with no `X-Nomad-Index`, `X-Nomad-KnownLeader` or `X-Nomad-LastContact`.
   - A blocking read without a leader is the same 500 after 5 s, whatever its `wait`.
   - A `?stale` read is answered locally at once with `X-Nomad-KnownLeader: false`; a `?stale` blocking read waits its `wait` as usual.
+  - **A leader without a majority counts as no leader.** openraft 0.9.26 never steps down, so a server that leads but had no quorum acknowledgement for `QUORUM_LOST = 2 s` (provisional) is answered for as above: 500 after `LEADER_WAIT`, `?stale` reads with `X-Nomad-KnownLeader: false`. Its last contact is the time since that acknowledgement. A write that was already waiting for its commit keeps waiting and may still commit; bounding it is R2d's.
 - **Q8. LastContact.**
   - Header: a follower's `X-Nomad-LastContact` on a `?stale` read is the milliseconds since its leader last contacted it (recorded: 63 with a leader, 330655 long after the leader stopped). A forwarded or leader-served read has `0`.
   - Source: openraft's `vote_last_modified()`. Verify in Task 3 that every accepted AppendEntries touches it; if not, record the contact in the listener's Raft arm instead.
