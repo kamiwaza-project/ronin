@@ -241,7 +241,7 @@ pub fn way_out(server: &Path, lost: &str) -> String {
         format!(
             "If this was the only server of its group, first copy {} elsewhere: `PUT \
              /v1/operator/snapshot` (`nomad operator snapshot restore`) loads the newest `.snap` \
-             file into a new server. ",
+             file, or the one before if that does not read, into a new server. ",
             snapshots.display()
         )
     } else {

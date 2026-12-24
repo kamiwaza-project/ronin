@@ -189,7 +189,7 @@ The other tags of a ronin server: `build` is the compatibility version (`2.0.7`,
 - the log was purged beyond the newest snapshot;
 - `node-id` is missing, but `raft.db` is there.
 
-**If it was the only server of its group, `server/snapshots` may hold the last copy of the state.** First copy that directory elsewhere; the newest `.snap` file in it is a snapshot archive, which `PUT /v1/operator/snapshot` loads into the new server (Nomad's `operator snapshot restore` makes that call). What was written after that snapshot is lost. The error says so when there is a snapshot.
+**If it was the only server of its group, `server/snapshots` may hold the last copy of the state.** First copy that directory elsewhere; the newest `.snap` file in it is a snapshot archive, which `PUT /v1/operator/snapshot` loads into the new server (Nomad's `operator snapshot restore` makes that call). A snapshot that did not read when the server started is kept, its `<n>.json` renamed to `<n>.json.unreadable`: if its `<n>.snap` does not load, take the one before. ronin never deletes such files. What was written after that snapshot is lost. The error says so when there is a snapshot.
 
 Then, to come back, it needs the lost file, or the whole `server` directory deleted: it is then a new server with a new ID. Two cases cannot be detected, so never cause them:
 - An old copy of the whole `server` directory put back.

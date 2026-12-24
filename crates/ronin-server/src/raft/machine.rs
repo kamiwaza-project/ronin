@@ -33,7 +33,9 @@
 //!   the newest while an older build ends after it. The two newest pairs are
 //!   kept; one that cannot be deleted is left behind. Opening the machine
 //!   removes leftovers of an interrupted write, and loads the newest pair
-//!   that reads, falling back to the older one.
+//!   that reads, falling back to the older one. A newer pair that does not
+//!   read is no pair any more, but stays until the operator deletes it: its
+//!   `.json` becomes `<n>.json.unreadable`.
 
 // openraft's storage traits are async; the state store is synchronous.
 #![allow(clippy::unused_async_trait_impl)]
@@ -182,6 +184,9 @@ type Pair = (SnapshotMeta<u64, BasicNode>, Vec<u8>);
 
 /// How many snapshot pairs are kept.
 const KEEP: usize = 2;
+
+/// What the `.json` of a pair that did not read ends in from then on.
+const UNREADABLE: &str = "json.unreadable";
 
 /// The writers of this server waiting for their entries, by number.
 #[derive(Debug, Clone)]
@@ -334,7 +339,7 @@ impl Machine {
             group: None,
         };
         let mut loaded = Ok(());
-        let mut unreadable = Vec::new();
+        let mut unread = Vec::new();
         for &n in pairs.iter().rev() {
             let pair = read_pair(&lock(&machine.files), n);
             // Its own pairs, kept within the limits it had: a lower limit
@@ -345,18 +350,21 @@ impl Machine {
                 Ok(()) => break,
                 // A failing read may pass: that pair stays.
                 Err(MachineError::Io(_)) => {}
-                Err(_) => unreadable.push(n),
+                Err(_) => unread.push(n),
             }
         }
         loaded?;
-        // The newer pairs that do not read go, so openraft is served the
-        // loaded one; the next open tidies their archives. One that stays
-        // is tried again then.
-        for gone in unreadable {
-            let _ = fs::remove_file(path(&lock(&machine.files), gone, "json"));
+        // The newer pairs that do not read are renamed, so openraft is served
+        // the loaded one. One that keeps its name is tried again at the next
+        // open.
+        for n in unread {
+            let dir = lock(&machine.files);
+            let _ = fs::rename(path(&dir, n, "json"), path(&dir, n, UNREADABLE));
         }
-        // After the install: the pair it loaded is on disk already.
-        lock(&machine.inner).next_snapshot = pairs.last().map_or(1, |n| n + 1);
+        // After the install: the pair it loaded is on disk already. Above
+        // every archive, so none that did not read is overwritten.
+        let last = numbers(&lock(&machine.files), ".snap")?.pop();
+        lock(&machine.inner).next_snapshot = last.map_or(1, |n| n + 1);
         Ok(machine)
     }
 
@@ -616,16 +624,21 @@ fn path(dir: &Path, n: u64, ext: &str) -> PathBuf {
 /// The numbers of the snapshot pairs in `dir`, oldest first. A pair is
 /// complete once its `.json` is there, which is written last.
 pub(super) fn pairs(dir: &Path) -> io::Result<Vec<u64>> {
-    let mut pairs = Vec::new();
+    numbers(dir, ".json")
+}
+
+/// The numbers `n` of the files `<n><suffix>` in `dir`, lowest first.
+fn numbers(dir: &Path, suffix: &str) -> io::Result<Vec<u64>> {
+    let mut found = Vec::new();
     for e in fs::read_dir(dir)? {
         let name = e?.file_name();
-        let n = name.to_str().and_then(|n| n.strip_suffix(".json"));
+        let n = name.to_str().and_then(|n| n.strip_suffix(suffix));
         if let Some(n) = n.and_then(|n| n.parse().ok()) {
-            pairs.push(n);
+            found.push(n);
         }
     }
-    pairs.sort_unstable();
-    Ok(pairs)
+    found.sort_unstable();
+    Ok(found)
 }
 
 /// Removes all but the newest pairs in `dir`.
@@ -638,7 +651,8 @@ fn remove_old(dir: &Path) -> io::Result<()> {
 }
 
 /// Removes what an interrupted write or removal left in `dir`: temporary
-/// files, and either file of a pair without the other.
+/// files, and either file of a pair without the other. A pair that did not
+/// read stays ([`UNREADABLE`]).
 fn tidy(dir: &Path) -> io::Result<()> {
     let names: Vec<String> = fs::read_dir(dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
@@ -646,7 +660,9 @@ fn tidy(dir: &Path) -> io::Result<()> {
     for name in &names {
         let stray = match name.rsplit_once('.') {
             Some((_, "tmp")) => true,
-            Some((n, "snap")) => !names.contains(&format!("{n}.json")),
+            Some((n, "snap")) => ["json", UNREADABLE]
+                .iter()
+                .all(|ext| !names.contains(&format!("{n}.{ext}"))),
             Some((n, "json")) => !names.contains(&format!("{n}.snap")),
             _ => false,
         };

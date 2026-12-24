@@ -927,7 +927,7 @@ async fn open_falls_back_to_the_older_pair() {
         reopened.applied_state().await.unwrap().0,
         older.meta.last_log_id
     );
-    // It serves the pair it loaded, and the unread one is gone.
+    // It serves the pair it loaded; the other counts as none any more.
     let current = reopened.get_current_snapshot().await.unwrap().unwrap();
     assert_eq!(current.meta, older.meta);
     assert!(!dir.path().join(&files[2]).exists());
@@ -957,6 +957,48 @@ async fn open_falls_back_to_the_older_pair() {
         Arc::new(EventBroker::new(BUFFER_FRAMES)),
     );
     assert!(opened.is_err());
+}
+
+// req: RFT-003 (a newer pair that does not read is kept, its `.json` renamed
+// to `.json.unreadable`: it may be the last copy of what it holds. openraft is
+// served the older pair, and no later snapshot takes its number)
+#[tokio::test]
+async fn an_unreadable_newer_pair_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    let mut metas = Vec::new();
+    for index in 1..=2 {
+        let write = eval_write(&format!("e{index}"));
+        f.machine
+            .apply([write_at(index, &write, 0, None)])
+            .await
+            .unwrap();
+        metas.push(snapshot_of(&mut f.machine).await.meta);
+    }
+    let name = |n: u64, ext: &str| format!("{n:020}.{ext}");
+    let broken = dir.path().join(name(2, "snap"));
+    std::fs::write(&broken, b"not gzip").unwrap();
+    let kept = [
+        name(1, "json"),
+        name(1, "snap"),
+        name(2, "json.unreadable"),
+        name(2, "snap"),
+    ];
+    // The second open tidies the directory again.
+    for _ in 0..2 {
+        let mut reopened = open(dir.path()).machine;
+        assert_eq!(reopened.reader().snapshot().index(), 1);
+        let served = reopened.get_current_snapshot().await.unwrap().unwrap();
+        assert_eq!(served.meta, metas[0]);
+        assert_eq!(dir_files(dir.path()), kept);
+    }
+    let meta = std::fs::read(dir.path().join(&kept[2])).unwrap();
+    assert_eq!(meta, serde_json::to_vec(&metas[1]).unwrap());
+
+    let mut f = open(dir.path());
+    snapshot_of(&mut f.machine).await;
+    assert_eq!(std::fs::read(&broken).unwrap(), b"not gzip");
+    assert!(dir.path().join(name(3, "json")).exists());
 }
 
 // req: RFT-003 (an old pair that cannot be deleted does not fail the new
