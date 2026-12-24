@@ -199,9 +199,14 @@ fn opening(body: &[u8]) -> Vec<u8> {
         body,
     ]
     .concat();
-    let mut frame = vec![SESSION_BYTE, 0, 0, 0, 1, 0, 0, 0, 1];
-    frame.extend(u32::try_from(request.len()).unwrap().to_be_bytes());
-    frame.extend(request);
+    [vec![SESSION_BYTE], data_frame(1, &request)].concat()
+}
+
+/// A yamux data frame with `flags` (1 SYN) holding `data` for stream 1.
+fn data_frame(flags: u8, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0, 0, 0, flags, 0, 0, 0, 1];
+    frame.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+    frame.extend(data);
     frame
 }
 
@@ -318,6 +323,34 @@ async fn a_request_body_that_stalls_is_refused() {
     let got = until_flag(&mut client, 4).await;
     let text: &[u8] = b"no request body within 200ms";
     assert!(got.windows(text.len()).any(|w| w == text), "{got:?}");
+    stop.cancel();
+    task.await.unwrap();
+}
+
+// req: WIRE-004 (raft liveness Q2: a request header that stalls ends its
+// stream at the deadline, without a reply; a stream idle for longer than that
+// is not ended)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_header_ends_its_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let deadline = Duration::from_millis(200);
+    let limits = RpcLimits {
+        deadline,
+        ..RpcLimits::default()
+    };
+    let (addr, stop, task) = limited(&s, Holding::default(), limits).await;
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(&opening(&[0xc0])).await.unwrap();
+    // Answered, the stream is idle.
+    tokio::time::sleep(3 * deadline).await;
+    let stalled = std::time::Instant::now();
+    let half = data_frame(0, &[0x82, 0xa3, b'S']);
+    client.write_all(&half).await.unwrap();
+    let got = until_flag(&mut client, 4).await;
+    assert!(stalled.elapsed() >= deadline, "the idle stream was ended");
+    let replies = got.windows(13).filter(|w| w == b"ServiceMethod").count();
+    assert_eq!(replies, 1, "{got:?}");
     stop.cancel();
     task.await.unwrap();
 }

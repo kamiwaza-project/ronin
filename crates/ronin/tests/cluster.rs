@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use kiyome_raft::log_store::RedbLogStore;
+use kiyome_raft::openraft::ServerState;
 use ronin::agent::{Agent, Ports};
 use ronin_gossip::raft_id;
 use ronin_server::raft::TypeConfig;
@@ -26,7 +27,7 @@ mod support;
 
 use agents::{
     args, crash_a_follower, follower, formed, gossip_status, has_job, header, json_at, register,
-    register_body, request, status, stop_all, three, three_in, uuid_of,
+    register_body, request, status, stop_all, three, three_in, uuid_of, voters,
 };
 use pool::rng;
 use support::once_closed;
@@ -189,8 +190,8 @@ async fn readdressed(behind: bool) {
 }
 
 // req: RFT-004 (a crashed server that comes back on a new RPC port is
-// readdressed within 15 s, and writes reach it there; with a current log it
-// wins an election first and, as the leader, removes itself)
+// readdressed within 15 s, and writes reach it there; also with a current
+// log, since the leader readdresses it before it may call an election)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_crashed_server_back_on_a_new_port_is_readdressed() {
     readdressed(false).await;
@@ -201,6 +202,69 @@ async fn a_crashed_server_back_on_a_new_port_is_readdressed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_leader_readdresses_a_moved_server_behind_it() {
     readdressed(true).await;
+}
+
+// req: RFT-004 (a server that came back on a new RPC port and leads, here
+// since the old leader had no majority to readdress it with, removes itself
+// once a majority is up; the next leader adds it at its new address)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_on_a_new_port_readdresses_itself() {
+    let (dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    voters(&agents[leader], 3).await;
+    // One log everywhere, so the old leader votes for the moved server.
+    let last = |a: &Agent| a.raft_log().raft().metrics().borrow().last_log_index;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while agents.iter().any(|a| last(a) != last(&agents[leader])) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("one log");
+    let (mut agents, mut down) = (agents, Vec::new());
+    for i in (0..3).rev().filter(|i| *i != leader) {
+        let agent = agents.remove(i);
+        let ports = Ports {
+            rpc: agent.rpc_addr().port(),
+            serf: agent.serf_addr().port(),
+            http: 0,
+        };
+        agent.crash().await;
+        down.push((i, ports));
+    }
+    // A server counts as up for 2 s after its last answer: until then the old
+    // leader would try to readdress the moved one.
+    let old = agents[0].raft_log();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while old.confirmed().unwrap() < Duration::from_millis(2500) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("no majority for 2.5 s");
+    let join = agents[0].serf_addr();
+    let start = async |i: usize, ports: Ports| {
+        let args = args(["a", "b", "c"][i], dirs[i].path(), Some(join));
+        once_closed(|| Agent::start(&args, ports, rng())).await
+    };
+    // No other server calls an election: the old leader still leads, the
+    // third is down.
+    let (i, ports) = down[0];
+    let moved = start(i, Ports { rpc: 0, ..ports }).await;
+    assert_ne!(moved.rpc_addr().port(), ports.rpc);
+    let raft = moved.raft_log().raft().clone();
+    raft.wait(Some(Duration::from_secs(10)))
+        .state(ServerState::Leader, "the moved server leads")
+        .await
+        .unwrap();
+    agents.push(moved);
+    let (i, ports) = down[1];
+    agents.push(start(i, ports).await);
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    assert_ne!(leader, 1, "the next leader added it");
+    register(&agents[leader], "readdressed").await;
+    has_job(&agents[1], "readdressed", 5).await;
+    stop_all(agents).await;
 }
 
 /// `(status, workload_status)` of each of `agent`'s scheduler workers.

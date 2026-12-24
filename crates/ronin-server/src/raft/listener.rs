@@ -24,9 +24,10 @@
 //! unanswered, and `frame for another node` is reported once per peer IP: a
 //! leader repeats it with every heartbeat.
 //!
-//! Each `AppendEntries` whose vote this server accepts is noted in the log's
-//! [`Heard`]: the leader's last contact (raft safety plan Q8). openraft's
-//! own vote time does not serve, since a candidate's elections touch it.
+//! Each `AppendEntries` and each snapshot chunk whose vote this server accepts
+//! is noted in the log's [`Heard`]: the leader's last contact (raft safety
+//! plan Q8, raft liveness plan Q3). openraft's own vote time does not serve,
+//! since a candidate's elections touch it.
 
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -36,7 +37,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kiyome_raft::network::{self, Response};
+use kiyome_raft::network::{self, Envelope, Request, Response};
 use kiyome_raft::openraft::raft::AppendEntriesResponse;
 use kiyome_raft::openraft::{BasicNode, Membership, Raft, Vote};
 use kiyome_rpc::{
@@ -75,8 +76,8 @@ pub const RPC_READ_BUDGET: usize = 256 << 20;
 #[derive(Debug, Clone, Copy)]
 pub struct RpcLimits {
     /// After the Raft byte, for the request and its answer; in a session,
-    /// for a request's body after its header: a peer that stalls must not
-    /// hold the read budget for ever.
+    /// for a request's header from its first byte, and for its body after
+    /// the header: a peer that stalls must not hold the read budget for ever.
     pub deadline: Duration,
     /// A session without a stream.
     pub idle: Duration,
@@ -127,9 +128,9 @@ pub fn serve_raft(listener: TcpListener, log: &RaftLog, stop: CancellationToken)
 }
 
 /// [`serve_raft`] with `deadline` as every time limit of [`RpcLimits`]: after
-/// the Raft byte, for a session request's body, as a session's idle timeout
-/// and as the write deadline of its replies; reporting to `lines` (tests
-/// shorten the one and collect the other).
+/// the Raft byte, for a session request's header and body, as a session's
+/// idle timeout and as the write deadline of its replies; reporting to
+/// `lines` (tests shorten the one and collect the other).
 pub fn serve_raft_with(
     listener: TcpListener,
     log: &RaftLog,
@@ -242,6 +243,7 @@ impl<R: Router> Handler<Route> for Serve<R> {
                 let cfg = SessionConfig {
                     max_value: MAX_VALUE,
                     budget: Some(Arc::clone(&self.reads)),
+                    header_deadline: Some(self.limits.deadline),
                     body_deadline: Some(BodyDeadline {
                         after: self.limits.deadline,
                         text: format!("no request body within {:?}", self.limits.deadline),
@@ -304,19 +306,29 @@ impl<R> Serve<R> {
             }
             return Ok(());
         }
-        let mut matched = false;
-        network::serve_with(&self.raft, io, |response| {
-            if let Response::Append(Ok(a)) = response {
-                if !matches!(a, AppendEntriesResponse::HigherVote(_)) {
-                    self.heard.touch();
-                }
-                matched = matches!(
-                    a,
-                    AppendEntriesResponse::Success | AppendEntriesResponse::PartialSuccess(_)
-                );
-            }
-        })
-        .await?;
+        let envelope: Envelope<TypeConfig> = network::read_frame(&mut io).await?;
+        network::check_target(&envelope, &self.node)?;
+        let chunk_vote = match &envelope.request {
+            Request::Snapshot(chunk) => Some(chunk.vote),
+            _ => None,
+        };
+        let response = network::respond(&self.raft, envelope.request).await;
+        let accepted = match &response {
+            Response::Append(Ok(a)) => !matches!(a, AppendEntriesResponse::HigherVote(_)),
+            // The answer to a refused chunk carries the higher vote.
+            Response::Snapshot(Ok(a)) => Some(a.vote) <= chunk_vote,
+            _ => false,
+        };
+        if accepted {
+            self.heard.touch();
+        }
+        let matched = matches!(
+            response,
+            Response::Append(Ok(
+                AppendEntriesResponse::Success | AppendEntriesResponse::PartialSuccess(_)
+            ))
+        );
+        network::write_frame(&mut io, &response).await?;
         if let (None, Some(theirs), true) = (ours, theirs, matched) {
             let me = self.node;
             let member = self.raft.with_raft_state(move |st| {

@@ -258,7 +258,7 @@ impl ClusterStatus for RaftCluster {
 
     /// Zero on the leader; on one without a majority the time since it had
     /// one ([`QUORUM_LOST`]). On another server, and a leader no majority has
-    /// confirmed yet, the time since a leader's `AppendEntries` its RPC
+    /// confirmed yet, the time since the leader's request that its RPC
     /// listener accepted, or since it started if none did (provisional).
     fn last_contact(&self) -> Duration {
         let metrics = self.log.raft().metrics();

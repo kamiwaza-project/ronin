@@ -90,6 +90,26 @@ async fn a_single_server_commits_and_answers() {
     assert_eq!(looped.await.unwrap(), Ok(()));
 }
 
+// req: RFT-002 (raft liveness Q1: the timers and the snapshot chunk a server
+// runs with)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_timers_are_those_of_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+    let cfg = RaftLogConfig {
+        data_dir: dir.path().to_path_buf(),
+        ..RaftLogConfig::default()
+    };
+    let opened = RaftLog::open(cfg, deps(1, Limits::DEFAULT, &clock).0).await;
+    let (log, _) = opened.unwrap();
+    let config = log.raft().config();
+    assert_eq!(config.heartbeat_interval, 100);
+    assert_eq!(config.election_timeout_min, 500);
+    assert_eq!(config.election_timeout_max, 1000);
+    assert_eq!(config.install_snapshot_timeout, 30_000);
+    assert_eq!(config.snapshot_max_chunk_size, 512 << 10);
+}
+
 // req: RFT-003 (a log that cannot open says why)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_log_that_cannot_open_says_why() {

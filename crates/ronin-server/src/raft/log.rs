@@ -35,9 +35,9 @@
 //!   openraft's core answers nothing: no vote, no heartbeat, no append.
 //!   Measured 2026-12-24 (release build, dev VM): 3.3 to 3.8 s for a 100 MB
 //!   archive of a million evaluations, far beyond the election timeout.
-//!   openraft sends a follower no heartbeat while a snapshot to it is in
-//!   flight, so with the default timeouts and no commits an install longer
-//!   than about 0.5 s costs an election. The remedy comes with R2d.
+//!   Nothing resets a voter's election timer meanwhile, so an install longer
+//!   than 1.5 to 2 s may cost an election once it is done; a learner calls none
+//!   (raft liveness plan Q1; the remedy comes with R2e).
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -116,6 +116,9 @@ pub struct RaftLogConfig {
     /// The range a follower's election timeout is drawn from, in
     /// milliseconds.
     pub election_timeout_ms: (u64, u64),
+    /// The most bytes of a snapshot sent in one request. Only an arriving
+    /// chunk keeps a voter from calling an election during a transfer.
+    pub snapshot_chunk: u64,
     /// Where each peer's last Raft response is recorded (raft operations
     /// plan Q10).
     pub contacts: Contacts,
@@ -123,8 +126,8 @@ pub struct RaftLogConfig {
 
 impl Default for RaftLogConfig {
     /// The thresholds are the documented defaults of
-    /// `raft_snapshot_threshold` and `raft_trailing_logs` (plan Q6); the
-    /// timeouts are openraft's.
+    /// `raft_snapshot_threshold` and `raft_trailing_logs` (plan Q6), the
+    /// timers and the chunk those of the raft liveness plan (Q1).
     fn default() -> Self {
         Self {
             data_dir: PathBuf::new(),
@@ -133,10 +136,31 @@ impl Default for RaftLogConfig {
             bootstrap: false,
             snapshot_threshold: 8192,
             trailing_logs: 10240,
-            heartbeat_ms: 50,
-            election_timeout_ms: (150, 300),
+            heartbeat_ms: 100,
+            election_timeout_ms: (500, 1000),
+            snapshot_chunk: 512 << 10,
             contacts: Contacts::default(),
         }
+    }
+}
+
+impl RaftLogConfig {
+    /// openraft's configuration.
+    fn raft(&self) -> Result<Config, Box<ConfigError>> {
+        Config {
+            snapshot_policy: SnapshotPolicy::LogsSinceLast(self.snapshot_threshold),
+            max_in_snapshot_log_to_keep: self.trailing_logs,
+            heartbeat_interval: self.heartbeat_ms,
+            election_timeout_min: self.election_timeout_ms.0,
+            election_timeout_max: self.election_timeout_ms.1,
+            // For one chunk, and for the last one the install too: the
+            // listener's REQUEST_DEADLINE (raft liveness plan Q1).
+            install_snapshot_timeout: 30_000,
+            snapshot_max_chunk_size: self.snapshot_chunk,
+            ..Config::default()
+        }
+        .validate()
+        .map_err(Box::new)
     }
 }
 
@@ -387,16 +411,7 @@ impl RaftLog {
     ) -> Result<(Arc<Self>, watch::Receiver<Leadership>), OpenError> {
         let dir = cfg.data_dir.join("server");
         std::fs::create_dir_all(&dir)?;
-        let config = Config {
-            snapshot_policy: SnapshotPolicy::LogsSinceLast(cfg.snapshot_threshold),
-            max_in_snapshot_log_to_keep: cfg.trailing_logs,
-            heartbeat_interval: cfg.heartbeat_ms,
-            election_timeout_min: cfg.election_timeout_ms.0,
-            election_timeout_max: cfg.election_timeout_ms.1,
-            ..Config::default()
-        }
-        .validate()
-        .map_err(Box::new)?;
+        let config = cfg.raft()?;
         let db = dir.join("raft.db");
         let group = dir.join("raft-group");
         // No crash leaves this: `raft.db` is synced below, before any group

@@ -8,28 +8,47 @@
     clippy::indexing_slicing
 )] // test-only
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use kiyome_raft::network::StreamNetworkFactory;
+use kiyome_raft::durable;
+use kiyome_raft::log_store::RedbLogStore;
+use kiyome_raft::network::{
+    self, Envelope, Request, StreamNetworkFactory, read_frame, write_frame,
+};
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
-use kiyome_raft::openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
-use kiyome_raft::openraft::{BasicNode, Entry as RaftEntry, EntryPayload, ServerState, Vote};
+use kiyome_raft::openraft::raft::{
+    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,
+};
+use kiyome_raft::openraft::storage::{RaftStateMachine, Snapshot, SnapshotMeta};
+use kiyome_raft::openraft::{
+    BasicNode, Entry as RaftEntry, EntryPayload, LogId, OptionalSend, Raft, ServerState,
+    StorageError, StoredMembership, Vote,
+};
+use kiyome_testkit::FakeClock;
 use ronin_fsm::Limits;
-use ronin_rpc::RpcConnector;
+use ronin_rpc::{GROUP_LEN, RpcConnector};
 use ronin_server::commit::{CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::log::{Log, LogError};
-use ronin_server::raft::{Entry, TypeConfig, encode};
+use ronin_server::raft::{
+    ArchiveBuf, Entry, Machine, RaftLog, RaftLogConfig, TypeConfig, Waiters, encode,
+};
 use ronin_server::snapshot::RestoreError;
+use ronin_state::{StateReader, StateStore};
 use ronin_structs::variable::Items;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 mod support;
 
 use support::{
-    Server, WAIT, ask, assert_identical, captured, default_policy, dialler, dirs, eval, eval_write,
-    first_entry, group, install_as, leader, log_id, settle, single,
+    Server, Serving, WAIT, ask, assert_identical, captured, default_policy, deps, dialler, dirs,
+    eval, eval_write, first_entry, group, install_as, leader, log_id, once_closed, serve, settle,
+    single,
 };
 
 fn refused_variable() -> Write {
@@ -57,10 +76,10 @@ async fn a_follower_notes_its_leaders_contact() {
     }
 }
 
-// req: RFT-002 (neither a Vote nor an AppendEntries of an older vote is a
-// leader's contact)
+// req: RFT-002 (neither a Vote nor an AppendEntries or a snapshot chunk of an
+// older vote is a leader's contact)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_an_accepted_append_is_a_leaders_contact() {
+async fn only_an_accepted_request_is_a_leaders_contact() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
     ask(&s.addr).await.expect("a vote reply");
@@ -78,6 +97,16 @@ async fn only_an_accepted_append_is_a_leaders_contact() {
         matches!(answered, Ok(AppendEntriesResponse::HigherVote(_))),
         "{answered:?}"
     );
+    let vote = Vote::new_committed(0, 9);
+    let chunk = InstallSnapshotRequest {
+        vote,
+        meta: SnapshotMeta::default(),
+        offset: 0,
+        data: Vec::new(),
+        done: false,
+    };
+    let answered = client.install_snapshot(chunk, RPCOption::new(WAIT)).await;
+    assert!(answered.unwrap().vote > vote);
     assert_eq!(s.log.heard().since(), None);
 }
 
@@ -439,4 +468,350 @@ async fn restore_is_refused_with_another_member() {
         "{refused:?}"
     );
     assert_eq!(first.index(), index);
+}
+
+// --- Long transfers and installs (raft liveness plan Q1, Q3) ---
+
+/// A server with the default timers, small snapshot chunks and no log
+/// behind its snapshots.
+struct Small {
+    log: Arc<RaftLog>,
+    addr: String,
+    serving: Serving,
+}
+
+impl Small {
+    /// Server `node` over `dir` on `addr`; node 1 bootstraps.
+    async fn start(node: u64, dir: &Path, addr: &str) -> Self {
+        let listener = TcpListener::bind(addr).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+        let (log, _) = once_closed(|| {
+            let cfg = RaftLogConfig {
+                data_dir: dir.to_path_buf(),
+                node,
+                addr: addr.clone(),
+                bootstrap: node == 1,
+                snapshot_threshold: 4,
+                trailing_logs: 0,
+                snapshot_chunk: 250,
+                ..RaftLogConfig::default()
+            };
+            RaftLog::open(cfg, deps(node, Limits::DEFAULT, &clock).0)
+        })
+        .await;
+        let serving = serve(listener, &log);
+        Self { log, addr, serving }
+    }
+
+    async fn stop(self) {
+        let (stop, task) = self.serving.lock().unwrap().take().unwrap();
+        stop.cancel();
+        task.await.unwrap();
+        self.log.shutdown().await;
+    }
+
+    fn raft(&self) -> &Raft<TypeConfig> {
+        self.log.raft()
+    }
+
+    /// Writes as the leader, `name` in the evaluations' IDs, until the log
+    /// is purged and no snapshot is due; the last index.
+    async fn write_and_purge(&self, name: &str) -> u64 {
+        for i in 0..20 {
+            let write = eval_write(&format!("{name}{i}"));
+            self.log.write(write).await.unwrap();
+        }
+        let last = self.raft().metrics().borrow().last_log_index.unwrap();
+        self.raft()
+            .wait(Some(WAIT))
+            .metrics(|m| m.purged.is_some_and(|p| p.index + 4 > last), "purged")
+            .await
+            .unwrap();
+        last
+    }
+}
+
+/// Servers 1, the leader, and 2, the only voters, with a purged log.
+async fn two_voters(dirs: &[tempfile::TempDir; 3]) -> [Small; 2] {
+    let one = Small::start(1, dirs[0].path(), "127.0.0.1:0").await;
+    let two = Small::start(2, dirs[1].path(), "127.0.0.1:0").await;
+    let raft = one.raft();
+    raft.wait(Some(WAIT))
+        .state(ServerState::Leader, "node 1 leads")
+        .await
+        .unwrap();
+    raft.add_learner(2, BasicNode::new(&two.addr), true)
+        .await
+        .unwrap();
+    raft.change_membership([1, 2], false).await.unwrap();
+    one.write_and_purge("a").await;
+    [one, two]
+}
+
+/// The longest wait of a follower before it calls an election: the leader's
+/// lease, then its own timeout.
+fn longest_wait(raft: &Raft<TypeConfig>) -> Duration {
+    Duration::from_millis(2 * raft.config().election_timeout_max)
+}
+
+/// The term and the leader each of `rafts` sees.
+fn seen(rafts: &[&Raft<TypeConfig>]) -> Vec<(u64, Option<u64>)> {
+    let of = |r: &&Raft<TypeConfig>| {
+        let m = r.metrics().borrow().clone();
+        (m.current_term, m.current_leader)
+    };
+    rafts.iter().map(of).collect()
+}
+
+/// The offsets of the snapshot chunks a [`link`] carried.
+type Chunks = Arc<Mutex<Vec<u64>>>;
+
+/// An address that hands Raft requests on to `to`, each snapshot chunk
+/// `delay` late; while nobody listens there it closes them.
+async fn link(to: String, delay: Duration) -> (String, Chunks) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let chunks = Chunks::default();
+    let carried = Arc::clone(&chunks);
+    tokio::spawn(async move {
+        loop {
+            let (mut from, _) = listener.accept().await.unwrap();
+            let (to, carried) = (to.clone(), Arc::clone(&carried));
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(to).await?;
+                let mut prefix = [0; 1 + GROUP_LEN];
+                from.read_exact(&mut prefix).await?;
+                let envelope: Envelope<TypeConfig> = read_frame(&mut from).await?;
+                if let Request::Snapshot(chunk) = &envelope.request {
+                    carried.lock().unwrap().push(chunk.offset);
+                    tokio::time::sleep(delay).await;
+                }
+                server.write_all(&prefix).await?;
+                write_frame(&mut server, &envelope).await?;
+                tokio::io::copy(&mut server, &mut from).await
+            });
+        }
+    });
+    (addr, chunks)
+}
+
+/// Asserts that `chunks` are those of one transfer, at least 4, and forgets
+/// them.
+fn assert_one_transfer(chunks: &Chunks) {
+    let sent = std::mem::take(&mut *chunks.lock().unwrap());
+    assert!(sent.len() >= 4, "{sent:?}");
+    assert!(sent.is_sorted_by(|a, b| a < b), "sent again: {sent:?}");
+}
+
+// req: RFT-002, RFT-003 (raft liveness Q1: a snapshot whose transfer takes
+// longer than any wait before an election reaches a learner and a voter in
+// one transfer, without other writes, and costs no election)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_snapshot_costs_no_election() {
+    let dirs = dirs();
+    let [one, two] = two_voters(&dirs).await;
+    let longest = longest_wait(one.raft());
+    let mut three = Small::start(3, dirs[2].path(), "127.0.0.1:0").await;
+    let (addr, chunks) = link(three.addr.clone(), longest / 2).await;
+    let before = seen(&[one.raft()])[0];
+
+    let node = BasicNode::new(&addr);
+    one.raft().add_learner(3, node, false).await.unwrap();
+    for voter in [false, true] {
+        if voter {
+            let voters = one.raft().change_membership([1, 2, 3], false);
+            voters.await.unwrap();
+            let addr = three.addr.clone();
+            three.stop().await;
+            one.write_and_purge("b").await;
+            three = Small::start(3, dirs[2].path(), &addr).await;
+        }
+        let started = Instant::now();
+        let last = one.raft().metrics().borrow().last_log_index;
+        three
+            .raft()
+            .wait(Some(WAIT))
+            .metrics(
+                |m| m.last_applied.map(|id| id.index) >= last || m.current_term > before.0,
+                "the snapshot or an election",
+            )
+            .await
+            .unwrap();
+        let all = [one.raft(), two.raft(), three.raft()];
+        assert_eq!(seen(&all), [before; 3], "voter: {voter}");
+        assert!(started.elapsed() > longest, "{:?}", started.elapsed());
+        assert_one_transfer(&chunks);
+    }
+    assert!(three.log.reader().snapshot().eval("b0").is_some());
+}
+
+// req: RFT-002 (raft liveness Q3: each accepted snapshot chunk is a leader's
+// contact)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_chunk_counts_as_contact() {
+    let dirs = dirs();
+    let [one, _two] = two_voters(&dirs).await;
+    let delay = longest_wait(one.raft()) / 2;
+    let three = Small::start(3, dirs[2].path(), "127.0.0.1:0").await;
+    let (addr, chunks) = link(three.addr.clone(), delay).await;
+    let node = BasicNode::new(&addr);
+    one.raft().add_learner(3, node, false).await.unwrap();
+    let mut contacts = Vec::new();
+    let sampled = tokio::time::timeout(WAIT, async {
+        while three.raft().metrics().borrow().last_applied.is_none() {
+            contacts.extend(three.log.heard().since());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    sampled.await.expect("the snapshot is installed");
+    let oldest = contacts.iter().max().expect("a contact before the install");
+    assert!(*oldest < 2 * delay, "{oldest:?}");
+    assert_one_transfer(&chunks);
+}
+
+/// A machine that waits this long before it installs a snapshot.
+struct SlowInstall(Machine, Duration);
+
+impl RaftStateMachine<TypeConfig> for SlowInstall {
+    type SnapshotBuilder = Machine;
+
+    async fn applied_state(
+        &mut self,
+    ) -> Result<(Option<LogId<u64>>, StoredMembership<u64, BasicNode>), StorageError<u64>> {
+        self.0.applied_state().await
+    }
+
+    async fn apply<I>(&mut self, entries: I) -> Result<Vec<()>, StorageError<u64>>
+    where
+        I: IntoIterator<Item = RaftEntry<TypeConfig>> + OptionalSend,
+        I::IntoIter: OptionalSend,
+    {
+        self.0.apply(entries).await
+    }
+
+    fn get_snapshot_builder(&mut self) -> impl Future<Output = Machine> {
+        std::future::ready(self.0.clone())
+    }
+
+    async fn begin_receiving_snapshot(&mut self) -> Result<Box<ArchiveBuf>, StorageError<u64>> {
+        self.0.begin_receiving_snapshot().await
+    }
+
+    async fn install_snapshot(
+        &mut self,
+        meta: &SnapshotMeta<u64, BasicNode>,
+        snapshot: Box<ArchiveBuf>,
+    ) -> Result<(), StorageError<u64>> {
+        tokio::time::sleep(self.1).await;
+        self.0.install_snapshot(meta, snapshot).await
+    }
+
+    async fn get_current_snapshot(
+        &mut self,
+    ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<u64>> {
+        self.0.get_current_snapshot().await
+    }
+}
+
+/// Server 3 again over `dir` on `addr`, as [`RaftLog`] opens it with the
+/// configuration of `like`, but with installs that take `install`.
+async fn slow_installer(
+    dir: &Path,
+    addr: &str,
+    like: &Raft<TypeConfig>,
+    install: Duration,
+) -> (Raft<TypeConfig>, StateReader) {
+    let dir = dir.join("server");
+    let log = once_closed(|| std::future::ready(RedbLogStore::open(dir.join("raft.db")))).await;
+    let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+    let deps = deps(3, Limits::DEFAULT, &clock).0;
+    let mut state = StateStore::new();
+    ronin_server::node_pools::bootstrap(&mut state);
+    let machine = Machine::open(
+        dir.join("snapshots"),
+        3,
+        state,
+        Waiters::default(),
+        deps.leader,
+        watch::channel(None).1,
+        deps.events,
+    )
+    .unwrap();
+    let reader = machine.reader();
+    let (log, machine) = durable::pair(log, SlowInstall(machine, install))
+        .await
+        .unwrap();
+    let network = StreamNetworkFactory::new(RpcConnector::default());
+    let config = Arc::clone(like.config());
+    let raft = Raft::new(3, config, network, log, machine).await.unwrap();
+    let listener = TcpListener::bind(addr).await.unwrap();
+    let served = raft.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let raft = served.clone();
+            tokio::spawn(async move {
+                conn.read_exact(&mut [0; 1 + GROUP_LEN]).await?;
+                network::serve(&raft, conn).await
+            });
+        }
+    });
+    (raft, reader)
+}
+
+// req: RFT-002, RFT-003 (raft liveness Q1, an accepted limit: a voter whose
+// install takes longer than any wait before an election may call one once it
+// is done, but only one: the group settles, and the snapshot is sent once)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_install_costs_at_most_one_election() {
+    let dirs = dirs();
+    let [one, two] = two_voters(&dirs).await;
+    let three = Small::start(3, dirs[2].path(), "127.0.0.1:0").await;
+    let behind = three.addr.clone();
+    let (addr, chunks) = link(behind.clone(), Duration::ZERO).await;
+    let node = BasicNode::new(&addr);
+    one.raft().add_learner(3, node, true).await.unwrap();
+    let voters = one.raft().change_membership([1, 2, 3], false);
+    voters.await.unwrap();
+    let last = one.raft().metrics().borrow().last_log_index;
+    three
+        .raft()
+        .wait(Some(WAIT))
+        .applied_index_at_least(last, "node 3 has the log")
+        .await
+        .unwrap();
+    three.stop().await;
+    let last = one.write_and_purge("b").await;
+    chunks.lock().unwrap().clear();
+    let before = seen(&[one.raft()])[0];
+
+    let install = longest_wait(one.raft()) + Duration::from_secs(1);
+    let (three, state) = slow_installer(dirs[2].path(), &behind, one.raft(), install).await;
+    let all = [one.raft(), two.raft(), &three];
+    three
+        .wait(Some(WAIT))
+        .applied_index_at_least(Some(last), "the snapshot is installed")
+        .await
+        .unwrap();
+    let settled = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let now = seen(&all);
+            if now[0].1.is_some() && now == [now[0]; 3] {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let settled = settled.await.expect("a leader within 10 s");
+    // Longer than any wait before a further election.
+    tokio::time::sleep(install).await;
+    assert_eq!(seen(&all), settled);
+    // At most the voter's own election: the others have no entry it lacks,
+    // and the leader votes for it, since its heartbeats renew the lease of
+    // its followers but not its own.
+    let elections = settled[0].0 - before.0;
+    assert!(elections <= 1, "{before:?} to {settled:?}");
+    assert!(state.snapshot().eval("b0").is_some());
+    assert_one_transfer(&chunks);
 }
