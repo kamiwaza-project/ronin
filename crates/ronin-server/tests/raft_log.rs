@@ -18,10 +18,10 @@ use kiyome_raft::openraft::storage::RaftLogStorage;
 use kiyome_raft::openraft::{ServerState, Vote};
 use kiyome_testkit::FakeClock;
 use ronin_fsm::Limits;
-use ronin_server::commit::Write;
+use ronin_server::commit::{CommitError, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::log::{Log, LogError};
-use ronin_server::raft::log::LEADER_WAIT;
+use ronin_server::raft::log::{LEADER_WAIT, MAX_ENTRY};
 use ronin_server::raft::{Entry, OpenError, RaftLog, RaftLogConfig, TypeConfig};
 use ronin_server::snapshot::RestoreError;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +30,7 @@ mod support;
 
 use support::{
     Server, WAIT, captured, default_policy, deps, dirs, eval, eval_write, group, group_file,
-    install_as, leader, once_closed, settle, single, stored, vote_as,
+    install_as, leader, once_closed, settle, single, stored, vote_as, write_of,
 };
 
 fn register() -> Write {
@@ -102,6 +102,29 @@ async fn a_lone_server_never_loses_its_majority() {
     tokio::time::pause();
     let lost = tokio::time::timeout(2 * LEADER_WAIT, s.log.majority_lost()).await;
     assert!(lost.is_err());
+}
+
+// req: RFT-002 (raft liveness Q5: an entry over the limit is refused before
+// it is proposed, one of exactly the limit is written)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_over_the_limit_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let last = || s.raft().metrics().borrow().last_log_index;
+    let before = last();
+    let refused = s.log.write(write_of(MAX_ENTRY + 1, s.now())).await;
+    let why = "the write is too large for the Raft log (16777217 bytes, at most 16777216)";
+    assert_eq!(
+        refused.map(drop),
+        Err(LogError::Commit(CommitError::Failed(why.into())))
+    );
+    assert_eq!(last(), before);
+    s.log
+        .write(write_of(MAX_ENTRY, s.now()))
+        .await
+        .expect("an entry of the limit");
+    s.log.write(eval_write("next")).await.unwrap();
+    assert!(s.log.reader().snapshot().eval("next").is_some());
 }
 
 // req: RFT-002 (raft liveness Q5: the task that sends the heartbeats does not

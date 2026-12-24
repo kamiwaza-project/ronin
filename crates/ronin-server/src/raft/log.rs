@@ -44,7 +44,9 @@
 //! - **Heartbeats and large entries (raft liveness plan Q5).** openraft has
 //!   one setting for its heartbeat and for the time an `AppendEntries` may
 //!   take. A large entry needs more of it than a follower may be left without
-//!   contact, so the leader sends the heartbeats itself.
+//!   contact, so the leader sends the heartbeats itself. An entry over
+//!   [`MAX_ENTRY`] is refused before it is proposed; one of the outbox halts
+//!   the log, as below.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -69,7 +71,7 @@ use std::time::{Duration, Instant};
 use kiyome_core::{Clock, IdGen};
 use kiyome_raft::durable::{self, StartError};
 use kiyome_raft::log_store::{RedbLogStore, StoreError};
-use kiyome_raft::network::StreamNetworkFactory;
+use kiyome_raft::network::{StreamNetworkFactory, frame_len};
 use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
 use kiyome_raft::openraft::storage::{RaftLogStorage, RaftStateMachine};
 use kiyome_raft::openraft::{
@@ -863,6 +865,13 @@ impl Log for RaftLog {
             let now = i64::try_from(self.deps.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
             let mut entry =
                 encode(&write, now, None).map_err(|e| CommitError::Failed(e.to_string()))?;
+            let len = frame_len(&entry).map_err(|e| CommitError::Failed(e.to_string()))?;
+            if len > MAX_ENTRY {
+                let why = format!(
+                    "the write is too large for the Raft log ({len} bytes, at most {MAX_ENTRY})"
+                );
+                return Err(CommitError::Failed(why).into());
+            }
             let (seq, mut outcome) = self.waiters.register();
             entry.proposer = Some(Proposal {
                 node: self.node,
