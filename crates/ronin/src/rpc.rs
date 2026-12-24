@@ -189,15 +189,12 @@ impl Forwarder for PoolForwarder {
 
     fn forward(&self, mut req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         Box::pin(async move {
-            let target = self.target();
-            if let Some((leader, _)) = &target {
-                req.leader = *leader;
-            }
+            let (leader, addr) = self.target().ok_or(ERR_NO_LEADER)?;
+            req.leader = leader;
             req.group = self.log.group().get();
             // Only a value too large has no msgpack form.
             let body = encode(&req).ok().filter(|b| b.len() <= MAX_VALUE);
             let body = body.ok_or(ERR_TOO_LARGE)?;
-            let (_, addr) = target.ok_or(ERR_NO_LEADER)?;
             let pool = if long_poll(&req) {
                 &self.blocking_pool
             } else {
@@ -628,7 +625,8 @@ mod tests {
     }
 
     // req: WIRE-004 (raft liveness Q7: a follower names its group: the node
-    // ID it follows, leading another group at that address, refuses it)
+    // ID it follows, leading another group at that address, refuses it; one too
+    // large is not sent)
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_forwarded_request_names_its_group() {
         let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -663,6 +661,12 @@ mod tests {
         assert!(forwarder.leader().is_some(), "it took it from its leader");
         let refused = forwarder.forward(put()).await.unwrap_err();
         assert_eq!(refused, ERR_NO_LEADER);
+        let huge = HttpRequest {
+            body: vec![0; MAX_VALUE],
+            ..put()
+        };
+        let refused = forwarder.forward(huge).await.unwrap_err();
+        assert_eq!(refused, ERR_TOO_LARGE);
         for log in [follower, leader, &other] {
             log.shutdown().await;
         }
@@ -672,10 +676,10 @@ mod tests {
         }
     }
 
-    // req: WIRE-004 (a request too large is not sent; without a leader to
-    // send it to, it is the 500 `No cluster leader`)
+    // req: WIRE-004 (without a leader to send it to, a request is the 500 `No
+    // cluster leader`)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_forward_needs_a_small_request_and_a_leader() {
+    async fn a_forward_needs_a_leader() {
         let dir = tempfile::tempdir().unwrap();
         let log = lone_log(dir.path()).await;
         let forwarder = PoolForwarder {
@@ -684,12 +688,6 @@ mod tests {
             blocking_pool: blocking_pool(),
         };
         assert_eq!(forwarder.leader(), None, "it leads");
-        let huge = HttpRequest {
-            body: vec![0; MAX_VALUE],
-            ..HttpRequest::default()
-        };
-        let refused = forwarder.forward(huge).await.unwrap_err();
-        assert_eq!(refused, ERR_TOO_LARGE);
         let refused = forwarder.forward(HttpRequest::default()).await.unwrap_err();
         assert_eq!(refused, ERR_NO_LEADER);
         log.shutdown().await;
