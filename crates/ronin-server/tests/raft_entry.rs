@@ -116,6 +116,7 @@ fn every_write() -> Vec<Write> {
                 },
                 rejected: vec![(s("n3"), s("node is not ready"))],
                 refresh_index: Some(8),
+                jobs_left_out: true,
             },
         ),
         Write::Evals(

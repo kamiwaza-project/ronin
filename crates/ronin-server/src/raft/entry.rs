@@ -13,6 +13,11 @@
 //! default (`#[serde(default)]`), never change a field's meaning, and give
 //! a new meaning a new kind.
 //!
+//! A `Plan` with `jobs_left_out` carries its job once (raft liveness plan
+//! Q5). Entries without the field have every job and apply as they did. A
+//! ronin from before the field ignores it and would lose those jobs, so all
+//! servers of a group take it up together.
+//!
 //! | kind | variant | kind | variant |
 //! |---:|---|---:|---|
 //! | 1 | `Plan` | 19 | `DeleteVariable` |

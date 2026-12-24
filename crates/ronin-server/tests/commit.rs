@@ -3992,3 +3992,257 @@ fn a_deleted_eval_is_not_written_back() {
     assert!(s.eval("ea").is_none() && s.eval("eb").is_none());
     assert!(s.eval("follow").is_some());
 }
+
+mod jobs_once {
+    //! A plan's entry carries its job once (raft liveness plan Q5).
+
+    use ronin_server::raft::{decode, encode};
+    use ronin_state::StateExt as _;
+    use ronin_structs::{Task, Template};
+
+    use super::*;
+
+    /// Version `version` of the job, with 50 KB of templates.
+    fn large_job(version: u64) -> Job {
+        let template = Template {
+            embedded_tmpl: "x".repeat(50 << 10),
+            ..Default::default()
+        };
+        Job {
+            version,
+            task_groups: Some(vec![ronin_structs::TaskGroup {
+                name: "g".into(),
+                tasks: Some(vec![Task {
+                    name: "t".into(),
+                    templates: Some(vec![template]),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }]),
+            ..job()
+        }
+    }
+
+    fn of_job(id: &str, create: u64, job: &Job) -> Allocation {
+        Allocation {
+            job: Some(Box::new(job.clone())),
+            ..alloc(id, create)
+        }
+    }
+
+    fn stopped(a: Allocation) -> Allocation {
+        Allocation {
+            desired_status: "stop".into(),
+            desired_description: "alloc not needed".into(),
+            modify_time: NOW,
+            ..a
+        }
+    }
+
+    /// The store of [`store`] with `allocs` as well.
+    fn store_with(allocs: &[Allocation]) -> StateStore {
+        let mut store = store();
+        let mut txn = store.txn(4).unwrap();
+        for a in allocs {
+            txn.upsert_alloc(a.clone());
+        }
+        txn.commit();
+        store
+    }
+
+    /// The write `writes_of` makes of `plan`.
+    fn from_outbox(plan: PlanRequest) -> Write {
+        let result = PlanResult {
+            committed: plan,
+            ..Default::default()
+        };
+        let outbox = Outbox {
+            plans: vec![(ticket(), result)],
+            ..Default::default()
+        };
+        writes_of(outbox, &SeqIdGen::default()).pop().unwrap()
+    }
+
+    /// The write of `plan` in a log from before Q5: every job is in it.
+    fn as_before(plan: PlanRequest) -> Write {
+        let result = PlanResult {
+            committed: plan,
+            ..Default::default()
+        };
+        Write::Plan(ticket(), result)
+    }
+
+    /// Commits `write` as it comes out of its log entry; the bytes of the
+    /// entry's payload.
+    fn replay(store: &mut StateStore, write: &Write) -> usize {
+        let entry = encode(write, NOW, None).unwrap();
+        commit(store, decode(&entry).unwrap().unwrap());
+        entry.payload.len()
+    }
+
+    fn bytes(store: &StateStore) -> Vec<u8> {
+        let mut out = Vec::new();
+        store.reader().snapshot().write_snapshot(&mut out).unwrap();
+        out
+    }
+
+    /// `plan` leaves the same state over `allocs` as before Q5; its bytes
+    /// then and now.
+    fn same_state(allocs: &[Allocation], plan: &PlanRequest) -> (usize, usize) {
+        let [mut then, mut now] = [store_with(allocs), store_with(allocs)];
+        let before = replay(&mut then, &as_before(plan.clone()));
+        let after = replay(&mut now, &from_outbox(plan.clone()));
+        assert!(bytes(&then) == bytes(&now), "{before} bytes");
+        (before, after)
+    }
+
+    // req: RFT-002, STS-4 (raft liveness Q5: 1000 new allocations of a job
+    // with 50 KB of templates, and 1000 stops of an older version of it)
+    #[test]
+    fn a_plan_carries_its_job_once() {
+        let (old, new) = (large_job(1), large_job(2));
+        let ids: Vec<String> = (0..1000).map(|i| format!("a-{i}")).collect();
+        let list = |job: &Job, create: u64| -> Vec<Allocation> {
+            ids.iter().map(|id| of_job(id, create, job)).collect()
+        };
+        let plan = PlanRequest {
+            eval_id: "e1".into(),
+            job: Some(Arc::new(new.clone())),
+            ..Default::default()
+        };
+        let place = PlanRequest {
+            upsert: by_node(list(&new, 0)),
+            ..plan.clone()
+        };
+        let stop = PlanRequest {
+            stop: by_node(list(&old, 4).into_iter().map(stopped).collect()),
+            ..plan
+        };
+        for (allocs, plan) in [(vec![], place), (list(&old, 4), stop)] {
+            let (before, after) = same_state(&allocs, &plan);
+            assert!(before > 50_000_000, "{before}");
+            assert!(after < 4 << 20, "{after}");
+            println!("{before} bytes before, {after} now");
+        }
+        // Not only equal: the job is there.
+        let mut store = store_with(&[]);
+        let plan = PlanRequest {
+            job: Some(Arc::new(new.clone())),
+            upsert: by_node(list(&new, 0)),
+            ..Default::default()
+        };
+        replay(&mut store, &from_outbox(plan));
+        let state = store.reader().snapshot();
+        for id in &ids {
+            assert_eq!(state.alloc(id).unwrap().job.as_deref(), Some(&new));
+        }
+    }
+
+    // req: RFT-002, STS-4 (raft liveness Q5: every kind of change a plan
+    // makes leaves the state it left before)
+    #[test]
+    fn every_kind_of_plan_leaves_the_same_state() {
+        let (old, new) = (large_job(1), large_job(2));
+        let other = Job {
+            id: "other".into(),
+            ..large_job(7)
+        };
+        let running: Vec<Allocation> = ["in-place", "replaced", "scaled", "away", "failed"]
+            .iter()
+            .map(|id| Allocation {
+                client_status: "running".into(),
+                ..of_job(id, 4, &old)
+            })
+            .chain([Allocation {
+                job_id: "other".into(),
+                ..of_job("victim", 4, &other)
+            }])
+            .collect();
+        let at = |id: &str| running.iter().find(|a| a.id == id).unwrap().clone();
+        let plan = PlanRequest {
+            eval_id: "e1".into(),
+            job: Some(Arc::new(new.clone())),
+            upsert: by_node(vec![
+                Allocation {
+                    preempted_allocations: Some(vec!["victim".into()]),
+                    ..of_job("placed", 0, &new)
+                },
+                Allocation {
+                    job: Some(Box::new(new.clone())),
+                    modify_time: NOW,
+                    ..at("in-place")
+                },
+                Allocation {
+                    client_status: "unknown".into(),
+                    followup_eval_id: "f1".into(),
+                    ..at("away")
+                },
+                Allocation {
+                    followup_eval_id: "f2".into(),
+                    ..at("failed")
+                },
+            ]),
+            stop: by_node(vec![
+                stopped(at("replaced")),
+                Allocation {
+                    client_status: "lost".into(),
+                    ..stopped(at("scaled"))
+                },
+                Allocation {
+                    desired_status: "evict".into(),
+                    preempted_by_allocation: "placed".into(),
+                    ..stopped(at("victim"))
+                },
+            ]),
+            evals: vec![eval("f1", "pending", 0), eval("f2", "pending", 0)],
+            ..Default::default()
+        };
+        let (before, after) = same_state(&running, &plan);
+        // Before: the plan's and seven more. Now: the plan's, and those of
+        // the two marks, an older version the plan does not carry.
+        assert!(before > 8 * (50 << 10), "{before}");
+        assert!((3 * (50 << 10)..4 * (50 << 10)).contains(&after), "{after}");
+        // A purged job: only stops, and no job in the plan.
+        let purged = PlanRequest {
+            eval_id: "e1".into(),
+            stop: by_node(vec![stopped(at("in-place")), stopped(at("victim"))]),
+            ..Default::default()
+        };
+        let (_, after) = same_state(&running, &purged);
+        assert!(after < 50 << 10, "{after}");
+    }
+
+    // req: STS-4, FSM-1 (raft liveness Q5: an allocation deleted after the
+    // applier saw it is not written back; an entry from before Q5 still does
+    // it, so a log replays to the state it had)
+    #[test]
+    fn a_deleted_allocation_stays_deleted() {
+        let plan = PlanRequest {
+            eval_id: "e1".into(),
+            job: Some(Arc::new(large_job(2))),
+            upsert: by_node(vec![of_job("updated", 4, &large_job(2))]),
+            stop: by_node(vec![stopped(of_job("ended", 4, &large_job(1)))]),
+            ..Default::default()
+        };
+        let mut now = store_with(&[]);
+        replay(&mut now, &from_outbox(plan.clone()));
+        let mut then = store_with(&[]);
+        replay(&mut then, &as_before(plan));
+        for id in ["updated", "ended"] {
+            assert!(now.reader().snapshot().alloc(id).is_none(), "{id}");
+            let state = then.reader().snapshot();
+            assert!(state.alloc(id).unwrap().job.is_some(), "{id}");
+        }
+    }
+
+    // req: FSM-1 (raft liveness Q5: an entry that has every job is encoded
+    // as before Q5, so this is what an old log holds)
+    #[test]
+    fn an_entry_with_every_job_is_encoded_as_before() {
+        let write = as_before(PlanRequest::default());
+        let entry = encode(&write, NOW, None).unwrap();
+        let text = String::from_utf8_lossy(&entry.payload).into_owned();
+        assert!(text.contains("refresh_index"), "{text}");
+        assert!(!text.contains("jobs_left_out"), "{text}");
+    }
+}

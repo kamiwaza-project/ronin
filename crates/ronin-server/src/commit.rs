@@ -786,18 +786,28 @@ fn plan(
     applied: &mut Applied,
     allocs_written: &mut Vec<(String, String)>,
 ) {
-    let request = result.committed;
+    let left_out = result.jobs_left_out;
+    let mut request = result.committed;
+    if left_out && let Some(job) = &request.job {
+        let lack_it = |a: &&mut Allocation| a.job.is_none();
+        for a in request.upsert.values_mut().flatten().filter(lack_it) {
+            a.job = Some(Box::new(job.as_ref().clone()));
+        }
+    }
     for a in request
         .upsert
         .into_values()
         .flatten()
         .chain(request.stop.into_values().flatten())
     {
-        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
         let a = match txn.state().alloc(&a.id) {
             Some(current) => planned_onto(current, a),
+            // Deleted since the applier saw it. Entries from before
+            // `jobs_left_out` wrote it back, and must replay the same way.
+            None if left_out && a.create_index != 0 => continue,
             None => a,
         };
+        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
         alloc(txn, a);
     }
     if let Some(d) = request.deployment {
@@ -1854,8 +1864,27 @@ pub fn report(leader: &mut Leader, applied: &Applied, index: u64) {
     }
 }
 
+/// `result` for the log, with its job once (raft liveness plan Q5): without
+/// the job of a stop, which the state has, and without the plan's own in the
+/// other allocations. [`plan`] puts both back; any other job stays.
+fn with_its_job_once(mut result: PlanResult) -> PlanResult {
+    let request = &mut result.committed;
+    for a in request.stop.values_mut().flatten() {
+        a.job = None;
+    }
+    let of_the_plan = request.job.as_deref();
+    for a in request.upsert.values_mut().flatten() {
+        if a.job.as_deref() == of_the_plan {
+            a.job = None;
+        }
+    }
+    result.jobs_left_out = true;
+    result
+}
+
 /// The writes of `outbox`, in the order of its fields; each periodic
-/// launch's evaluation gets an ID from `ids`.
+/// launch's evaluation gets an ID from `ids`, and each plan carries its job
+/// once.
 #[must_use]
 pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     let mut writes = Vec::new();
@@ -1887,7 +1916,8 @@ pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     if !outbox.lapses.is_empty() {
         writes.push(Write::LapseLocks(outbox.lapses));
     }
-    writes.extend(outbox.plans.into_iter().map(|(t, r)| Write::Plan(t, r)));
+    let plans = outbox.plans.into_iter();
+    writes.extend(plans.map(|(t, r)| Write::Plan(t, with_its_job_once(r))));
     writes.extend(outbox.evals.into_iter().map(|(t, w)| Write::Evals(t, w)));
     writes
 }
