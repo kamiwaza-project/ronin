@@ -67,7 +67,7 @@ async fn a_single_server_commits_and_answers() {
             config.election_timeout_max,
             config.max_in_snapshot_log_to_keep,
         ),
-        (50, 1000, 2000, 10240)
+        (300, 1000, 2000, 10240)
     );
 
     // The outbox loop commits the leader's writes until it is stopped.
@@ -104,7 +104,31 @@ async fn a_lone_server_never_loses_its_majority() {
     assert!(lost.is_err());
 }
 
-// req: RFT-002 (raft liveness Q1: the timers and the snapshot chunk a server
+// req: RFT-002 (raft liveness Q5: the task that sends the heartbeats does not
+// keep a leading log alive: one dropped without a shutdown closes its files)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_log_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+    for _ in 0..2 {
+        let (log, _) = once_closed(|| {
+            let cfg = RaftLogConfig {
+                data_dir: dir.path().to_path_buf(),
+                bootstrap: true,
+                ..RaftLogConfig::default()
+            };
+            RaftLog::open(cfg, deps(0, Limits::DEFAULT, &clock).0)
+        })
+        .await;
+        log.raft()
+            .wait(Some(WAIT))
+            .state(ServerState::Leader, "it leads")
+            .await
+            .unwrap();
+    }
+}
+
+// req: RFT-002 (raft liveness Q1, Q5: the timers and the snapshot chunk a server
 // runs with)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_timers_are_those_of_the_plan() {
@@ -114,10 +138,11 @@ async fn the_timers_are_those_of_the_plan() {
         data_dir: dir.path().to_path_buf(),
         ..RaftLogConfig::default()
     };
+    assert_eq!(cfg.heartbeat_ms, 90);
     let opened = RaftLog::open(cfg, deps(1, Limits::DEFAULT, &clock).0).await;
     let (log, _) = opened.unwrap();
     let config = log.raft().config();
-    assert_eq!(config.heartbeat_interval, 60);
+    assert_eq!(config.heartbeat_interval, 300);
     assert_eq!(config.election_timeout_min, 500);
     assert_eq!(config.election_timeout_max, 1000);
     assert_eq!(config.install_snapshot_timeout, 30_000);

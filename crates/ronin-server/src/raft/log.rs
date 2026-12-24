@@ -41,6 +41,10 @@
 //!   `runtime_config().elect()` until the install has ended, so nothing in
 //!   ronin may use that switch. For up to one lease afterwards the voter
 //!   still refuses other candidates (raft liveness plan Q1; `rpc.md` §1).
+//! - **Heartbeats and large entries (raft liveness plan Q5).** openraft has
+//!   one setting for its heartbeat and for the time an `AppendEntries` may
+//!   take. A large entry needs more of it than a follower may be left without
+//!   contact, so the leader sends the heartbeats itself.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -59,7 +63,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kiyome_core::{Clock, IdGen};
@@ -77,6 +81,7 @@ use ronin_rpc::{Contacts, GROUP_LEN, Group, RpcConnector, group_hex, group_id};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -105,8 +110,17 @@ pub const QUORUM_LOST: Duration = Duration::from_secs(2);
 
 /// How long a request that needs a leader waits for one (recorded:
 /// `fixtures/api/probes/no-leader.json`), and a write already taken after its
-/// leader stepped down. An election took up to 1.93 s here.
+/// leader stepped down. An election took up to 2.12 s here.
 pub const LEADER_WAIT: Duration = Duration::from_secs(5);
+
+/// The most bytes of an encoded entry (raft liveness plan Q5, provisional). An
+/// entry cannot be split, and has `append_timeout_ms` to cross the link.
+pub const MAX_ENTRY: usize = 16 << 20;
+
+/// The most bytes of one request with entries: one of [`MAX_ENTRY`] and, with
+/// room to spare, the IDs and votes around it. Entries that wait together go in
+/// several requests.
+const MAX_FRAME: u32 = (16 << 20) + (1 << 10);
 
 /// How often [`RaftLog::majority_lost`] looks.
 const LOST_POLL: Duration = Duration::from_millis(50);
@@ -126,9 +140,13 @@ pub struct RaftLogConfig {
     pub snapshot_threshold: u64,
     /// Entries a snapshot covers that are kept in the log.
     pub trailing_logs: u64,
-    /// How long one `AppendEntries` may take, in milliseconds. A leader sends
-    /// a heartbeat every 1.5 times that, openraft's tick.
+    /// How often this server sends its followers a heartbeat while it leads,
+    /// in milliseconds.
     pub heartbeat_ms: u64,
+    /// How long one `AppendEntries` may take, in milliseconds: openraft's
+    /// `heartbeat_interval`. openraft looks for an election every 1.5 times
+    /// that.
+    pub append_timeout_ms: u64,
     /// The range a follower's election timeout is drawn from, in
     /// milliseconds.
     pub election_timeout_ms: (u64, u64),
@@ -143,7 +161,7 @@ pub struct RaftLogConfig {
 impl Default for RaftLogConfig {
     /// The thresholds are the documented defaults of
     /// `raft_snapshot_threshold` and `raft_trailing_logs` (plan Q6), the
-    /// timers and the chunk those of the raft liveness plan (Q1).
+    /// timers and the chunk those of the raft liveness plan (Q1, Q5).
     fn default() -> Self {
         Self {
             data_dir: PathBuf::new(),
@@ -152,7 +170,8 @@ impl Default for RaftLogConfig {
             bootstrap: false,
             snapshot_threshold: 8192,
             trailing_logs: 10240,
-            heartbeat_ms: 60,
+            heartbeat_ms: 90,
+            append_timeout_ms: 300,
             election_timeout_ms: (500, 1000),
             snapshot_chunk: 512 << 10,
             contacts: Contacts::default(),
@@ -166,7 +185,7 @@ impl RaftLogConfig {
         Config {
             snapshot_policy: SnapshotPolicy::LogsSinceLast(self.snapshot_threshold),
             max_in_snapshot_log_to_keep: self.trailing_logs,
-            heartbeat_interval: self.heartbeat_ms,
+            heartbeat_interval: self.append_timeout_ms,
             election_timeout_min: self.election_timeout_ms.0,
             election_timeout_max: self.election_timeout_ms.1,
             // For one chunk, and for the last one the install too: the
@@ -514,7 +533,7 @@ impl RaftLog {
         let raft = Raft::new(
             cfg.node,
             Arc::new(config),
-            StreamNetworkFactory::new(connector),
+            StreamNetworkFactory::new(connector).with_max_frame(MAX_FRAME),
             store,
             durable,
         )
@@ -529,7 +548,8 @@ impl RaftLog {
         let (confirm, confirmed) = watch::channel(None);
         let follow = follow_leadership(raft.metrics(), lead, confirm, halt.clone());
         tokio::spawn(follow);
-        let log = Self {
+        let metrics = raft.metrics();
+        let log = Arc::new(Self {
             raft,
             machine,
             waiters,
@@ -541,8 +561,10 @@ impl RaftLog {
             groups,
             halt,
             restoring: Arc::default(),
-        };
-        Ok((Arc::new(log), leadership))
+        });
+        let every = Duration::from_millis(cfg.heartbeat_ms);
+        tokio::spawn(heartbeats(Arc::downgrade(&log), metrics, every));
+        Ok((log, leadership))
     }
 
     /// When each peer last answered this server's Raft requests.
@@ -794,6 +816,28 @@ async fn follow_leadership(
             }
             return;
         }
+    }
+}
+
+/// Sends a heartbeat every so often while the server of `log` leads, until its
+/// Raft stops or the log is dropped. openraft's own come with its tick, too
+/// rarely for a follower's contact (raft liveness plan Q5).
+async fn heartbeats(
+    log: Weak<RaftLog>,
+    mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
+    every: Duration,
+) {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let leads = metrics.wait_for(|m| m.state == ServerState::Leader).await;
+        if leads.map(drop).is_err() {
+            return;
+        }
+        let Some(log) = log.upgrade() else { return };
+        // One that stopped meanwhile leads no more, which ends the wait above.
+        let _ = log.raft.trigger().heartbeat().await;
     }
 }
 

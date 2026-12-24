@@ -32,7 +32,7 @@ use ronin_rpc::{GROUP_LEN, RpcConnector};
 use ronin_server::commit::{Applied, CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::log::{Log, LogError};
-use ronin_server::raft::log::{LEADER_WAIT, QUORUM_LOST};
+use ronin_server::raft::log::{LEADER_WAIT, MAX_ENTRY, QUORUM_LOST};
 use ronin_server::raft::{
     ArchiveBuf, Entry, Machine, RaftLog, RaftLogConfig, TypeConfig, Waiters, encode,
 };
@@ -49,7 +49,7 @@ mod support;
 use support::{
     Server, Serving, WAIT, ask, assert_identical, bind_again, captured, default_policy, deps,
     dialler, dirs, eval, eval_write, first_entry, group, install_as, leader, log_id, once_closed,
-    serve, settle, single,
+    serve, settle, single, write_of,
 };
 
 fn refused_variable() -> Write {
@@ -963,4 +963,109 @@ async fn a_write_replaced_by_a_new_leader_is_answered() {
     let state = old.log.reader().snapshot();
     assert!(state.eval("other").is_some());
     assert!(state.eval("replaced").is_none());
+}
+
+// --- Large entries (raft liveness plan Q5) ---
+
+/// The lengths of the requests a [`slow_link`] carried.
+type Lengths = Arc<Mutex<Vec<usize>>>;
+
+/// An address that hands Raft requests on to `to` as a link does that needs
+/// 250 ms for [`MAX_ENTRY`] bytes.
+async fn slow_link(to: String) -> (String, Lengths) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let lengths = Lengths::default();
+    let carried = Arc::clone(&lengths);
+    tokio::spawn(async move {
+        loop {
+            let (mut from, _) = listener.accept().await.unwrap();
+            let (to, carried) = (to.clone(), Arc::clone(&carried));
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(to).await?;
+                let mut head = [0; 1 + GROUP_LEN + 4];
+                from.read_exact(&mut head).await?;
+                let len = u32::from_be_bytes(*head.last_chunk().unwrap());
+                carried.lock().unwrap().push(len as usize);
+                server.write_all(&head).await?;
+                let started = tokio::time::Instant::now();
+                let (mut left, mut sent) = (len as usize, 0);
+                let mut part = vec![0; 1 << 18];
+                while left > 0 {
+                    let n = from.read(&mut part[..left.min(1 << 18)]).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    (left, sent) = (left - n, sent + n);
+                    let [done, all] = [sent, MAX_ENTRY].map(|n| u32::try_from(n).unwrap());
+                    let due = Duration::from_millis(250) * done / all;
+                    tokio::time::sleep_until(started + due).await;
+                    server.write_all(&part[..n]).await?;
+                }
+                tokio::io::copy(&mut server, &mut from).await
+            });
+        }
+    });
+    (addr, lengths)
+}
+
+/// Servers 1, the leader, and 2, the only voters: requests to 2 cross a
+/// [`slow_link`], which carried these lengths.
+async fn slow_voters(dirs: &[tempfile::TempDir; 3]) -> ([Small; 2], Lengths) {
+    let one = Small::start(1, dirs[0].path(), "127.0.0.1:0").await;
+    let two = Small::start(2, dirs[1].path(), "127.0.0.1:0").await;
+    let (addr, lengths) = slow_link(two.addr.clone()).await;
+    let raft = one.raft();
+    raft.wait(Some(WAIT))
+        .state(ServerState::Leader, "node 1 leads")
+        .await
+        .unwrap();
+    let node = BasicNode::new(&addr);
+    raft.add_learner(2, node, true).await.unwrap();
+    raft.change_membership([1, 2], false).await.unwrap();
+    ([one, two], lengths)
+}
+
+// req: RFT-002 (raft liveness Q5: the largest entry crosses a link that needs
+// 250 ms for it: it is sent at most twice, commits, and costs no election)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_entry_is_replicated() {
+    let dirs = dirs();
+    let ([one, two], lengths) = slow_voters(&dirs).await;
+    let before = seen(&[one.raft()])[0];
+    let write = one.log.write(write_of(MAX_ENTRY, 0));
+    let written = tokio::time::timeout(WAIT, write).await;
+    written.expect("it commits").unwrap();
+    let mut sent = std::mem::take(&mut *lengths.lock().unwrap());
+    sent.retain(|len| *len > MAX_ENTRY);
+    assert!((1..=2).contains(&sent.len()), "{sent:?}");
+    assert_eq!(seen(&[one.raft(), two.raft()]), [before; 2]);
+}
+
+// req: RFT-002 (raft liveness Q5: large entries that wait together are sent
+// one by one: two in one request would never cross in time)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_large_entries_go_one_by_one() {
+    let dirs = dirs();
+    let ([one, _two], lengths) = slow_voters(&dirs).await;
+    let write = || one.log.write(write_of(MAX_ENTRY, 0));
+    let all = async { tokio::try_join!(write(), write(), write()) };
+    let written = tokio::time::timeout(WAIT, all).await;
+    written.expect("they commit").unwrap();
+    let longest = lengths.lock().unwrap().iter().max().copied();
+    assert!(longest < Some(MAX_ENTRY + 1024), "{longest:?}");
+}
+
+// req: RFT-002 (raft liveness Q5: a leader without writes sends a heartbeat
+// every 90 ms, not only with openraft's tick of 450 ms; a follower sends
+// nothing)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_leader_sends_its_heartbeats() {
+    let dirs = dirs();
+    let ([one, two], lengths) = slow_voters(&dirs).await;
+    lengths.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let sent = lengths.lock().unwrap().len();
+    assert!(sent >= 15, "{sent}");
+    assert_eq!(two.log.contacts().since(&one.addr), None);
 }

@@ -107,14 +107,23 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-/// Bytes as one msgpack raw value, not an array of integers.
-mod raw {
+/// Bytes as one value of the format, not a list of integers. In msgpack a raw
+/// value; in postcard the same bytes, but copied at once.
+pub mod raw {
     use serde::{Deserializer, Serializer};
 
+    /// Writes `bytes`.
+    ///
+    /// # Errors
+    /// Those of the serializer.
     pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_bytes(bytes)
     }
 
+    /// Reads what [`serialize`] wrote.
+    ///
+    /// # Errors
+    /// A value that is no bytes.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         struct Raw;
         impl serde::de::Visitor<'_> for Raw {

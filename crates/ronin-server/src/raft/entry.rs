@@ -59,6 +59,7 @@ pub struct Entry {
     /// Who proposed the write, so that server answers its writer.
     pub proposer: Option<Proposal>,
     /// The [`Write`], msgpack.
+    #[serde(with = "ronin_rpc::raw")]
     pub payload: Vec<u8>,
 }
 

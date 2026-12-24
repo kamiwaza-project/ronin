@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kiyome_core::Env;
-use kiyome_raft::network::{StreamNetwork, StreamNetworkFactory};
+use kiyome_raft::network::{StreamNetwork, StreamNetworkFactory, frame_len};
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
 use kiyome_raft::openraft::raft::{InstallSnapshotRequest, VoteRequest, VoteResponse};
 use kiyome_raft::openraft::storage::SnapshotMeta;
@@ -29,7 +29,9 @@ use ronin_server::commit::Write;
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
-use ronin_server::raft::{LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, serve_raft};
+use ronin_server::raft::{
+    LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, encode, serve_raft,
+};
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
 use ronin_state::StateExt;
 use ronin_structs::Evaluation;
@@ -192,8 +194,6 @@ pub async fn try_open_log(
         bootstrap: node == 1,
         snapshot_threshold,
         trailing_logs,
-        // Sent every 75 ms: a lost one is no late contact.
-        heartbeat_ms: 50,
         // Slow enough that a loaded machine does not start elections.
         election_timeout_ms: (1000, 2000),
         ..RaftLogConfig::default()
@@ -383,6 +383,29 @@ pub fn eval_write(id: &str) -> Write {
         evals: vec![Arc::new(eval(id))],
         ..Default::default()
     })
+}
+
+/// A write whose entry, proposed at `now`, is `len` bytes long, `len` being
+/// far more than an evaluation without its description has.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn write_of(len: usize, now: i64) -> Write {
+    let of = |pad: usize| {
+        let large = Evaluation {
+            status_description: "x".repeat(pad),
+            ..eval("large")
+        };
+        let write = Write::Deployments(DeploymentWrites {
+            evals: vec![Arc::new(large)],
+            ..Default::default()
+        });
+        let entry = encode(&write, now, None).unwrap();
+        (frame_len(&entry).unwrap(), write)
+    };
+    // From half of it on, no length in front of the text grows any more.
+    let half = len / 2;
+    let (got, write) = of(half + len - of(half).0);
+    assert_eq!(got, len);
+    write
 }
 
 /// The 2.0.7 capture snapshot.

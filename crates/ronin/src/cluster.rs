@@ -638,8 +638,10 @@ fn removal(voter: bool, id: u64) -> ChangeMembers<u64, BasicNode> {
     }
 }
 
-/// How long a transfer waits for one election (provisional).
-const ELECTION_WAIT: Duration = Duration::from_secs(2);
+/// How long a transfer waits for one election (provisional). After a failed one
+/// the old leader may lead again only 1.45 s later, and refuses its vote for 1 s
+/// more, its lease: a request within it would fail the same way.
+const ELECTION_WAIT: Duration = Duration::from_secs(3);
 
 /// A server the transfer names that the membership does not hold
 /// (provisional).
@@ -742,6 +744,17 @@ mod tests {
             "self.global".into(),
             since,
         )
+    }
+
+    // req: RFT-004 (raft liveness Q5: a transfer asks again only once the old
+    // leader, elected again after a failed try, has outlived its lease)
+    #[test]
+    fn a_transfer_outwaits_an_election_and_its_lease() {
+        let cfg = ronin_server::raft::RaftLogConfig::default();
+        let (longest, tick) = (cfg.election_timeout_ms.1, cfg.append_timeout_ms * 3 / 2);
+        // openraft's lease is the longest election timeout.
+        let lease = longest;
+        assert!(ELECTION_WAIT > Duration::from_millis(longest + tick + lease));
     }
 
     // req: RFT-004 (a refused change is the 500 with its text: a server not
