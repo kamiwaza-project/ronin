@@ -793,9 +793,8 @@ async fn replace(
 
 // req: RFT-002 (a crashed follower the leader has replicated to comes back
 // with an empty data directory at its address: it does not answer for the old
-// ID, whose log would seem to have shrunk, which panics a debug build's
-// leader; the leader goes on in its term, and the group ends with three
-// voters)
+// ID, or the leader would refill that one's log there; the leader goes on in
+// its term, and the group ends with three voters)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_replaced_at_its_address_leaves_the_leader_running() {
     let (_dirs, mut agents) = three().await;
@@ -808,8 +807,21 @@ async fn a_follower_replaced_at_its_address_leaves_the_leader_running() {
     let _empty = replace(&mut agents, f, ports, leader).await;
     voters(&agents[leader], 4).await;
     register(&agents[leader], "replaced").await;
-    configure(&agents[leader], &quick(true, 0)).await;
+    has_job(&agents[2], "replaced", 5).await;
     let refs: Vec<&Agent> = agents.iter().collect();
+    let ids = uuids(&refs)
+        .into_iter()
+        .map(|id| raft_id(&id.parse().unwrap()));
+    let here: BTreeSet<u64> = ids.collect();
+    let metrics = agents[leader].raft_log().raft().metrics().borrow().clone();
+    let mut replicated = metrics.replication.unwrap();
+    replicated.retain(|id, _| !here.contains(id));
+    assert_eq!(replicated.len(), 1, "the old ID: {replicated:?}");
+    assert!(
+        replicated.values().all(|at| *at < metrics.last_applied),
+        "{replicated:?}"
+    );
+    configure(&agents[leader], &quick(true, 0)).await;
     assert_eq!(formed(&refs, 20).await, leader);
     assert_eq!(term(&agents[leader]), before);
     assert_eq!(config_ids(&agents[leader]).await, uuids(&refs));
