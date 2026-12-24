@@ -848,3 +848,73 @@ async fn servers_alone_in_gossip_stay_voters() {
     assert_eq!(voters, 3);
     stop_all(agents).await;
 }
+
+/// Restarts server `n` of [`three`], crashed before, on its `ports`.
+async fn back(dirs: &[tempfile::TempDir; 3], n: usize, ports: Ports, join: &Agent) -> Agent {
+    let args = args(["a", "b", "c"][n], dirs[n].path(), Some(join.serf_addr()));
+    once_closed(|| Agent::start(&args, ports, rng())).await
+}
+
+/// Registers job `id` through `agent`, whose leader has just lost its
+/// majority: the recorded 500 within 4 s.
+async fn register_is_lost(agent: &Agent, id: &str) {
+    let start = std::time::Instant::now();
+    let body_of = register_body(id);
+    let answer = request(agent.http_addr, "PUT", "/v1/jobs", &body_of);
+    let r = tokio::time::timeout(Duration::from_secs(4), answer)
+        .await
+        .expect("the write is answered");
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), "leadership lost while committing log");
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+/// Waits until `agent` has job `id`, which was registered exactly once.
+async fn registered_once(agent: &Agent, id: &str) {
+    has_job(agent, id, 15).await;
+    let evals = json_at(agent, &format!("/v1/job/{id}/evaluations?stale")).await;
+    let registers = evals.as_array().unwrap().iter();
+    let registers = registers.filter(|e| e["TriggeredBy"] == "job-register");
+    assert_eq!(registers.count(), 1, "{evals}");
+}
+
+// req: API-003, RFT-002 (raft liveness Q4: a register waiting on a leader
+// whose two followers just crashed is the recorded 500 of `lost-quorum.json`;
+// it is not called off: with one follower back the job is there, once)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_without_a_majority_is_answered() {
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    let lead = agents.remove(leader);
+    agents.remove(0).crash().await;
+    register_is_lost(&lead, "waiting").await;
+    let r = request(lead.http_addr, "GET", "/v1/job/waiting?stale", "").await;
+    assert_eq!(status(&r), 404, "{r}");
+    let follower = back(&dirs, f, ports, &lead).await;
+    for agent in [&lead, &follower] {
+        registered_once(agent, "waiting").await;
+    }
+    stop_all(vec![follower, lead]).await;
+}
+
+// req: API-003, WIRE-004 (raft liveness Q4: the same through a follower that
+// still reaches the leader: of four voters one is down, then the mute one)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forwarded_write_without_a_majority_is_answered() {
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    // The crashed server stays a voter.
+    configure(&agents[leader], &quick(false, 0)).await;
+    let mute = mute_voter(&agents, leader, Uuid::new_v4()).await;
+    voters(&agents[leader], 4).await;
+    mute.stop.cancel();
+    let _ = mute.served.await;
+    register_is_lost(&agents[follower(leader)], "waiting").await;
+    agents.push(back(&dirs, f, ports, &agents[leader]).await);
+    for agent in &agents {
+        registered_once(agent, "waiting").await;
+    }
+    stop_all(agents).await;
+    mute.log.shutdown().await;
+    mute.pool.shutdown().await;
+}

@@ -31,6 +31,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use ronin_server::log::Log as _;
 use ronin_server::raft::RaftLog;
+use ronin_server::raft::log::QUORUM_LOST;
 use ronin_server::worker::BoxFuture;
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::go::quote;
@@ -40,10 +41,6 @@ use crate::autopilot::healthy;
 use crate::job_routes::ERR_NO_LEADER;
 use crate::response::ApiError;
 use crate::{Api, ClusterStatus, Membership, RaftServer, RaftStats};
-
-/// How long a server may lead without an answer of a majority of the voters
-/// before it counts as no leader (raft safety plan Q7, provisional).
-pub const QUORUM_LOST: Duration = Duration::from_secs(2);
 
 /// Whether a leader that a majority last `confirmed` so long ago still
 /// counts as one. Just after its election none has: it counts from the first
@@ -273,6 +270,10 @@ impl ClusterStatus for RaftCluster {
         confirmed
             .or_else(|| self.log.heard().since())
             .unwrap_or_else(|| self.started.elapsed())
+    }
+
+    fn majority_lost(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.log.majority_lost())
     }
 
     fn raft_stats(&self) -> BoxFuture<'_, Option<RaftStats>> {

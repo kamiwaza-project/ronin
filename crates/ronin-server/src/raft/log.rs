@@ -19,7 +19,8 @@
 //! - **Majority (raft safety plan Q7).** openraft never gives up a lead, so
 //!   [`RaftLog::confirmed`] says when a majority of the voters last answered
 //!   this leader. It counts on while the metrics stand still, as they do
-//!   while openraft's core is held up.
+//!   while openraft's core is held up. [`RaftLog::majority_lost`] ends once
+//!   that is [`QUORUM_LOST`] ago; the log's own writes wait on regardless.
 //! - **Group (raft safety plan Q1).** The group's ID, 16 random bytes, is
 //!   kept in `<data_dir>/server/raft-group`. The bootstrapper creates it
 //!   before it initializes the group; a follower adopts it from the
@@ -97,6 +98,10 @@ pub const MULTI_SERVER_RESTORE: &str = "restoring a snapshot in a multi-server c
 
 /// What a writer waiting on a log that shuts down is answered.
 pub const SHUT_DOWN: &str = "the log shut down";
+
+/// How long a server may lead without an answer of a majority of the voters
+/// before it counts as no leader (raft safety plan Q7, provisional).
+pub const QUORUM_LOST: Duration = Duration::from_secs(2);
 
 /// Where a server keeps its log and how it snapshots.
 #[derive(Debug, Clone)]
@@ -531,6 +536,19 @@ impl RaftLog {
         match (*self.confirmed.borrow())? {
             Confirmed::Alone => Some(Duration::ZERO),
             Confirmed::At(at) => Some(at.elapsed()),
+        }
+    }
+
+    /// Ends once this server leads and no majority has confirmed it for
+    /// [`QUORUM_LOST`]; never for the only voter.
+    pub async fn majority_lost(&self) {
+        loop {
+            // `None`, as on a server that does not lead: none to lose yet.
+            let ago = self.confirmed().unwrap_or_default();
+            if ago >= QUORUM_LOST {
+                return;
+            }
+            tokio::time::sleep(QUORUM_LOST.saturating_sub(ago)).await;
         }
     }
 

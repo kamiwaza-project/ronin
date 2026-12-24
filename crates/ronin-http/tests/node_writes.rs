@@ -423,4 +423,46 @@ mod purge {
         assert_eq!(r.status(), StatusCode::OK);
         assert!(log.reader().snapshot().node(NODE).is_none());
     }
+
+    /// Opens the held writes of a purge and waits for both: the node is
+    /// gone, and its job has one evaluation for it.
+    async fn purged_with_its_evaluation(log: &LocalLog, open: &tokio::sync::Semaphore) {
+        assert!(log.reader().snapshot().node(NODE).is_some());
+        let index = log.reader().snapshot().index();
+        open.add_permits(1);
+        let s = common::state_once(log, |s| s.index() == index + 2).await;
+        assert_eq!(s.index(), index + 2);
+        assert!(s.node(NODE).is_none());
+        let evals = s.evals().filter(|e| e.triggered_by == "node-update");
+        let jobs: Vec<_> = evals.map(|e| e.job_id.as_str()).collect();
+        assert_eq!(jobs, ["web"]);
+    }
+
+    // req: API-003, RFT-002 (raft liveness Q4: a purge whose leader lost its
+    // majority is the recorded 500; when its first write commits after all,
+    // the second follows)
+    #[tokio::test]
+    async fn a_lost_node_purge_still_writes_its_evaluations() {
+        let (mut api, log) = super::drain::with_alloc().await;
+        let open = common::hold(&mut api, &log);
+        api.cluster = std::sync::Arc::new(common::NoMajority);
+        let r = common::soon(send(api, "PUT", &uri(NODE), &Value::Null)).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(r.headers()["x-nomad-protocol"], "HTTP/1.1");
+        assert_eq!(text(r).await, "leadership lost while committing log");
+        purged_with_its_evaluation(&log, &open).await;
+    }
+
+    // req: API-003, RFT-002 (raft liveness Q4: a client that goes away while
+    // its purge waits stops neither of its writes)
+    #[tokio::test]
+    async fn a_dropped_request_still_commits() {
+        let (mut api, log) = super::drain::with_alloc().await;
+        let open = common::hold(&mut api, &log);
+        let path = uri(NODE);
+        let answer = send(api, "PUT", &path, &Value::Null);
+        let gone = tokio::time::timeout(std::time::Duration::from_millis(50), answer).await;
+        assert!(gone.is_err(), "it waits");
+        purged_with_its_evaluation(&log, &open).await;
+    }
 }

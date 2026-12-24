@@ -75,7 +75,7 @@ const LEADER_PATHS: [&str; 2] = ["/v1/status/leader", "/v1/status/peers"];
 
 /// Whether each server answers `path` itself: it is outside `/v1/` or one
 /// of [`LOCAL`] and [`LOCAL_PREFIXES`].
-fn local_only(path: &str) -> bool {
+pub(crate) fn local_only(path: &str) -> bool {
     !path.starts_with("/v1/")
         || LOCAL.contains(&path)
         || LOCAL_PREFIXES.iter().any(|p| path.starts_with(p))

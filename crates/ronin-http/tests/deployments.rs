@@ -794,4 +794,38 @@ mod writes {
             .with(ronin_server::Leader::take_deployment_writes);
         assert!(!queued.is_empty(), "{queued:?}");
     }
+
+    // req: API-003, RFT-002 (raft liveness Q4: a promotion whose leader lost
+    // its majority is the recorded 500; it is written once when it commits
+    // after all, and the watcher does not get it back)
+    #[tokio::test]
+    async fn a_lost_write_is_written_once() {
+        let (mut api, log) = seeded(deployment("running", MANUAL, false)).await;
+        let leader = api.leader.clone().unwrap();
+        // Only the promotion itself is left to write.
+        leader.with(ronin_server::Leader::take_deployment_writes);
+        let evals = |s: &ronin_state::State| {
+            let of_watcher = s.evals().filter(|e| e.triggered_by == "deployment-watcher");
+            of_watcher.count()
+        };
+        let before = evals(&log.reader().snapshot());
+        let open = common::hold(&mut api, &log);
+        api.cluster = Arc::new(common::NoMajority);
+        let body = r#"{"DeploymentID": "d1", "All": true}"#;
+        let r = common::soon(post(&api, "/v1/deployment/promote/d1", body)).await;
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(text(r).await, "leadership lost while committing log");
+        let queued = leader.with(ronin_server::Leader::take_deployment_writes);
+        assert!(queued.is_empty(), "{queued:?}");
+        let index = log.reader().snapshot().index();
+        open.add_permits(1);
+        let s = common::state_once(&log, |s| s.index() > index).await;
+        assert_eq!(s.index(), index + 1);
+        assert_eq!(evals(&s), before + 1);
+        let d = dep(&log);
+        let groups = d.task_groups.as_ref().unwrap();
+        assert!(groups["g"].as_ref().unwrap().promoted);
+        let queued = leader.with(ronin_server::Leader::take_deployment_writes);
+        assert!(queued.is_empty(), "{queued:?}");
+    }
 }

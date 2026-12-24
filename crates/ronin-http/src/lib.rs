@@ -14,7 +14,8 @@
 //! Routes: `POST`/`PUT /v1/job/:job_id/plan` ([`jobs::plan`]); the jobs
 //! reads in [`reads`]; the event stream ([`events::stream`]); search
 //! ([`search`]). A server that does not lead forwards requests to the
-//! leader ([`forward`]).
+//! leader ([`forward`]); one that lost its majority still answers a write
+//! ([`bounded`]).
 //!
 //! ACL tokens come later.
 
@@ -22,6 +23,7 @@ pub mod agent;
 pub mod allocs;
 pub mod autopilot;
 pub mod blocking;
+pub mod bounded;
 pub mod conventions;
 pub mod deployments;
 pub mod evals;
@@ -264,6 +266,11 @@ pub trait ClusterStatus: Send + Sync + Debug {
     /// leader (raft safety plan Q8).
     fn last_contact(&self) -> std::time::Duration {
         std::time::Duration::ZERO
+    }
+    /// Ends once this server leads and has lost its majority; never on one
+    /// that does not lead or needs no other (raft liveness plan Q4).
+    fn majority_lost(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
     }
     /// Raft's numbers for `agent/self`; `None` without a Raft log, when
     /// they come from the state (RFT-006).
@@ -722,6 +729,11 @@ fn routes(api: Api) -> Router {
         )
         .merge(slash_and_deployment_routes())
         .merge(operator_and_agent_routes())
+        // Innermost, so its 500 follows the conventions too.
+        .route_layer(axum::middleware::from_fn_with_state(
+            api.clone(),
+            bounded::bounded,
+        ))
         .layer(axum::middleware::from_fn(conventions::pretty))
         .route_layer(axum::middleware::from_fn(conventions::protocol_and_methods))
         .layer(axum::middleware::from_fn(conventions::compress))

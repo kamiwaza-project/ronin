@@ -316,6 +316,88 @@ impl ronin_server::log::Log for ReadOnly {
     }
 }
 
+/// A log whose writes wait for a permit of the semaphore, as writes wait
+/// for a majority, and then go to the local log.
+#[derive(Debug)]
+struct Held(
+    Arc<ronin_server::log::LocalLog>,
+    Arc<tokio::sync::Semaphore>,
+);
+
+impl ronin_server::log::Log for Held {
+    fn write(
+        &self,
+        write: ronin_server::commit::Write,
+    ) -> ronin_server::worker::BoxFuture<
+        '_,
+        Result<(u64, ronin_server::commit::Applied), ronin_server::log::LogError>,
+    > {
+        Box::pin(async {
+            let _open = self.1.acquire().await.unwrap();
+            self.0.write(write).await
+        })
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        self.0.reader()
+    }
+}
+
+/// Holds the writes of `api`, which go to `log`, until the semaphore gets a
+/// permit.
+pub fn hold(api: &mut Api, log: &Arc<ronin_server::log::LocalLog>) -> Arc<tokio::sync::Semaphore> {
+    let open = Arc::new(tokio::sync::Semaphore::new(0));
+    api.log = Arc::new(Held(Arc::clone(log), Arc::clone(&open)));
+    open
+}
+
+/// A cluster led by this server, which lost its majority.
+#[derive(Debug)]
+pub struct NoMajority;
+
+impl ronin_http::ClusterStatus for NoMajority {
+    fn leader(&self) -> String {
+        SOME_ADDR.into()
+    }
+
+    fn peers(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn servers(&self) -> Vec<ronin_http::RaftServer> {
+        Vec::new()
+    }
+
+    fn majority_lost(&self) -> ronin_server::worker::BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// `answer`, which must come within 5 s.
+pub async fn soon<T>(answer: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+        .await
+        .expect("within 5 s")
+}
+
+/// Waits up to 5 s until `log`'s state satisfies `ok`, then a little longer
+/// for writes that should not come; the state.
+pub async fn state_once(
+    log: &ronin_server::log::LocalLog,
+    ok: impl Fn(&ronin_state::State) -> bool,
+) -> ronin_state::Snapshot {
+    use ronin_server::log::Log as _;
+    let wait = std::time::Duration::from_millis(10);
+    soon(async {
+        while !ok(&log.reader().snapshot()) {
+            tokio::time::sleep(wait).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(5 * wait).await;
+    log.reader().snapshot()
+}
+
 /// An [`Api`] over a fresh store that it writes through a local log (its
 /// leader does not lead, so commits go nowhere else).
 pub fn writable_api() -> (Api, Arc<ronin_server::log::LocalLog>) {

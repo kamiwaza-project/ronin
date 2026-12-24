@@ -90,6 +90,16 @@ async fn a_single_server_commits_and_answers() {
     assert_eq!(looped.await.unwrap(), Ok(()));
 }
 
+// req: RFT-002 (raft liveness Q4: the only voter is its own majority)
+#[tokio::test]
+async fn a_lone_server_never_loses_its_majority() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    tokio::time::pause();
+    let lost = tokio::time::timeout(Duration::from_secs(5), s.log.majority_lost()).await;
+    assert!(lost.is_err());
+}
+
 // req: RFT-002 (raft liveness Q1: the timers and the snapshot chunk a server
 // runs with)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
