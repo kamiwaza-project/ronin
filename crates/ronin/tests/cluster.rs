@@ -20,7 +20,7 @@ use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin::cluster::{
     self, HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates,
-    foreign, formed_group, name_group, other_groups,
+    foreign, formed_group, name_group, names, other_groups,
 };
 use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
@@ -111,6 +111,21 @@ fn server(
 const AA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const CC: &str = "cccccccccccccccccccccccccccccccc";
+
+// req: RFT-004 (log lines name a server as gossip does: its alive name when
+// it came back under another, its last one while it is gone)
+#[tokio::test]
+async fn servers_are_named_by_their_raft_id() {
+    let t = template().await;
+    let member = |name, status, n| server(&t, name, status, tags(uuid(n), "eu", None, 1));
+    let servers = [
+        member("new.eu", MemberStatus::Alive, 1),
+        member("old.eu", MemberStatus::Left, 1),
+        member("dead.eu", MemberStatus::Failed, 2),
+    ];
+    let want = [(1, "new.eu".to_owned()), (2, "dead.eu".to_owned())];
+    assert_eq!(names(&servers), BTreeMap::from(want));
+}
 
 /// A UUID whose Raft ID is `n`.
 fn uuid(n: u64) -> Uuid {

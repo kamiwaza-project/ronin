@@ -18,6 +18,17 @@ pub(super) fn id_of(tags: &ServerTags) -> Option<u64> {
     Uuid::parse_str(&tags.id).ok().map(|id| raft_id(&id))
 }
 
+/// The names of `servers` by their Raft IDs; an alive one's where two carry
+/// the same ID.
+#[must_use]
+pub fn names(servers: &[(SerfMember, ServerTags)]) -> BTreeMap<u64, String> {
+    let named = |(m, t): &(SerfMember, ServerTags)| Some((id_of(t)?, m.name.clone()));
+    let (alive, gone): (Vec<_>, Vec<_>) = servers
+        .iter()
+        .partition(|(m, _)| m.status == MemberStatus::Alive);
+    gone.into_iter().chain(alive).filter_map(named).collect()
+}
+
 /// The candidates among `servers` for a group in `region` whose ID, when
 /// known, is `group`, sorted by Raft ID.
 #[must_use]

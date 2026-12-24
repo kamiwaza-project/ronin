@@ -16,6 +16,7 @@
 
 use std::time::Duration;
 
+use axum::extract::Query;
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use kiyome_core::rng::below;
@@ -49,6 +50,15 @@ pub struct BlockingQuery {
     pub wait: Option<String>,
     /// Whether any server may answer (accepted; one server answers).
     pub stale: Option<String>,
+}
+
+/// Whether the query of `path_and_query` carries an `index`, as the routes
+/// read it: also one whose key is percent-encoded.
+#[must_use]
+pub fn has_index(path_and_query: &str) -> bool {
+    let query = |uri| Query::<BlockingQuery>::try_from_uri(&uri).ok();
+    let query = path_and_query.parse().ok().and_then(query);
+    query.is_some_and(|q| q.index.is_some())
 }
 
 /// `s` as a Go duration ([`ronin_structs::duration::parse_go`]); a

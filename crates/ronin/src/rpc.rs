@@ -9,7 +9,7 @@ use kiyome_rpc::{
     Body, ChargedReply, ErrorReply, Pool, PoolConfig, Preamble, Reply, Router, TokioNet,
 };
 use ronin_http::Forwarder;
-use ronin_http::conventions::query_value;
+use ronin_http::blocking::has_index;
 use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_rpc::{
@@ -145,8 +145,7 @@ fn pool_config(call_timeout: Duration) -> PoolConfig {
 
 /// Whether `req` may wait for a change: a `GET` carrying `index`.
 fn long_poll(req: &HttpRequest) -> bool {
-    let query = req.path_and_query.split_once('?').map(|(_, q)| q);
-    req.method == "GET" && query_value(query, "index").is_some()
+    req.method == "GET" && has_index(&req.path_and_query)
 }
 
 /// Forwards requests to the leader of this server's Raft over the RPC
@@ -474,6 +473,7 @@ mod tests {
         for (req, is) in [
             (get("/v1/jobs?index=5"), true),
             (get("/v1/jobs?wait=5s&index=0"), true),
+            (get("/v1/jobs?wait=5s&%69nde%78=5"), true),
             (get("/v1/jobs?prefix=index"), false),
             (get("/v1/jobs"), false),
             (
