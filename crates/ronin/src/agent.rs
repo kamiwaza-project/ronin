@@ -430,7 +430,7 @@ impl Agent {
         let (data_dir, temp_dir) = if server {
             let dir = args.data_dir.as_deref().context(ERR_NO_DATA_DIR)?;
             // shortcut: no default-interface advertise selection, add it with -config's
-            // advertise {} block (R2c)
+            // advertise {} block (R2d)
             if let Some(ip) = bind.parse::<IpAddr>().ok().filter(IpAddr::is_unspecified) {
                 anyhow::bail!(
                     "bind address {ip} needs an advertise address; set -bind to a specific IP"
