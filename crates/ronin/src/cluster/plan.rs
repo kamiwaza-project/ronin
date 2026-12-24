@@ -187,9 +187,10 @@ impl Reconcile {
     /// Drops the `servers` of `region` to add that already belong to a Raft
     /// group, unless they gossip `group`, our own; their names, for the
     /// warning. Only a server that knows no Raft membership yet is of no
-    /// group, also when it has voted: it gossips neither `ronin_group` nor `ronin_raft` (raft safety plan Q3).
-    /// Without a `group` nothing is readdressed either: the member removed
-    /// would be such a server, and never added again.
+    /// group, also when it has voted: it gossips neither `ronin_group` nor
+    /// `ronin_raft` (raft safety plan Q3). Without a `group` nothing is
+    /// readdressed either: the member removed would be such a server, and
+    /// never added again.
     pub fn withhold_joined(
         &mut self,
         servers: &[(SerfMember, ServerTags)],

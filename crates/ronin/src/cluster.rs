@@ -627,13 +627,14 @@ impl ClusterControl for RaftControl {
             let me = raft.metrics().borrow().id;
             let checks = self.cluster.checks();
             let (last, up) = footing(raft, &self.cluster, me);
-            let peer = checks.iter().find(|c| c.node == raft_id);
-            let voter = peer.is_some_and(|c| c.server.voter);
-            if !may_remove(voter, &last, raft_id, &up) {
-                let id = peer.map_or_else(|| raft_id.to_string(), |c| c.server.id.clone());
+            let voter = checks.iter().find(|c| c.node == raft_id && c.server.voter);
+            if let Some(c) = voter
+                && !may_remove(true, &last, raft_id, &up)
+            {
+                let id = &c.server.id;
                 return Err(format!("removing {id} would leave no healthy majority"));
             }
-            let task = tokio::spawn(changed(raft, removal(voter, raft_id)));
+            let task = tokio::spawn(changed(raft, removal(voter.is_some(), raft_id)));
             let done = tokio::time::timeout(CHANGE_TIMEOUT, task).await;
             let done = done.map_err(|_| {
                 format!("the membership change did not commit within {CHANGE_TIMEOUT:?}")

@@ -135,11 +135,6 @@ const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The dev agent's Raft node ID (plan Q7).
 const NODE: u64 = 1;
 
-/// Whether `e` says that a file is not there.
-fn absent(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::NotFound
-}
-
 /// The agent UUID kept in `<dir>/server/node-id`: created on the first
 /// start, read afterwards (plan Q7). It is written before `raft.db` is, so
 /// one missing beside that was lost, and is not replaced.
@@ -153,8 +148,11 @@ pub fn read_or_create_node_id(dir: &Path) -> anyhow::Result<Uuid> {
     let context = || format!("node ID file {}", file.display());
     match std::fs::read_to_string(&file) {
         Ok(text) => Ok(Uuid::parse_str(text.trim()).with_context(context)?),
-        // A link to nothing is no missing file.
-        Err(e) if absent(&e) && file.symlink_metadata().is_err_and(|e| absent(&e)) => {
+        // Asked of the path itself: a link to nothing is no missing file.
+        Err(_)
+            if (file.symlink_metadata())
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
             let db = server.join("raft.db");
             anyhow::ensure!(
                 !db.try_exists().with_context(context)?,
