@@ -59,6 +59,10 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - So the timeout and the heartbeat are taken apart: `heartbeat_interval` becomes 300 ms, and ronin sends the heartbeats itself, `raft.trigger().heartbeat()` every 90 ms while it leads. The tick, and with it the check for an election, comes every 450 ms: a follower elects 1.5 to 2.5 s after the last contact.
   - `MAX_ENTRY = 16 MiB` of encoded entry, the size of `MAX_VALUE`. It needs a link of about 450 Mbit/s. A larger write fails before it is proposed: `the write is too large for the Raft log (<n> bytes, at most 16777216)`, a 500 (provisional).
   - Limit, documented: on a slower link an entry between what 300 ms carry and `MAX_ENTRY` still blocks the group.
+  - **Plans** (amended after the first measurements). A failed write of the outbox halts the log and ends the agent (Q31 of the jobs plan), and the next leader or the restarted server would compute the same plan again. Each allocation of a plan carried its whole job, so about 325 allocations of a 50 KB job reached the limit.
+    - A plan's entry carries its job once: `writes_of` leaves the job out of every allocation whose commit can restore it, and the commit puts it back.
+    - A plan or an evaluation write that is still too large does not halt the log: its ticket fails, the worker nacks, and the broker's delivery limit ends the evaluation as failed. Other outbox writes that are too large still halt.
+  - Measured: 16 MiB need about 500 Mbit/s. A heartbeat waits behind an exchange in flight, so one hung exchange gives a contact age of about 390 ms and a large entry up to 670 ms: `autopilot/health` shows the server unhealthy for that moment. Accepted; no election follows.
 - **Q6. A joiner and two groups.** A fresh server that voted for another group's leader can answer ours with a higher vote and make it step down once. Accepted: it costs one election per fresh server, and once it knows a group ID the listener refuses the other group. Refusing the answer instead would leave a server whose stray leader is gone out of the group for ever. Task 5 pins "at most one".
 
 - **Q7. Who a forwarded request is for** (added 2026-12-24). A follower forwards to the address of the leader it last knew. A leader that lost its data directory and was started again with `-bootstrap-expect=1` leads a new group at that address at once, and until the followers elect another leader it would acknowledge their writes and lose them.
@@ -202,6 +206,9 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - [ ] **Step 3: Implement.** Check the size on the encoded entry, before a waiter is registered. The heartbeat task ends with the log and does nothing on a server that does not lead.
 - [ ] **Step 4: Measure** an idle group of three for 30 s (heartbeat interval, largest contact age: under 200 ms) and the failover (10 runs: under 4 s). Compare with the numbers in Task 2's report.
 - [ ] **Step 5: Docs.** `rpc.md` "Timeouts": the two timers, the new election wait, the entry limit and the link speed it needs.
+- [ ] **Step 5b: Plans carry their job once** (Q5, amended). Tests:
+  - `a_plan_carries_its_job_once`: a plan of 1000 new allocations of a job with 50 KB of templates encodes to less than 4 MiB; after the commit each allocation has the job, equal to the state before this change. The same for 1000 stops of an older job version.
+  - `a_plan_that_is_too_large_fails_its_evaluation`: the log does not halt, the next write works, the evaluation ends as failed after the delivery limit.
 - [ ] **Step 6: Gates, 5× cluster run, mutants.**
 - [ ] **Step 7: Commit.** `fix(raft): give a large entry time to cross the link`, `fix(raft): refuse an entry the peers cannot take`
 
