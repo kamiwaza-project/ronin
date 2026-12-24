@@ -10,15 +10,21 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use kiyome_raft::log_store::RedbLogStore;
-use kiyome_raft::openraft::Vote;
+use kiyome_raft::network::StreamNetworkFactory;
+use kiyome_raft::openraft::network::{RPCOption, RaftNetwork as _, RaftNetworkFactory as _};
+use kiyome_raft::openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
 use kiyome_raft::openraft::storage::RaftLogStorage as _;
+use kiyome_raft::openraft::{BasicNode, Vote};
 use ronin::agent::{Agent, Ports};
 use ronin_cli::AgentArgs;
 use ronin_gossip::{ServerTags, raft_id};
+use ronin_rpc::{Group, RpcConnector, group_id};
 use ronin_server::raft::TypeConfig;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 #[path = "support/cluster.rs"]
@@ -495,6 +501,81 @@ async fn an_unreachable_ronin_server_is_not_made_a_voter() {
     formed(&refs, 1).await;
     register(&agents[leader], "still-committing").await;
     ghost.shutdown().await;
+    stop_all(agents).await;
+}
+
+/// Leads another group, in the term `term` first: sends the server `target` at
+/// `addr` a heartbeat every 90 ms. One that is told of a higher vote stops for
+/// as long as an election takes at least, then leads in the term after that.
+/// `heard` is notified of each heartbeat that was accepted.
+async fn stray_leader((addr, target): (String, u64), mut term: u64, heard: Arc<Notify>) {
+    let group = Group::default();
+    assert!(group.set(group_id(BB).unwrap()));
+    let connector = RpcConnector::default().with_group(group);
+    let mut client = StreamNetworkFactory::<TypeConfig, _>::new(connector)
+        .new_client(target, &BasicNode::new(addr))
+        .await;
+    loop {
+        // The highest node ID: of two leaders in one term this one counts more.
+        let heartbeat = AppendEntriesRequest {
+            vote: Vote::new_committed(term, u64::MAX),
+            prev_log_id: None,
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        let option = RPCOption::new(Duration::from_secs(1));
+        match client.append_entries(heartbeat, option).await {
+            Ok(AppendEntriesResponse::HigherVote(vote)) => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                term = vote.leader_id.term + 1;
+            }
+            Ok(_) => heard.notify_one(),
+            // Refused: the server is of another group by now.
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_millis(90)).await;
+    }
+}
+
+// req: RFT-004 (raft liveness Q6: a fresh server that hears the leader of
+// another group first answers ours with that one's higher vote: it steps down
+// once. Then the server is of our group, and the other leader, which goes on
+// calling, costs nothing more)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joiner_wanted_by_two_groups_costs_one_election() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let term = |agent: &Agent| agent.raft_log().raft().metrics().borrow().current_term;
+    let before = term(&agents[leader]);
+    let ours = agents[leader].raft_log().group().hex();
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = Agent::start(&joiner("d", dir.path(), None), Ports::ephemeral(), rng())
+        .await
+        .unwrap();
+    let id = raft_id(&Uuid::parse_str(&uuid_of(&fresh)).unwrap());
+    let heard = Arc::new(Notify::new());
+    let target = (fresh.rpc_addr().to_string(), id);
+    let stray = tokio::spawn(stray_leader(target, before, Arc::clone(&heard)));
+    tokio::time::timeout(Duration::from_secs(10), heard.notified())
+        .await
+        .expect("the fresh server hears the other leader");
+    assert_eq!(fresh.raft_log().group().hex(), None);
+
+    let join = vec![agents[leader].serf_addr().to_string()];
+    fresh.membership().join(join).await.unwrap();
+    agents.push(fresh);
+    formed(&agents.iter().collect::<Vec<_>>(), 30).await;
+    // Longer than any wait before a further election.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    formed(&agents.iter().collect::<Vec<_>>(), 1).await;
+    assert_eq!(agents[3].raft_log().group().hex(), ours);
+    let terms: Vec<u64> = agents.iter().map(term).collect();
+    assert!(
+        terms.iter().all(|t| *t <= before + 1),
+        "{before}: {terms:?}"
+    );
+    assert!(!stray.is_finished());
+    stray.abort();
     stop_all(agents).await;
 }
 

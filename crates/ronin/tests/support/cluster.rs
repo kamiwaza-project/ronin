@@ -302,8 +302,6 @@ pub fn header<'a>(response: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name} in {response}"))
 }
 
-// --- remove-peer and transfer-leadership ---
-
 /// The agent UUID of `agent`.
 pub fn uuid_of(agent: &Agent) -> String {
     ronin::agent::read_or_create_node_id(agent.data_dir())
@@ -354,8 +352,6 @@ pub async fn remove_peer(agent: &Agent, id: &str) -> String {
         .await
         .expect("remove-peer answers")
 }
-
-// --- Autopilot ---
 
 /// PUTs the autopilot configuration `config` (JSON) through `agent`.
 #[allow(dead_code)] // not used by every binary that takes this module
