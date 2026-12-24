@@ -233,7 +233,7 @@ pub(super) fn up(checks: &[Check], me: u64) -> BTreeSet<u64> {
 /// `me` `within` that time, and always itself, also when its own address
 /// moved. Contact is known by address: of members that share one, only
 /// those alive in gossip count. A server that lost its data directory comes
-/// back as a new one, and would answer for its dead ID too.
+/// back as a new one, and its contact would count for its dead ID too.
 fn answered(checks: &[Check], me: u64, within: Duration) -> BTreeSet<u64> {
     let shared = |c: &Check| {
         let mut others = checks.iter().filter(|o| o.node != c.node);

@@ -21,7 +21,16 @@
 //!   before it initializes the group; a follower adopts it from the
 //!   leader of its own membership (the RPC listener); a group without one gets it through the
 //!   log ([`RaftLog::propose_group`]), and every server takes the first one
-//!   it applies. It is never overwritten.
+//!   it applies. It is never overwritten. The file counts only with an
+//!   initialized log: a server that lost its `raft.db` belongs to no group.
+//! - **Purge (raft safety plan Q11).** openraft purges the log while the
+//!   snapshot that covers it is still being installed. [`durable::pair`]
+//!   holds the purge back until that snapshot is stored, so an install that
+//!   fails or is cut off leaves the old log to start from. While it waits,
+//!   openraft's core answers nothing: no vote, no heartbeat, no append.
+//!   Measured 2026-12-24 (release build, dev VM): 3.3 to 3.8 s for a 100 MB
+//!   archive of a million evaluations, far beyond the election timeout. A
+//!   voter that installs one that large can start an election afterwards.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -43,9 +52,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
+use kiyome_raft::durable::{self, StartError};
 use kiyome_raft::log_store::{RedbLogStore, StoreError};
 use kiyome_raft::network::StreamNetworkFactory;
 use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
+use kiyome_raft::openraft::storage::{RaftLogStorage, RaftStateMachine};
 use kiyome_raft::openraft::{
     BasicNode, Config, ConfigError, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
     SnapshotPolicy,
@@ -148,6 +159,16 @@ pub enum OpenError {
     /// The state machine's snapshots.
     #[error(transparent)]
     Machine(#[from] MachineError),
+    /// The log and the snapshots do not fit together, or cannot be read.
+    #[error("raft log: {0}")]
+    Start(#[from] Box<StartError<u64>>),
+    /// Snapshots without the log they belong to.
+    #[error(
+        "{0} holds no vote and no log, but this server has snapshots: it was in a Raft group and \
+         lost its log. Put the file back, or delete the whole server directory to start as a new \
+         server"
+    )]
+    LostLog(PathBuf),
     /// openraft's configuration.
     #[error("raft configuration: {0}")]
     Config(#[from] Box<ConfigError>),
@@ -172,9 +193,18 @@ pub(crate) struct GroupFile {
 }
 
 impl GroupFile {
+    /// The group in `dir`, not known yet.
+    fn new(dir: &Path) -> Self {
+        Self {
+            group: Group::default(),
+            dir: dir.to_path_buf(),
+            unstored: Arc::default(),
+        }
+    }
+
     /// The group stored in `dir`; unknown without a file.
     fn open(dir: &Path) -> io::Result<Self> {
-        let group = Group::default();
+        let file = Self::new(dir);
         let path = dir.join("raft-group");
         match std::fs::read_to_string(&path) {
             Ok(text) => {
@@ -183,16 +213,12 @@ impl GroupFile {
                     io::Error::new(io::ErrorKind::InvalidData, what)
                 })?;
                 // A new group: it was unknown.
-                let _ = group.set(id);
+                let _ = file.group.set(id);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        Ok(Self {
-            group,
-            dir: dir.to_path_buf(),
-            unstored: Arc::default(),
-        })
+        Ok(file)
     }
 
     pub(crate) fn group(&self) -> &Group {
@@ -308,13 +334,34 @@ impl RaftLog {
         }
         .validate()
         .map_err(Box::new)?;
-        let store = RedbLogStore::open(dir.join("raft.db"))?;
-        let groups = GroupFile::open(&dir)?;
+        let db = dir.join("raft.db");
+        let mut store = RedbLogStore::open(&db)?;
+        // As openraft's `is_initialized`; the last log ID is also the purged
+        // one. A vote alone counts: a fresh follower can crash between
+        // storing its first snapshot and purging.
+        let vote = store
+            .read_vote()
+            .await
+            .map_err(StartError::from)
+            .map_err(Box::new)?;
+        let log = store
+            .get_log_state()
+            .await
+            .map_err(StartError::from)
+            .map_err(Box::new)?;
+        let initialized = vote.is_some() || log.last_log_id.is_some();
+        // Without its log the file is left of a lost one, or of a bootstrap
+        // that crashed (raft safety plan Q1).
+        let groups = if initialized {
+            GroupFile::open(&dir)?
+        } else {
+            GroupFile::new(&dir)
+        };
         let mut state = StateStore::new();
         node_pools::bootstrap(&mut state);
         let (lead, leadership) = watch::channel(None);
         let waiters = Waiters::default();
-        let machine = Machine::open(
+        let mut machine = Machine::open(
             dir.join("snapshots"),
             cfg.node,
             state,
@@ -325,6 +372,21 @@ impl RaftLog {
         )?
         .with_limits(deps.limits)
         .with_group(groups.clone());
+        // `raft.db` and `snapshots` are in the directory for good before
+        // either is relied on.
+        std::fs::File::open(&dir)?.sync_all()?;
+        let (applied, _) = machine
+            .applied_state()
+            .await
+            .map_err(StartError::from)
+            .map_err(Box::new)?;
+        if !initialized && applied.is_some() {
+            return Err(OpenError::LostLog(db));
+        }
+        // Nothing changes the machine before `Raft::new` returned.
+        let (store, durable) = durable::pair(store, machine.clone())
+            .await
+            .map_err(Box::new)?;
         let connector = RpcConnector::default()
             .with_contacts(cfg.contacts.clone())
             .with_group(groups.group().clone());
@@ -333,7 +395,7 @@ impl RaftLog {
             Arc::new(config),
             StreamNetworkFactory::new(connector),
             store,
-            machine.clone(),
+            durable,
         )
         .await
         .map_err(Box::new)?;
@@ -679,11 +741,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("raft-group")).unwrap();
         let lines = Mutex::new(Vec::new());
         let say = |line: &str| lines.lock().unwrap().push(line.to_owned());
-        let file = GroupFile {
-            group: Group::default(),
-            dir: dir.path().to_path_buf(),
-            unstored: Arc::default(),
-        };
+        let file = GroupFile::new(dir.path());
         assert!(file.join([0x11; GROUP_LEN], say));
         assert!(!file.join([0x11; GROUP_LEN], say));
         file.keep();

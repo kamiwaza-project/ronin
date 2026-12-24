@@ -29,7 +29,9 @@
 //! - **Snapshots.** A snapshot is the Nomad archive of
 //!   [`snapshot::save`](crate::snapshot::save), kept in the snapshot
 //!   directory as `<n>.snap` with openraft's metadata in `<n>.json`; `n`
-//!   counts up, and the two newest pairs are kept. Opening the machine
+//!   counts up from when the state was read, so an installed snapshot stays
+//!   the newest while an older build ends after it. The two newest pairs are
+//!   kept; one that cannot be deleted is left behind. Opening the machine
 //!   removes leftovers of an interrupted write, and loads the newest pair
 //!   that reads, falling back to the older one.
 
@@ -306,6 +308,9 @@ impl Machine {
     ) -> Result<Self, MachineError> {
         fs::create_dir_all(&snapshot_dir)?;
         tidy(&snapshot_dir)?;
+        // A pair a crash left visible, but not yet on disk, must not cover
+        // a purge.
+        fs::File::open(&snapshot_dir)?.sync_all()?;
         let pairs = pairs(&snapshot_dir)?;
         let machine = Self {
             reader: store.reader(),
@@ -551,6 +556,7 @@ impl Machine {
     }
 
     /// Writes the snapshot pair `n`, then removes all but the newest pairs.
+    /// Once the pair is stored, a failed removal is only reported.
     fn persist(
         &self,
         n: u64,
@@ -560,10 +566,11 @@ impl Machine {
         let dir = lock(&self.files);
         write_atomic(&dir, &path(&dir, n, "snap"), data)?;
         write_atomic(&dir, &path(&dir, n, "json"), &serde_json::to_vec(meta)?)?;
-        let pairs = pairs(&dir)?;
-        for old in pairs.iter().rev().skip(KEEP) {
-            fs::remove_file(path(&dir, *old, "json"))?;
-            fs::remove_file(path(&dir, *old, "snap"))?;
+        if let Err(e) = remove_old(&dir) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "raft: cannot remove an old snapshot: {e}"
+            );
         }
         Ok(())
     }
@@ -619,6 +626,15 @@ fn pairs(dir: &Path) -> io::Result<Vec<u64>> {
     }
     pairs.sort_unstable();
     Ok(pairs)
+}
+
+/// Removes all but the newest pairs in `dir`.
+fn remove_old(dir: &Path) -> io::Result<()> {
+    for old in pairs(dir)?.iter().rev().skip(KEEP) {
+        fs::remove_file(path(dir, *old, "json"))?;
+        fs::remove_file(path(dir, *old, "snap"))?;
+    }
+    Ok(())
 }
 
 /// Removes what an interrupted write or removal left in `dir`: temporary

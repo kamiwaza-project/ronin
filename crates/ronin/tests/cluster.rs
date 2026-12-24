@@ -1091,6 +1091,12 @@ fn args(name: &str, dir: &std::path::Path, join: Option<SocketAddr>) -> AgentArg
 /// Three servers: `a`, then `b` and `c` joining `a`.
 async fn three() -> ([tempfile::TempDir; 3], Vec<Agent>) {
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let agents = three_in(&dirs).await;
+    (dirs, agents)
+}
+
+/// [`three`] over `dirs`.
+async fn three_in(dirs: &[tempfile::TempDir; 3]) -> Vec<Agent> {
     let a = Agent::start(&args("a", dirs[0].path(), None), Ports::ephemeral(), rng())
         .await
         .unwrap();
@@ -1104,7 +1110,7 @@ async fn three() -> ([tempfile::TempDir; 3], Vec<Agent>) {
                 .unwrap(),
         );
     }
-    (dirs, agents)
+    agents
 }
 
 /// The JSON at `path`; null when `agent` answers something else, as the
@@ -1192,6 +1198,21 @@ async fn stop_all(agents: Vec<Agent>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_servers_form_one_group() {
     let (_dirs, agents) = three().await;
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-002, RFT-004 (raft safety Q1: a bootstrapper that crashed between
+// storing its group's ID and initializing the group gossips no group when it
+// is back, so the group still forms, also when it is no longer the lowest)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_file_of_a_crashed_bootstrap_stops_no_other() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let server = dirs[0].path().join("server");
+    std::fs::create_dir(&server).unwrap();
+    std::fs::write(server.join("raft-group"), format!("{:032x}\n", 7)).unwrap();
+    std::fs::write(server.join("node-id"), Uuid::max().to_string()).unwrap();
+    let agents = three_in(&dirs).await;
     formed(&agents.iter().collect::<Vec<_>>(), 15).await;
     stop_all(agents).await;
 }
@@ -2898,9 +2919,51 @@ async fn a_pruned_dead_voter_is_cleaned_up() {
     stop_all(agents).await;
 }
 
+/// Starts an empty server with the name `n` had among [`three`] on its
+/// `ports`, joining `leader`; its data directory.
+async fn replace(
+    agents: &mut Vec<Agent>,
+    n: usize,
+    ports: Ports,
+    leader: usize,
+) -> tempfile::TempDir {
+    let empty = tempfile::tempdir().unwrap();
+    let join = Some(agents[leader].serf_addr());
+    let args = args(["a", "b", "c"][n], empty.path(), join);
+    agents.push(once_closed(|| Agent::start(&args, ports, rng())).await);
+    empty
+}
+
+// req: RFT-002 (a crashed follower the leader has replicated to comes back
+// with an empty data directory at its address: it does not answer for the old
+// ID, whose log would seem to have shrunk, which stops openraft's leader; the
+// leader goes on in its term, and the group ends with three voters)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_replaced_at_its_address_leaves_the_leader_running() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    // Off until the new server has joined: the old ID must still be there.
+    configure(&agents[leader], &quick(false, 0)).await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    let term = |agent: &Agent| agent.raft_log().raft().metrics().borrow().current_term;
+    let before = term(&agents[leader]);
+    let _empty = replace(&mut agents, f, ports, leader).await;
+    voters(&agents[leader], 4).await;
+    register(&agents[leader], "replaced").await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let refs: Vec<&Agent> = agents.iter().collect();
+    assert_eq!(formed(&refs, 20).await, leader);
+    assert_eq!(term(&agents[leader]), before);
+    assert_eq!(config_ids(&agents[leader]).await, uuids(&refs));
+    for agent in &agents {
+        has_job(agent, "replaced", 5).await;
+    }
+    stop_all(agents).await;
+}
+
 // req: RFT-005 (raft safety Q4, Q6: a crashed voter that comes back with an
-// empty data directory at its old address is a new server; the old ID answers
-// through it, and is cleaned up all the same)
+// empty data directory at its old address is a new server; contact is known
+// by address, and the old ID is cleaned up all the same)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_voter_replaced_at_its_address_is_cleaned_up() {
     let (_dirs, mut agents) = three().await;
@@ -2908,17 +2971,13 @@ async fn a_voter_replaced_at_its_address_is_cleaned_up() {
     // Off until the new server has joined: the old ID must still be there.
     configure(&agents[leader], &quick(false, 0)).await;
     let (f, ports, old) = crash_a_follower(&mut agents).await;
-    // openraft stops a leader that sees a log it replicated gone. The next
-    // one has replicated nothing to the crashed server yet.
+    // The next leader has replicated nothing to the crashed server yet.
     let leader = follower(old);
     let to = uuid_of(&agents[leader]);
     let path = format!("/v1/operator/raft/transfer-leadership?id={to}");
     let r = request(agents[old].http_addr, "PUT", &path, "").await;
     assert_eq!(status(&r), 200, "{r}");
-    let empty = tempfile::tempdir().unwrap();
-    let join = Some(agents[leader].serf_addr());
-    let args = args(["a", "b", "c"][f], empty.path(), join);
-    agents.push(once_closed(|| Agent::start(&args, ports, rng())).await);
+    let _empty = replace(&mut agents, f, ports, leader).await;
     voters(&agents[leader], 4).await;
     configure(&agents[leader], &quick(true, 0)).await;
     let refs: Vec<&Agent> = agents.iter().collect();

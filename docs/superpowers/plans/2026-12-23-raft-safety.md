@@ -1,6 +1,6 @@
 # Raft safety (R2c: group identity, membership guard, forwarding semantics, RPC limits) Implementation Plan
 
-**Status:** planned 2026-12-23. It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
+**Status:** Tasks 1 to 7 done, final review open (2026-12-24). It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
 - multi-server snapshot restore, which needs a replicated restore path;
 - a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
 - forwarding the event stream and snapshot routes;

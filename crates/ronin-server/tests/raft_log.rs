@@ -18,14 +18,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kiyome_core::Env;
+use kiyome_raft::log_store::RedbLogStore;
 use kiyome_raft::network::{StreamNetwork, StreamNetworkFactory};
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
 use kiyome_raft::openraft::raft::{
-    AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse,
+    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, VoteRequest, VoteResponse,
 };
+use kiyome_raft::openraft::storage::{RaftLogStorage, SnapshotMeta};
 use kiyome_raft::openraft::{
     BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, Membership, Raft,
-    ServerState, Vote,
+    ServerState, StoredMembership, Vote,
 };
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
@@ -38,7 +40,7 @@ use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{Log, LogError};
 use ronin_server::raft::{
-    Entry, GROUP_KIND, LogDeps, OpenError, RaftLog, RaftLogConfig, RpcLimits, TypeConfig,
+    Entry, GROUP_KIND, LogDeps, OpenError, RaftLog, RaftLogConfig, RpcLimits, TypeConfig, encode,
     serve_raft, serve_raft_with, serve_rpc_with,
 };
 use ronin_server::snapshot::RestoreError;
@@ -137,6 +139,21 @@ impl Server {
         self.handle = handle;
     }
 
+    /// Stops the server; why it does not open again over its directory.
+    async fn refused(&self) -> OpenError {
+        self.stop().await;
+        once_closed(|| async {
+            let (dir, addr) = (&self.dir, &self.addr);
+            match try_open_log(self.node, dir, addr, self.policy, self.limits, &self.clock).await {
+                Ok(_) => panic!("it opens"),
+                // Its files are still open: tried again.
+                Err(e) if e.to_string().contains("Database already open") => Err(e),
+                Err(e) => Ok(e),
+            }
+        })
+        .await
+    }
+
     fn raft(&self) -> &Raft<TypeConfig> {
         self.log.raft()
     }
@@ -160,32 +177,43 @@ impl Server {
     }
 }
 
+/// An open log with its leadership watch and leader handle.
+type Opened = (Arc<RaftLog>, watch::Receiver<Leadership>, LeaderHandle);
+
 async fn open_log(
+    node: u64,
+    dir: &Path,
+    addr: &str,
+    policy: (u64, u64),
+    limits: Limits,
+    clock: &Arc<FakeClock>,
+) -> Opened {
+    once_closed(|| try_open_log(node, dir, addr, policy, limits, clock)).await
+}
+
+async fn try_open_log(
     node: u64,
     dir: &Path,
     addr: &str,
     (snapshot_threshold, trailing_logs): (u64, u64),
     limits: Limits,
     clock: &Arc<FakeClock>,
-) -> (Arc<RaftLog>, watch::Receiver<Leadership>, LeaderHandle) {
-    once_closed(|| async {
-        let (deps, handle) = deps(node, limits, clock);
-        let cfg = RaftLogConfig {
-            data_dir: dir.to_path_buf(),
-            node,
-            addr: addr.to_owned(),
-            bootstrap: node == 1,
-            snapshot_threshold,
-            trailing_logs,
-            // Slow enough that a loaded machine does not start elections.
-            heartbeat_ms: 100,
-            election_timeout_ms: (1000, 2000),
-            ..RaftLogConfig::default()
-        };
-        let opened = RaftLog::open(cfg, deps).await;
-        opened.map(|(log, leadership)| (log, leadership, handle))
-    })
-    .await
+) -> Result<Opened, OpenError> {
+    let (deps, handle) = deps(node, limits, clock);
+    let cfg = RaftLogConfig {
+        data_dir: dir.to_path_buf(),
+        node,
+        addr: addr.to_owned(),
+        bootstrap: node == 1,
+        snapshot_threshold,
+        trailing_logs,
+        // Slow enough that a loaded machine does not start elections.
+        heartbeat_ms: 100,
+        election_timeout_ms: (1000, 2000),
+        ..RaftLogConfig::default()
+    };
+    let (log, leadership) = RaftLog::open(cfg, deps).await?;
+    Ok((log, leadership, handle))
 }
 
 /// What `open` gives on a data directory this process had open before.
@@ -586,9 +614,63 @@ fn first_entry() -> RaftEntry<TypeConfig> {
         (2, BasicNode::new("127.0.0.1:2")),
     ]);
     RaftEntry {
-        log_id: LogId::new(CommittedLeaderId::new(1, 9), 0),
+        log_id: log_id(0),
         payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([9])], nodes)),
     }
+}
+
+/// The ID of the entry of leader 9 at `index`.
+fn log_id(index: u64) -> LogId<u64> {
+    LogId::new(CommittedLeaderId::new(1, 9), index)
+}
+
+/// Sends node 2 `s` `entry` of leader 9 at `index`, after `before`, and
+/// commits them; it applies them.
+async fn commit_as(s: &Server, before: Vec<RaftEntry<TypeConfig>>, index: u64, entry: Entry) {
+    let mut entries = before;
+    let prev = index - u64::try_from(entries.len()).unwrap();
+    entries.push(RaftEntry {
+        log_id: log_id(index),
+        payload: EntryPayload::Normal(entry),
+    });
+    let request = AppendEntriesRequest {
+        vote: Vote::new_committed(1, 9),
+        prev_log_id: prev.checked_sub(1).map(log_id),
+        entries,
+        leader_commit: Some(log_id(index)),
+    };
+    let mut client = dialler((&s.addr, 2), None).await;
+    let sent = client.append_entries(request, RPCOption::new(WAIT)).await;
+    assert!(
+        matches!(sent, Ok(AppendEntriesResponse::Success)),
+        "{sent:?}"
+    );
+    s.raft()
+        .wait(Some(WAIT))
+        .applied_index(Some(index), "the entry is applied")
+        .await
+        .unwrap();
+}
+
+/// Sends node 2 at `addr` `archive` as leader 9's snapshot up to entry 10.
+async fn install_as(addr: &str, archive: Vec<u8>) -> Result<(), String> {
+    let EntryPayload::Membership(members) = first_entry().payload else {
+        unreachable!("the first entry is a membership");
+    };
+    let request = InstallSnapshotRequest {
+        vote: Vote::new_committed(1, 9),
+        meta: SnapshotMeta {
+            last_log_id: Some(log_id(10)),
+            last_membership: StoredMembership::new(Some(log_id(0)), members),
+            snapshot_id: "100-9-1".into(),
+        },
+        offset: 0,
+        data: archive,
+        done: true,
+    };
+    let mut client = dialler((addr, 2), None).await;
+    let sent = client.install_snapshot(request, RPCOption::new(WAIT)).await;
+    sent.map(drop).map_err(|e| e.to_string())
 }
 
 /// Waits until `s` knows its group; the ID.
@@ -1138,6 +1220,27 @@ async fn a_foreign_group_is_refused() {
     assert_eq!(*lines.lock().unwrap(), [line]);
 }
 
+// req: RFT-002 (a Raft request names the server it is for: one for another
+// ID, as a leader sends to a server replaced at its address, is closed
+// unanswered and changes nothing; it prints one line per peer IP)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_for_another_node_id_is_not_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let ours = s.log.group().get();
+    let (addr, lines, _serving) = reporting(&s, WAIT).await;
+    let before = log_state(&s).await;
+    for _ in 0..3 {
+        // Served, the higher term would take the vote.
+        let refused = vote_as((&addr, 2), ours, Vote::new(99, 9)).await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+    let line = reported(&lines, ": raft request failed: frame for another node").await;
+    vote_as((&addr, 1), ours, Vote::new(0, 9)).await.unwrap();
+    assert_eq!(log_state(&s).await, before);
+    assert_eq!(*lines.lock().unwrap(), [line]);
+}
+
 // req: RFT-002 (Q2: only a leader in this server's own membership binds it
 // to a group: a bare prefix, a vote and the heartbeat of a foreign leader
 // are served as before, but adopt nothing, on a fresh server and on a
@@ -1181,7 +1284,7 @@ async fn a_server_adopts_the_group_of_its_leader() {
         matches!(sent, Ok(AppendEntriesResponse::Success)),
         "{sent:?}"
     );
-    let ahead = Some(LogId::new(CommittedLeaderId::new(1, 9), 7));
+    let ahead = Some(log_id(7));
     let conflict = append_as(&addr, Some(ours), 1, (ahead, vec![])).await;
     assert!(
         matches!(conflict, Ok(AppendEntriesResponse::Conflict)),
@@ -1423,22 +1526,22 @@ async fn a_log_that_cannot_open_says_why() {
     let file = open(file).await.map(drop);
     assert!(matches!(file, Err(OpenError::Io(_))), "{file:?}");
     // req: RFT-002 (a group file that holds no ID, or cannot be read)
+    let other = tempfile::tempdir().unwrap();
+    let s = single(other.path()).await;
     for bad in ["x\n", "abc\n", "00000000000000000000000000000000\n"] {
-        let other = tempfile::tempdir().unwrap();
-        std::fs::create_dir(other.path().join("server")).unwrap();
         std::fs::write(group_file(other.path()), bad).unwrap();
-        let Err(OpenError::Io(e)) = open(other.path().to_path_buf()).await else {
-            panic!("{bad:?} opens");
+        let OpenError::Io(e) = s.refused().await else {
+            panic!("{bad:?}");
         };
         assert!(
             e.to_string().ends_with("raft-group holds no Raft group ID"),
             "{e}"
         );
     }
-    let other = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(group_file(other.path())).unwrap();
-    let unread = open(other.path().to_path_buf()).await.map(drop);
-    assert!(matches!(unread, Err(OpenError::Io(_))), "{unread:?}");
+    std::fs::remove_file(group_file(other.path())).unwrap();
+    std::fs::create_dir(group_file(other.path())).unwrap();
+    let unread = s.refused().await;
+    assert!(matches!(unread, OpenError::Io(_)), "{unread:?}");
 }
 
 // req: RFT-002, FSM-1 (a refused write answers its writer and changes no
@@ -1568,6 +1671,113 @@ async fn a_peer_snapshot_over_the_limits_is_refused() {
             .eval("after")
             .is_some()
     );
+}
+
+/// Node 2 applies `entry` of leader 9, then gets a snapshot it cannot read
+/// and stops. It opens again over the same directory, takes a good one, and
+/// goes on with the entry after it.
+async fn a_failed_install_leaves_what_opens(entry: Entry) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(2, dir.path(), default_policy()).await;
+    commit_as(&s, vec![first_entry()], 1, entry).await;
+    let failed = install_as(&s.addr, b"x".to_vec()).await;
+    assert!(failed.is_err(), "{failed:?}");
+
+    s.reopen().await;
+    install_as(&s.addr, captured()).await.unwrap();
+    let after = encode(&eval_write("after"), 0, None).unwrap();
+    commit_as(&s, vec![], 11, after).await;
+    let state = s.log.reader().snapshot();
+    assert!(state.eval("after").is_some());
+    assert_eq!(state.index(), 111, "the snapshot's base counts");
+}
+
+// req: RFT-003 (raft safety Q11: the log is purged only once the snapshot
+// that covers it is stored)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_install_leaves_a_directory_that_opens() {
+    let write = encode(&eval_write("e1"), 0, None).unwrap();
+    a_failed_install_leaves_what_opens(write).await;
+}
+
+// req: RFT-003, FSM-2 (raft safety Q11: an entry that cannot be applied
+// halts the machine; the failed install after it purges nothing either)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_failing_before_an_install_leaves_a_directory_that_opens() {
+    let unknown = Entry {
+        kind: 250,
+        ignore_unknown: false,
+        now: 0,
+        proposer: None,
+        payload: Vec::new(),
+    };
+    a_failed_install_leaves_what_opens(unknown).await;
+}
+
+// req: RFT-003 (a purged log whose snapshots are gone says so)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purged_log_without_its_snapshot_is_refused_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    install_as(&s.addr, captured()).await.unwrap();
+    s.stop().await;
+    std::fs::remove_dir_all(dir.path().join("server/snapshots")).unwrap();
+    let why = s.refused().await.to_string();
+    assert_eq!(
+        why,
+        "raft log: the log is purged beyond the state machine (log purged up to index 10, \
+         state machine at index none): the entries between them are gone"
+    );
+}
+
+// req: RFT-002 (a server whose raft.db is gone forgot its vote: it does not
+// start from its snapshot, which may name it the only voter; one that has a
+// vote only crashed before its first purge, and starts)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_without_its_log_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    s.log
+        .restore(Box::new(std::io::Cursor::new(captured())))
+        .await
+        .unwrap();
+    s.stop().await;
+    let db = dir.path().join("server/raft.db");
+    std::fs::remove_file(&db).unwrap();
+    let why = s.refused().await.to_string();
+    assert!(
+        why.starts_with(&format!("{} holds no vote and no log", db.display())),
+        "{why}"
+    );
+
+    let mut store = RedbLogStore::<TypeConfig>::open(&db).unwrap();
+    store.save_vote(&Vote::new(1, 1)).await.unwrap();
+    drop(store);
+    s.reopen().await;
+    assert!(s.index() > 0, "it starts from its snapshot");
+}
+
+// req: RFT-002 (raft safety Q1: a group file counts only with an
+// initialized log: a bootstrapper that lost its log founds another group,
+// and one that crashed before it initialized its group knows none)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_file_without_its_log_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    let lost = s.log.group().get().unwrap();
+    s.stop().await;
+    std::fs::remove_file(dir.path().join("server/raft.db")).unwrap();
+    s.reopen().await;
+    let new = s.log.group().get().unwrap();
+    assert_ne!(new, lost);
+    stored(dir.path(), &new).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(2, dir.path(), default_policy()).await;
+    s.log.found_group().unwrap();
+    s.reopen().await;
+    assert!(group_file(dir.path()).exists());
+    assert_eq!(s.log.group().get(), None);
 }
 
 // req: RFT-003 (the state and its index survive a restart)

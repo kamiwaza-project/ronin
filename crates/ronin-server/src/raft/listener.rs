@@ -19,6 +19,11 @@
 //! and only while the leader it then follows is in its own membership
 //! ([`follows_member`]): the first heartbeat of any leader succeeds.
 //!
+//! **Target.** A request names the server it is for. One for another ID, as
+//! a leader sends that dials a server replaced at its address, is closed
+//! unanswered, and `frame for another node` is reported once per peer IP: a
+//! leader repeats it with every heartbeat.
+//!
 //! Each `AppendEntries` whose vote this server accepts is noted in the log's
 //! [`Heard`]: the leader's last contact (raft safety plan Q8). openraft's
 //! own vote time does not serve, since a candidate's elections touch it.
@@ -94,6 +99,9 @@ impl Default for RpcLimits {
         }
     }
 }
+
+/// How kiyome-raft refuses a request for another server.
+const OTHER_NODE: &str = "frame for another node";
 
 /// Where the listener's lines go.
 pub type Lines = Arc<dyn Fn(String) + Send + Sync>;
@@ -217,8 +225,9 @@ struct Serve<R> {
     groups: GroupFile,
     /// This server's Raft node ID.
     node: u64,
-    /// The peer IPs refused for another group: reported once each.
-    refused: Arc<Mutex<HashSet<IpAddr>>>,
+    /// The peer IPs refused for another group or [`OTHER_NODE`]: reported
+    /// once each.
+    refused: Arc<Mutex<HashSet<(IpAddr, &'static str)>>>,
     router: R,
     limits: RpcLimits,
     /// The read budget every session shares.
@@ -253,7 +262,13 @@ impl<R: Router> Handler<Route> for Serve<R> {
                     tokio::time::timeout(deadline, self.in_group(conn.peer, conn.io)).await;
                 let reason = match served {
                     Ok(Ok(())) => return,
-                    Ok(Err(e)) => format!("raft request failed: {e}"),
+                    Ok(Err(e)) => {
+                        let e = e.to_string();
+                        if e == OTHER_NODE && !self.first(conn.peer, OTHER_NODE) {
+                            return;
+                        }
+                        format!("raft request failed: {e}")
+                    }
                     Err(_) => format!("no Raft request within {deadline:?}"),
                 };
                 (self.lines)(line(conn.peer, reason));
@@ -263,6 +278,12 @@ impl<R: Router> Handler<Route> for Serve<R> {
 }
 
 impl<R> Serve<R> {
+    /// Whether `peer`'s IP is refused for `why` for the first time.
+    fn first(&self, peer: SocketAddr, why: &'static str) -> bool {
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.insert((peer.ip(), why))
+    }
+
     /// Reads `peer`'s group, then answers its Raft request on `io` unless
     /// the group is another (module docs); a refusal reports itself.
     async fn in_group(
@@ -277,8 +298,7 @@ impl<R> Serve<R> {
         if let (Some(ours), Some(theirs)) = (ours, theirs)
             && ours != theirs
         {
-            let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-            if refused.insert(peer.ip()) {
+            if self.first(peer, "group") {
                 let reason = format!("Raft group {} is not ours", group_hex(&theirs));
                 (self.lines)(line(peer, reason));
             }

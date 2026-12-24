@@ -959,6 +959,33 @@ async fn open_falls_back_to_the_older_pair() {
     assert!(opened.is_err());
 }
 
+// req: RFT-003 (an old pair that cannot be deleted does not fail the new
+// one, which is stored by then)
+#[tokio::test]
+async fn an_old_pair_that_cannot_be_deleted_does_not_fail_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = open(dir.path());
+    for index in 1..=2 {
+        let write = eval_write(&format!("e{index}"));
+        f.machine
+            .apply([write_at(index, &write, 0, None)])
+            .await
+            .unwrap();
+        snapshot_of(&mut f.machine).await;
+    }
+    let old = dir.path().join(format!("{:020}.json", 1));
+    std::fs::remove_file(&old).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    f.machine
+        .apply([write_at(3, &eval_write("e3"), 0, None)])
+        .await
+        .unwrap();
+    f.machine.build_snapshot().await.unwrap();
+    assert!(old.exists());
+    let stored = f.machine.get_current_snapshot().await.unwrap().unwrap();
+    assert_eq!(stored.meta.last_log_id, Some(log_id(3)));
+}
+
 // req: RFT-003 (open removes what an interrupted write left)
 #[tokio::test]
 async fn open_removes_leftovers() {
