@@ -19,7 +19,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** a ronin cluster keeps its leader while it is healthy, and answers in bounded time when it is not:
-- a long snapshot transfer costs no election and does not start over for ever; a long install on a voter costs at most one (Q1);
+- a long snapshot transfer costs no election and does not start over for ever; a long install on a voter costs at most two (Q1);
 - one dropped exchange or a short stall costs no election;
 - an HTTP write that waits on a leader without a majority is answered, not held for ever;
 - no entry is proposed that the peers cannot take;
@@ -46,7 +46,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - A follower calls an election only after the lease (the upper bound) plus its own timeout, checked once a tick: 1.5 to 2.1 s after the last contact. That stays below `LEADER_WAIT = 5 s`.
   - `install_snapshot_timeout` bounds one chunk including, for the last one, the install. openraft's 200 ms is shorter than installing a large state. 30 s is `REQUEST_DEADLINE`, after which the listener ends the exchange anyway.
   - **Snapshot chunks are 512 KiB** (`RaftLogConfig::snapshot_chunk`; openraft's default is 3 MiB). During a transfer the leader sends no heartbeat, and only an arriving chunk resets the follower's timer. So one chunk must arrive within the shortest wait before an election, 1.5 s: about 350 KiB/s instead of 2 MiB/s.
-  - **Limit: a long install.** While a voter installs the snapshot (3.3 to 3.8 s were measured for an archive of 100 MB) nothing resets its timer, so it calls an election afterwards. Accepted: it happens only when a voter that fell behind the kept log catches up, the snapshot is installed by then, and the group has a leader again within seconds. A learner calls none, so a joining server costs nothing. The remedy belongs in kiyome-raft's `respond` (no election while an install runs) and goes to R2e.
+  - **Limit: a long install.** While a voter installs the snapshot (3.3 to 3.8 s were measured for an archive of 100 MB) nothing resets its timer, so it calls an election afterwards. It loses that election if entries came after the snapshot, which is the usual case; its higher term still makes the leader step down, and a second election follows. Accepted: it happens only when a voter that fell behind the kept log catches up, the snapshot is installed by then, and the group has a leader again within seconds. A learner calls none, so a joining server costs nothing. The remedy belongs in kiyome-raft's `respond` (no election while an install runs) and goes to R2e.
 - **Q2. Header deadline.** `RpcLimits::deadline` (30 s) also bounds a request header.
 - **Q3. Last contact during a transfer.** An accepted `InstallSnapshot` counts as contact, like an accepted AppendEntries.
 - **Q4. Bounded writes.** An HTTP write whose server leads but had no majority for `QUORUM_LOST` (2 s) is the recorded 500 `leadership lost while committing log` (`lost-quorum.json`). The write is not called off and may still commit, as in 2.0.7.
@@ -104,7 +104,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - [ ] **Step 1: Write the failing tests.**
   - `the_timers_are_those_of_the_plan`: the running `Config` has heartbeat 60, election 500 and 1000, `install_snapshot_timeout` 30000.
   - `a_slow_snapshot_costs_no_election`: two voters, a third added as a learner over a connector that delays each chunk by a quarter of the longest wait before an election; small chunks, at least 8 of them, so the transfer takes longer than that wait; no writes meanwhile. The learner is then promoted and gets a second snapshot the same way after its log was purged. Term and leader are unchanged, and the snapshot is installed with one transfer.
-  - `a_long_install_costs_at_most_one_election`: a voter that lags behind the purged log, whose install takes longer than the longest wait. Afterwards the group has a leader within 10 s, the term rose by a small bounded number, the voter applied the state and was sent the snapshot once.
+  - `a_long_install_costs_at_most_two_elections`: a voter that lags behind the purged log, whose install takes longer than the longest wait. Afterwards the group has a leader within 10 s, the term rose by at most 2 when entries follow the snapshot and by at most 1 when none does, the voter applied the state and was sent the snapshot once.
   - `a_snapshot_chunk_counts_as_contact`: during that transfer `heard().since()` stays below two chunk delays.
   - `a_stalled_header_ends_its_stream`: with `deadline` 200 ms, half a request header gets a FIN without a reply; an idle stream does not.
 - [ ] **Step 2: Run them.** Expected: the first and the last two fail. If `a_slow_snapshot_costs_no_election` already passes with the old pin, the test is wrong; fix it before going on.
