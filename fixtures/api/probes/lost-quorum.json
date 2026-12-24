@@ -1,0 +1,756 @@
+{
+  "exchanges": [
+    {
+      "name": "leading-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 200,
+      "elapsed_ms": 13,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "10.89.240.12:4647"
+    },
+    {
+      "name": "leading-status-peers",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "status": 200,
+      "elapsed_ms": 8,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "10.89.240.12:4647",
+        "10.89.240.13:4647",
+        "10.89.240.11:4647"
+      ]
+    },
+    {
+      "name": "leading-jobs",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 200,
+      "elapsed_ms": 10,
+      "headers": {
+        "X-Nomad-Index": "17",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "before"
+      ]
+    },
+    {
+      "name": "leading-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "elapsed_ms": 9,
+      "headers": {
+        "X-Nomad-Index": "17",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "before"
+      ]
+    },
+    {
+      "name": "leading-jobs-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?index=17&wait=2s"
+      },
+      "status": 200,
+      "elapsed_ms": 24,
+      "headers": {
+        "X-Nomad-Index": "18",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before"
+      ]
+    },
+    {
+      "name": "leading-jobs-stale-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale&index=17&wait=2s"
+      },
+      "status": 200,
+      "elapsed_ms": 24,
+      "headers": {
+        "X-Nomad-Index": "18",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before"
+      ]
+    },
+    {
+      "name": "leading-job-register",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/jobs",
+        "job": "at-leading"
+      },
+      "status": 200,
+      "elapsed_ms": 24,
+      "headers": {
+        "X-Nomad-Index": "18",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "EvalCreateIndex": 18,
+        "EvalID": "204fcb33-bc8d-bf95-63e8-1e75304e551f",
+        "Index": 18,
+        "JobModifyIndex": 18,
+        "KnownLeader": false,
+        "LastContact": 0,
+        "NextToken": "",
+        "Warnings": ""
+      }
+    },
+    {
+      "name": "leading-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "elapsed_ms": 15,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "0",
+            "state": "Leader"
+          },
+          "nomad": {
+            "leader": "true"
+          }
+        }
+      }
+    },
+    {
+      "name": "unnoticed-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "after_stop_ms": 520,
+      "elapsed_ms": 5,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "unnoticed-job-register",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/jobs",
+        "job": "spray-2"
+      },
+      "status": 500,
+      "after_stop_ms": 79,
+      "elapsed_ms": 506,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "leadership lost while committing log"
+    },
+    {
+      "name": "unnoticed-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "after_stop_ms": 486,
+      "elapsed_ms": 5,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "0",
+            "state": "Leader"
+          },
+          "nomad": {
+            "leader": "true"
+          }
+        }
+      }
+    },
+    {
+      "name": "noticed-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "after_stop_ms": 628,
+      "elapsed_ms": 4,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "48",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "noticed-job-register",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/jobs",
+        "job": "spray-7"
+      },
+      "status": 500,
+      "after_stop_ms": 616,
+      "elapsed_ms": 5150,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noticed-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "after_stop_ms": 696,
+      "elapsed_ms": 6,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "117.264255ms",
+            "state": "Follower"
+          },
+          "nomad": {
+            "leader": "false"
+          }
+        }
+      }
+    },
+    {
+      "name": "1s-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 500,
+      "after_stop_ms": 1010,
+      "elapsed_ms": 5054,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "1s-status-peers",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "status": 500,
+      "after_stop_ms": 1010,
+      "elapsed_ms": 5093,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "1s-jobs",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 500,
+      "after_stop_ms": 1010,
+      "elapsed_ms": 5039,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "1s-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "after_stop_ms": 1010,
+      "elapsed_ms": 4,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "430",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "1s-jobs-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?index=18&wait=2s"
+      },
+      "status": 500,
+      "after_stop_ms": 1010,
+      "elapsed_ms": 5233,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "1s-jobs-stale-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale&index=18&wait=2s"
+      },
+      "status": 200,
+      "after_stop_ms": 1011,
+      "elapsed_ms": 3,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "430",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "1s-job-register",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/jobs",
+        "job": "at-1s"
+      },
+      "status": 500,
+      "after_stop_ms": 1011,
+      "elapsed_ms": 5256,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "1s-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "after_stop_ms": 1011,
+      "elapsed_ms": 4,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "432.199531ms",
+            "state": "Follower"
+          },
+          "nomad": {
+            "leader": "false"
+          }
+        }
+      }
+    },
+    {
+      "name": "5s-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 500,
+      "after_stop_ms": 5010,
+      "elapsed_ms": 5131,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "5s-status-peers",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "status": 500,
+      "after_stop_ms": 5010,
+      "elapsed_ms": 5817,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "5s-jobs",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 500,
+      "after_stop_ms": 5010,
+      "elapsed_ms": 5075,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "5s-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "after_stop_ms": 5011,
+      "elapsed_ms": 762,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "5188",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "5s-jobs-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?index=18&wait=2s"
+      },
+      "status": 500,
+      "after_stop_ms": 5011,
+      "elapsed_ms": 5158,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "5s-jobs-stale-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale&index=18&wait=2s"
+      },
+      "status": 200,
+      "after_stop_ms": 5011,
+      "elapsed_ms": 767,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "5193",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "5s-job-register",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/jobs",
+        "job": "at-5s"
+      },
+      "status": 500,
+      "after_stop_ms": 5012,
+      "elapsed_ms": 6102,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "5s-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "after_stop_ms": 5012,
+      "elapsed_ms": 860,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "5.287112996s",
+            "state": "Candidate"
+          },
+          "nomad": {
+            "leader": "false"
+          }
+        }
+      }
+    },
+    {
+      "name": "20s-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 500,
+      "after_stop_ms": 20000,
+      "elapsed_ms": 5222,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "20s-status-peers",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/peers"
+      },
+      "status": 500,
+      "after_stop_ms": 20000,
+      "elapsed_ms": 5166,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "20s-jobs",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 500,
+      "after_stop_ms": 20001,
+      "elapsed_ms": 5139,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "20s-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "after_stop_ms": 20001,
+      "elapsed_ms": 8,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "19424",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "20s-jobs-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?index=18&wait=2s"
+      },
+      "status": 500,
+      "after_stop_ms": 20001,
+      "elapsed_ms": 5182,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "20s-jobs-stale-blocking",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale&index=18&wait=2s"
+      },
+      "status": 200,
+      "after_stop_ms": 20001,
+      "elapsed_ms": 12,
+      "headers": {
+        "X-Nomad-Index": "23",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "19429",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1"
+      ]
+    },
+    {
+      "name": "20s-job-register",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/jobs",
+        "job": "at-20s"
+      },
+      "status": 500,
+      "after_stop_ms": 20002,
+      "elapsed_ms": 5165,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "20s-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "after_stop_ms": 20002,
+      "elapsed_ms": 12,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "19.429587288s",
+            "state": "Candidate"
+          },
+          "nomad": {
+            "leader": "false"
+          }
+        }
+      }
+    },
+    {
+      "name": "returned-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 200,
+      "elapsed_ms": 7,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "10.89.240.12:4647"
+    },
+    {
+      "name": "returned-jobs",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 200,
+      "elapsed_ms": 5,
+      "headers": {
+        "X-Nomad-Index": "35",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "at-leading",
+        "before",
+        "spray-0",
+        "spray-1",
+        "spray-2",
+        "spray-3",
+        "spray-4",
+        "spray-5",
+        "spray-6"
+      ]
+    },
+    {
+      "name": "returned-agent-self",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "elapsed_ms": 4,
+      "headers": {
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "stats": {
+          "raft": {
+            "last_contact": "0",
+            "state": "Leader"
+          },
+          "nomad": {
+            "leader": "true"
+          }
+        }
+      }
+    }
+  ]
+}
