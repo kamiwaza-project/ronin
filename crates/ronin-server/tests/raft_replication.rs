@@ -621,24 +621,26 @@ async fn a_slow_snapshot_costs_no_election() {
     let (addr, chunks) = link(three.addr.clone(), longest / 4).await;
     let before = seen(&[one.raft()])[0];
 
-    let node = BasicNode::new(&addr);
-    one.raft().add_learner(3, node, false).await.unwrap();
+    // Server 3 needs the learner's entry too, not only the snapshot: then the
+    // leader has the snapshot's answer. A membership change before that drops
+    // the answer, and the snapshot is sent again.
+    let learner = one.raft().add_learner(3, BasicNode::new(&addr), false);
+    let mut last = learner.await.unwrap().log_id.index;
     for voter in [false, true] {
         if voter {
             let voters = one.raft().change_membership([1, 2, 3], false);
             voters.await.unwrap();
             let addr = three.addr.clone();
             three.stop().await;
-            one.write_and_purge("b").await;
+            last = one.write_and_purge("b").await;
             three = Small::start(3, dirs[2].path(), &addr).await;
         }
         let started = Instant::now();
-        let last = one.raft().metrics().borrow().last_log_index;
         three
             .raft()
             .wait(Some(WAIT))
             .metrics(
-                |m| m.last_applied.map(|id| id.index) >= last || m.current_term > before.0,
+                |m| m.last_applied.map(|id| id.index) >= Some(last) || m.current_term > before.0,
                 "the snapshot or an election",
             )
             .await
