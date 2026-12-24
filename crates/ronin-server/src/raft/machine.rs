@@ -627,6 +627,11 @@ pub(super) fn pairs(dir: &Path) -> io::Result<Vec<u64>> {
     numbers(dir, ".json")
 }
 
+/// The numbers of the pairs in `dir` that did not read ([`UNREADABLE`]).
+pub(super) fn unread(dir: &Path) -> io::Result<Vec<u64>> {
+    numbers(dir, &format!(".{UNREADABLE}"))
+}
+
 /// The numbers `n` of the files `<n><suffix>` in `dir`, lowest first.
 fn numbers(dir: &Path, suffix: &str) -> io::Result<Vec<u64>> {
     let mut found = Vec::new();

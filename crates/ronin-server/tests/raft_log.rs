@@ -164,7 +164,8 @@ async fn a_log_that_cannot_open_says_why() {
     assert!(matches!(unread, OpenError::Io(_)), "{unread:?}");
 }
 
-// req: RFT-003 (a purged log whose snapshots are gone says so)
+// req: RFT-003 (a purged log whose snapshots are gone says so, and how one
+// that did not read is used again)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_purged_log_without_its_snapshot_is_refused_clearly() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,6 +181,15 @@ async fn a_purged_log_without_its_snapshot_is_refused_clearly() {
          Put the lost snapshot back, or delete the whole server directory to start as a new \
          server"
     );
+    for ext in ["snap", "json.unreadable"] {
+        let file = format!("server/snapshots/{:020}.{ext}", 1);
+        std::fs::write(dir.path().join(file), b"x").unwrap();
+    }
+    let why = s.refused().await.to_string();
+    let rename = "A snapshot that did not read has its `<n>.json` renamed to \
+                  `<n>.json.unreadable`: rename it back once its `<n>.snap` is put back, or for a \
+                  ronin version that reads it. Put the lost snapshot back, or ";
+    assert!(why.contains(rename), "{why}");
 }
 
 /// Asserts that `s`, stopped, does not open again for want of its log, nor

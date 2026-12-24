@@ -50,7 +50,7 @@ Response field sets, names and values are in the recordings, which are the refer
 
 Recorded 2026-12-13. The public HTTP API overview (https://developer.hashicorp.com/nomad/api-docs) names `pretty`, gzip, the token headers and `X-Nomad-LastContact`; the details below are what the reference answers.
 
-- **Headers on every response:** `Vary: Accept-Encoding` and `X-Nomad-Protocol: HTTP/1.1` (reads, writes, errors, status routes, compressed or not). The variables routes add a second `Vary: Origin` line (see Variables).
+- **Headers on every response:** `Vary: Accept-Encoding` and `X-Nomad-Protocol: HTTP/1.1` (reads, writes, errors, status routes, compressed or not). Without `X-Nomad-Protocol`: unknown paths, the redirects of bare prefixes, the bare 405 of `/v1/operator/raft/configuration` and the event stream. The variables routes add a second `Vary: Origin` line (see Variables).
 - **`pretty`:**
   - Any presence of the key formats the JSON (`?pretty`, `?pretty=false`), unless the value is exactly `0`. A curl session also saw `=FALSE`, `=f`, `=no`, `=00`, `=1` and `=-1` format.
   - The indent is 4 spaces and the body ends with `\n` (`[\n    "<addr>"\n]\n`, `"<addr>"\n`).

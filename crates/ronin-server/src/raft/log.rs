@@ -82,7 +82,7 @@ use uuid::Uuid;
 
 use super::entry::{Entry, GROUP_KIND, Proposal, encode};
 use super::listener::Heard;
-use super::machine::{Machine, MachineError, TypeConfig, Waiters, pairs, write_atomic};
+use super::machine::{Machine, MachineError, TypeConfig, Waiters, pairs, unread, write_atomic};
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
 use crate::log::{
@@ -247,8 +247,14 @@ pub fn way_out(server: &Path, lost: &str) -> String {
     } else {
         String::new()
     };
+    let rename = if unread(&snapshots).is_ok_and(|n| !n.is_empty()) {
+        "A snapshot that did not read has its `<n>.json` renamed to `<n>.json.unreadable`: rename \
+         it back once its `<n>.snap` is put back, or for a ronin version that reads it. "
+    } else {
+        ""
+    };
     format!(
-        "{keep}Put the lost {lost} back, or delete the whole server directory to start as a new \
+        "{keep}{rename}Put the lost {lost} back, or delete the whole server directory to start as a new \
          server"
     )
 }
