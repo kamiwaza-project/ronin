@@ -56,7 +56,7 @@
 //! `transfer-leadership` (raft operations plan Q6, Q7).
 //!
 //! A failed membership change is retried on the next tick and reported once
-//! per peer until it succeeds.
+//! per peer and change until it succeeds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -114,7 +114,9 @@ struct Reported {
     /// The servers the last tick refused to change, and those this one does.
     refused: BTreeSet<u64>,
     refusing: BTreeSet<u64>,
-    failed: BTreeSet<u64>,
+    /// Per change: at the server itself one may fail each tick while another
+    /// succeeds.
+    failed: BTreeSet<(u64, &'static str)>,
     /// The term it leads, if any.
     term: Leadership,
     /// The peer, what is done to it, and the task that does it.
@@ -215,13 +217,18 @@ impl Reported {
 
     /// The line that reports `what` for `peer` failing: the first failure
     /// only, until it succeeds.
-    fn outcome(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) -> Option<String> {
+    fn outcome(
+        &mut self,
+        peer: u64,
+        what: &'static str,
+        result: anyhow::Result<()>,
+    ) -> Option<String> {
         match result {
             Ok(()) => {
-                self.failed.remove(&peer);
+                self.failed.remove(&(peer, what));
                 None
             }
-            Err(e) => self.failed.insert(peer).then(|| {
+            Err(e) => self.failed.insert((peer, what)).then(|| {
                 let name = self.name(peer);
                 format!("ronin agent: {what} Raft peer {name} failed: {e:#}")
             }),
@@ -229,7 +236,7 @@ impl Reported {
     }
 
     /// Prints [`Self::outcome`]'s line, if any.
-    fn report(&mut self, peer: u64, what: &str, result: anyhow::Result<()>) {
+    fn report(&mut self, peer: u64, what: &'static str, result: anyhow::Result<()>) {
         self.outcome(peer, what, result).inspect(say);
     }
 
@@ -834,14 +841,14 @@ mod tests {
             .await;
         assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
         assert_eq!(CHANGE_TIMEOUT, Duration::from_secs(10));
-        assert_eq!(r.failed, BTreeSet::from([7]));
+        assert_eq!(r.failed, BTreeSet::from([(7, "adding")]));
         // The next ticks: nothing starts, so nothing waits or is reported.
         for _ in 0..3 {
             r.change(8, "adding", Box::pin(std::future::pending()))
                 .await;
         }
         assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
-        assert_eq!(r.failed, BTreeSet::from([7]));
+        assert_eq!(r.failed, BTreeSet::from([(7, "adding")]));
         // It commits after all: the next change starts, and 7 may be
         // reported again.
         r.lead(None);
@@ -850,7 +857,7 @@ mod tests {
         tokio::task::yield_now().await;
         r.change(8, "adding", Box::pin(async { anyhow::bail!("no") }))
             .await;
-        assert_eq!(r.failed, BTreeSet::from([8]));
+        assert_eq!(r.failed, BTreeSet::from([(8, "adding")]));
         assert!(r.pending.is_none());
     }
 
@@ -920,7 +927,7 @@ mod tests {
         let mut r = Reported::default();
         r.remove_dead(BTreeSet::from([2]), &judge, &remove).await;
         assert_eq!(*removed.lock().unwrap(), [3]);
-        assert_eq!(r.failed, BTreeSet::from([5]));
+        assert_eq!(r.failed, BTreeSet::from([(5, "removing dead")]));
         assert_eq!(r.refusing, BTreeSet::from([6]));
     }
 
@@ -938,8 +945,23 @@ mod tests {
         assert_eq!(dead.map(&mut tick), [1, 0, 1, 0, 1, 0]);
     }
 
-    // req: RFT-004 (a failed membership change is reported once per peer,
-    // until it succeeds)
+    // req: RFT-004 (a server that cannot gossip its tags reports that once,
+    // also while its other changes, as naming its group, succeed)
+    #[test]
+    fn a_failing_tag_is_reported_once() {
+        let mut r = knowing(1, "a.global");
+        let mut tick = || {
+            let tags = r.outcome(1, "announcing", Err(anyhow::anyhow!("no")));
+            assert_eq!(r.outcome(1, "naming the group of", Ok(())), None);
+            tags
+        };
+        let line = "ronin agent: announcing Raft peer a.global failed: no";
+        assert_eq!(tick().as_deref(), Some(line));
+        assert_eq!([tick(), tick()], [None, None]);
+    }
+
+    // req: RFT-004 (a failed membership change is reported once per peer
+    // and change, until it succeeds)
     #[test]
     fn a_failure_is_reported_once_per_peer() {
         let mut r = knowing(7, "g.global");
@@ -951,6 +973,6 @@ mod tests {
         assert_eq!(r.outcome(7, "adding", Ok(())), None);
         assert_eq!(r.outcome(7, "adding", fail()).as_deref(), Some(line));
         r.report(7, "adding", Ok(()));
-        assert_eq!(r.failed.iter().collect::<Vec<_>>(), [&8]);
+        assert_eq!(r.failed, BTreeSet::from([(8, "removing")]));
     }
 }
