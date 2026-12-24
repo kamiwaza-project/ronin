@@ -842,6 +842,12 @@ fn a_joint_configuration_left_behind_is_finished() {
     assert_eq!(moves(3, None, &all), (0, true, vec![]));
     // 3 answered at its old address: only 1 is up.
     assert_eq!(moves(3, None, &[1, 3]), (0, false, vec![(1, FINISHING)]));
+    // A learner promoted ends it.
+    let (caught_up, up) = (BTreeSet::from([5]), BTreeSet::from(all));
+    let (cands, up): (Vec<_>, _) = (nodes.clone().into_iter().collect(), (&up, 1));
+    let (mut plan, _) = cluster::plan_reconcile(&nodes, &sets, &caught_up, &cands, &[], &none, up);
+    assert_eq!(plan.finish_joint(&nodes, &sets, &cands, up), []);
+    assert_eq!((plan.promote, plan.finish), (vec![5], false));
 }
 
 // req: RFT-004 (raft safety Q4: a voter that moved answered at an address
