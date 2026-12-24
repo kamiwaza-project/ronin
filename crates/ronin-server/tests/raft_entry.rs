@@ -116,7 +116,6 @@ fn every_write() -> Vec<Write> {
                 },
                 rejected: vec![(s("n3"), s("node is not ready"))],
                 refresh_index: Some(8),
-                jobs_left_out: true,
             },
         ),
         Write::Evals(
@@ -348,6 +347,7 @@ fn every_write() -> Vec<Write> {
             version: 2,
             stable: true,
         },
+        Write::PlanJobOnce(Ticket(11), PlanResult::default()),
     ]
 }
 
@@ -405,7 +405,7 @@ fn every_write_round_trips() {
 fn kind_table_is_pinned() {
     // req: FSM-1
     let kinds: Vec<u8> = every_write().iter().map(Write::kind).collect();
-    assert_eq!(kinds, (1..=36).collect::<Vec<u8>>());
+    assert_eq!(kinds, (1..=36).chain([38]).collect::<Vec<u8>>());
     // req: RFT-002 (the group entry's kind is no write's)
     assert!(!kinds.contains(&GROUP_KIND));
 }

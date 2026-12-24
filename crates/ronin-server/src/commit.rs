@@ -350,6 +350,9 @@ pub enum Write {
         /// Whether it is stable.
         stable: bool,
     },
+    /// An applied plan as the outbox writes it: an update without a job has
+    /// the plan's, a stop the one in the state (raft liveness plan Q5).
+    PlanJobOnce(Ticket, PlanResult),
 }
 
 /// A job version, by number or by its tag's name.
@@ -472,6 +475,11 @@ pub fn apply(txn: &mut Txn<'_>, write: Write, now: i64) -> Result<Applied, Commi
     let mut allocs_written: Vec<(String, String)> = Vec::new();
     match write {
         Write::Plan(ticket, result) => {
+            plan(txn, result, now, &mut applied, &mut allocs_written);
+            applied.tickets.push(ticket);
+        }
+        Write::PlanJobOnce(ticket, result) => {
+            let result = with_its_jobs(txn.state(), result);
             plan(txn, result, now, &mut applied, &mut allocs_written);
             applied.tickets.push(ticket);
         }
@@ -786,28 +794,18 @@ fn plan(
     applied: &mut Applied,
     allocs_written: &mut Vec<(String, String)>,
 ) {
-    let left_out = result.jobs_left_out;
-    let mut request = result.committed;
-    if left_out && let Some(job) = &request.job {
-        let lack_it = |a: &&mut Allocation| a.job.is_none();
-        for a in request.upsert.values_mut().flatten().filter(lack_it) {
-            a.job = Some(Box::new(job.as_ref().clone()));
-        }
-    }
+    let request = result.committed;
     for a in request
         .upsert
         .into_values()
         .flatten()
         .chain(request.stop.into_values().flatten())
     {
+        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
         let a = match txn.state().alloc(&a.id) {
             Some(current) => planned_onto(current, a),
-            // Deleted since the applier saw it. Entries from before
-            // `jobs_left_out` wrote it back, and must replay the same way.
-            None if left_out && a.create_index != 0 => continue,
             None => a,
         };
-        allocs_written.push((a.namespace.clone(), a.job_id.clone()));
         alloc(txn, a);
     }
     if let Some(d) = request.deployment {
@@ -1864,11 +1862,18 @@ pub fn report(leader: &mut Leader, applied: &Applied, index: u64) {
     }
 }
 
-/// `result` for the log, with its job once (raft liveness plan Q5): without
-/// the job of a stop, which the state has, and without the plan's own in the
-/// other allocations. [`plan`] puts both back; any other job stays.
-fn with_its_job_once(mut result: PlanResult) -> PlanResult {
+/// The write of a worker's plan `result`, with its job once (raft liveness plan
+/// Q5): without the job of a stop, which [`planned_onto`] keeps as the state has
+/// it, and without the plan's own in the other allocations, which
+/// [`with_its_jobs`] puts back. Any other job stays. A plan that updates an
+/// allocation stored without a job, as a restored archive may hold, keeps every
+/// job: that one would get the plan's.
+fn plan_write(ticket: Ticket, mut result: PlanResult) -> Write {
     let request = &mut result.committed;
+    let mut updates = request.upsert.values().flatten();
+    if request.job.is_some() && updates.any(|a| a.job.is_none()) {
+        return Write::Plan(ticket, result);
+    }
     for a in request.stop.values_mut().flatten() {
         a.job = None;
     }
@@ -1878,7 +1883,21 @@ fn with_its_job_once(mut result: PlanResult) -> PlanResult {
             a.job = None;
         }
     }
-    result.jobs_left_out = true;
+    Write::PlanJobOnce(ticket, result)
+}
+
+/// The plan of a [`Write::PlanJobOnce`] for [`plan`]: with the job the updates
+/// lack, and without the allocations deleted since the applier saw them.
+fn with_its_jobs(state: &State, mut result: PlanResult) -> PlanResult {
+    let request = &mut result.committed;
+    for list in request.upsert.values_mut().chain(request.stop.values_mut()) {
+        list.retain(|a| a.create_index == 0 || state.alloc(&a.id).is_some());
+    }
+    if let Some(job) = &request.job {
+        for a in request.upsert.values_mut().flatten() {
+            a.job.get_or_insert_with(|| Box::new(job.as_ref().clone()));
+        }
+    }
     result
 }
 
@@ -1916,8 +1935,7 @@ pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     if !outbox.lapses.is_empty() {
         writes.push(Write::LapseLocks(outbox.lapses));
     }
-    let plans = outbox.plans.into_iter();
-    writes.extend(plans.map(|(t, r)| Write::Plan(t, with_its_job_once(r))));
+    writes.extend(outbox.plans.into_iter().map(|(t, r)| plan_write(t, r)));
     writes.extend(outbox.evals.into_iter().map(|(t, w)| Write::Evals(t, w)));
     writes
 }

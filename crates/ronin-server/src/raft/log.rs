@@ -860,7 +860,9 @@ async fn heartbeats(
 /// The ticket and the evaluation of a write a worker submitted and waits for.
 fn submitted(write: &Write) -> Option<(Ticket, String)> {
     match write {
-        Write::Plan(ticket, result) => Some((*ticket, result.committed.eval_id.clone())),
+        Write::Plan(ticket, result) | Write::PlanJobOnce(ticket, result) => {
+            Some((*ticket, result.committed.eval_id.clone()))
+        }
         Write::Evals(ticket, writes) => Some((*ticket, writes.eval_id()?.to_owned())),
         _ => None,
     }

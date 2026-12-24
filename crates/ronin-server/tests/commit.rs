@@ -492,7 +492,8 @@ fn writes_of_keeps_the_outbox_order() {
         .map(|w| match w {
             Write::Cancel(_) => "cancel",
             Write::Failed(_) => "failed",
-            Write::Plan(..) => "plan",
+            Write::Plan(..) => "old plan",
+            Write::PlanJobOnce(..) => "plan",
             Write::Evals(..) => "evals",
             Write::Expired(_) => "expired",
             Write::Drain(_) => "drain",
@@ -4235,14 +4236,36 @@ mod jobs_once {
         }
     }
 
-    // req: FSM-1 (raft liveness Q5: an entry that has every job is encoded
-    // as before Q5, so this is what an old log holds)
+    // req: FSM-1, FSM-2 (raft liveness Q5: such a plan is a kind of its own, at
+    // which an older server halts instead of losing the jobs)
     #[test]
-    fn an_entry_with_every_job_is_encoded_as_before() {
-        let write = as_before(PlanRequest::default());
-        let entry = encode(&write, NOW, None).unwrap();
-        let text = String::from_utf8_lossy(&entry.payload).into_owned();
-        assert!(text.contains("refresh_index"), "{text}");
-        assert!(!text.contains("jobs_left_out"), "{text}");
+    fn a_plan_from_the_outbox_has_its_own_kind() {
+        let kind = |write: &Write| encode(write, NOW, None).unwrap().kind;
+        assert_eq!(kind(&from_outbox(PlanRequest::default())), 38);
+        assert_eq!(kind(&as_before(PlanRequest::default())), 1);
+    }
+
+    // req: STS-4 (raft liveness Q5: a stored allocation without a job, as a
+    // restored archive may hold, does not get the plan's)
+    #[test]
+    fn a_mark_gives_no_job_to_an_allocation_without_one() {
+        let jobless = Allocation {
+            job: None,
+            ..alloc("jobless", 4)
+        };
+        let plan = PlanRequest {
+            eval_id: "e1".into(),
+            job: Some(Arc::new(large_job(2))),
+            upsert: by_node(vec![Allocation {
+                followup_eval_id: "f1".into(),
+                ..jobless.clone()
+            }]),
+            ..Default::default()
+        };
+        same_state(std::slice::from_ref(&jobless), &plan);
+        let mut store = store_with(&[jobless]);
+        replay(&mut store, &from_outbox(plan));
+        let state = store.reader().snapshot();
+        assert_eq!(state.alloc("jobless").unwrap().job, None);
     }
 }

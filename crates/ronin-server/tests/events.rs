@@ -515,7 +515,7 @@ fn event_json_key_order() {
 /// (Q126), listed apart in [`every_write_has_a_tag`].
 fn expected(write: &Write) -> (Option<&'static str>, Option<&'static str>, bool) {
     match write {
-        Write::Plan(..) => (Some("PlanResult"), None, false),
+        Write::Plan(..) | Write::PlanJobOnce(..) => (Some("PlanResult"), None, false),
         Write::Evals(..)
         | Write::Cancel(_)
         | Write::Failed(_)
@@ -569,6 +569,7 @@ fn every_write() -> Vec<Write> {
     };
     vec![
         Write::Plan(Ticket(1), PlanResult::default()),
+        Write::PlanJobOnce(Ticket(1), PlanResult::default()),
         Write::Evals(Ticket(1), EvalWrites::default()),
         Write::Cancel(vec![]),
         Write::Failed(vec![]),
@@ -698,7 +699,7 @@ fn every_write() -> Vec<Write> {
 fn every_write_has_a_tag() {
     let writes = every_write();
     let variants: HashSet<_> = writes.iter().map(std::mem::discriminant).collect();
-    assert_eq!(variants.len(), 36, "one write per variant");
+    assert_eq!(variants.len(), 37, "one write per variant");
     for write in &writes {
         let (kind, node, split) = expected(write);
         let jobs_only = matches!(write, Write::Gc(_));

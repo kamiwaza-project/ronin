@@ -13,11 +13,6 @@
 //! default (`#[serde(default)]`), never change a field's meaning, and give
 //! a new meaning a new kind.
 //!
-//! A `Plan` with `jobs_left_out` carries its job once (raft liveness plan
-//! Q5). Entries without the field have every job and apply as they did. A
-//! ronin from before the field ignores it and would lose those jobs, so all
-//! servers of a group take it up together.
-//!
 //! | kind | variant | kind | variant |
 //! |---:|---|---:|---|
 //! | 1 | `Plan` | 19 | `DeleteVariable` |
@@ -38,6 +33,11 @@
 //! | 16 | `SchedulerConfig` | 34 | `ReconcileSummaries` |
 //! | 17 | `AutopilotConfig` | 35 | `DeleteEvals` |
 //! | 18 | `LapseLocks` | 36 | `Stability` |
+//! | | | 38 | `PlanJobOnce` |
+//!
+//! Kind 38 is the `Plan` that leaders write now, with its job once (raft
+//! liveness plan Q5). A server that does not know it halts. Kind 1 has every
+//! job and applies as it always did.
 //!
 //! Kind [`GROUP_KIND`], 37, is no [`Write`]: its payload is the 16 bytes of
 //! a Raft group ID the leader of a group without one proposes (raft safety
@@ -157,6 +157,7 @@ kinds! {
     ReconcileSummaries = 34,
     DeleteEvals = 35,
     Stability = 36,
+    PlanJobOnce = 38,
 }
 
 /// `write` as an entry the leader proposes at `now`.

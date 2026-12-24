@@ -249,14 +249,12 @@ impl PlanSink for Sink {
                 committed: PlanRequest::default(),
                 rejected: vec![("n1".into(), "cpu".into())],
                 refresh_index: Some(Self::next_index(&store) + 1),
-                jobs_left_out: false,
             }
         } else if self.mode == Mode::Reject {
             PlanResult {
                 committed: PlanRequest::default(),
                 rejected: vec![("n1".into(), "cpu".into())],
                 refresh_index: Some(snapshot.index()),
-                jobs_left_out: false,
             }
         } else {
             apply(&snapshot, plan)
@@ -980,7 +978,6 @@ impl PlanSink for FirstPlan {
                 committed: PlanRequest::default(),
                 rejected: vec![("n1".into(), "cpu".into())],
                 refresh_index: Some(index),
-                jobs_left_out: false,
             };
             Ok((result, index))
         } else {

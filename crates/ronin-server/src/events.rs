@@ -125,7 +125,7 @@ impl Tag {
 #[must_use]
 pub fn tag(write: &Write) -> Tag {
     match write {
-        Write::Plan(..) => Tag::of(PLAN_RESULT),
+        Write::Plan(..) | Write::PlanJobOnce(..) => Tag::of(PLAN_RESULT),
         // A scale's evaluation is a write of its own (plan Q134; its type
         // provisional).
         Write::Evals(..)

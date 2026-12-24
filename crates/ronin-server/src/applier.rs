@@ -67,10 +67,6 @@ pub struct PlanResult {
     pub rejected: Vec<(String, String)>,
     /// When something was rejected: the state index it was checked at.
     pub refresh_index: Option<u64>,
-    /// Only in the log: allocations leave out a job their commit puts back
-    /// ([`crate::commit::writes_of`]). Entries from before it lack the field.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub jobs_left_out: bool,
 }
 
 /// Checks `plan` against `state`. See the module docs.
@@ -155,7 +151,6 @@ pub fn apply(state: &State, mut plan: PlanRequest) -> PlanResult {
         committed: plan,
         rejected,
         refresh_index,
-        jobs_left_out: false,
     }
 }
 
