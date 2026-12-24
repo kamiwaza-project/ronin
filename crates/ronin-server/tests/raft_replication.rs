@@ -494,7 +494,7 @@ impl Small {
                 bootstrap: node == 1,
                 snapshot_threshold: 4,
                 trailing_logs: 0,
-                snapshot_chunk: 250,
+                snapshot_chunk: 120,
                 ..RaftLogConfig::default()
             };
             RaftLog::open(cfg, deps(node, Limits::DEFAULT, &clock).0)
@@ -596,11 +596,11 @@ async fn link(to: String, delay: Duration) -> (String, Chunks) {
     (addr, chunks)
 }
 
-/// Asserts that `chunks` are those of one transfer, at least 4, and forgets
+/// Asserts that `chunks` are those of one transfer, at least 8, and forgets
 /// them.
 fn assert_one_transfer(chunks: &Chunks) {
     let sent = std::mem::take(&mut *chunks.lock().unwrap());
-    assert!(sent.len() >= 4, "{sent:?}");
+    assert!(sent.len() >= 8, "{sent:?}");
     assert!(sent.is_sorted_by(|a, b| a < b), "sent again: {sent:?}");
 }
 
@@ -613,7 +613,8 @@ async fn a_slow_snapshot_costs_no_election() {
     let [one, two] = two_voters(&dirs).await;
     let longest = longest_wait(one.raft());
     let mut three = Small::start(3, dirs[2].path(), "127.0.0.1:0").await;
-    let (addr, chunks) = link(three.addr.clone(), longest / 2).await;
+    // Far below the shortest wait, 3/4 of the longest: a stall costs nothing.
+    let (addr, chunks) = link(three.addr.clone(), longest / 4).await;
     let before = seen(&[one.raft()])[0];
 
     let node = BasicNode::new(&addr);

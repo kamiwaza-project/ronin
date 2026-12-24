@@ -139,7 +139,7 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
 /// `request` as it is forwarded; `None` when its body is over
 /// [`MAX_VALUE`] (or the client went away while it was read).
 // shortcut: forwarding is bounded by one RPC value, stream large bodies when snapshots forward
-// (R2d)
+// (R2e)
 async fn outgoing(request: Request) -> Option<HttpRequest> {
     let (parts, body) = request.into_parts();
     let body = to_bytes(body, MAX_VALUE).await.ok()?;

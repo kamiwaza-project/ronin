@@ -36,7 +36,7 @@
 //!   Measured 2026-12-24 (release build, dev VM): 3.3 to 3.8 s for a 100 MB
 //!   archive of a million evaluations, far beyond the election timeout.
 //!   Nothing resets a voter's election timer meanwhile, so an install longer
-//!   than 1.5 to 2 s may cost an election once it is done; a learner calls none
+//!   than 1.5 to 2.1 s may cost an election once it is done; a learner calls none
 //!   (raft liveness plan Q1; the remedy comes with R2e).
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
@@ -111,7 +111,8 @@ pub struct RaftLogConfig {
     pub snapshot_threshold: u64,
     /// Entries a snapshot covers that are kept in the log.
     pub trailing_logs: u64,
-    /// How often a leader sends heartbeats, in milliseconds.
+    /// How long one `AppendEntries` may take, in milliseconds. A leader sends
+    /// a heartbeat every 1.5 times that, openraft's tick.
     pub heartbeat_ms: u64,
     /// The range a follower's election timeout is drawn from, in
     /// milliseconds.
@@ -136,7 +137,7 @@ impl Default for RaftLogConfig {
             bootstrap: false,
             snapshot_threshold: 8192,
             trailing_logs: 10240,
-            heartbeat_ms: 100,
+            heartbeat_ms: 60,
             election_timeout_ms: (500, 1000),
             snapshot_chunk: 512 << 10,
             contacts: Contacts::default(),

@@ -103,7 +103,7 @@ async fn the_timers_are_those_of_the_plan() {
     let opened = RaftLog::open(cfg, deps(1, Limits::DEFAULT, &clock).0).await;
     let (log, _) = opened.unwrap();
     let config = log.raft().config();
-    assert_eq!(config.heartbeat_interval, 100);
+    assert_eq!(config.heartbeat_interval, 60);
     assert_eq!(config.election_timeout_min, 500);
     assert_eq!(config.election_timeout_max, 1000);
     assert_eq!(config.install_snapshot_timeout, 30_000);
