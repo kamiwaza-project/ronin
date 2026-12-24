@@ -1917,7 +1917,7 @@ async fn announced(agent: &Agent, names: &[&str]) {
 }
 
 /// Joins a ronin-tagged member whose RPC port is closed to `agents[leader]`,
-/// and waits until the leader adds it as a learner, which never catches up.
+/// and waits until the leader has added it as a learner, which never catches up.
 async fn ghost(agents: &[Agent], leader: usize, id: Uuid) -> ServerPool {
     // Port 1 is closed and never handed out: at a freed one, a fresh server
     // of another test would be taken into this group.
@@ -1943,6 +1943,16 @@ async fn ghost(agents: &[Agent], leader: usize, id: Uuid) -> ServerPool {
     })
     .await
     .expect("the leader adds it as a learner");
+    // openraft shows a membership before it is committed, and refuses the
+    // next change until then.
+    let raft = agents[leader].raft_log().raft().clone();
+    let wait = raft.wait(Some(Duration::from_secs(10)));
+    wait.metrics(
+        |m| m.last_applied >= *m.membership_config.log_id(),
+        "the learner is committed",
+    )
+    .await
+    .unwrap();
     ghost
 }
 
