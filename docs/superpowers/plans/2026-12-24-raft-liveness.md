@@ -38,8 +38,9 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 
 ## Open Questions (provisional decisions)
 
-- **Q1. Timers.** Heartbeat 100 ms, election 500 to 1000 ms, `install_snapshot_timeout` 30 s.
-  - The heartbeat interval is also openraft's timeout of one AppendEntries, so 50 ms loses exchanges on a busy machine. It must stay well under `LastContactThreshold` (default 200 ms), or healthy servers flap in `autopilot/health`; that rules out 200 ms and more.
+- **Q1. Timers.** Heartbeat setting 60 ms (sent every 90 ms), election 500 to 1000 ms, `install_snapshot_timeout` 30 s.
+  - openraft looks at the heartbeat only on its tick, every 1.5 times the setting, so 60 gives one every 90 ms (the old 50 gave 75). One lost heartbeat then keeps a contact within about 180 ms, under `LastContactThreshold` (default 200 ms). A setting of 100, chosen first, gave 150 ms, and one lost heartbeat made a healthy server unhealthy in `autopilot/health`.
+  - The setting is also openraft's timeout of one AppendEntries. A slow follower costs a repeated request, not an election: it has heard from the leader all the same.
   - A follower calls an election only after the lease (the upper bound) plus its own timeout: 1.5 to 2 s after the last contact. That stays below `LEADER_WAIT = 5 s`.
   - `install_snapshot_timeout` bounds one chunk including, for the last one, the install. openraft's 200 ms is shorter than installing a large state. 30 s is `REQUEST_DEADLINE`, after which the listener ends the exchange anyway.
   - **Snapshot chunks are 512 KiB** (`RaftLogConfig::snapshot_chunk`; openraft's default is 3 MiB). During a transfer the leader sends no heartbeat, and only an arriving chunk resets the follower's timer. So one chunk must arrive within the shortest wait before an election, 1.5 s: about 350 KiB/s instead of 2 MiB/s.
@@ -87,11 +88,11 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - Test: `crates/ronin-server/tests/` (the listener and snapshot files of Task 1)
 
 **Interfaces:**
-- Produces: `RaftLogConfig { heartbeat_ms: 100, election_timeout_ms: (500, 1000), .. }`; `Heard` is also touched by an accepted snapshot chunk.
+- Produces: `RaftLogConfig { heartbeat_ms: 60, election_timeout_ms: (500, 1000), .. }`; `Heard` is also touched by an accepted snapshot chunk.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `the_timers_are_those_of_the_plan`: the running `Config` has heartbeat 100, election 500 and 1000, `install_snapshot_timeout` 30000.
-  - `a_slow_snapshot_costs_no_election`: two voters, a third added as a learner over a connector that delays each chunk by half the longest wait before an election; small chunks, at least 4 of them, so the transfer takes longer than that wait; no writes meanwhile. The learner is then promoted and gets a second snapshot the same way after its log was purged. Term and leader are unchanged, and the snapshot is installed with one transfer.
+  - `the_timers_are_those_of_the_plan`: the running `Config` has heartbeat 60, election 500 and 1000, `install_snapshot_timeout` 30000.
+  - `a_slow_snapshot_costs_no_election`: two voters, a third added as a learner over a connector that delays each chunk by a quarter of the longest wait before an election; small chunks, at least 8 of them, so the transfer takes longer than that wait; no writes meanwhile. The learner is then promoted and gets a second snapshot the same way after its log was purged. Term and leader are unchanged, and the snapshot is installed with one transfer.
   - `a_long_install_costs_at_most_one_election`: a voter that lags behind the purged log, whose install takes longer than the longest wait. Afterwards the group has a leader within 10 s, the term rose by a small bounded number, the voter applied the state and was sent the snapshot once.
   - `a_snapshot_chunk_counts_as_contact`: during that transfer `heard().since()` stays below two chunk delays.
   - `a_stalled_header_ends_its_stream`: with `deadline` 200 ms, half a request header gets a FIN without a reply; an idle stream does not.
