@@ -79,7 +79,7 @@ use uuid::Uuid;
 
 use super::entry::{Entry, GROUP_KIND, Proposal, encode};
 use super::listener::Heard;
-use super::machine::{Machine, MachineError, TypeConfig, Waiters, write_atomic};
+use super::machine::{Machine, MachineError, TypeConfig, Waiters, pairs, write_atomic};
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
 use crate::log::{
@@ -170,13 +170,16 @@ pub enum OpenError {
     /// The log and the snapshots do not fit together, or cannot be read.
     #[error("raft log: {0}")]
     Start(#[from] Box<StartError<u64>>),
-    /// A group ID or snapshots without the log they belong to.
+    /// The log is purged beyond the snapshots; and the [`way_out`].
+    #[error("raft log: {0}. {1}")]
+    LostSnapshot(Box<StartError<u64>>, String),
+    /// A group ID or snapshots without the log they belong to; and the
+    /// [`way_out`].
     #[error(
         "{0} is missing or empty, but this server was in a Raft group: it has forgotten its vote \
-         and the entries it confirmed. Put the lost file back, or delete the whole server \
-         directory to start as a new server"
+         and the entries it confirmed. {1}"
     )]
-    LostLog(PathBuf),
+    LostLog(PathBuf, String),
     /// openraft's configuration.
     #[error("raft configuration: {0}")]
     Config(#[from] Box<ConfigError>),
@@ -186,6 +189,28 @@ pub enum OpenError {
     /// Starting the group.
     #[error("raft: {0}")]
     Initialize(#[from] Box<RaftError<u64, InitializeError<u64, BasicNode>>>),
+}
+
+/// What to do about a server whose directory `server` has `lost` something
+/// it cannot start without. Its snapshots may be the group's last copy of
+/// the state, so keeping them comes first.
+#[must_use]
+pub fn way_out(server: &Path, lost: &str) -> String {
+    let snapshots = server.join("snapshots");
+    let keep = if pairs(&snapshots).is_ok_and(|p| !p.is_empty()) {
+        format!(
+            "If this was the only server of its group, first copy {} elsewhere: `PUT \
+             /v1/operator/snapshot` (`nomad operator snapshot restore`) loads the newest `.snap` \
+             file into a new server. ",
+            snapshots.display()
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{keep}Put the lost {lost} back, or delete the whole server directory to start as a new \
+         server"
+    )
 }
 
 /// This server's Raft group ID and the file it is kept in,
@@ -377,7 +402,7 @@ impl RaftLog {
         // No crash leaves this: `raft.db` is synced below, before any group
         // is stored. Checked before the store creates the file.
         if group.try_exists()? && !db.try_exists()? {
-            return Err(OpenError::LostLog(db));
+            return Err(OpenError::LostLog(db, way_out(&dir, "file")));
         }
         let mut store = RedbLogStore::open(&db)?;
         let initialized = initialized(&mut store).await.map_err(Box::new)?;
@@ -408,7 +433,7 @@ impl RaftLog {
             .map_err(Box::new)?;
         if !initialized {
             if applied.is_some() {
-                return Err(OpenError::LostLog(db));
+                return Err(OpenError::LostLog(db, way_out(&dir, "file")));
             }
             // A crashed bootstrap's (raft safety plan Q1): it would count
             // again once a vote is stored.
@@ -423,9 +448,13 @@ impl RaftLog {
             std::fs::File::open(dir)?.sync_all()?;
         }
         // Nothing changes the machine before `Raft::new` returned.
-        let (store, durable) = durable::pair(store, machine.clone())
-            .await
-            .map_err(Box::new)?;
+        let paired = durable::pair(store, machine.clone()).await;
+        let (store, durable) = paired.map_err(|e| match e {
+            StartError::Purged { .. } => {
+                OpenError::LostSnapshot(Box::new(e), way_out(&dir, "snapshot"))
+            }
+            e => Box::new(e).into(),
+        })?;
         let connector = RpcConnector::default()
             .with_contacts(cfg.contacts.clone())
             .with_group(groups.group().clone());

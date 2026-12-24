@@ -186,9 +186,12 @@ The other tags of a ronin server: `build` is the compatibility version (`2.0.7`,
 **Lost Raft state (raft safety Q1, Q11, provisional).** A server that lost part of `<data_dir>/server` must not vote or lead as if it had not: it has forgotten its vote and entries it confirmed. It does not start, and says why, when:
 - `raft.db` is missing, but `raft-group` or a snapshot is there;
 - `raft.db` holds no vote and no log, but a snapshot is there;
-- the log was purged beyond the newest snapshot.
+- the log was purged beyond the newest snapshot;
+- `node-id` is missing, but `raft.db` is there.
 
-To come back it needs the lost file, or the whole `server` directory deleted: it is then a new server with a new ID. Two cases cannot be detected, so never cause them:
+**If it was the only server of its group, `server/snapshots` may hold the last copy of the state.** First copy that directory elsewhere; the newest `.snap` file in it is a snapshot archive, which `PUT /v1/operator/snapshot` loads into the new server (Nomad's `operator snapshot restore` makes that call). What was written after that snapshot is lost. The error says so when there is a snapshot.
+
+Then, to come back, it needs the lost file, or the whole `server` directory deleted: it is then a new server with a new ID. Two cases cannot be detected, so never cause them:
 - An old copy of the whole `server` directory put back.
 - `node-id` kept alone, without `raft.db`, `raft-group` and the snapshots: the server keeps its old ID with an empty log. A leader that had replicated to it goes on with a wrong view of its log; a debug build panics instead (openraft: `follower log reversion is not allowed`).
 

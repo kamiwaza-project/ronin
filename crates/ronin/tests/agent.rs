@@ -2316,15 +2316,44 @@ fn the_node_id_is_created_once() {
     assert!(read_or_create_node_id(dir.path()).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), [0xff]);
     std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
+    // Nor is a link to a file that is not there, say on a disk not mounted.
+    let gone = dir.path().join("gone/node-id");
+    std::os::unix::fs::symlink(&gone, &file).unwrap();
+    let err = read_or_create_node_id(dir.path()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(file.to_str().unwrap()),
+        "{err:#}"
+    );
+    assert_eq!(std::fs::read_link(&file).unwrap(), gone);
+    std::fs::remove_file(&file).unwrap();
     // Or not written: its temporary file cannot be.
-    std::fs::remove_dir(&file).unwrap();
     std::fs::create_dir(dir.path().join("server/node-id.tmp")).unwrap();
     let err = read_or_create_node_id(dir.path()).unwrap_err();
     assert!(
         format!("{err:#}").contains(file.to_str().unwrap()),
         "{err:#}"
     );
+}
+
+// req: RFT-002, RFT-003 (a server whose node ID is gone beside its raft.db
+// takes no new one: it would vote as another server with the old log)
+#[test]
+fn a_lost_node_id_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("server");
+    std::fs::create_dir(&server).unwrap();
+    std::fs::write(server.join("raft.db"), b"").unwrap();
+    let err = read_or_create_node_id(dir.path()).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        format!(
+            "{} is missing, but {} is there: this server has lost its ID. Put the lost node-id \
+             back, or delete the whole server directory to start as a new server",
+            server.join("node-id").display(),
+            server.join("raft.db").display()
+        )
+    );
+    assert!(!server.join("node-id").exists());
 }
 
 // req: RFT-003 (a taken RPC port fails a server's start, naming it; a

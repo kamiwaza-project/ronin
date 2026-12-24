@@ -50,7 +50,7 @@ use ronin_http::{
 };
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
-use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_rpc, write_atomic};
+use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_rpc, way_out, write_atomic};
 use ronin_server::scheduler::SchedulerProcessor;
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
@@ -135,19 +135,34 @@ const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The dev agent's Raft node ID (plan Q7).
 const NODE: u64 = 1;
 
+/// Whether `e` says that a file is not there.
+fn absent(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
 /// The agent UUID kept in `<dir>/server/node-id`: created on the first
-/// start, read afterwards (plan Q7).
+/// start, read afterwards (plan Q7). It is written before `raft.db` is, so
+/// one missing beside that was lost, and is not replaced.
 ///
 /// # Errors
-/// When the file cannot be read or written, or holds no UUID; the error
-/// names it.
+/// When the file cannot be read or written, was lost, or holds no UUID; the
+/// error names it.
 pub fn read_or_create_node_id(dir: &Path) -> anyhow::Result<Uuid> {
     let server = dir.join("server");
     let file = server.join("node-id");
     let context = || format!("node ID file {}", file.display());
     match std::fs::read_to_string(&file) {
         Ok(text) => Ok(Uuid::parse_str(text.trim()).with_context(context)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        // A link to nothing is no missing file.
+        Err(e) if absent(&e) && file.symlink_metadata().is_err_and(|e| absent(&e)) => {
+            let db = server.join("raft.db");
+            anyhow::ensure!(
+                !db.try_exists().with_context(context)?,
+                "{} is missing, but {} is there: this server has lost its ID. {}",
+                file.display(),
+                db.display(),
+                way_out(&server, "node-id")
+            );
             let id = Uuid::new_v4();
             std::fs::create_dir_all(&server)
                 .and_then(|()| write_atomic(&server, &file, id.to_string().as_bytes()))

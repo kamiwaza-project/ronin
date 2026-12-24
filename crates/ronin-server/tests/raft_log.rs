@@ -1726,19 +1726,35 @@ async fn a_purged_log_without_its_snapshot_is_refused_clearly() {
     assert_eq!(
         why,
         "raft log: the log is purged beyond the state machine (log purged up to index 10, \
-         state machine at index none): the entries between them are gone"
+         state machine at index none): the entries between them are gone. \
+         Put the lost snapshot back, or delete the whole server directory to start as a new \
+         server"
     );
 }
 
 /// Asserts that `s`, stopped, does not open again for want of its log, nor
-/// the time after.
-async fn assert_lost(s: &Server) {
+/// the time after, and that it says first how to keep the snapshots, if
+/// `snapshots` are left.
+async fn assert_lost(s: &Server, snapshots: bool) {
     let db = s.dir.join("server/raft.db");
+    let keep = format!(
+        " If this was the only server of its group, first copy {} elsewhere: ",
+        s.dir.join("server/snapshots").display()
+    );
+    let back = "Put the lost file back, or delete the whole server directory";
     for _ in 0..2 {
         let why = s.refused().await;
-        assert!(matches!(&why, OpenError::LostLog(p) if *p == db), "{why:?}");
+        assert!(
+            matches!(&why, OpenError::LostLog(p, _) if *p == db),
+            "{why:?}"
+        );
+        let why = why.to_string();
         let missing = format!("{} is missing or empty", db.display());
-        assert!(why.to_string().starts_with(&missing), "{why}");
+        assert!(why.starts_with(&missing), "{why}");
+        let (kept, lost) = (why.find(&keep), why.find(back));
+        assert_eq!(kept.is_some(), snapshots, "{why}");
+        assert!(lost > kept, "{why}");
+        assert_eq!(why.contains("snapshot"), snapshots, "{why}");
     }
 }
 
@@ -1753,17 +1769,27 @@ async fn a_snapshot_without_its_log_is_refused() {
         .restore(Box::new(std::io::Cursor::new(captured())))
         .await
         .unwrap();
+    let bytes = s.bytes();
     s.stop().await;
     let db = dir.path().join("server/raft.db");
     std::fs::remove_file(&db).unwrap();
-    assert_lost(&s).await;
+    assert_lost(&s, true).await;
     // The snapshot alone tells it too, also beside an empty raft.db.
     let group = std::fs::read(group_file(dir.path())).unwrap();
     std::fs::remove_file(group_file(dir.path())).unwrap();
-    assert_lost(&s).await;
+    assert_lost(&s, true).await;
     std::fs::write(group_file(dir.path()), &group).unwrap();
-    assert_lost(&s).await;
+    assert_lost(&s, true).await;
     assert_eq!(std::fs::read(group_file(dir.path())).unwrap(), group);
+    // What the error names holds the state: a new server takes it.
+    let files = std::fs::read_dir(dir.path().join("server/snapshots")).unwrap();
+    let mut files: Vec<_> = files.map(|e| e.unwrap().path()).collect();
+    files.retain(|f| f.extension().is_some_and(|e| e == "snap"));
+    let copy = std::fs::File::open(files.iter().max().unwrap()).unwrap();
+    let fresh = tempfile::tempdir().unwrap();
+    let new = single(fresh.path()).await;
+    new.log.restore(Box::new(copy)).await.unwrap();
+    assert!(new.bytes() == bytes, "the state is back");
 
     let mut store = RedbLogStore::<TypeConfig>::open(&db).unwrap();
     store.save_vote(&Vote::new(1, 1)).await.unwrap();
@@ -1782,7 +1808,7 @@ async fn a_group_file_without_raft_db_is_refused() {
     s.log.write(eval_write("e1")).await.unwrap();
     s.stop().await;
     std::fs::remove_file(dir.path().join("server/raft.db")).unwrap();
-    assert_lost(&s).await;
+    assert_lost(&s, false).await;
 }
 
 // req: RFT-002 (raft safety Q1: beside a raft.db without a vote or a log the

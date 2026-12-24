@@ -615,7 +615,7 @@ fn path(dir: &Path, n: u64, ext: &str) -> PathBuf {
 
 /// The numbers of the snapshot pairs in `dir`, oldest first. A pair is
 /// complete once its `.json` is there, which is written last.
-fn pairs(dir: &Path) -> io::Result<Vec<u64>> {
+pub(super) fn pairs(dir: &Path) -> io::Result<Vec<u64>> {
     let mut pairs = Vec::new();
     for e in fs::read_dir(dir)? {
         let name = e?.file_name();
