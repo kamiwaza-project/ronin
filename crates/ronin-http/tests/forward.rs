@@ -307,6 +307,26 @@ async fn status_routes_without_a_leader_answer_500() {
     }
 }
 
+// req: API-003, WIRE-004 (raft safety Q7: a leader that lost its majority
+// answers what a follower forwards to it like its own clients: the 500 `No
+// cluster leader` after 5 s, no old data)
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_request_needs_a_leader_too() {
+    for (method, path) in [("GET", "/v1/jobs"), ("PUT", "/v1/system/gc?stale")] {
+        let (f, api) = leaderless();
+        let started = tokio::time::Instant::now();
+        let req = HttpRequest {
+            method: method.into(),
+            ..get_req(path)
+        };
+        let answer = Local::new(api).answer(req).await;
+        assert_eq!(answer.status, 500, "{path}");
+        assert_eq!(answer.body, b"No cluster leader", "{path}");
+        assert!(started.elapsed() >= LEADER_WAIT, "{path}");
+        assert!(f.seen.lock().unwrap().is_empty());
+    }
+}
+
 // req: API-003, WIRE-004 (a leader that appears within the wait is used: a
 // read is forwarded to it, a status route answered with it)
 #[tokio::test(start_paused = true)]

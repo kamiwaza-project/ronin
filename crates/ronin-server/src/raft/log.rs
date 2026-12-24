@@ -16,6 +16,10 @@
 //!   while openraft's metrics show this server leading and having applied
 //!   the first entry of its term, so the leader starts from every earlier
 //!   commit; `None` otherwise.
+//! - **Majority (raft safety plan Q7).** openraft never gives up a lead, so
+//!   [`RaftLog::confirmed`] says when a majority of the voters last answered
+//!   this leader. It counts on while the metrics stand still, as they do
+//!   while openraft's core is held up.
 //! - **Group (raft safety plan Q1).** The group's ID, 16 random bytes, is
 //!   kept in `<data_dir>/server/raft-group`. The bootstrapper creates it
 //!   before it initializes the group; a follower adopts it from the
@@ -53,6 +57,7 @@ use std::fmt::{self, Debug};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use kiyome_core::{Clock, IdGen};
 use kiyome_raft::durable::{self, StartError};
@@ -298,6 +303,27 @@ fn stderr(line: &str) {
     let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
+/// By whom a leader's lead was last confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Confirmed {
+    /// Itself, always: it is the only voter.
+    Alone,
+    /// A majority of the voters, which answered a request sent then.
+    At(Instant),
+}
+
+impl Confirmed {
+    /// What the metrics `m`, reported `now`, say; `None` when this server
+    /// does not lead or no majority has answered it since its election.
+    fn of(m: &RaftMetrics<u64, BasicNode>, now: Instant) -> Option<Self> {
+        if m.membership_config.membership().voter_ids().eq([m.id]) {
+            return Some(Self::Alone);
+        }
+        let ago = Duration::from_millis(m.millis_since_quorum_ack?);
+        now.checked_sub(ago).map(Self::At)
+    }
+}
+
 /// The log of a server in a Raft group. See the module docs.
 pub struct RaftLog {
     raft: Raft<TypeConfig>,
@@ -307,6 +333,7 @@ pub struct RaftLog {
     deps: LogDeps,
     contacts: Contacts,
     heard: Heard,
+    confirmed: watch::Receiver<Option<Confirmed>>,
     groups: GroupFile,
     halt: watch::Sender<Option<String>>,
     /// Held by the restore that runs, and by an outbox batch.
@@ -417,7 +444,9 @@ impl RaftLog {
             raft.initialize(members).await.map_err(Box::new)?;
         }
         let halt = watch::Sender::new(None);
-        tokio::spawn(follow_leadership(raft.metrics(), lead, halt.clone()));
+        let (confirm, confirmed) = watch::channel(None);
+        let follow = follow_leadership(raft.metrics(), lead, confirm, halt.clone());
+        tokio::spawn(follow);
         let log = Self {
             raft,
             machine,
@@ -426,6 +455,7 @@ impl RaftLog {
             deps,
             contacts: cfg.contacts,
             heard: Heard::default(),
+            confirmed,
             groups,
             halt,
             restoring: Arc::default(),
@@ -444,6 +474,17 @@ impl RaftLog {
     #[must_use]
     pub fn heard(&self) -> &Heard {
         &self.heard
+    }
+
+    /// How long ago a majority of the voters last confirmed that this server
+    /// leads: always zero for the only voter, `None` while none has since
+    /// its election. Means nothing while it does not lead.
+    #[must_use]
+    pub fn confirmed(&self) -> Option<Duration> {
+        match (*self.confirmed.borrow())? {
+            Confirmed::Alone => Some(Duration::ZERO),
+            Confirmed::At(at) => Some(at.elapsed()),
+        }
     }
 
     /// This server's Raft group ID (raft safety plan Q1).
@@ -614,21 +655,26 @@ impl RaftLog {
 /// Keeps `lead` at `Some(term)` while the metrics show this server
 /// leading and having applied an entry of its own, the blank one it starts
 /// its term with, so every earlier commit is applied; at `None` otherwise
-/// and once the Raft stops. It changes only when leadership does. A Raft
-/// that stops on an error halts the log with it.
+/// and once the Raft stops. It changes only when leadership does. Keeps
+/// `confirm` at what each report says of its majority. A Raft that stops on
+/// an error halts the log with it.
 async fn follow_leadership(
     mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
     lead: watch::Sender<Leadership>,
+    confirm: watch::Sender<Option<Confirmed>>,
     log_halt: watch::Sender<Option<String>>,
 ) {
     loop {
-        let leading = {
+        let (leading, confirmed) = {
             let m = metrics.borrow_and_update();
             let own = m
                 .last_applied
                 .is_some_and(|id| id.leader_id == m.vote.leader_id);
-            (m.state == ServerState::Leader && own).then_some(m.current_term)
+            let leading = (m.state == ServerState::Leader && own).then_some(m.current_term);
+            (leading, Confirmed::of(&m, Instant::now()))
         };
+        // First: a server seen to lead is confirmed.
+        confirm.send_replace(confirmed);
         lead.send_if_modified(|l| std::mem::replace(l, leading) != leading);
         if metrics.changed().await.is_err() {
             lead.send_replace(None);
@@ -743,7 +789,35 @@ impl Log for RaftLog {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test-only
 
+    use kiyome_raft::openraft::{Membership, StoredMembership};
+
     use super::*;
+
+    // req: RFT-002 (raft safety Q7: a majority's answer grows old also while
+    // the metrics stand still; without one there is none, and the only voter
+    // needs none)
+    #[test]
+    fn a_majority_is_counted_from_its_answer() {
+        let voters = |ids: &[u64]| {
+            let nodes = ids.iter().map(|n| (*n, BasicNode::default()));
+            let nodes = nodes.collect::<BTreeMap<_, _>>();
+            let members = Membership::new(vec![ids.iter().copied().collect()], nodes);
+            Arc::new(StoredMembership::new(None, members))
+        };
+        let now = Instant::now();
+        let mut m = RaftMetrics::new_initial(1);
+        assert_eq!(Confirmed::of(&m, now), None);
+        m.membership_config = voters(&[1, 2, 3]);
+        assert_eq!(Confirmed::of(&m, now), None);
+        m.millis_since_quorum_ack = Some(40);
+        let at = now.checked_sub(Duration::from_millis(40)).unwrap();
+        assert_eq!(Confirmed::of(&m, now), Some(Confirmed::At(at)));
+        m.membership_config = voters(&[1]);
+        assert_eq!(Confirmed::of(&m, now), Some(Confirmed::Alone));
+        // It leads as a learner of a single voter: not its own majority.
+        m.membership_config = voters(&[2]);
+        assert_eq!(Confirmed::of(&m, now), Some(Confirmed::At(at)));
+    }
 
     // req: RFT-002 (raft safety Q1: a group that cannot be stored is
     // reported once, not per attempt or per peer that sends it again)

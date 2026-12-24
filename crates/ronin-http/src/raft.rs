@@ -41,8 +41,20 @@ use crate::job_routes::ERR_NO_LEADER;
 use crate::response::ApiError;
 use crate::{Api, ClusterStatus, Membership, RaftServer, RaftStats};
 
+/// How long a server may lead without an answer of a majority of the voters
+/// before it counts as no leader (raft safety plan Q7, provisional).
+pub const QUORUM_LOST: Duration = Duration::from_secs(2);
+
+/// Whether a leader that a majority last `confirmed` so long ago still
+/// counts as one. Just after its election none has: it counts from the first
+/// answers, a moment later.
+fn has_majority(confirmed: Option<Duration>) -> bool {
+    confirmed.is_some_and(|ago| ago < QUORUM_LOST)
+}
+
 /// The cluster as this server's Raft log sees it (RFT-006): the leader and
-/// the servers from its membership, the numbers from its metrics. Another
+/// the servers from its membership, the numbers from its metrics. While this
+/// server leads without a majority there is no leader ([`QUORUM_LOST`]). Another
 /// server shows the agent UUID and name of the gossip member whose `id` tag
 /// gives its Raft ID; one gossip does not know shows its decimal Raft ID
 /// and its address.
@@ -139,6 +151,12 @@ impl RaftCluster {
             .collect()
     }
 
+    /// The `leader` this server `me` follows or is, unless it leads without
+    /// a majority.
+    fn known(&self, leader: Option<u64>, me: u64) -> Option<u64> {
+        leader.filter(|l| *l != me || has_majority(self.log.confirmed()))
+    }
+
     /// Each member's Raft ID, whether it is this server, and its row with
     /// its health under `cfg`; `stable_since` is left to [`Self::checks`].
     fn rows(&self, cfg: &AutopilotConfig) -> Vec<(u64, bool, RaftServer)> {
@@ -148,6 +166,7 @@ impl RaftCluster {
         let members = m.membership_config.membership();
         let voters: Vec<u64> = members.voter_ids().collect();
         let last_index = m.last_log_index.unwrap_or_default();
+        let leader = self.known(m.current_leader, m.id);
         // (Raft ID, UUID, name, status) of every member gossip knows.
         let known: Vec<(u64, String, String, String)> = self
             .membership
@@ -192,7 +211,7 @@ impl RaftCluster {
                     id,
                     name,
                     address: n.addr.clone(),
-                    leader: m.current_leader == Some(node),
+                    leader: leader == Some(node),
                     voter: voters.contains(&node),
                     term,
                     last_index: index,
@@ -216,7 +235,7 @@ impl ClusterStatus for RaftCluster {
     fn leader(&self) -> String {
         let metrics = self.log.raft().metrics();
         let m = metrics.borrow();
-        m.current_leader
+        self.known(m.current_leader, m.id)
             .and_then(|l| m.membership_config.membership().get_node(&l))
             .map(|n| n.addr.clone())
             .unwrap_or_default()
@@ -237,21 +256,22 @@ impl ClusterStatus for RaftCluster {
         self.checks().into_iter().map(|c| c.server).collect()
     }
 
-    /// Zero on the leader; on another server the time since a leader's
-    /// `AppendEntries` its RPC listener accepted, or since it started if none
-    /// did (provisional).
+    /// Zero on the leader; on one without a majority the time since it had
+    /// one ([`QUORUM_LOST`]). On another server, and a leader no majority has
+    /// confirmed yet, the time since a leader's `AppendEntries` its RPC
+    /// listener accepted, or since it started if none did (provisional).
     fn last_contact(&self) -> Duration {
         let metrics = self.log.raft().metrics();
         let leads = {
             let m = metrics.borrow();
             m.current_leader == Some(m.id)
         };
-        if leads {
+        let confirmed = self.log.confirmed().filter(|_| leads);
+        if has_majority(confirmed) {
             return Duration::ZERO;
         }
-        self.log
-            .heard()
-            .since()
+        confirmed
+            .or_else(|| self.log.heard().since())
             .unwrap_or_else(|| self.started.elapsed())
     }
 
@@ -548,4 +568,20 @@ pub async fn transfer_leadership(
         },
     })
     .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // req: RFT-002, API-003 (raft safety Q7: a leader counts as one while a
+    // majority answered it less than 2 s ago)
+    #[test]
+    fn a_leader_counts_until_its_majority_is_2_s_ago() {
+        assert_eq!(QUORUM_LOST, Duration::from_secs(2));
+        assert!(!has_majority(None));
+        assert!(has_majority(Some(Duration::ZERO)));
+        assert!(has_majority(Some(Duration::from_millis(1999))));
+        assert!(!has_majority(Some(QUORUM_LOST)));
+    }
 }

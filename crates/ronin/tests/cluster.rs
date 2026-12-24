@@ -2287,6 +2287,62 @@ async fn a_follower_reports_its_last_contact() {
     stop_all(agents).await;
 }
 
+// req: API-003, RFT-002 (raft safety Q7: a leader whose two followers crashed
+// answers as a server without a leader, as recorded in `lost-quorum.json`:
+// the 500 `No cluster leader` after 5 s, a stale read at once with an unknown
+// leader and a growing last contact; with one follower back it leads again)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_lost_its_majority_answers_as_leaderless() {
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    register(&agents[leader], "kept").await;
+    let lead = agents.remove(leader);
+    agents.remove(0).crash().await;
+    // Its last majority was at most this long ago.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let http = lead.http_addr;
+    let contact = |r: &str| -> u64 { header(r, "x-nomad-lastcontact").parse().unwrap() };
+    let stale = request(http, "GET", "/v1/job/kept?stale", "").await;
+    assert_eq!(status(&stale), 200, "{stale}");
+    assert_eq!(header(&stale, "x-nomad-knownleader"), "false");
+    assert!(contact(&stale) >= 2000, "{stale}");
+    let me = json_at(&lead, "/v1/agent/self").await;
+    assert_eq!(me["stats"]["nomad"]["leader"], "false");
+    let started = tokio::time::Instant::now();
+    let body = register_body("lost");
+    let answers = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(
+            request(http, "GET", "/v1/jobs", ""),
+            request(http, "GET", "/v1/jobs?index=1000&wait=1s", ""),
+            request(http, "GET", "/v1/status/leader", ""),
+            request(http, "GET", "/v1/status/peers", ""),
+            request(http, "PUT", "/v1/jobs", &body),
+        )
+    });
+    let (jobs, blocking, names, peers, write) = answers.await.expect("all are answered");
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    for r in [jobs, blocking, names, peers, write] {
+        assert_eq!(status(&r), 500, "{r}");
+        assert!(r.ends_with("No cluster leader"), "{r}");
+        assert!(!r.to_lowercase().contains("x-nomad-knownleader"), "{r}");
+    }
+    let later = request(http, "GET", "/v1/jobs?stale", "").await;
+    assert!(contact(&later) >= contact(&stale) + 5000, "{later}");
+    let args = args(["a", "b", "c"][f], dirs[f].path(), Some(lead.serf_addr()));
+    let back = once_closed(|| Agent::start(&args, ports, rng())).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while status(&request(http, "GET", "/v1/jobs", "").await) != 200 {}
+    })
+    .await
+    .expect("it has a majority again");
+    let r = request(http, "GET", "/v1/jobs?stale", "").await;
+    assert_eq!(header(&r, "x-nomad-knownleader"), "true", "{r}");
+    assert_eq!(contact(&r), 0, "{r}");
+    register(&lead, "found").await;
+    has_job(&back, "found", 5).await;
+    stop_all(vec![back, lead]).await;
+}
+
 // req: WIRE-004 (the agent routes answer locally: a follower's agent/self
 // is its own)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

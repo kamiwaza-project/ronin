@@ -13,11 +13,13 @@
 //! - it was not forwarded already: the leader marks what it answers for a
 //!   follower with [`Forwarded`], which no client can send.
 //!
-//! Such a request, and `/v1/status/leader` and `/v1/status/peers`, wait up
-//! to [`LEADER_WAIT`] for a leader when none is known; without one they are
-//! the 500 `No cluster leader` with none of the read headers (recorded:
-//! `fixtures/api/probes/no-leader.json`). A server without a forwarder (the
-//! dev agent, its own leader) never waits.
+//! Such a request, also one that was forwarded already, and
+//! `/v1/status/leader` and `/v1/status/peers`, wait up to [`LEADER_WAIT`]
+//! for a leader when none is known; without one they are the 500 `No cluster
+//! leader` with none of the read headers (recorded:
+//! `fixtures/api/probes/no-leader.json`). A leader that lost its majority is
+//! none (`lost-quorum.json`; raft safety plan Q7). A server without a
+//! forwarder (the dev agent, its own leader) never waits.
 //!
 //! The leader answers it with [`Local::answer`]. The request travels
 //! without `Host`, `Connection` and `Accept-Encoding`, the answer comes
@@ -79,13 +81,13 @@ fn local_only(path: &str) -> bool {
         || LOCAL_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
-/// Whether `request` goes to the leader, if there is one (module docs).
-fn forwards(request: &Request) -> bool {
+/// Whether only a leader answers `request` (module docs).
+fn needs_leader(request: &Request) -> bool {
     let read = matches!(*request.method(), Method::GET | Method::HEAD);
     let stale = read
         && query_value(request.uri().query(), "stale")
             .is_some_and(|v| v.is_empty() || !matches!(go_bool("stale", v), Ok(false)));
-    !local_only(request.uri().path()) && !stale && request.extensions().get::<Forwarded>().is_none()
+    !local_only(request.uri().path()) && !stale
 }
 
 /// Whether a leader is known, waiting up to [`LEADER_WAIT`] for one. No
@@ -106,8 +108,8 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
     let Some(forwarder) = &api.forwarder else {
         return next.run(request).await;
     };
-    let forwards = forwards(&request);
-    if !forwards && !LEADER_PATHS.contains(&request.uri().path()) {
+    let needs_leader = needs_leader(&request);
+    if !needs_leader && !LEADER_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
     }
     let coding = accepted_coding(request.headers());
@@ -118,7 +120,8 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
             .insert(HEADER_PROTOCOL, protocol_value(request.version()));
         return compress_answer(coding, response).await;
     }
-    if !forwards || forwarder.leader().is_none() {
+    let marked = request.extensions().get::<Forwarded>().is_some();
+    if !needs_leader || marked || forwarder.leader().is_none() {
         return next.run(request).await;
     }
     let answer = match outgoing(request).await {
