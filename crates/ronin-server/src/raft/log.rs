@@ -45,7 +45,9 @@
 //!   one setting for its heartbeat and for the time an `AppendEntries` may
 //!   take. A large entry needs more of it than a follower may be left without
 //!   contact, so the leader sends the heartbeats itself. An entry over
-//!   [`MAX_ENTRY`] is refused before it is proposed.
+//!   [`MAX_ENTRY`] is refused before it is proposed. One that an older log
+//!   holds blocks each follower it is due for, and can stop a group
+//!   (`rpc.md` §1, "Large entries": who is affected, and the way out).
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -126,6 +128,10 @@ pub const MAX_ENTRY: usize = 16 << 20;
 /// The most bytes of one request with entries: one of [`MAX_ENTRY`] and, with
 /// room to spare, the IDs and votes around it. Entries that wait together go in
 /// several requests.
+///
+/// shortcut: an entry over this, from a log older than [`MAX_ENTRY`], never
+/// reaches another server, and openraft tries again without a pause (`rpc.md`
+/// §1, "Large entries"); until kiyome-raft sends such an entry by itself.
 const MAX_FRAME: u32 = (16 << 20) + (1 << 10);
 
 /// How often [`RaftLog::majority_lost`] looks.
