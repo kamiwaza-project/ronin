@@ -181,7 +181,7 @@ pub struct Reconcile {
     pub remove: Vec<u64>,
     /// Members to remove and add again as learners at their new address.
     pub readdress: Vec<(u64, BasicNode)>,
-    /// End the joint configuration: nothing else that is planned does.
+    /// End the joint configuration ([`Reconcile::finish_joint`]).
     pub finish: bool,
 }
 
@@ -214,6 +214,31 @@ impl Reconcile {
         names
     }
 
+    /// Plans to `finish` the joint configuration `configs` on its last set,
+    /// unless a change of the voters that is planned ends it anyway. As with
+    /// those, only if it [`commits`] with the servers `up` that did not move;
+    /// else it is returned as refused, of the leader `me`. Call it once
+    /// nothing is withheld any more.
+    #[must_use]
+    pub fn finish_joint(
+        &mut self,
+        nodes: &BTreeMap<u64, BasicNode>,
+        configs: &[BTreeSet<u64>],
+        candidates: &[(u64, BasicNode)],
+        (up, me): (&BTreeSet<u64>, u64),
+    ) -> Refused {
+        let voter = |(id, _): &(u64, BasicNode)| configs.iter().any(|set| set.contains(id));
+        let ends = !(self.promote.is_empty() && self.remove.is_empty())
+            || self.readdress.iter().any(voter);
+        let last = configs.last().cloned().unwrap_or_default();
+        self.finish = !ends && commits(&last, &last, &in_place(nodes, candidates, up, me));
+        if ends || self.finish {
+            Refused::new()
+        } else {
+            vec![(me, FINISHING)]
+        }
+    }
+
     /// The IDs it changes.
     #[must_use]
     pub fn ids(&self) -> BTreeSet<u64> {
@@ -234,6 +259,25 @@ pub(crate) fn commits(old: &BTreeSet<u64>, new: &BTreeSet<u64>, up: &BTreeSet<u6
 /// How lately a server must have answered a Raft request to count as up
 /// (raft safety plan Q4, provisional).
 pub(super) const UP_WITHIN: Duration = Duration::from_secs(2);
+
+/// The servers `up` but for the members `nodes` whose candidate is at another
+/// address: they answered at one they no longer have. `me` always stays.
+fn in_place(
+    nodes: &BTreeMap<u64, BasicNode>,
+    candidates: &[(u64, BasicNode)],
+    up: &BTreeSet<u64>,
+    me: u64,
+) -> BTreeSet<u64> {
+    let away = |id: u64| candidates.iter().any(|c| c.0 == id && moved(nodes, c));
+    let up = up.iter().copied().filter(|id| *id == me || !away(*id));
+    up.collect()
+}
+
+/// Whether the candidate `(id, node)` is a member of `nodes` at another
+/// address than its entry.
+fn moved(nodes: &BTreeMap<u64, BasicNode>, (id, node): &(u64, BasicNode)) -> bool {
+    nodes.get(id).is_some_and(|n| n.addr != node.addr)
+}
 
 /// The servers that count as up for leader `me`: those that [`answered`]
 /// within [`UP_WITHIN`]. Neither gossip nor autopilot's health decides
@@ -301,9 +345,6 @@ pub type Refused = Vec<(u64, &'static str)>;
 /// those of any set of `configs`, the joint configuration; openraft makes
 /// the next one from the last set, so that is where the judging starts. One
 /// that moved is not up: it answered at an address it no longer has.
-///
-/// Any change of the voters ends a joint configuration. Without one it is
-/// planned to `finish`, on its last set.
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
@@ -316,16 +357,13 @@ pub fn plan_reconcile(
 ) -> (Reconcile, Refused) {
     let voters: BTreeSet<u64> = configs.iter().flatten().copied().collect();
     let candidate = |id: &u64| candidates.iter().any(|(c, _)| c == id);
-    let moved = |(id, node): &(u64, BasicNode)| nodes.get(id).is_some_and(|n| n.addr != node.addr);
     // Alive at two addresses: each tick would move it to the other one.
     let split = |(id, node): &(u64, BasicNode)| {
         candidates
             .iter()
             .any(|(c, n)| c == id && n.addr != node.addr)
     };
-    let away = |id: u64| candidates.iter().any(|c| c.0 == id && moved(c));
-    let up = up.iter().copied().filter(|id| *id == me || !away(*id));
-    let up: BTreeSet<u64> = up.collect();
+    let up = in_place(nodes, candidates, up, me);
     let mut current = configs.last().cloned().unwrap_or_default();
     let mut refused = Refused::new();
     let mut passes = |what, new: fn(&BTreeSet<u64>, u64) -> BTreeSet<u64>, id: u64| {
@@ -345,7 +383,7 @@ pub fn plan_reconcile(
         .collect();
     let promote: Vec<u64> = candidates
         .iter()
-        .filter(|c| !moved(c))
+        .filter(|c| !moved(nodes, c))
         .map(|(id, _)| *id)
         .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
         .filter(|id| passes("promoting", with, *id))
@@ -360,21 +398,18 @@ pub fn plan_reconcile(
     // server joins; fix it when a lone server can move (R2e)
     let mut readdress: Vec<(u64, BasicNode)> = candidates
         .iter()
-        .filter(|c| !held.contains(&c.0) && moved(c) && !split(c))
+        .filter(|c| !held.contains(&c.0) && moved(nodes, c) && !split(c))
         .cloned()
         .collect();
     // Removing itself ends its lead: the others first.
     readdress.sort_by_key(|(id, _)| *id == me);
     readdress.retain(|(id, _)| passes("removing", without, *id));
-    let joint = configs.len() > 1;
-    let ends = !(promote.is_empty() && remove.is_empty() && readdress.is_empty());
-    let finish = joint && !ends && passes(FINISHING, |voters, _| voters.clone(), me);
     let plan = Reconcile {
         add,
         promote,
         remove,
         readdress,
-        finish,
+        finish: false,
     };
     (plan, refused)
 }

@@ -211,20 +211,28 @@ impl Reported {
         self.refused = std::mem::take(&mut self.refusing);
     }
 
-    /// Notes the joint configuration that is committed now, if any. Whether to
-    /// `finish` it as planned: only one that an earlier change left behind. It
+    /// Notes the joint configuration that is committed now, if any, in the
+    /// membership `nodes`. Whether an earlier change left it behind: then it
     /// was there on the last tick too, and one under way ends its own at once.
-    fn left_behind(&mut self, joint: Option<LogId<u64>>, finish: bool) -> bool {
+    /// Failures that no retry settles any more are forgotten: those of a server
+    /// that neither gossip nor `nodes` knows, and of ending a joint
+    /// configuration once there is none.
+    fn left_behind(&mut self, joint: Option<LogId<u64>>, nodes: &BTreeMap<u64, BasicNode>) -> bool {
+        let known = |id: &u64| self.names.contains_key(id) || nodes.contains_key(id);
+        self.failed
+            .retain(|(id, what)| known(id) && (joint.is_some() || *what != FINISHING));
         let before = std::mem::replace(&mut self.joint, joint);
-        finish && joint.is_some() && before == joint
+        joint.is_some() && before == joint
     }
 
     /// Notes the `term` this server leads now. A change of another one is
-    /// forgotten: Raft may never answer it, and no other would start.
+    /// forgotten: Raft may never answer it, and no other would start. So are
+    /// the failures reported: another leader may have made those changes.
     fn lead(&mut self, term: Leadership) {
         if self.term != term {
             self.term = term;
             self.pending = None;
+            self.failed.clear();
         }
     }
 
@@ -491,15 +499,12 @@ async fn reconcile(
     reported: &mut Reported,
 ) {
     let group = log.group().hex();
-    for line in reported.foreign_lines(foreign(servers, region)) {
-        say(&line);
-    }
-    for line in reported.group_lines(other_groups(servers, region, group.as_deref())) {
-        say(&line);
-    }
+    let mut lines = reported.foreign_lines(foreign(servers, region));
+    lines.extend(reported.group_lines(other_groups(servers, region, group.as_deref())));
+    lines.iter().for_each(say);
     let raft = log.raft();
     let (_, up) = footing(raft, cluster, me);
-    let (nodes, configs, caught_up) = {
+    let (nodes, configs, caught_up, joint) = {
         let metrics = raft.metrics();
         let m = metrics.borrow();
         let members = m.membership_config.membership();
@@ -513,8 +518,9 @@ async fn reconcile(
             .copied()
             .filter(|id| replicated(&m, *id) >= *m.membership_config.log_id())
             .collect();
-        (nodes, configs, caught_up)
+        (nodes, configs, caught_up, joint(&m))
     };
+    let left_behind = reported.left_behind(joint, &nodes);
     let voters: BTreeSet<u64> = configs.iter().flatten().copied().collect();
     let left: Vec<u64> = servers
         .iter()
@@ -529,7 +535,7 @@ async fn reconcile(
         hold.observe(nodes.clone(), &cands, Instant::now());
         hold.held(Instant::now())
     };
-    let (mut plan, refused) = plan_reconcile(
+    let (mut plan, mut refused) = plan_reconcile(
         &nodes,
         &configs,
         &caught_up,
@@ -538,8 +544,10 @@ async fn reconcile(
         &kept_out,
         (&up, me),
     );
-    plan.finish = reported.left_behind(joint(&raft.metrics().borrow()), plan.finish);
     let joined = plan.withhold_joined(servers, region, group.as_deref());
+    if left_behind {
+        refused.extend(plan.finish_joint(&nodes, &configs, &cands, (&up, me)));
+    }
     reported.joined_lines(joined).iter().for_each(say);
     reported.refused_lines(refused).iter().for_each(say);
     let touched = plan.ids();
@@ -989,11 +997,38 @@ mod tests {
         let at = |index| Some(LogId::new(CommittedLeaderId::new(1, 1), index));
         let ticks = [None, None, at(4), at(6), at(6), None, at(6)];
         let mut r = Reported::default();
-        let seen = ticks.map(|joint| r.left_behind(joint, true));
+        let seen = ticks.map(|joint| r.left_behind(joint, &BTreeMap::new()));
         assert_eq!(seen, [false, false, false, false, true, false, false]);
-        // Noted, but not finished while the plan does not say so.
-        assert!(!r.left_behind(at(6), false));
-        assert!(r.left_behind(at(6), true));
+    }
+
+    // req: RFT-004 (a failure is reported again once it can be a new one: in
+    // another term, for a server that was gone meanwhile, and for the next
+    // joint configuration)
+    #[test]
+    fn a_settled_failure_is_reported_again() {
+        use kiyome_raft::openraft::CommittedLeaderId;
+        let fail = || Err(anyhow::anyhow!("no"));
+        let mut r = knowing(7, "g.global");
+        r.lead(Some(3));
+        assert!(r.outcome(7, "adding", fail()).is_some());
+        r.lead(Some(3));
+        assert_eq!(r.outcome(7, "adding", fail()), None);
+        r.lead(Some(5));
+        assert!(r.outcome(7, "adding", fail()).is_some());
+
+        // 7 is in gossip, 8 a member, 9 neither.
+        let members = BTreeMap::from([(8, BasicNode::default())]);
+        assert!(r.outcome(8, "removing", fail()).is_some());
+        assert!(r.outcome(9, "removing", fail()).is_some());
+        r.left_behind(None, &members);
+        assert_eq!(r.failed, BTreeSet::from([(7, "adding"), (8, "removing")]));
+
+        r.failed.clear();
+        assert!(r.outcome(8, FINISHING, fail()).is_some());
+        r.left_behind(Some(LogId::new(CommittedLeaderId::new(5, 1), 4)), &members);
+        assert_eq!(r.outcome(8, FINISHING, fail()), None);
+        r.left_behind(None, &members);
+        assert!(r.outcome(8, FINISHING, fail()).is_some());
     }
 
     // req: RFT-004 (only a joint configuration that is committed can be left

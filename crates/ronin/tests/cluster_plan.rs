@@ -784,7 +784,8 @@ fn a_change_starts_from_the_last_voter_set() {
 
 // req: RFT-004 (a joint configuration an earlier leader left behind is ended
 // by a change of its own once no other change of the voters does it, while a
-// majority of its last set is up)
+// majority of its last set is up; neither a learner readdressed nor a
+// readdress that is withheld is such a change)
 #[test]
 fn a_joint_configuration_left_behind_is_finished() {
     let none = BTreeSet::new();
@@ -796,7 +797,11 @@ fn a_joint_configuration_left_behind_is_finished() {
         cands.extend(new.map(|id| (id, node(1))));
         let cands: Vec<_> = cands.into_iter().collect();
         let up = up.iter().copied().collect();
-        cluster::plan_reconcile(&nodes, configs, &none, &cands, left, &none, (&up, 1))
+        let up = (&up, 1);
+        let (mut plan, mut refused) =
+            cluster::plan_reconcile(&nodes, configs, &none, &cands, left, &none, up);
+        refused.extend(plan.finish_joint(&nodes, configs, &cands, up));
+        (plan, refused)
     };
     let finish = Reconcile {
         finish: true,
@@ -818,8 +823,25 @@ fn a_joint_configuration_left_behind_is_finished() {
     assert_eq!((refused.remove, refused.finish), (vec![], true));
     let (added, _) = plan(&sets, Some(5), &[], &[1, 2]);
     assert_eq!((added.add.len(), added.finish), (1, true));
-    // No joint configuration, nothing to end.
-    assert_eq!(plan(&sets[1..], None, &[], &[1, 2]).0, Reconcile::default());
+    // A member that moved: 3 is a voter, 5 a learner.
+    let nodes = members(&[1, 2, 3, 5]);
+    let moves = |id, group, up: &[u64]| {
+        let mut cands = nodes.clone();
+        cands.insert(id, node(9));
+        let cands: Vec<_> = cands.into_iter().collect();
+        let up = up.iter().copied().collect();
+        let up = (&up, 1);
+        let (mut plan, _) = cluster::plan_reconcile(&nodes, &sets, &none, &cands, &[], &none, up);
+        plan.withhold_joined(&[], "global", group);
+        let refused = plan.finish_joint(&nodes, &sets, &cands, up);
+        (plan.readdress.len(), plan.finish, refused)
+    };
+    let all = [1, 2, 3, 5];
+    assert_eq!(moves(3, Some(AA), &all), (1, false, vec![]));
+    assert_eq!(moves(5, Some(AA), &all), (1, true, vec![]));
+    assert_eq!(moves(3, None, &all), (0, true, vec![]));
+    // 3 answered at its old address: only 1 is up.
+    assert_eq!(moves(3, None, &[1, 3]), (0, false, vec![(1, FINISHING)]));
 }
 
 // req: RFT-004 (raft safety Q4: a voter that moved answered at an address

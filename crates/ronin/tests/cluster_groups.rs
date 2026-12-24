@@ -569,6 +569,9 @@ async fn a_joiner_wanted_by_two_groups_costs_one_election() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     formed(&agents.iter().collect::<Vec<_>>(), 1).await;
     assert_eq!(agents[3].raft_log().group().hex(), ours);
+    // About 0.6 s of slack: from the moment the other leader is told of our
+    // vote until it leads in a higher term, the fresh server must learn our
+    // group. A machine that stalls for longer costs one more term.
     let terms: Vec<u64> = agents.iter().map(term).collect();
     assert!(
         terms.iter().all(|t| *t <= before + 1),
