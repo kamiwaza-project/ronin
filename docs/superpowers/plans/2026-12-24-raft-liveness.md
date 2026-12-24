@@ -19,7 +19,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** a ronin cluster keeps its leader while it is healthy, and answers in bounded time when it is not:
-- a long snapshot transfer costs no election and does not start over for ever; a long install on a voter costs at most two (Q1);
+- a long snapshot transfer costs no election and does not start over for ever; a long install on a voter costs at most two with three voters (Q1);
 - one dropped exchange or a short stall costs no election;
 - an HTTP write that waits on a leader without a majority is answered, not held for ever;
 - no entry is proposed that the peers cannot take;
@@ -46,7 +46,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - A follower calls an election only after the lease (the upper bound) plus its own timeout, checked once a tick: 1.5 to 2.1 s after the last contact. That stays below `LEADER_WAIT = 5 s`.
   - `install_snapshot_timeout` bounds one chunk including, for the last one, the install. openraft's 200 ms is shorter than installing a large state. 30 s is `REQUEST_DEADLINE`, after which the listener ends the exchange anyway.
   - **Snapshot chunks are 512 KiB** (`RaftLogConfig::snapshot_chunk`; openraft's default is 3 MiB). During a transfer the leader sends no heartbeat, and only an arriving chunk resets the follower's timer. So one chunk must arrive within the shortest wait before an election, 1.5 s: about 350 KiB/s instead of 2 MiB/s.
-  - **Limit: a long install.** While a voter installs the snapshot (3.3 to 3.8 s were measured for an archive of 100 MB) nothing resets its timer, so it calls an election afterwards. It loses that election if entries came after the snapshot, which is the usual case; its higher term still makes the leader step down, and a second election follows. Accepted: it happens only when a voter that fell behind the kept log catches up, the snapshot is installed by then, and the group has a leader again within seconds. A learner calls none, so a joining server costs nothing. The remedy belongs in kiyome-raft's `respond` (no election while an install runs) and goes to R2e.
+  - **Limit: a long install.** While a voter installs the snapshot (3.3 to 3.8 s were measured for an archive of 100 MB) nothing resets its timer, so it calls an election afterwards. It loses that election if entries came after the snapshot, which is the usual case; its higher term still makes the leader step down, and a second election follows. Measured: with three voters the term rises by 1 or 2, with a leader again after at most 1.1 s; with five voters by 2 or 3, after at most 1.9 s, because the others refuse votes while they still hear the old leader. Accepted: it happens only when a voter that fell behind the kept log catches up, the snapshot is installed by then, and the group has a leader again within seconds. A learner calls none, so a joining server costs nothing. The remedy belongs in kiyome-raft's `respond` (no election while an install runs) and goes to R2e.
 - **Q2. Header deadline.** `RpcLimits::deadline` (30 s) also bounds a request header.
 - **Q3. Last contact during a transfer.** An accepted `InstallSnapshot` counts as contact, like an accepted AppendEntries.
 - **Q4. Bounded writes.** An HTTP write whose server leads but had no majority for `QUORUM_LOST` (2 s) is the recorded 500 `leadership lost while committing log` (`lost-quorum.json`). The write is not called off and may still commit, as in 2.0.7.
@@ -126,7 +126,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - Produces:
   - `pub const QUORUM_LOST: Duration` in `ronin_server::raft::log`;
   - `pub async fn RaftLog::majority_lost(&self)`: ends once this server leads and `confirmed()` is `QUORUM_LOST` ago or more; never for the only voter;
-  - a middleware in `bounded.rs` for every request but `GET` and `HEAD`: it spawns the handler and races it against `majority_lost`, the handler first. When the majority is lost it answers the 500 `leadership lost while committing log` and lets the handler run on. A handler that panicked is a 500.
+  - a middleware in `bounded.rs` for every request but `GET` and `HEAD`, the paths each server answers itself, and `/v1/operator/raft/*`, which has its own limit of 10 s: it spawns the handler and races it against `majority_lost`, the handler first. When the majority is lost it answers the 500 `leadership lost while committing log` and lets the handler run on. A handler that panicked is a 500.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a_write_without_a_majority_is_answered` (cluster): three servers, both followers crash, a register sent at once. It is the 500 `leadership lost while committing log` within 4 s. One follower restarts: the job is there, once.
