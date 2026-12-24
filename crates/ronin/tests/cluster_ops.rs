@@ -1021,19 +1021,19 @@ async fn a_forwarded_write_without_a_majority_is_answered() {
     mute.pool.shutdown().await;
 }
 
-/// Whether `agent` acknowledges job `id`; anything but a 200 is the 500 `No
-/// cluster leader`, within 7 s.
-async fn acknowledges(agent: &Agent, id: &str) -> bool {
+/// Why `agent` does not acknowledge job `id`, a 500 within `bound`; `None`:
+/// it does.
+async fn unacknowledged(agent: &Agent, id: &str, bound: Duration) -> Option<String> {
     let body_of = register_body(id);
     let answer = request(agent.http_addr, "PUT", "/v1/jobs", &body_of);
-    let r = tokio::time::timeout(Duration::from_secs(7), answer)
+    let r = tokio::time::timeout(bound, answer)
         .await
         .expect("the write is answered");
     if status(&r) == 200 {
-        return true;
+        return None;
     }
-    assert_eq!((status(&r), body(&r)), (500, "No cluster leader"), "{r}");
-    false
+    assert_eq!(status(&r), 500, "{r}");
+    Some(body(&r).to_owned())
 }
 
 // req: WIRE-004, RFT-002 (raft liveness Q7: a leader that lost its data
@@ -1067,8 +1067,10 @@ async fn a_new_group_at_the_leaders_address_takes_no_forwarded_write() {
     for n in 0..10 {
         for (f, agent) in agents.iter().enumerate() {
             let id = format!("before-{f}-{n}");
-            if acknowledges(agent, &id).await {
-                acknowledged.push(id);
+            // At once, not after the wait for a leader (5 s).
+            match unacknowledged(agent, &id, Duration::from_secs(2)).await {
+                Some(why) => assert_eq!(why, "No cluster leader"),
+                None => acknowledged.push(id),
             }
         }
     }
@@ -1080,7 +1082,9 @@ async fn a_new_group_at_the_leaders_address_takes_no_forwarded_write() {
     for (f, agent) in agents.iter().enumerate() {
         let id = format!("after-{f}");
         tokio::time::timeout(Duration::from_secs(20), async {
-            while !acknowledges(agent, &id).await {
+            // Any 500 while they elect.
+            let bound = Duration::from_secs(7);
+            while unacknowledged(agent, &id, bound).await.is_some() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
