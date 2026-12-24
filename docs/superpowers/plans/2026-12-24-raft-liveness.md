@@ -10,6 +10,7 @@
 - R1's parked items; a restored state that lives only in snapshots;
 - a crashed server that comes back on a new serf address (record 2.0.7 first);
 - the stale own address of a single-voter group;
+- openraft's warnings (a voter that lost confirmed entries, for one) reach nobody, since ronin has no `tracing` subscriber;
 - `stream_byte` for Phase 2 clients; the RPC listener stopping last while forwarded writes are untracked;
 - `HoldBack::observe` with a stale membership snapshot restarting a hold-back;
 - a server removed between its first snapshot and learning the group ID, which is never added again (reasoned, not seen);
@@ -25,7 +26,7 @@
 - a forwarded write is applied only by the leader it was meant for.
 
 **Architecture:**
-- **kiyome-crates v0.11.0 brings the shared parts:** a heartbeat before each snapshot chunk, pauses between failed exchanges, a pool that sees early refusals, and a header deadline. ronin pins it and sets the timers. v0.12.0 (Task 5) adds: no election while a voter installs a snapshot.
+- **kiyome-crates v0.11.0 brings the shared parts:** a heartbeat before each snapshot chunk, pauses between failed exchanges, a pool that sees early refusals, and a header deadline. ronin pins it and sets the timers. v0.12.1 (Task 5) adds: no election while a voter installs a snapshot, and a refill for a voter that lost its log.
 - **The bound on writes is a middleware around the HTTP handlers**, not in `RaftLog`: only the answer is cut short. The handler runs on in its own task, and the leader's own subsystems keep waiting, because both must learn the real outcome.
 - **The entry limit sits in `RaftLog`**, the one place every entry passes.
 
@@ -46,7 +47,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - `install_snapshot_timeout` bounds one chunk including, for the last one, the install. openraft's 200 ms is shorter than installing a large state. 30 s is `REQUEST_DEADLINE`, after which the listener ends the exchange anyway.
   - **Snapshot chunks are 512 KiB** (`RaftLogConfig::snapshot_chunk`; openraft's default is 3 MiB). During a transfer the leader sends no heartbeat, and only an arriving chunk resets the follower's timer. So one chunk must arrive within the shortest wait before an election, 1.5 s: about 350 KiB/s instead of 2 MiB/s.
   - **Limit: a long install.** While a voter installs the snapshot (3.3 to 3.8 s were measured for an archive of 100 MB) nothing resets its timer, so it calls an election afterwards. It loses that election if entries came after the snapshot, which is the usual case; its higher term still makes the leader step down, and a second election follows. Measured: with three voters the term rises by 1 or 2, with a leader again after at most 1.1 s; with five voters by 2 or 3, after at most 1.9 s, because the others refuse votes while they still hear the old leader. Accepted: it happens only when a voter that fell behind the kept log catches up, the snapshot is installed by then, and the group has a leader again within seconds. A learner calls none, so a joining server costs nothing. The remedy belongs in kiyome-raft's `respond` (no election while an install runs).
-  - **The limit goes with kiyome-crates v0.12.0** (amended 2026-12-24, Task 5): `respond` switches elections off with openraft's `runtime_config().elect()` until the install has ended. Nothing else in ronin may use that switch. What stays: a vote request or an append that arrives during the install is answered after it, and after the install the voter refuses other candidates for up to one lease (1 s), also when the leader died meanwhile.
+  - **The limit goes with kiyome-crates v0.12.1** (amended 2026-12-24, Task 5): `respond` switches elections off with openraft's `runtime_config().elect()` until the install has ended. Nothing else in ronin may use that switch. What stays: a vote request or an append that arrives during the install is answered after it, and after the install the voter refuses other candidates for up to one lease (1 s), also when the leader died meanwhile.
 - **Q2. Header deadline.** `RpcLimits::deadline` (30 s) also bounds a request header.
 - **Q3. Last contact during a transfer.** An accepted `InstallSnapshot` counts as contact, like an accepted AppendEntries.
 - **Q4. Bounded writes.** An HTTP write whose server leads but had no majority for `QUORUM_LOST` (2 s) is the recorded 500 `leadership lost while committing log` (`lost-quorum.json`). The write is not called off and may still commit, as in 2.0.7.
@@ -159,14 +160,15 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 
 **Files:**
 - Modify: `crates/ronin-server/src/raft/listener.rs` (`Serve::first`), `crates/ronin/src/cluster.rs` (`tend`'s failure key), `crates/ronin-server/src/raft/machine.rs` (unreadable pairs), `crates/ronin/src/cluster/plan.rs`
-- Modify: `Cargo.toml`, `Cargo.lock` (tag v0.12.0), `crates/ronin-server/src/raft/log.rs` (module docs), `docs/protocol/rpc.md`
+- Modify: `Cargo.toml`, `Cargo.lock` (tag v0.12.1), `crates/ronin-server/src/raft/log.rs` (module docs), `docs/protocol/rpc.md`
 - Modify: `docs/protocol/gossip.md`
 - Test: `crates/ronin-server/tests/raft_replication.rs`, `cluster_groups.rs`, `cluster_plan.rs`, `crates/ronin-server/tests/raft_machine.rs`, `crates/ronin/tests/agent.rs`
 
-- [ ] **Step 0: kiyome-crates v0.12.0, as its own commit** (added 2026-12-24).
+- [ ] **Step 0: kiyome-crates v0.12.1, as its own commit** (added 2026-12-24).
   - First change the test: `a_long_install_costs_at_most_two_elections` becomes `a_long_install_costs_no_election`; in both cases (no entries after the snapshot, three entries) the term and the leader are unchanged. It fails on v0.11.0. Then pin the tag; it passes, 10 runs in a row and 10 beside 20 busy loops.
   - `git grep 'runtime_config'` finds no use in ronin outside comments.
   - Replace the limit in `rpc.md` §1 and in the module docs of `log.rs` with what stays of it (Q1). Keep the 30 s for the last chunk with its install, and the archive size that follows from it.
+  - `gossip.md`, "Lost Raft state": the bullet on `node-id` kept alone. With openraft's `loosen-follower-log-revert` the leader refills such a server, and a debug build no longer panics. It stays unsafe, and the text says why: the server has forgotten its vote and the entries it confirmed. No test of ronin may rely on that panic.
   - Commit: `fix(raft): a long install calls no election`.
 - [ ] **Step 1: Write the failing tests.**
   - `refusals_are_remembered_for_1024_peers`: the 1025th IP clears the set; no more than 1024 entries are kept.
