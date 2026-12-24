@@ -181,6 +181,8 @@ pub struct Reconcile {
     pub remove: Vec<u64>,
     /// Members to remove and add again as learners at their new address.
     pub readdress: Vec<(u64, BasicNode)>,
+    /// End the joint configuration: nothing else that is planned does.
+    pub finish: bool,
 }
 
 impl Reconcile {
@@ -275,6 +277,10 @@ pub(super) fn may_remove(voter: bool, last: &BTreeSet<u64>, id: u64, up: &BTreeS
     !voter || commits(last, &without(last, id), up)
 }
 
+/// What a change that only ends a joint configuration does to the leader, in
+/// its lines.
+pub const FINISHING: &str = "finishing the membership change of";
+
 /// The changes the guard refused: the server, and what was not done to it.
 pub type Refused = Vec<(u64, &'static str)>;
 
@@ -295,6 +301,9 @@ pub type Refused = Vec<(u64, &'static str)>;
 /// those of any set of `configs`, the joint configuration; openraft makes
 /// the next one from the last set, so that is where the judging starts. One
 /// that moved is not up: it answered at an address it no longer has.
+///
+/// Any change of the voters ends a joint configuration. Without one it is
+/// planned to `finish`, on its last set.
 #[must_use]
 pub fn plan_reconcile(
     nodes: &BTreeMap<u64, BasicNode>,
@@ -334,14 +343,14 @@ pub fn plan_reconcile(
         .filter(|(id, _)| !nodes.contains_key(id) && !held.contains(id))
         .cloned()
         .collect();
-    let promote = candidates
+    let promote: Vec<u64> = candidates
         .iter()
         .filter(|c| !moved(c))
         .map(|(id, _)| *id)
         .filter(|id| nodes.contains_key(id) && !voters.contains(id) && caught_up.contains(id))
         .filter(|id| passes("promoting", with, *id))
         .collect();
-    let remove = left
+    let remove: Vec<u64> = left
         .iter()
         .copied()
         .filter(|id| *id != me && voters.contains(id) && !candidate(id))
@@ -357,11 +366,15 @@ pub fn plan_reconcile(
     // Removing itself ends its lead: the others first.
     readdress.sort_by_key(|(id, _)| *id == me);
     readdress.retain(|(id, _)| passes("removing", without, *id));
+    let joint = configs.len() > 1;
+    let ends = !(promote.is_empty() && remove.is_empty() && readdress.is_empty());
+    let finish = joint && !ends && passes(FINISHING, |voters, _| voters.clone(), me);
     let plan = Reconcile {
         add,
         promote,
         remove,
         readdress,
+        finish,
     };
     (plan, refused)
 }

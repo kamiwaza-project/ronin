@@ -32,7 +32,9 @@
 //!   member stays. A server of our region without the marker, a Nomad
 //!   server, is never added; it gets one warning line per name. A member
 //!   that came back on a new RPC address is readdressed: removed and added
-//!   again; a leader in that state removes itself (plan Q8).
+//!   again; a leader in that state removes itself (plan Q8). A change that
+//!   stopped halfway, as one whose leader died, left a joint configuration:
+//!   the leader ends it when it changes no voter anyway.
 //! - **Hold-back.** A server removed from the membership while it was a
 //!   candidate at the same address (`remove-peer`) is not added again for
 //!   [`HOLD_BACK`]. Every server notes such removals with each membership
@@ -82,8 +84,9 @@ use tokio_util::sync::CancellationToken;
 mod plan;
 
 pub use plan::{
-    HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, Refused, bootstrapper, candidates,
-    foreign, formed_group, name_group, names, other_groups, plan_cleanup, plan_reconcile,
+    FINISHING, HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, Refused, bootstrapper,
+    candidates, foreign, formed_group, name_group, names, other_groups, plan_cleanup,
+    plan_reconcile,
 };
 use plan::{commits, id_of, may_remove, up, with};
 
@@ -117,6 +120,8 @@ struct Reported {
     /// Per change: at the server itself one may fail each tick while another
     /// succeeds.
     failed: BTreeSet<(u64, &'static str)>,
+    /// The joint configuration the last tick saw committed.
+    joint: Option<LogId<u64>>,
     /// The term it leads, if any.
     term: Leadership,
     /// The peer, what is done to it, and the task that does it.
@@ -189,7 +194,7 @@ impl Reported {
             .into_iter()
             .map(|(id, what)| {
                 // A readdress and a cleanup are removals too.
-                let what = if what == "promoting" {
+                let what = if ["promoting", FINISHING].contains(&what) {
                     what
                 } else {
                     "removing"
@@ -204,6 +209,13 @@ impl Reported {
     /// passed or nothing was to be done, is reported again the next time.
     fn settle(&mut self) {
         self.refused = std::mem::take(&mut self.refusing);
+    }
+
+    /// Notes the joint configuration that is committed now, if any. Whether an
+    /// earlier change left it behind: it was there on the last tick too, and
+    /// one under way ends its own at once.
+    fn left_behind(&mut self, joint: Option<LogId<u64>>) -> bool {
+        std::mem::replace(&mut self.joint, joint) == joint && joint.is_some()
     }
 
     /// Notes the `term` this server leads now. A change of another one is
@@ -443,6 +455,14 @@ fn members(m: &RaftMetrics<u64, BasicNode>) -> BTreeMap<u64, BasicNode> {
         .collect()
 }
 
+/// The entry of the joint configuration `m` shows, if there is one and it is
+/// committed.
+fn joint(m: &RaftMetrics<u64, BasicNode>) -> Option<LogId<u64>> {
+    let at = *m.membership_config.log_id();
+    let sets = m.membership_config.membership().get_joint_config().len();
+    at.filter(|_| sets > 1 && m.last_applied >= at)
+}
+
 /// What a change of the voters is judged by right now (raft safety plan
 /// Q4): the last set of voters of `raft`, from which openraft builds the
 /// next one, also when an earlier leader left a joint configuration behind;
@@ -494,6 +514,7 @@ async fn reconcile(
             .collect();
         (nodes, configs, caught_up)
     };
+    let left_behind = reported.left_behind(joint(&raft.metrics().borrow()));
     let voters: BTreeSet<u64> = configs.iter().flatten().copied().collect();
     let left: Vec<u64> = servers
         .iter()
@@ -562,6 +583,9 @@ async fn reconcile(
             .guarded(ok, id, "readdressing", Box::pin(moved))
             .await;
     }
+    if plan.finish && left_behind {
+        finish(raft, cluster, me, reported).await;
+    }
     let state = log.reader().snapshot();
     let cfg = state
         .autopilot_config()
@@ -573,6 +597,15 @@ async fn reconcile(
     let remove = |id| changed(raft, removal(voters.contains(&id), id));
     reported.remove_dead(touched, &judge, &remove).await;
     reported.settle();
+}
+
+/// Ends the joint configuration of `raft` on its last set.
+async fn finish(raft: &Raft<TypeConfig>, cluster: &RaftCluster, me: u64, reported: &mut Reported) {
+    let (last, up) = footing(raft, cluster, me);
+    // Adds no voter: openraft goes on to the last set.
+    let finished = changed(raft, ChangeMembers::AddVoterIds(BTreeSet::new()));
+    let ok = commits(&last, &last, &up);
+    reported.guarded(ok, me, FINISHING, finished).await;
 }
 
 /// `change` made in the membership of `raft`.
@@ -889,6 +922,8 @@ mod tests {
             first,
             [line("removing", "g.global"), line("promoting", "8")]
         );
+        let own = r.refused_lines(vec![(1, FINISHING)]);
+        assert_eq!(own, [line("finishing the membership change of", "1")]);
         let second = r.refused_lines(vec![(7, "removing"), (9, "readdressing")]);
         assert_eq!(second, [line("removing", "9")]);
         let start = tokio::time::Instant::now();
@@ -897,7 +932,7 @@ mod tests {
                 .await;
         }
         assert_eq!(start.elapsed(), Duration::ZERO);
-        assert_eq!(r.refusing, BTreeSet::from([4, 5, 7, 8, 9]));
+        assert_eq!(r.refusing, BTreeSet::from([1, 4, 5, 7, 8, 9]));
         r.guarded(true, 5, "removing", Box::pin(std::future::pending()))
             .await;
         assert_eq!(start.elapsed(), CHANGE_TIMEOUT);
@@ -943,6 +978,18 @@ mod tests {
         };
         let dead: [&[u64]; 6] = [&[7], &[7], &[7, 8], &[8], &[7, 8], &[7, 8]];
         assert_eq!(dead.map(&mut tick), [1, 0, 1, 0, 1, 0]);
+    }
+
+    // req: RFT-004 (a joint configuration is left behind once it is there on
+    // two ticks in a row: a change under way ends its own at once)
+    #[test]
+    fn a_joint_configuration_is_left_behind_on_the_second_tick() {
+        use kiyome_raft::openraft::CommittedLeaderId;
+        let at = |index| Some(LogId::new(CommittedLeaderId::new(1, 1), index));
+        let ticks = [None, None, at(4), at(6), at(6), None, at(6)];
+        let mut r = Reported::default();
+        let seen = ticks.map(|joint| r.left_behind(joint));
+        assert_eq!(seen, [false, false, false, false, true, false, false]);
     }
 
     // req: RFT-004 (a server that cannot gossip its tags reports that once,

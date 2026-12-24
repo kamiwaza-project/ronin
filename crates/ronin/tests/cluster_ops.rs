@@ -8,10 +8,12 @@
     clippy::indexing_slicing
 )] // test-only
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kiyome_raft::openraft::ChangeMembers;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin_cli::AgentArgs;
@@ -54,6 +56,31 @@ async fn a_left_server_is_removed_from_raft() {
     })
     .await
     .expect("the leader lists two peers within 10 s");
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a membership change that stopped after its first step leaves a
+// joint configuration, as one whose leader died there: the leader ends it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abandoned_change_is_finished() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let raft = agents[leader].raft_log().raft().clone();
+    let out = Uuid::parse_str(&uuid_of(&agents[follower(leader)])).unwrap();
+    let gone = ChangeMembers::RemoveVoters(BTreeSet::from([raft_id(&out)]));
+    // Polled once: openraft gets the first step, and never the second.
+    let change = raft.change_membership(gone, false);
+    let polled = tokio::time::timeout(Duration::ZERO, change).await;
+    assert!(polled.is_err(), "{polled:?}");
+    let joint = raft.wait(Some(Duration::from_secs(5)));
+    joint
+        .metrics(
+            |m| m.membership_config.membership().get_joint_config().len() == 2,
+            "the joint configuration",
+        )
+        .await
+        .unwrap();
+    voters(&agents[leader], 2).await;
     stop_all(agents).await;
 }
 

@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use kiyome_raft::openraft::BasicNode;
 use ronin::cluster::{
-    self, HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper, candidates,
-    foreign, formed_group, name_group, names, other_groups,
+    self, FINISHING, HOLD_BACK, HoldBack, LEARNER_GIVE_UP, Naming, Reconcile, bootstrapper,
+    candidates, foreign, formed_group, name_group, names, other_groups,
 };
 use ronin_gossip::{MemberStatus, SerfMember, ServerTags, raft_id};
 use ronin_http::raft::Check;
@@ -216,6 +216,7 @@ async fn only_our_group_or_a_fresh_server_is_added() {
             promote: vec![6],
             remove: vec![5],
             readdress: vec![(3, node(3))],
+            finish: false,
         };
         // Without a group a readdressed member could not come back.
         let mut rest = Reconcile {
@@ -379,6 +380,7 @@ fn reconcile_adds_promotes_and_removes() {
             promote: vec![5],
             remove: vec![2],
             readdress: vec![],
+            finish: false,
         }
     );
     // A learner that has not caught up is left alone: neither re-added nor
@@ -418,6 +420,7 @@ fn a_reconcile_names_the_ids_it_changes() {
         promote: vec![5],
         remove: vec![2],
         readdress: vec![(3, node(30))],
+        finish: false,
     };
     assert_eq!(plan.ids(), BTreeSet::from([2, 3, 5, 6]));
     assert_eq!(Reconcile::default().ids(), BTreeSet::new());
@@ -777,6 +780,46 @@ fn a_change_starts_from_the_last_voter_set() {
         clean(&[alive(1), alive(2), alive(3), dead(4)]),
         (vec![4], vec![])
     );
+}
+
+// req: RFT-004 (a joint configuration an earlier leader left behind is ended
+// by a change of its own once no other change of the voters does it, while a
+// majority of its last set is up)
+#[test]
+fn a_joint_configuration_left_behind_is_finished() {
+    let none = BTreeSet::new();
+    let nodes = members(&[1, 2, 3, 4]);
+    let sets = [&[1, 2, 3, 4][..], &[1, 2, 3]].map(|s| s.iter().copied().collect());
+    let plan = |configs: &[BTreeSet<u64>], new: Option<u64>, left: &[u64], up: &[u64]| {
+        let mut cands = nodes.clone();
+        cands.retain(|id, _| !left.contains(id));
+        cands.extend(new.map(|id| (id, node(1))));
+        let cands: Vec<_> = cands.into_iter().collect();
+        let up = up.iter().copied().collect();
+        cluster::plan_reconcile(&nodes, configs, &none, &cands, left, &none, (&up, 1))
+    };
+    let finish = Reconcile {
+        finish: true,
+        ..Reconcile::default()
+    };
+    assert_eq!(plan(&sets, None, &[], &[1, 2]), (finish, vec![]));
+    // Only 1 of the last set is up: the entry could not commit.
+    assert_eq!(
+        plan(&sets, None, &[], &[1, 4]),
+        (Reconcile::default(), vec![(1, FINISHING)])
+    );
+    // A removal ends it, also one of a voter only the first set still has.
+    for left in [3, 4] {
+        let (plan, _) = plan(&sets, None, &[left], &[1, 2, 3]);
+        assert_eq!((plan.remove, plan.finish), (vec![left], false));
+    }
+    // One the guard refuses does not, nor does a learner added.
+    let (refused, _) = plan(&sets, None, &[2], &[1, 2]);
+    assert_eq!((refused.remove, refused.finish), (vec![], true));
+    let (added, _) = plan(&sets, Some(5), &[], &[1, 2]);
+    assert_eq!((added.add.len(), added.finish), (1, true));
+    // No joint configuration, nothing to end.
+    assert_eq!(plan(&sets[1..], None, &[], &[1, 2]).0, Reconcile::default());
 }
 
 // req: RFT-004 (raft safety Q4: a voter that moved answered at an address
