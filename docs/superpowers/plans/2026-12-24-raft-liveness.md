@@ -1,6 +1,7 @@
 # Raft liveness (R2d: snapshot transfers, timers, bounded writes, entry size) Implementation Plan
 
 **Status:** planned 2026-12-24. It follows R2c (`2026-12-23-raft-safety.md`). R2e, a later plan, takes what R2c listed for R2d and this plan does not:
+- a membership change restarts all replication in openraft, and with it a snapshot on its way to another server;
 - no election while a voter installs a long snapshot (Q1), in kiyome-raft;
 - multi-server snapshot restore through a replicated path (the migration path SNAP-001 on a cluster, so before the Phase 1 exit);
 - a documented way out for a group that lost its majority for good;
@@ -26,7 +27,7 @@
 
 **Architecture:**
 - **kiyome-crates v0.11.0 brings the shared parts:** a heartbeat before each snapshot chunk, pauses between failed exchanges, a pool that sees early refusals, and a header deadline. ronin pins it and sets the timers.
-- **The bound on writes sits between the HTTP API and the log**, not in `RaftLog`: the leader's own subsystems keep waiting, because they must learn the real outcome.
+- **The bound on writes is a middleware around the HTTP handlers**, not in `RaftLog`: only the answer is cut short. The handler runs on in its own task, and the leader's own subsystems keep waiting, because both must learn the real outcome.
 - **The entry limit sits in `RaftLog`**, the one place every entry passes.
 
 **Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.11.0, axum, tokio.
@@ -49,8 +50,8 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - **Q2. Header deadline.** `RpcLimits::deadline` (30 s) also bounds a request header.
 - **Q3. Last contact during a transfer.** An accepted `InstallSnapshot` counts as contact, like an accepted AppendEntries.
 - **Q4. Bounded writes.** An HTTP write whose server leads but had no majority for `QUORUM_LOST` (2 s) is the recorded 500 `leadership lost while committing log` (`lost-quorum.json`). The write is not called off and may still commit, as in 2.0.7.
-  - The write runs in its own task, so a client that goes away does not drop it halfway.
-  - Its outcome is unknown, so nothing may write it a second time: `deployments::write` requeues only writes the log refused.
+  - The whole handler runs in its own task (amended 2026-12-24), so neither the bound nor a client that goes away stops it between two writes: a node purge or a scale whose first write commits late still writes its evaluation.
+  - The handler sees no error for it, so nothing is requeued or written a second time.
 - **Q5. Large entries** (amended 2026-12-24, before Task 6).
   - One AppendEntries has `heartbeat_interval` for the whole exchange (openraft `replication/mod.rs:452`), and an entry cannot be split. With 60 ms an entry over about 7 MB never crosses a link of 1 Gbit/s, and one over 700 KB none of 100 Mbit/s (calculated). It is sent again for ever, and every later write waits behind it.
   - So the timeout and the heartbeat are taken apart: `heartbeat_interval` becomes 300 ms, and ronin sends the heartbeats itself, `raft.trigger().heartbeat()` every 90 ms while it leads. The tick, and with it the check for an election, comes every 450 ms: a follower elects 1.5 to 2.5 s after the last contact.
@@ -115,28 +116,27 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 ### Task 3: Bounded writes
 
 **Files:**
-- Modify: `crates/ronin-server/src/log.rs` (`LogError::LeadershipLost`)
 - Modify: `crates/ronin-server/src/raft/log.rs` (`majority_lost`; `QUORUM_LOST` moves here from `crates/ronin-http/src/raft.rs`)
 - Create: `crates/ronin-http/src/bounded.rs`
-- Modify: `crates/ronin-http/src/writes.rs` (`refused`), `deployments.rs` (`write`), the place that builds `Api`
+- Modify: the place that layers the routes, inside the wait for a leader of `forward.rs`
 - Modify: `docs/protocol/http-api.md` (the deviation bullet of `lost-quorum.json`)
 - Test: `crates/ronin-http` unit tests, `crates/ronin/tests/cluster_ops.rs`
 
 **Interfaces:**
 - Produces:
-  - `LogError::LeadershipLost`, displayed as `leadership lost while committing log`;
   - `pub const QUORUM_LOST: Duration` in `ronin_server::raft::log`;
   - `pub async fn RaftLog::majority_lost(&self)`: ends once this server leads and `confirmed()` is `QUORUM_LOST` ago or more; never for the only voter;
-  - `pub struct Bounded` in `ronin-http`, `impl Log`: `write` runs the inner write in a task and races it against `majority_lost`; `reader`, `restore` and `events` pass through. The API gets it; the leader's subsystems keep the plain log.
+  - a middleware in `bounded.rs` for every request but `GET` and `HEAD`: it spawns the handler and races it against `majority_lost`, the handler first. When the majority is lost it answers the 500 `leadership lost while committing log` and lets the handler run on. A handler that panicked is a 500.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a_write_without_a_majority_is_answered` (cluster): three servers, both followers crash, a register sent at once. It is the 500 `leadership lost while committing log` within 4 s. One follower restarts: the job is there, once.
   - `a_forwarded_write_without_a_majority_is_answered`: the same through a follower that still reaches the leader, using the mute-voter helper.
   - `a_lone_server_never_loses_its_majority`: `majority_lost` is pending after 5 s of paused time.
-  - `a_lost_write_is_not_requeued`: a log that answers `LeadershipLost` leaves the deployment watcher's queue empty; one that answers `Halted` fills it as today.
+  - `a_lost_write_is_written_once`: a deployment promotion that lost its majority: once a follower is back the state has its change and its evaluation once, and the watcher's queue is empty.
+  - `a_lost_node_purge_still_writes_its_evaluations`: the same for a route of two writes.
   - `a_dropped_request_still_commits`: the client goes away while the write waits; the job is there.
-- [ ] **Step 2: Run them.** Expected: all but the lone server and `Halted` fail.
-- [ ] **Step 3: Implement.** Grep every match on `LogError` and every caller that retries or requeues after an error; list them in the report with what each does on `LeadershipLost`.
+- [ ] **Step 2: Run them.** Expected: all but the lone server fail.
+- [ ] **Step 3: Implement.** List in the report every route of more than one write.
 - [ ] **Step 4: Gates, 5× cluster run, mutants, commit.** `fix(http): answer a write whose leader lost its majority`
 
 ### Task 4: Unknown paths and refused methods without a leader
