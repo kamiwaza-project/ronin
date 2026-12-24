@@ -905,9 +905,10 @@ async fn a_storage_error_halts_the_log_with_its_cause() {
         .state(ServerState::Leader, "the single server leads")
         .await
         .unwrap();
-    // The next snapshot cannot be kept: openraft stops.
+    // The next snapshot cannot be kept: openraft stops. One may be on its way
+    // already, so the directory goes in one step.
     let snapshots = dir.path().join("server/snapshots");
-    std::fs::remove_dir_all(&snapshots).unwrap();
+    std::fs::rename(&snapshots, dir.path().join("gone")).unwrap();
     std::fs::write(&snapshots, b"x").unwrap();
     let mut halted = Box::pin(s.log.halted());
     let mut early = None;
