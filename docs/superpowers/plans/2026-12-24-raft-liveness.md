@@ -2,6 +2,7 @@
 
 **Status:** done 2026-12-24. It follows R2c (`2026-12-23-raft-safety.md`). R2e, a later plan, takes what R2c listed for R2d and this plan does not:
 - **first:** a server that joins after a snapshot restore silently lacks the restored state (seen 2026-12-24 with one restored server and a learner). The restore keeps the old log, and the joiner replays that instead of getting the snapshot;
+- **high:** on a link under about 500 Mbit/s a large entry, or a follower's backlog sent as one request of up to 16 MiB, never arrives (kiyome-raft plans smaller batches after a timeout);
 - a log from before the limit of Task 6 that holds an entry over 16 MiB: it never reaches another server, and a group of several can stop (kiyome-raft is to send such an entry alone, and to pause after `entry too large`);
 - a membership change restarts all replication in openraft, and with it a snapshot on its way to another server;
 - multi-server snapshot restore through a replicated path (the migration path SNAP-001 on a cluster, so before the Phase 1 exit);
@@ -17,7 +18,16 @@
 - `HoldBack::observe` with a stale membership snapshot restarting a hold-back;
 - a server removed between its first snapshot and learning the group ID, which is never added again (reasoned, not seen);
 - an unnamed leader taking the tag of a member rebuilt with bootstrap under its old node ID;
-- `Ronin.Elect` names neither the server nor the group it is for, unlike a forwarded request since Task 7 (a server that leads alone ignores it).
+- `Ronin.Elect` names neither the server nor the group it is for, unlike a forwarded request since Task 7 (a server that leads alone ignores it);
+- drains and deployment writes over 16 MiB halt the log;
+- disconnects and follow-ups of an older job version keep their job in the plan's entry;
+- both followers crash and one returns on a new port within 2 s: a readdress that cannot commit; its recovery is untested;
+- a follower that goes down during a transfer gets the old snapshot in full first; a membership change also restarts a transfer that is complete but not acknowledged;
+- an empty body is refused only after the 5 s wait without a leader; 2.0.7 refuses it first;
+- to record first: `POST /v1/var/:path` (405 here, 400 in 2.0.7), `GET /v1/var/a//b` without a leader, and 2.0.7's limit for a request body (2 MB here, axum's default);
+- an unreadable snapshot pair is never deleted, and nothing on stderr says so;
+- tests that free a port and bind it again;
+- a leader without a group ID that also moves a voter ends a joint configuration only once the group is named.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -64,7 +74,9 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - Limit, documented: on a slower link an entry between what 300 ms carry and `MAX_ENTRY` still blocks the group.
   - **Plans** (amended after the first measurements). A failed write of the outbox halts the log and ends the agent (Q31 of the jobs plan), and the next leader or the restarted server would compute the same plan again. Each allocation of a plan carried its whole job, so about 325 allocations of a 50 KB job reached the limit.
     - A plan's entry carries its job once: `writes_of` leaves the job out of every allocation whose commit can restore it, and the commit puts it back.
-    - A plan or an evaluation write that is still too large does not halt the log: its ticket fails, the worker nacks, and the broker's delivery limit ends the evaluation as failed. Other outbox writes that are too large still halt.
+    - A plan or an evaluation write that is still too large does not halt the log: its ticket fails, the worker nacks, and the broker's delivery limit ends the evaluation as failed.
+    - What grows with the cluster goes in several entries (amended after the milestone's review: one large entry ended one leader after another): each periodic launch by itself, a garbage collection in parts of at most 10,000 objects of a kind, cancelled and failed evaluations 100 at a time. A collection writes an evaluation no earlier than its allocations, so every part is sound by itself.
+    - Drains and deployment writes stay one entry each, because their marks and evaluations belong together. Over the limit they still halt the log.
   - Measured: 16 MiB need about 500 Mbit/s. A heartbeat waits behind an exchange in flight, so one hung exchange gives a contact age of about 390 ms and a large entry up to 670 ms: `autopilot/health` shows the server unhealthy for that moment. Accepted; no election follows.
 - **Q6. A joiner and two groups.** A fresh server that voted for another group's leader can answer ours with a higher vote and make it step down once. Accepted: it costs one election per fresh server, and once it knows a group ID the listener refuses the other group. Refusing the answer instead would leave a server whose stray leader is gone out of the group for ever. Task 5 pins "at most one".
 
