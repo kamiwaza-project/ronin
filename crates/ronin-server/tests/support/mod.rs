@@ -106,8 +106,7 @@ impl Server {
     /// Stops the server and opens it again over the same directory.
     pub async fn reopen(&mut self) {
         self.stop().await;
-        // The stopped listener freed the port; tokio binds with SO_REUSEADDR.
-        let listener = TcpListener::bind(&self.addr).await.unwrap();
+        let listener = bind_again(&self.addr).await;
         let (log, leadership, handle) = open_log(
             self.node,
             &self.dir,
@@ -203,11 +202,20 @@ pub async fn try_open_log(
     Ok((log, leadership, handle))
 }
 
-/// What `open` gives on a data directory this process had open before.
-/// openraft's shutdown does not wait for its replication tasks: while a peer
-/// is unreachable, one keeps the log's redb file open a little longer. So it
-/// tries again for up to 10 s, only while redb says so; any other error
-/// fails at once.
+/// A listener on `addr`, which a stopped one freed; tokio binds with
+/// `SO_REUSEADDR`.
+pub async fn bind_again(addr: &str) -> TcpListener {
+    once_closed(|| TcpListener::bind(addr)).await
+}
+
+/// What `open` gives on a data directory or a port this process had open
+/// before. It tries again for up to 10 s while one of two passing errors
+/// holds it up; any other error fails at once:
+/// - redb still has the log's file open. openraft's shutdown does not wait
+///   for its replication tasks: while a peer is unreachable, one keeps the
+///   file open a little longer.
+/// - The port is taken. It was handed out for port 0, so once it is free
+///   another test's socket may get it for a moment.
 pub async fn once_closed<T, E: Display, F>(mut open: impl FnMut() -> F) -> T
 where
     F: Future<Output = Result<T, E>>,
@@ -218,8 +226,9 @@ where
             Ok(opened) => return opened,
             Err(e) => format!("{e:#}"),
         };
-        let locked = why.contains("Database already open");
-        assert!(locked && tokio::time::Instant::now() < until, "{why}");
+        let passing = ["Database already open", "Address already in use"];
+        let passing = passing.iter().any(|p| why.contains(p));
+        assert!(passing && tokio::time::Instant::now() < until, "{why}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

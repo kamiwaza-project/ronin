@@ -2514,16 +2514,13 @@ async fn a_server_expecting_peers_waits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_join_joins_once_the_peer_answers() {
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    // A free port nobody serves yet: the first attempts fail.
-    let serf = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Held from the start: a port found free here may be taken by another
+    // socket until the peer binds it.
+    let door = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let b = Agent::start(
         &AgentArgs {
             node: Some("b".into()),
-            retry_join: vec![format!("127.0.0.1:{serf}")],
+            retry_join: vec![door.local_addr().unwrap().to_string()],
             retry_interval: std::time::Duration::from_millis(100),
             ..server(db.path())
         },
@@ -2532,20 +2529,26 @@ async fn retry_join_joins_once_the_peer_answers() {
     )
     .await
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    // Nobody answers the first attempt.
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), door.accept());
+    drop(first.await.expect("b tries to join").unwrap());
     let a = Agent::start(
         &AgentArgs {
             node: Some("a".into()),
             ..server(da.path())
         },
-        Ports {
-            serf,
-            ..Ports::ephemeral()
-        },
+        Ports::ephemeral(),
         rng(),
     )
     .await
     .unwrap();
+    let peer = a.serf_addr();
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = door.accept().await {
+            let mut to = TcpStream::connect(peer).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+        }
+    });
     lists(&a, &["a.global alive", "b.global alive"], 10).await;
     b.stop().await.unwrap();
     a.stop().await.unwrap();
@@ -2777,11 +2780,10 @@ async fn a_restarted_member_of_a_larger_group_does_not_wait_to_lead() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_join_that_gives_up_ends_the_agent() {
     let dir = tempfile::tempdir().unwrap();
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Bound but not listening: it refuses, and no other test gets the port.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap();
     let args = AgentArgs {
         retry_join: vec![closed.to_string()],
         retry_interval: std::time::Duration::from_millis(100),

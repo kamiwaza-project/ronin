@@ -47,9 +47,9 @@ use tokio_util::sync::CancellationToken;
 mod support;
 
 use support::{
-    Server, Serving, WAIT, ask, assert_identical, captured, default_policy, deps, dialler, dirs,
-    eval, eval_write, first_entry, group, install_as, leader, log_id, once_closed, serve, settle,
-    single,
+    Server, Serving, WAIT, ask, assert_identical, bind_again, captured, default_policy, deps,
+    dialler, dirs, eval, eval_write, first_entry, group, install_as, leader, log_id, once_closed,
+    serve, settle, single,
 };
 
 fn refused_variable() -> Write {
@@ -485,7 +485,7 @@ struct Small {
 impl Small {
     /// Server `node` over `dir` on `addr`; node 1 bootstraps.
     async fn start(node: u64, dir: &Path, addr: &str) -> Self {
-        let listener = TcpListener::bind(addr).await.unwrap();
+        let listener = bind_again(addr).await;
         let addr = listener.local_addr().unwrap().to_string();
         let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
         let (log, _) = once_closed(|| {
@@ -753,7 +753,7 @@ async fn slow_installer(
     let network = StreamNetworkFactory::new(RpcConnector::default());
     let config = Arc::clone(like.config());
     let raft = Raft::new(3, config, network, log, machine).await.unwrap();
-    let listener = TcpListener::bind(addr).await.unwrap();
+    let listener = bind_again(addr).await;
     let served = raft.clone();
     tokio::spawn(async move {
         loop {
@@ -887,7 +887,7 @@ async fn a_write_survives_a_reelection() {
     let voted = client.vote(asked, RPCOption::new(WAIT)).await.unwrap();
     assert!(voted.vote_granted, "{voted:?}");
     // The other server, reachable again, elects the one with the entry.
-    let _serving = serve(TcpListener::bind(&two.addr).await.unwrap(), &two.log);
+    let _serving = serve(bind_again(&two.addr).await, &two.log);
     let answer = tokio::time::timeout(WAIT, answer).await.unwrap().unwrap();
     assert!(matches!(answer, Some(Ok(_))), "{answer:?}");
     let now = one.raft().metrics().borrow().clone();
