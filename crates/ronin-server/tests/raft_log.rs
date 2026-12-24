@@ -10,20 +10,34 @@
 )] // test-only
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use indexmap::IndexMap;
+use kiyome_core::Supervisor;
 use kiyome_raft::log_store::RedbLogStore;
 use kiyome_raft::openraft::storage::RaftLogStorage;
 use kiyome_raft::openraft::{ServerState, Vote};
-use kiyome_testkit::FakeClock;
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
-use ronin_server::commit::{CommitError, Write};
+use ronin_server::applier::PlanResult;
+use ronin_server::commit::{Submission, Write};
 use ronin_server::deployments::DeploymentWrites;
+use ronin_server::eval_writes::EvalWrites;
 use ronin_server::log::{Log, LogError};
+use ronin_server::plan_request::PlanRequest;
 use ronin_server::raft::log::{LEADER_WAIT, MAX_ENTRY};
 use ronin_server::raft::{Entry, OpenError, RaftLog, RaftLogConfig, TypeConfig};
+use ronin_server::scheduler::{PlanSink, SchedulerProcessor};
 use ronin_server::snapshot::RestoreError;
+use ronin_server::worker::BoxFuture;
+use ronin_server::{
+    Leader, LeaderHandle, ProcessError, Refused, WorkerConfig, WorkerDeps, WorkerPool,
+};
+use ronin_structs::{
+    DriverInfo, Evaluation, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
+    NodeResources, Resources, Task, TaskGroup,
+};
 use tokio_util::sync::CancellationToken;
 
 mod support;
@@ -113,11 +127,10 @@ async fn an_entry_over_the_limit_is_refused() {
     let last = || s.raft().metrics().borrow().last_log_index;
     let before = last();
     let refused = s.log.write(write_of(MAX_ENTRY + 1, s.now())).await;
+    let refused = refused.map(drop).unwrap_err();
+    assert_eq!(refused, LogError::TooLarge(MAX_ENTRY + 1));
     let why = "the write is too large for the Raft log (16777217 bytes, at most 16777216)";
-    assert_eq!(
-        refused.map(drop),
-        Err(LogError::Commit(CommitError::Failed(why.into())))
-    );
+    assert_eq!(refused.to_string(), why);
     assert_eq!(last(), before);
     s.log
         .write(write_of(MAX_ENTRY, s.now()))
@@ -512,6 +525,241 @@ async fn an_outbox_failure_halts_the_log() {
         matches!(restore, Err(RestoreError::Log(LogError::Halted(ref r))) if *r == reason),
         "{restore:?}"
     );
+}
+
+/// A server of [`single`] whose leader leads and whose outbox is written.
+struct Leading {
+    s: Server,
+    sup: Supervisor,
+    outbox: tokio::task::JoinHandle<Result<(), LogError>>,
+    _dir: tempfile::TempDir,
+}
+
+async fn leading() -> Leading {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let sup = Supervisor::new("test");
+    drop(sup.spawn({
+        let (handle, reader) = (s.handle.clone(), s.log.reader());
+        let (leadership, sup) = (s.leadership.clone(), sup.child("leader"));
+        move |_| ronin_server::run(handle, reader, leadership, sup)
+    }));
+    let outbox = tokio::spawn(Arc::clone(&s.log).run_outbox(sup.token()));
+    until("the leader leads", || s.handle.read(Leader::is_leader)).await;
+    Leading {
+        s,
+        sup,
+        outbox,
+        _dir: dir,
+    }
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let looked = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, looked).await.expect(what);
+}
+
+/// A job of `count` allocations that name a task of 1 MiB each.
+fn wide_job(id: &str, count: i64) -> Write {
+    let task = Task {
+        name: "t".repeat(1 << 20),
+        driver: "docker".into(),
+        resources: Some(Box::new(Resources {
+            cpu: 1,
+            memory_mb: 1,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    Write::Register {
+        job: Box::new(Job {
+            id: id.into(),
+            namespace: "default".into(),
+            r#type: "service".into(),
+            priority: 50,
+            datacenters: Some(vec!["dc1".into()]),
+            task_groups: Some(vec![TaskGroup {
+                name: "g".into(),
+                count,
+                tasks: Some(vec![task]),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        eval_id: Some(format!("eval-{id}")),
+        submission: Submission::Discarded,
+    }
+}
+
+fn ready_node() -> Write {
+    Write::UpsertNode(Box::new(Node {
+        id: "n1".into(),
+        name: "n1".into(),
+        status: "ready".into(),
+        scheduling_eligibility: "eligible".into(),
+        node_pool: "default".into(),
+        datacenter: "dc1".into(),
+        drivers: Some(IndexMap::from([(
+            "docker".to_string(),
+            Some(DriverInfo {
+                detected: true,
+                healthy: true,
+                ..Default::default()
+            }),
+        )])),
+        node_resources: Some(Box::new(NodeResources {
+            cpu: NodeCpuResources {
+                cpu_shares: 4000,
+                ..Default::default()
+            },
+            memory: NodeMemoryResources { memory_mb: 4096 },
+            disk: NodeDiskResources { disk_mb: 100_000 },
+            ..Default::default()
+        })),
+        ..Default::default()
+    }))
+}
+
+/// Counts what the workers submit.
+#[derive(Debug)]
+struct Counted {
+    to: LeaderHandle,
+    plans: Mutex<Vec<String>>,
+}
+
+impl PlanSink for Counted {
+    fn submit(&self, plan: PlanRequest) -> BoxFuture<'_, Result<(PlanResult, u64), ProcessError>> {
+        self.plans.lock().unwrap().push(plan.eval_id.clone());
+        self.to.submit(plan)
+    }
+
+    fn write_evals<'a>(
+        &'a self,
+        token: &'a str,
+        writes: EvalWrites,
+    ) -> BoxFuture<'a, Result<u64, ProcessError>> {
+        PlanSink::write_evals(&self.to, token, writes)
+    }
+}
+
+// req: RFT-002, STS-4 (raft liveness Q5: a plan over the limit does not halt
+// the log. Its evaluation is delivered again after 1 s and 20 s, then ends as
+// failed; the next job is placed)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_that_is_too_large_fails_its_evaluation() {
+    let l = leading().await;
+    let (log, clock) = (Arc::clone(&l.s.log), Arc::clone(&l.s.clock));
+    let sink = Arc::new(Counted {
+        to: l.s.handle.clone(),
+        plans: Mutex::default(),
+    });
+    let processor = SchedulerProcessor::new(
+        sink.clone(),
+        log.reader(),
+        Arc::new(SeqIdGen::default()),
+        clock.clone(),
+        Arc::new(SeededRng::new(1)),
+        "global".into(),
+    );
+    let _workers = WorkerPool::start(
+        &WorkerConfig {
+            num_schedulers: 1,
+            ..WorkerConfig::default()
+        },
+        WorkerDeps {
+            source: Arc::new(l.s.handle.clone()),
+            processor: Arc::new(processor),
+            reader: log.reader(),
+            clock: clock.clone(),
+            ids: Arc::new(SeqIdGen::default()),
+        },
+        l.sup.child("workers"),
+    );
+    log.write(ready_node()).await.unwrap();
+    let start = l.s.now();
+    log.write(wide_job("large", 20)).await.unwrap();
+    let status = |id: &str| {
+        let state = log.reader().snapshot();
+        state.eval(id).map(|e| e.status.clone()).unwrap()
+    };
+    let ended = async {
+        while status("eval-large") != "failed" {
+            // The node stays ready.
+            l.s.handle.with(|l| l.node_heartbeat("n1"));
+            clock.advance(Duration::from_millis(500));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!l.outbox.is_finished(), "the log halted");
+        }
+    };
+    tokio::time::timeout(WAIT, ended).await.expect("it fails");
+    let took = Duration::from_nanos(u64::try_from(l.s.now() - start).unwrap());
+    assert!(took >= Duration::from_secs(21), "{took:?}");
+    assert_eq!(*sink.plans.lock().unwrap(), ["eval-large"; 3]);
+    let state = log.reader().snapshot();
+    assert_eq!(state.allocs_by_job("default", "large").count(), 0);
+
+    log.write(wide_job("small", 1)).await.unwrap();
+    let placed = async {
+        while status("eval-small") != "complete" {
+            clock.advance(Duration::from_millis(500));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, placed)
+        .await
+        .expect("it is placed");
+    let state = log.reader().snapshot();
+    assert_eq!(state.allocs_by_job("default", "small").count(), 1);
+    l.sup.shutdown(&*clock, WAIT).await.unwrap();
+    assert_eq!(l.outbox.await.unwrap(), Ok(()));
+}
+
+// req: RFT-002, STS-4 (raft liveness Q5: a worker's evaluation write over the
+// limit is dropped, and its writer told; the log goes on)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_evaluation_write_that_is_too_large_is_dropped() {
+    let l = leading().await;
+    l.s.log.write(eval_write("e1")).await.unwrap();
+    let delivery = l.s.handle.dequeue(&["service"], Duration::ZERO).await;
+    let token = delivery.unwrap().token;
+    let write = |description: String| {
+        let update = Evaluation {
+            status: "complete".into(),
+            status_description: description,
+            ..eval("e1")
+        };
+        let writes = EvalWrites {
+            update: Some(update),
+            create: Vec::new(),
+        };
+        tokio::time::timeout(WAIT, l.s.handle.write_evals(&token, writes))
+    };
+    let refused = write("x".repeat(MAX_ENTRY)).await.expect("answered");
+    assert_eq!(refused, Err(Refused::Dropped));
+    write(String::new()).await.expect("answered").unwrap();
+    let state = l.s.log.reader().snapshot();
+    assert_eq!(state.eval("e1").unwrap().status, "complete");
+}
+
+// req: FSM-2, RFT-002 (raft liveness Q5: any other outbox write over the
+// limit still halts the log)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_outbox_write_that_is_too_large_halts_the_log() {
+    let l = leading().await;
+    let Write::Deployments(large) = write_of(MAX_ENTRY + 1, l.s.now()) else {
+        panic!("not a deployment write");
+    };
+    l.s.handle
+        .with(|leader| leader.requeue_deployment_writes(large));
+    let ended = tokio::time::timeout(WAIT, l.outbox).await.unwrap();
+    let refused = l.s.log.write(eval_write("e1")).await;
+    let why = "the write is too large for the Raft log (16777217 bytes, at most 16777216)";
+    assert_eq!(refused, Err(LogError::Halted(why.into())));
+    assert_eq!(ended.unwrap(), Err(LogError::TooLarge(MAX_ENTRY + 1)));
 }
 
 // req: RFT-003 (03 §3: a server leads only once it applied the entries

@@ -156,6 +156,7 @@ pub(crate) fn refused(api: &Api, e: &LogError) -> ApiError {
         // A duplicate dispatch and a variable conflict are answered by
         // their routes, never here.
         LogError::Halted(_)
+        | LogError::TooLarge(_)
         | LogError::Commit(CommitError::Duplicate { .. } | CommitError::Variable(_)) => {
             ApiError::Refused(e.to_string())
         }

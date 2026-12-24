@@ -35,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 use crate::LeaderHandle;
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::{self, BUFFER_FRAMES, EventBroker};
+use crate::raft::log::MAX_ENTRY;
 use crate::snapshot::RestoreError;
 use crate::worker::BoxFuture;
 
@@ -47,6 +48,9 @@ pub enum LogError {
     /// This write failed.
     #[error("the write failed: {0}")]
     Commit(#[from] CommitError),
+    /// The Raft log takes no entry of this write's size, in bytes.
+    #[error("the write is too large for the Raft log ({0} bytes, at most {MAX_ENTRY})")]
+    TooLarge(usize),
     /// This server does not lead; the leader's address, or `""`.
     #[error("this server does not lead (leader {0:?})")]
     NotLeader(String),

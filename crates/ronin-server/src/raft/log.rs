@@ -45,8 +45,7 @@
 //!   one setting for its heartbeat and for the time an `AppendEntries` may
 //!   take. A large entry needs more of it than a follower may be left without
 //!   contact, so the leader sends the heartbeats itself. An entry over
-//!   [`MAX_ENTRY`] is refused before it is proposed; one of the outbox halts
-//!   the log, as below.
+//!   [`MAX_ENTRY`] is refused before it is proposed.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -56,10 +55,14 @@
 //! - **Halts (plan Q31).** As in [`LocalLog`](crate::log::LocalLog): a
 //!   write of the leader's outbox that fails halts the log, and every later
 //!   write is refused with the first reason. A write refused because
-//!   leadership moved on does not halt it. A halted machine refuses writes
-//!   before they are proposed, and [`RaftLog::halted`] reports it as well.
-//!   A snapshot install could bring the machine back; nothing sends one to
-//!   a single server, so its agent stops.
+//!   leadership moved on does not halt it, and neither does a plan or an
+//!   evaluation write over [`MAX_ENTRY`] (raft liveness plan Q5): the next
+//!   leader would compute it again. Its ticket fails, the worker nacks, and
+//!   the broker's delivery limit ends the evaluation as failed. A halted
+//!   machine refuses writes before they are proposed, and
+//!   [`RaftLog::halted`] reports it as well. A snapshot install could bring
+//!   the machine back; nothing sends one to a single server, so its agent
+//!   stops.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
@@ -90,6 +93,7 @@ use uuid::Uuid;
 use super::entry::{Entry, GROUP_KIND, Proposal, encode};
 use super::listener::Heard;
 use super::machine::{Machine, MachineError, TypeConfig, Waiters, pairs, unread, write_atomic};
+use crate::applier::Ticket;
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
 use crate::log::{
@@ -710,11 +714,13 @@ impl RaftLog {
 
     /// Takes the leader's writes and commits them until `stop` is
     /// cancelled or the log halts, as `LocalLog::run_outbox` does; a write
-    /// that fails halts it, unless leadership moved on.
+    /// that fails halts it, unless leadership moved on or it is a worker's
+    /// and too large (module docs).
     ///
     /// # Errors
     /// [`LogError::Halted`] once the log halted, or the write that failed.
     pub async fn run_outbox(self: Arc<Self>, stop: CancellationToken) -> Result<(), LogError> {
+        let mut named = String::new();
         loop {
             let (outbox, generation) = tokio::select! {
                 () = stop.cancelled() => return Ok(()),
@@ -728,11 +734,19 @@ impl RaftLog {
             let current = self.deps.leader.read(Leader::generation) == generation;
             let writes = commit::writes_of(outbox, &*self.deps.ids);
             for write in writes.into_iter().filter(|_| current) {
+                let worker = submitted(&write);
                 match self.write(write).await {
                     Ok(_) => {}
                     // The next leader writes its own.
                     Err(LogError::NotLeader(_)) => break,
                     Err(e) => {
+                        if let (LogError::TooLarge(_), Some((ticket, eval))) = (&e, worker) {
+                            if let Some(line) = unwritable(&mut named, eval, &e) {
+                                stderr(&line);
+                            }
+                            self.deps.leader.with(|l| l.failed(ticket));
+                            continue;
+                        }
                         self.halt(e.to_string());
                         return Err(e);
                     }
@@ -843,6 +857,22 @@ async fn heartbeats(
     }
 }
 
+/// The ticket and the evaluation of a write a worker submitted and waits for.
+fn submitted(write: &Write) -> Option<(Ticket, String)> {
+    match write {
+        Write::Plan(ticket, result) => Some((*ticket, result.committed.eval_id.clone())),
+        Write::Evals(ticket, writes) => Some((*ticket, writes.eval_id()?.to_owned())),
+        _ => None,
+    }
+}
+
+/// The line that names `eval`, a write of which is too large; none when it is
+/// the one `named` last: each delivery of it fails the same way.
+fn unwritable(named: &mut String, eval: String, why: &LogError) -> Option<String> {
+    let line = format!("raft: evaluation {eval} cannot be written: {why}");
+    (std::mem::replace(named, eval) != *named).then_some(line)
+}
+
 /// Why openraft did not write an entry: the leader to go to, or the error.
 fn unwritten(e: &RaftError<u64, ClientWriteError<u64, BasicNode>>) -> LogError {
     match e.forward_to_leader() {
@@ -867,10 +897,7 @@ impl Log for RaftLog {
                 encode(&write, now, None).map_err(|e| CommitError::Failed(e.to_string()))?;
             let len = frame_len(&entry).map_err(|e| CommitError::Failed(e.to_string()))?;
             if len > MAX_ENTRY {
-                let why = format!(
-                    "the write is too large for the Raft log ({len} bytes, at most {MAX_ENTRY})"
-                );
-                return Err(CommitError::Failed(why).into());
+                return Err(LogError::TooLarge(len));
             }
             let (seq, mut outcome) = self.waiters.register();
             entry.proposer = Some(Proposal {
@@ -949,6 +976,19 @@ mod tests {
     use kiyome_raft::openraft::{Membership, StoredMembership};
 
     use super::*;
+
+    // req: RFT-002 (raft liveness Q5: an evaluation whose write is too large is
+    // named once, not once a delivery)
+    #[test]
+    fn an_unwritable_evaluation_is_named_once() {
+        let mut named = String::new();
+        let mut line = |eval: &str| unwritable(&mut named, eval.into(), &LogError::TooLarge(9));
+        let why = "the write is too large for the Raft log (9 bytes, at most 16777216)";
+        let of = |eval| Some(format!("raft: evaluation {eval} cannot be written: {why}"));
+        assert_eq!(line("e1"), of("e1"));
+        assert_eq!(line("e1"), None);
+        assert_eq!(line("e2"), of("e2"));
+    }
 
     // req: RFT-002 (raft safety Q7: a majority's answer grows old also while
     // the metrics stand still; without one there is none, and the only voter
