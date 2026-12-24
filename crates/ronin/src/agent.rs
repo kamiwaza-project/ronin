@@ -50,7 +50,7 @@ use ronin_http::{
 };
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
-use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_rpc};
+use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_rpc, write_atomic};
 use ronin_server::scheduler::SchedulerProcessor;
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
@@ -150,7 +150,7 @@ pub fn read_or_create_node_id(dir: &Path) -> anyhow::Result<Uuid> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let id = Uuid::new_v4();
             std::fs::create_dir_all(&server)
-                .and_then(|()| std::fs::write(&file, id.to_string()))
+                .and_then(|()| write_atomic(&server, &file, id.to_string().as_bytes()))
                 .with_context(context)?;
             Ok(id)
         }

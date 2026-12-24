@@ -2317,9 +2317,9 @@ fn the_node_id_is_created_once() {
     assert_eq!(std::fs::read(&file).unwrap(), [0xff]);
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    // Or not written: a link into a directory that does not exist.
+    // Or not written: its temporary file cannot be.
     std::fs::remove_dir(&file).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("gone/node-id"), &file).unwrap();
+    std::fs::create_dir(dir.path().join("server/node-id.tmp")).unwrap();
     let err = read_or_create_node_id(dir.path()).unwrap_err();
     assert!(
         format!("{err:#}").contains(file.to_str().unwrap()),

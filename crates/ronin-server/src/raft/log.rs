@@ -22,15 +22,18 @@
 //!   leader of its own membership (the RPC listener); a group without one gets it through the
 //!   log ([`RaftLog::propose_group`]), and every server takes the first one
 //!   it applies. It is never overwritten. The file counts only with an
-//!   initialized log: a server that lost its `raft.db` belongs to no group.
+//!   initialized log: beside an empty `raft.db` it is a crashed bootstrap's
+//!   and is deleted, and without `raft.db` the server does not start.
 //! - **Purge (raft safety plan Q11).** openraft purges the log while the
 //!   snapshot that covers it is still being installed. [`durable::pair`]
 //!   holds the purge back until that snapshot is stored, so an install that
 //!   fails or is cut off leaves the old log to start from. While it waits,
 //!   openraft's core answers nothing: no vote, no heartbeat, no append.
 //!   Measured 2026-12-24 (release build, dev VM): 3.3 to 3.8 s for a 100 MB
-//!   archive of a million evaluations, far beyond the election timeout. A
-//!   voter that installs one that large can start an election afterwards.
+//!   archive of a million evaluations, far beyond the election timeout.
+//!   openraft sends a follower no heartbeat while a snapshot to it is in
+//!   flight, so with the default timeouts and no commits an install longer
+//!   than about 0.5 s costs an election. The remedy comes with R2d.
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
@@ -162,11 +165,11 @@ pub enum OpenError {
     /// The log and the snapshots do not fit together, or cannot be read.
     #[error("raft log: {0}")]
     Start(#[from] Box<StartError<u64>>),
-    /// Snapshots without the log they belong to.
+    /// A group ID or snapshots without the log they belong to.
     #[error(
-        "{0} holds no vote and no log, but this server has snapshots: it was in a Raft group and \
-         lost its log. Put the file back, or delete the whole server directory to start as a new \
-         server"
+        "{0} is missing or empty, but this server was in a Raft group: it has forgotten its vote \
+         and the entries it confirmed. Put the lost file back, or delete the whole server \
+         directory to start as a new server"
     )]
     LostLog(PathBuf),
     /// openraft's configuration.
@@ -282,6 +285,14 @@ impl GroupFile {
     }
 }
 
+/// Whether `store` holds a vote or a log, as openraft's `is_initialized`
+/// asks; the last log ID is also the purged one. A vote alone counts: a
+/// fresh follower can crash between storing its first snapshot and purging.
+async fn initialized(store: &mut RedbLogStore<TypeConfig>) -> Result<bool, StartError<u64>> {
+    let voted = store.read_vote().await?.is_some();
+    Ok(voted || store.get_log_state().await?.last_log_id.is_some())
+}
+
 /// One line on stderr.
 fn stderr(line: &str) {
     let _ = writeln!(io::stderr().lock(), "{line}");
@@ -335,23 +346,14 @@ impl RaftLog {
         .validate()
         .map_err(Box::new)?;
         let db = dir.join("raft.db");
+        let group = dir.join("raft-group");
+        // No crash leaves this: `raft.db` is synced below, before any group
+        // is stored. Checked before the store creates the file.
+        if group.try_exists()? && !db.try_exists()? {
+            return Err(OpenError::LostLog(db));
+        }
         let mut store = RedbLogStore::open(&db)?;
-        // As openraft's `is_initialized`; the last log ID is also the purged
-        // one. A vote alone counts: a fresh follower can crash between
-        // storing its first snapshot and purging.
-        let vote = store
-            .read_vote()
-            .await
-            .map_err(StartError::from)
-            .map_err(Box::new)?;
-        let log = store
-            .get_log_state()
-            .await
-            .map_err(StartError::from)
-            .map_err(Box::new)?;
-        let initialized = vote.is_some() || log.last_log_id.is_some();
-        // Without its log the file is left of a lost one, or of a bootstrap
-        // that crashed (raft safety plan Q1).
+        let initialized = initialized(&mut store).await.map_err(Box::new)?;
         let groups = if initialized {
             GroupFile::open(&dir)?
         } else {
@@ -372,16 +374,26 @@ impl RaftLog {
         )?
         .with_limits(deps.limits)
         .with_group(groups.clone());
-        // `raft.db` and `snapshots` are in the directory for good before
-        // either is relied on.
-        std::fs::File::open(&dir)?.sync_all()?;
         let (applied, _) = machine
             .applied_state()
             .await
             .map_err(StartError::from)
             .map_err(Box::new)?;
-        if !initialized && applied.is_some() {
-            return Err(OpenError::LostLog(db));
+        if !initialized {
+            if applied.is_some() {
+                return Err(OpenError::LostLog(db));
+            }
+            // A crashed bootstrap's (raft safety plan Q1): it would count
+            // again once a vote is stored.
+            match std::fs::remove_file(&group) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        // `raft.db`, `snapshots` and `server` itself are there for good
+        // before anything relies on them, and the group file is gone.
+        for dir in [&dir, &cfg.data_dir] {
+            std::fs::File::open(dir)?.sync_all()?;
         }
         // Nothing changes the machine before `Raft::new` returned.
         let (store, durable) = durable::pair(store, machine.clone())

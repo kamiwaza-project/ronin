@@ -657,9 +657,12 @@ fn tidy(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `data` to `to` through its own synced temporary file and a
-/// rename.
-pub(super) fn write_atomic(dir: &Path, to: &Path, data: &[u8]) -> io::Result<()> {
+/// Writes `data` to `to` in `dir` through its own synced temporary file and
+/// a rename, and syncs `dir`.
+///
+/// # Errors
+/// When any of these steps fails; `to` then holds its old or its new content.
+pub fn write_atomic(dir: &Path, to: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = OsString::from(to);
     tmp.push(".tmp");
     let mut file = fs::File::create(&tmp)?;
@@ -774,5 +777,71 @@ impl RaftStateMachine<TypeConfig> for Machine {
             meta,
             snapshot: Box::new(ArchiveBuf::from(data)),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // test-only
+
+    use kiyome_core::Env;
+    use kiyome_raft::openraft::CommittedLeaderId;
+    use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
+
+    use super::*;
+    use crate::events::BUFFER_FRAMES;
+    use crate::{Leader, LeaderConfig};
+
+    // req: RFT-003 (raft safety Q11: a build that began before an install and
+    // is stored after it does not replace the installed, newer snapshot)
+    #[test]
+    fn an_older_build_does_not_replace_a_newer_install() {
+        let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
+        let env = Env::new(
+            clock.clone(),
+            Arc::new(SeededRng::new(1)),
+            Arc::new(SeqIdGen::default()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let machine = Machine::open(
+            dir.path().to_path_buf(),
+            1,
+            StateStore::new(),
+            Waiters::default(),
+            LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock),
+            watch::channel(None).1,
+            Arc::new(EventBroker::new(BUFFER_FRAMES)),
+        )
+        .unwrap();
+        let build = |mut machine: Machine| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            rt.block_on(machine.build_snapshot()).unwrap()
+        };
+        let archive = build(machine.clone()).snapshot.into_inner();
+        let newer = SnapshotMeta {
+            last_log_id: Some(LogId::new(CommittedLeaderId::new(1, 9), 5)),
+            last_membership: StoredMembership::default(),
+            snapshot_id: "0-9-1".into(),
+        };
+
+        // The build waits for the files with its state and number taken.
+        let files = lock(&machine.files);
+        let started = lock(&machine.inner).next_snapshot;
+        let older = std::thread::spawn({
+            let machine = machine.clone();
+            move || build(machine)
+        });
+        while lock(&machine.inner).next_snapshot == started {
+            std::thread::yield_now();
+        }
+        let n = machine.install(&newer, &archive, Limits::DEFAULT).unwrap();
+        fs::write(path(&files, n, "snap"), &archive).unwrap();
+        fs::write(path(&files, n, "json"), serde_json::to_vec(&newer).unwrap()).unwrap();
+        drop(files);
+        assert_eq!(older.join().unwrap().meta.last_log_id, None);
+        assert_eq!(pairs(dir.path()).unwrap(), [n - 1, n], "both are stored");
+        assert_eq!(machine.newest().unwrap().unwrap().0, newer);
     }
 }

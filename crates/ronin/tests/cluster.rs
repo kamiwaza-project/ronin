@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kiyome_raft::log_store::RedbLogStore;
 use kiyome_raft::openraft::BasicNode;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
@@ -24,6 +25,7 @@ use ronin_cli::AgentArgs;
 use ronin_gossip::{GossipConfig, MemberStatus, SerfMember, ServerPool, ServerTags, raft_id};
 use ronin_http::raft::Check;
 use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
+use ronin_server::raft::TypeConfig;
 use ronin_structs::autopilot::AutopilotConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -1210,6 +1212,7 @@ async fn a_group_file_of_a_crashed_bootstrap_stops_no_other() {
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let server = dirs[0].path().join("server");
     std::fs::create_dir(&server).unwrap();
+    drop(RedbLogStore::<TypeConfig>::open(server.join("raft.db")).unwrap());
     std::fs::write(server.join("raft-group"), format!("{:032x}\n", 7)).unwrap();
     std::fs::write(server.join("node-id"), Uuid::max().to_string()).unwrap();
     let agents = three_in(&dirs).await;
@@ -2936,8 +2939,9 @@ async fn replace(
 
 // req: RFT-002 (a crashed follower the leader has replicated to comes back
 // with an empty data directory at its address: it does not answer for the old
-// ID, whose log would seem to have shrunk, which stops openraft's leader; the
-// leader goes on in its term, and the group ends with three voters)
+// ID, whose log would seem to have shrunk, which panics a debug build's
+// leader; the leader goes on in its term, and the group ends with three
+// voters)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_replaced_at_its_address_leaves_the_leader_running() {
     let (_dirs, mut agents) = three().await;

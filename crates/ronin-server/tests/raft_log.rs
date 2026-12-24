@@ -1730,6 +1730,18 @@ async fn a_purged_log_without_its_snapshot_is_refused_clearly() {
     );
 }
 
+/// Asserts that `s`, stopped, does not open again for want of its log, nor
+/// the time after.
+async fn assert_lost(s: &Server) {
+    let db = s.dir.join("server/raft.db");
+    for _ in 0..2 {
+        let why = s.refused().await;
+        assert!(matches!(&why, OpenError::LostLog(p) if *p == db), "{why:?}");
+        let missing = format!("{} is missing or empty", db.display());
+        assert!(why.to_string().starts_with(&missing), "{why}");
+    }
+}
+
 // req: RFT-002 (a server whose raft.db is gone forgot its vote: it does not
 // start from its snapshot, which may name it the only voter; one that has a
 // vote only crashed before its first purge, and starts)
@@ -1744,11 +1756,14 @@ async fn a_snapshot_without_its_log_is_refused() {
     s.stop().await;
     let db = dir.path().join("server/raft.db");
     std::fs::remove_file(&db).unwrap();
-    let why = s.refused().await.to_string();
-    assert!(
-        why.starts_with(&format!("{} holds no vote and no log", db.display())),
-        "{why}"
-    );
+    assert_lost(&s).await;
+    // The snapshot alone tells it too, also beside an empty raft.db.
+    let group = std::fs::read(group_file(dir.path())).unwrap();
+    std::fs::remove_file(group_file(dir.path())).unwrap();
+    assert_lost(&s).await;
+    std::fs::write(group_file(dir.path()), &group).unwrap();
+    assert_lost(&s).await;
+    assert_eq!(std::fs::read(group_file(dir.path())).unwrap(), group);
 
     let mut store = RedbLogStore::<TypeConfig>::open(&db).unwrap();
     store.save_vote(&Vote::new(1, 1)).await.unwrap();
@@ -1757,27 +1772,78 @@ async fn a_snapshot_without_its_log_is_refused() {
     assert!(s.index() > 0, "it starts from its snapshot");
 }
 
-// req: RFT-002 (raft safety Q1: a group file counts only with an
-// initialized log: a bootstrapper that lost its log founds another group,
-// and one that crashed before it initialized its group knows none)
+// req: RFT-002 (raft safety Q1: raft.db is there before raft-group is, so
+// without it the server lost its vote and the entries it confirmed, also
+// before its first snapshot)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_file_without_raft_db_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    s.log.write(eval_write("e1")).await.unwrap();
+    s.stop().await;
+    std::fs::remove_file(dir.path().join("server/raft.db")).unwrap();
+    assert_lost(&s).await;
+}
+
+// req: RFT-002 (raft safety Q1: beside a raft.db without a vote or a log the
+// group file is a crashed bootstrap's: a bootstrapper founds another group;
+// any other server knows none, and still knows none once it voted)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_file_without_its_log_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = single(dir.path()).await;
-    let lost = s.log.group().get().unwrap();
+    let old = s.log.group().get().unwrap();
     s.stop().await;
-    std::fs::remove_file(dir.path().join("server/raft.db")).unwrap();
+    let db = dir.path().join("server/raft.db");
+    std::fs::remove_file(&db).unwrap();
+    drop(RedbLogStore::<TypeConfig>::open(&db).unwrap());
     s.reopen().await;
     let new = s.log.group().get().unwrap();
-    assert_ne!(new, lost);
+    assert_ne!(new, old);
     stored(dir.path(), &new).await;
 
     let dir = tempfile::tempdir().unwrap();
     let mut s = Server::start(2, dir.path(), default_policy()).await;
     s.log.found_group().unwrap();
     s.reopen().await;
-    assert!(group_file(dir.path()).exists());
     assert_eq!(s.log.group().get(), None);
+    let voted = vote_as((&s.addr, 2), None, Vote::new(1, 9)).await.unwrap();
+    assert!(voted.vote_granted, "{voted:?}");
+    s.reopen().await;
+    assert_eq!(s.log.group().get(), None, "a stored vote revives no ID");
+    assert!(!group_file(dir.path()).exists());
+
+    // One that cannot be deleted stops the start: it would count later.
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    std::fs::create_dir(group_file(dir.path())).unwrap();
+    let stays = s.refused().await;
+    assert!(matches!(stays, OpenError::Io(_)), "{stays:?}");
+}
+
+// req: RFT-003, FSM-2 (raft safety Q11: a snapshot that reads but cannot be
+// stored, as on a full disk, replaces the state in memory and halts the
+// server; it starts again from its old state)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_that_cannot_be_stored_leaves_the_old_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(2, dir.path(), default_policy()).await;
+    let write = encode(&eval_write("e1"), 0, None).unwrap();
+    commit_as(&s, vec![first_entry()], 1, write).await;
+    let old = s.bytes();
+    let snapshots = dir.path().join("server/snapshots");
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    std::fs::write(&snapshots, b"x").unwrap();
+    install_as(&s.addr, captured()).await.unwrap_err();
+    assert!(s.log.reader().snapshot().eval("e1").is_none(), "replaced");
+    let halted = tokio::time::timeout(WAIT, s.log.halted()).await.unwrap();
+    assert!(halted.contains("snapshot"), "{halted}");
+
+    s.stop().await;
+    std::fs::remove_file(&snapshots).unwrap();
+    s.reopen().await;
+    assert!(s.bytes() == old, "the old state");
+    install_as(&s.addr, captured()).await.unwrap();
 }
 
 // req: RFT-003 (the state and its index survive a restart)
