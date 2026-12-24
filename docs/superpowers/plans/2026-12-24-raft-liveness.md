@@ -21,7 +21,8 @@
 - a long snapshot transfer costs no election and does not start over for ever; a long install on a voter costs at most one (Q1);
 - one dropped exchange or a short stall costs no election;
 - an HTTP write that waits on a leader without a majority is answered, not held for ever;
-- no entry is proposed that the peers cannot take.
+- no entry is proposed that the peers cannot take;
+- a forwarded write is applied only by the leader it was meant for.
 
 **Architecture:**
 - **kiyome-crates v0.11.0 brings the shared parts:** a heartbeat before each snapshot chunk, pauses between failed exchanges, a pool that sees early refusals, and a header deadline. ronin pins it and sets the timers.
@@ -56,6 +57,10 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - `MAX_ENTRY = 16 MiB` of encoded entry, the size of `MAX_VALUE`. It needs a link of about 450 Mbit/s. A larger write fails before it is proposed: `the write is too large for the Raft log (<n> bytes, at most 16777216)`, a 500 (provisional).
   - Limit, documented: on a slower link an entry between what 300 ms carry and `MAX_ENTRY` still blocks the group.
 - **Q6. A joiner and two groups.** A fresh server that voted for another group's leader can answer ours with a higher vote and make it step down once. Accepted: it costs one election per fresh server, and once it knows a group ID the listener refuses the other group. Refusing the answer instead would leave a server whose stray leader is gone out of the group for ever. Task 5 pins "at most one".
+
+- **Q7. Who a forwarded request is for** (added 2026-12-24). A follower forwards to the address of the leader it last knew. A leader that lost its data directory and was started again with `-bootstrap-expect=1` leads a new group at that address at once, and until the followers elect another leader it would acknowledge their writes and lose them.
+  - `HttpRequest` carries the leader's Raft node ID and the sender's group ID (`None` while it knows none). A server answers only when the node ID is its own and the groups are equal or one is unknown. Otherwise it applies nothing and answers 500 `No cluster leader`.
+  - Both fields are ronin-internal (ADR-0017). Servers from before and after this change cannot forward to each other; since kiyome-raft 0.10 such a group is upgraded by restarting all its servers together anyway.
 
 ## Review Focus
 
@@ -188,5 +193,24 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - [ ] **Step 3: Implement.** Check the size on the encoded entry, before a waiter is registered. The heartbeat task ends with the log and does nothing on a server that does not lead.
 - [ ] **Step 4: Measure** an idle group of three for 30 s (heartbeat interval, largest contact age: under 200 ms) and the failover (10 runs: under 4 s). Compare with the numbers in Task 2's report.
 - [ ] **Step 5: Docs.** `rpc.md` "Timeouts": the two timers, the new election wait, the entry limit and the link speed it needs.
-- [ ] **Step 6: Gates, 5× cluster run, mutants.** Set this plan's Status line to done, with the R2e list.
+- [ ] **Step 6: Gates, 5× cluster run, mutants.**
 - [ ] **Step 7: Commit.** `fix(raft): give a large entry time to cross the link`, `fix(raft): refuse an entry the peers cannot take`
+
+### Task 7: Forwarded requests name their leader
+
+**Files:**
+- Modify: `crates/ronin-rpc/src/lib.rs` (`HttpRequest`), `crates/ronin-http/src/forward.rs` (`Forwarder::leader`, where the request is built), `crates/ronin/src/rpc.rs` (`Methods`, `PoolForwarder`)
+- Modify: `docs/protocol/rpc.md`, `docs/protocol/http-api.md`
+- Test: `crates/ronin/tests/cluster_ops.rs`, unit tests in `rpc.rs`
+
+**Interfaces:**
+- Produces: `HttpRequest { leader: u64, group: Option<[u8; GROUP_LEN]>, .. }`, set in `PoolForwarder::forward` from the same metrics the address comes from.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `a_new_group_at_the_leaders_address_takes_no_forwarded_write`: three servers; the leader crashes, its data directory is emptied, and it starts on the same ports with `-bootstrap-expect=1` before the followers elect. Every write a follower acknowledged from the crash on is in the state of the two others afterwards; the new group holds none of them.
+  - `a_request_for_another_leader_is_refused`, a table on `Methods`: another node ID; another group; a group unknown on one side, which is served; both right, which is served. Refused is a 500 `No cluster leader`, and nothing is applied.
+- [ ] **Step 2: Run them.** Expected: both fail; put the number of lost writes into the report. The first must not depend on who wins a race: say in the report what guarantees that the new group leads before the followers' election, or make the followers unable to elect until then.
+- [ ] **Step 3: Implement.** The check comes before the request is decoded further or spawned. Reads are checked too.
+- [ ] **Step 4: Docs.** `rpc.md` §1 (`Ronin.Http`), the Forwarding bullet of `http-api.md`.
+- [ ] **Step 5: Gates, 5× cluster run, mutants.** Set this plan's Status line to done, with the R2e list.
+- [ ] **Step 6: Commit.** `fix(rpc): a forwarded request names the leader it is for`
