@@ -4,7 +4,9 @@
 //! On a server that does not lead, [`forward`] hands a request to the
 //! leader through the [`Forwarder`] when all of these hold:
 //!
-//! - it is under `/v1/`;
+//! - a route takes its path and method: [`forward`] sits on the routes, so
+//!   an unknown path, a refused method and a redirect are answered here and
+//!   at once (recorded: `fixtures/api/probes/no-leader-paths.json`);
 //! - it is no stale read: a `GET` or `HEAD` with `stale` present and no Go
 //!   false (`?stale` alone is a stale read); a stale write is forwarded;
 //! - it is none of `/v1/agent/*`, `/v1/status/*`, `/v1/event/stream`,
@@ -23,9 +25,9 @@
 //!
 //! The leader answers it with [`Local::answer`]. The request travels
 //! without `Host`, `Connection` and `Accept-Encoding`, the answer comes
-//! back whole and is compressed here as the client asks. Header values that
-//! are no UTF-8 are dropped on the way. A request or an answer over
-//! [`MAX_VALUE`] is the 500 [`ERR_TOO_LARGE`].
+//! back whole and passes this server's own conventions, which compress it as
+//! the client asks. Header values that are no UTF-8 are dropped on the way.
+//! A request or an answer over [`MAX_VALUE`] is the 500 [`ERR_TOO_LARGE`].
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -36,9 +38,7 @@ use axum::response::{IntoResponse as _, Response};
 use ronin_rpc::{ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE};
 use tower::ServiceExt as _;
 
-use crate::conventions::{
-    HEADER_PROTOCOL, accepted_coding, compress_answer, protocol_value, query_value,
-};
+use crate::conventions::query_value;
 use crate::job_routes::ERR_NO_LEADER;
 use crate::query::go_bool;
 use crate::response::ApiError;
@@ -110,13 +110,8 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
     if !needs_leader && !LEADER_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
     }
-    let coding = accepted_coding(request.headers());
     if !leader_known(&api).await {
-        let mut response = ApiError::Refused(ERR_NO_LEADER.to_owned()).into_response();
-        response
-            .headers_mut()
-            .insert(HEADER_PROTOCOL, protocol_value(request.version()));
-        return compress_answer(coding, response).await;
+        return ApiError::Refused(ERR_NO_LEADER.to_owned()).into_response();
     }
     let marked = request.extensions().get::<Forwarded>().is_some();
     if !needs_leader || marked || forwarder.leader().is_none() {
@@ -130,8 +125,7 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
         }),
         None => Err(ERR_TOO_LARGE.to_owned()),
     };
-    let response = answer.map_or_else(|e| ApiError::Refused(e).into_response(), incoming);
-    compress_answer(coding, response).await
+    answer.map_or_else(|e| ApiError::Refused(e).into_response(), incoming)
 }
 
 /// `request` as it is forwarded; `None` when its body is over

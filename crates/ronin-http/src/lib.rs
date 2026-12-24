@@ -58,6 +58,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::Path;
+use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use kiyome_core::{Clock, IdGen, Rng};
 use ronin_rpc::{HttpRequest, HttpResponse};
@@ -468,12 +469,9 @@ pub fn router(api: Api) -> Router {
         .route("/v1/event/stream", axum::routing::any(events::stream))
         .fallback_service(routes(api.clone()))
         .layer(axum::middleware::from_fn(conventions::without_allow))
-        .with_state(api.clone());
-    // A job ID's `/` is encoded before any route matches (plan Q136); a
-    // request the leader answers is forwarded as it came.
-    Router::new()
-        .fallback_service(routes.map_request(job_paths::encode_job_id))
-        .layer(axum::middleware::from_fn_with_state(api, forward::forward))
+        .with_state(api);
+    // A job ID's `/` is encoded before any route matches (plan Q136).
+    Router::new().fallback_service(routes.map_request(job_paths::encode_job_id))
 }
 
 /// The operator, agent and system routes (plan H15, H16, H20).
@@ -487,10 +485,7 @@ fn operator_and_agent_routes() -> Router<Api> {
         )
         .route(
             "/v1/operator/autopilot/configuration",
-            get(autopilot::configuration)
-                .put(autopilot::set_configuration)
-                .post(conventions::invalid_method_not_found)
-                .delete(conventions::invalid_method_not_found),
+            get(autopilot::configuration).put(autopilot::set_configuration),
         )
         .route("/v1/operator/autopilot/health", get(autopilot::health))
         .route("/v1/metrics", get(metrics::metrics))
@@ -500,16 +495,10 @@ fn operator_and_agent_routes() -> Router<Api> {
                 .put(snapshot::restore)
                 .post(snapshot::restore),
         )
-        .route(
-            "/v1/operator/raft/configuration",
-            get(raft::configuration).put(conventions::bare_method_not_allowed),
-        )
+        .route("/v1/operator/raft/configuration", get(raft::configuration))
         .route(
             "/v1/operator/raft/peer",
-            axum::routing::delete(raft::remove_peer)
-                .get(conventions::invalid_method_not_found)
-                .post(conventions::invalid_method_not_found)
-                .put(conventions::invalid_method_not_found),
+            axum::routing::delete(raft::remove_peer),
         )
         .route(
             "/v1/operator/raft/transfer-leadership",
@@ -547,10 +536,46 @@ fn operator_and_agent_routes() -> Router<Api> {
         )
 }
 
-/// The variables routes, every answer marked as
-/// [`variables::vary_both`] says, those of [`bounded`] too.
-fn variable_routes(api: &Api) -> Router<Api> {
+/// The methods some operator routes refuse in their own way (plan Q103,
+/// Q104). Like every refused method they need no leader.
+fn refused_operator_methods() -> Router<Api> {
     Router::new()
+        .route(
+            "/v1/operator/autopilot/configuration",
+            post(conventions::invalid_method_not_found)
+                .delete(conventions::invalid_method_not_found),
+        )
+        .route(
+            "/v1/operator/raft/configuration",
+            put(conventions::bare_method_not_allowed),
+        )
+        .route(
+            "/v1/operator/raft/peer",
+            get(conventions::invalid_method_not_found)
+                .post(conventions::invalid_method_not_found)
+                .put(conventions::invalid_method_not_found),
+        )
+}
+
+/// `routes` behind [`forward`] and, inside it, [`bounded`]. A method a path
+/// does not take is refused outside both: its fallback is set after them.
+fn handled(routes: Router<Api>, api: &Api) -> Router<Api> {
+    routes
+        .route_layer(axum::middleware::from_fn_with_state(
+            api.clone(),
+            bounded::bounded,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            api.clone(),
+            forward::forward,
+        ))
+        .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
+}
+
+/// The variables routes, every answer marked as
+/// [`variables::vary_both`] says, those of [`handled`] too.
+fn variable_routes(api: &Api) -> Router<Api> {
+    let routes = Router::new()
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))
         .route(
@@ -558,12 +583,8 @@ fn variable_routes(api: &Api) -> Router<Api> {
             get(variables::read)
                 .put(variables::put)
                 .delete(variables::delete),
-        )
-        .route_layer(axum::middleware::from_fn_with_state(
-            api.clone(),
-            bounded::bounded,
-        ))
-        .layer(axum::middleware::map_response(variables::vary_both))
+        );
+    handled(routes, api).layer(axum::middleware::map_response(variables::vary_both))
 }
 
 /// The `<prefix>/` reads of the ID "" and the deployment reads (plan
@@ -732,16 +753,12 @@ fn routes(api: Api) -> Router {
             post(job_routes::validate).put(job_routes::validate),
         )
         .merge(slash_and_deployment_routes())
-        .merge(operator_and_agent_routes())
-        // Inside the conventions, so its 500 follows them too.
-        .route_layer(axum::middleware::from_fn_with_state(
-            api.clone(),
-            bounded::bounded,
-        ));
+        .merge(operator_and_agent_routes());
     // In this order: the fallback of the router merged last stays, and that
     // of the variables routes is marked as theirs.
     variable_routes(&api)
-        .merge(others)
+        .merge(handled(others, &api))
+        .merge(refused_operator_methods())
         .layer(axum::middleware::from_fn(conventions::pretty))
         .route_layer(axum::middleware::from_fn(conventions::protocol_and_methods))
         .layer(axum::middleware::from_fn(conventions::compress))

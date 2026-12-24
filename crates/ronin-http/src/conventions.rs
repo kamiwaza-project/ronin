@@ -412,6 +412,9 @@ pub async fn protocol_and_methods(request: Request, next: Next) -> Response {
             response
         }
     };
-    response.headers_mut().insert(HEADER_PROTOCOL, protocol);
+    // The bare 405 does not name it (recorded `noleader-raft-configuration-put`).
+    if response.extensions().get::<Deliberate>().is_none() {
+        response.headers_mut().insert(HEADER_PROTOCOL, protocol);
+    }
     response
 }

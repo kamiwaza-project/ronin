@@ -918,8 +918,8 @@ fn vary_lines(r: &Response) -> Vec<&str> {
 // Accept-Encoding` and then `Vary: Origin`, compressed as any other; the
 // `//` redirect only `Vary: Accept-Encoding`; recorded `variables.json`,
 // `events.json`; plan Q135; the `DELETE /v1/vars` 405 recorded
-// `list-delete`, H23 Task 114; the `POST /v1/var/x` 405 provisional: no
-// recording shows it)
+// `list-delete`, H23 Task 114; the `POST /v1/var/x` 405 is ronin's own:
+// 2.0.7 seems to take it as a write, `no-leader-paths.json`)
 #[tokio::test]
 async fn variables_answer_both_vary_values() {
     let (api, _log) = common::writable_api_with_pools();
@@ -933,7 +933,7 @@ async fn variables_answer_both_vary_values() {
         ("PUT", "/v1/var/x?cas=1", r#"{"Items": {"a": "c"}}"#, 409),
         ("DELETE", "/v1/var/x", "", 204),
         ("DELETE", "/v1/vars", "", 405),
-        // Provisional: no recording has a POST to a variable.
+        // ronin's own: 2.0.7 answers the 400 `Request body is empty`.
         ("POST", "/v1/var/x", "", 405),
     ] {
         let r = gzipped(&api, method, uri, body).await;

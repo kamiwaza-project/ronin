@@ -133,7 +133,7 @@ async fn local_routes_are_never_forwarded() {
     assert_ne!(text(r).await, "forwarded");
     assert_eq!(forwarded(&f), 0);
     // Not under them: forwarded.
-    let r = get(api_with(&f), "/v1/agents").await;
+    let r = get(api_with(&f), "/v1/operator/raft/configuration").await;
     assert_eq!(text(r).await, "forwarded");
 }
 
@@ -371,12 +371,94 @@ async fn a_stale_read_without_a_leader_is_answered() {
     assert!(f.seen.lock().unwrap().is_empty());
 }
 
+// req: API-003, API-004, WIRE-004 (an unknown path, a redirect and a refused
+// method are answered at once and here, with and without a leader, as
+// recorded: `no-leader-paths.json`; what only a leader answers still waits)
+#[tokio::test(start_paused = true)]
+async fn paths_no_route_serves_do_not_wait() {
+    let recorded: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/api/probes/no-leader-paths.json"
+    ))
+    .unwrap();
+    for want in recorded["exchanges"].as_array().unwrap() {
+        let name = want["name"].as_str().unwrap();
+        // Forwarded; and a method ronin refuses but 2.0.7 does not (http-api.md,
+        // Variables, `Vary`).
+        if name == "follower-job-slash" || name.ends_with("-refused-var") {
+            continue;
+        }
+        let (f, api) = leaderless();
+        if name.starts_with("follower-") {
+            *f.leader.lock().unwrap() = Some("10.0.0.1:4647".into());
+        }
+        let mut request = Request::builder()
+            .method(want["request"]["method"].as_str().unwrap())
+            .uri(want["request"]["path"].as_str().unwrap());
+        if let Some(coding) = want["request"]["headers"]["Accept-Encoding"].as_str() {
+            request = request.header("accept-encoding", coding);
+        }
+        let started = tokio::time::Instant::now();
+        let r = router(api)
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        let at_once = want["elapsed_ms"].as_u64().unwrap() < 1000;
+        assert_eq!(took < Duration::from_secs(1), at_once, "{name}: {took:?}");
+        assert!(f.seen.lock().unwrap().is_empty(), "{name}");
+        assert_eq!(r.status().as_u16(), want["status"], "{name}");
+        for header in [
+            "Allow",
+            "Content-Encoding",
+            "Content-Type",
+            "Location",
+            "Vary",
+            "X-Nomad-Index",
+            "X-Nomad-Protocol",
+        ] {
+            let got: Vec<_> = r.headers().get_all(header).iter().collect();
+            let got = got.iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>();
+            let want = want["headers"][header].as_str().unwrap_or_default();
+            assert_eq!(got.join(", "), want, "{name}: {header}");
+        }
+        let gzip = r.headers().contains_key("content-encoding");
+        let mut body = bytes(r).await;
+        if gzip {
+            let packed = std::mem::take(&mut body);
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut body)
+                .unwrap();
+        }
+        // The HTTP server drops the body of a HEAD answer.
+        if want["request"]["method"] != "HEAD" {
+            assert_eq!(String::from_utf8(body).unwrap(), want["body"], "{name}");
+        }
+    }
+}
+
+// req: API-004, WIRE-004 (a variables answer carries both `Vary` lines once,
+// also the leader's and the 500 without one)
+#[tokio::test(start_paused = true)]
+async fn a_variables_answer_keeps_its_vary_on_a_follower() {
+    let mut answer = ok(b"[]");
+    for value in ["Accept-Encoding", "Origin"] {
+        answer.headers.push(("vary".into(), value.into()));
+    }
+    let f = leader_answers(Ok(answer));
+    for (api, status) in [(api_with(&f), 200), (leaderless().1, 500)] {
+        let r = get(api, "/v1/vars").await;
+        assert_eq!(r.status(), status);
+        let vary: Vec<_> = r.headers().get_all("vary").iter().collect();
+        assert_eq!(vary, ["Accept-Encoding", "Origin"], "{status}");
+    }
+}
+
 // req: WIRE-004 (the forwarded request keeps method, path, query, body and
 // headers but Host, Connection and Accept-Encoding, and carries no mark; the
-// answer is compressed here as the client asks)
+// answer, which the leader formatted, is compressed here as the client asks)
 #[tokio::test]
 async fn what_is_forwarded_and_what_comes_back() {
-    let f = leader_answers(Ok(ok(b"{\"a\":1}")));
+    let pretty = "{\n    \"a\": 1\n}\n";
+    let f = leader_answers(Ok(ok(pretty.as_bytes())));
     let r = router(api_with(&f))
         .oneshot(
             Request::put("/v1/job/x/plan?pretty=1")
@@ -398,7 +480,7 @@ async fn what_is_forwarded_and_what_comes_back() {
         &mut plain,
     )
     .unwrap();
-    assert_eq!(plain, "{\"a\":1}");
+    assert_eq!(plain, pretty);
     let seen = f.seen.lock().unwrap();
     assert_eq!(seen[0].method, "PUT");
     assert_eq!(seen[0].path_and_query, "/v1/job/x/plan?pretty=1");
