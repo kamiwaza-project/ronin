@@ -767,9 +767,18 @@ async fn slow_installer(
 
 // req: RFT-002, RFT-003 (raft liveness Q1, an accepted limit: a voter whose
 // install takes longer than any wait before an election may call one once it
-// is done, but only one: the group settles, and the snapshot is sent once)
+// is done. Without entries after the snapshot it wins it. With some it cannot,
+// but its higher term makes the leader step down, which costs a second one.
+// Then the group settles, and the snapshot is sent once)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_long_install_costs_at_most_one_election() {
+async fn a_long_install_costs_at_most_two_elections() {
+    tokio::join!(long_install(0, 1), long_install(3, 2));
+}
+
+/// Lets a voter that lags behind the purged log install the snapshot for
+/// longer than any wait before an election, with `later` entries written
+/// after the snapshot; asserts at most `most` elections.
+async fn long_install(later: usize, most: u64) {
     let dirs = dirs();
     let [one, two] = two_voters(&dirs).await;
     let three = Small::start(3, dirs[2].path(), "127.0.0.1:0").await;
@@ -787,7 +796,11 @@ async fn a_long_install_costs_at_most_one_election() {
         .await
         .unwrap();
     three.stop().await;
-    let last = one.write_and_purge("b").await;
+    let mut last = one.write_and_purge("b").await;
+    for i in 0..later {
+        let write = eval_write(&format!("later{i}"));
+        (last, _) = one.log.write(write).await.unwrap();
+    }
     chunks.lock().unwrap().clear();
     let before = seen(&[one.raft()])[0];
 
@@ -812,11 +825,10 @@ async fn a_long_install_costs_at_most_one_election() {
     // Longer than any wait before a further election.
     tokio::time::sleep(install).await;
     assert_eq!(seen(&all), settled);
-    // At most the voter's own election: the others have no entry it lacks,
-    // and the leader votes for it, since its heartbeats renew the lease of
-    // its followers but not its own.
+    // The leader votes for a voter that lacks none of its entries, since its
+    // heartbeats renew the lease of its followers but not its own.
     let elections = settled[0].0 - before.0;
-    assert!(elections <= 1, "{before:?} to {settled:?}");
+    assert!(elections <= most, "{before:?} to {settled:?}");
     assert!(state.snapshot().eval("b0").is_some());
     assert_one_transfer(&chunks);
 }

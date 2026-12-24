@@ -36,8 +36,10 @@
 //!   Measured 2026-12-24 (release build, dev VM): 3.3 to 3.8 s for a 100 MB
 //!   archive of a million evaluations, far beyond the election timeout.
 //!   Nothing resets a voter's election timer meanwhile, so an install longer
-//!   than 1.5 to 2.1 s may cost an election once it is done; a learner calls none
-//!   (raft liveness plan Q1; the remedy comes with R2e).
+//!   than 1.5 to 2.1 s may cost an election once it is done, and a second one
+//!   when entries came after the snapshot (more with five voters: `rpc.md`
+//!   §1); a learner calls none (raft liveness plan Q1; the remedy comes with
+//!   R2e).
 //! - **Restore (plan Q5).** Only with a single voter. It installs the
 //!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
 //!   of it at once, so a restart starts from it, and then writes what the
