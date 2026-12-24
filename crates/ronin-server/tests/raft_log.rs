@@ -36,7 +36,7 @@ use ronin_server::{
 };
 use ronin_structs::{
     DriverInfo, Evaluation, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
-    NodeResources, Resources, Task, TaskGroup,
+    NodeResources, PeriodicConfig, Resources, Task, TaskGroup,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -743,6 +743,78 @@ async fn an_evaluation_write_that_is_too_large_is_dropped() {
     write(String::new()).await.expect("answered").unwrap();
     let state = l.s.log.reader().snapshot();
     assert_eq!(state.eval("e1").unwrap().status, "complete");
+}
+
+// req: RFT-002, STS-4 (raft liveness Q5: periodic jobs due at the same minute
+// that are over the limit together are all launched; the log goes on)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn launches_over_the_limit_together_are_all_written() {
+    let l = leading().await;
+    let ids: Vec<String> = (0..9).map(|i| format!("p{i}")).collect();
+    for id in &ids {
+        let Write::Register { mut job, .. } = wide_job(id, 1) else {
+            panic!("not a job");
+        };
+        job.r#type = "batch".into();
+        job.meta = Some(IndexMap::from([("m".to_owned(), "m".repeat(1 << 20))]));
+        job.periodic = Some(Box::new(PeriodicConfig {
+            enabled: true,
+            // Once a year, 200 s after the clock's start.
+            spec: "20 8 15 1 *".into(),
+            spec_type: "cron".into(),
+            ..Default::default()
+        }));
+        let write = Write::Register {
+            job,
+            eval_id: None,
+            submission: Submission::Discarded,
+        };
+        l.s.log.write(write).await.unwrap();
+    }
+    l.s.clock.advance(Duration::from_secs(300));
+    let state = || l.s.log.reader().snapshot();
+    let children = |s: &ronin_state::Snapshot| -> Vec<String> {
+        let launched = s.jobs().filter(|j| !j.parent_id.is_empty());
+        launched.map(|j| j.parent_id.clone()).collect()
+    };
+    until("every job is launched", || {
+        assert!(!l.outbox.is_finished(), "the log halted");
+        children(&state()).len() == ids.len()
+    })
+    .await;
+    assert_eq!(children(&state()), ids);
+    assert_eq!(state().evals().count(), ids.len());
+    l.s.log.write(eval_write("later")).await.unwrap();
+}
+
+// req: RFT-002, STS-4 (raft liveness Q5: a collection over the limit is
+// written in parts; the log goes on)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collection_over_the_limit_is_written_in_parts() {
+    let l = leading().await;
+    // Long IDs: as many bytes as some 330,000 evaluations have.
+    let pad = "x".repeat(800);
+    let evals: Vec<_> = (0..25_000)
+        .map(|i| {
+            Arc::new(Evaluation {
+                status: "complete".into(),
+                ..eval(&format!("{i:05}{pad}"))
+            })
+        })
+        .collect();
+    for some in evals.chunks(5_000) {
+        let write = Write::Evaluations(some.to_vec());
+        l.s.log.write(write).await.unwrap();
+    }
+    let state = || l.s.log.reader().snapshot();
+    assert_eq!(state().evals().count(), evals.len());
+    assert!(l.s.handle.with(|leader| leader.force_gc(&state())));
+    until("everything is deleted", || {
+        assert!(!l.outbox.is_finished(), "the log halted");
+        state().evals().count() == 0
+    })
+    .await;
+    l.s.log.write(eval_write("later")).await.unwrap();
 }
 
 // req: FSM-2, RFT-002 (raft liveness Q5: any other outbox write over the

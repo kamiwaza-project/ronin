@@ -14,6 +14,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use kiyome_core::{Clock, Env};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
+use ronin_server::commit::Write;
 use ronin_server::gc::plan;
 use ronin_server::{CoreGc, GcConfig, GcPlan, JobTarget, Leader, LeaderConfig, Target};
 use ronin_state::{Snapshot, StateStore};
@@ -101,7 +102,10 @@ struct World {
 
 impl World {
     fn state(self) -> Snapshot {
-        let mut store = StateStore::new();
+        self.write(&mut StateStore::new())
+    }
+
+    fn write(self, store: &mut StateStore) -> Snapshot {
         let mut txn = store.txn(10).unwrap();
         for (i, mut e) in self.evals.into_iter().enumerate() {
             if e.create_index == 0 {
@@ -769,4 +773,60 @@ fn gc_parts_follow_the_recorded_order() {
         ],
         "allocations alone make the first part"
     );
+}
+
+// req: STS-4 (raft liveness Q5: a large collection is written in several
+// entries. Whichever of them is the last one written, no allocation has lost
+// its evaluation while its job is there, and the next pass takes the rest)
+#[test]
+fn a_part_of_a_collection_leaves_nothing_behind() {
+    // Over two entries of allocations.
+    let count = 20_001;
+    let ended = || ago(5 * HOUR);
+    let world = World {
+        jobs: vec![job("live", "service", "running"), job("j", "batch", "dead")],
+        evals: (0..count)
+            .map(|i| eval(&format!("e{i:05}"), "live", "service", "complete", ended()))
+            .chain([
+                eval("e-dead", "j", "batch", "complete", ended()),
+                eval("e-live", "live", "service", "complete", ended()),
+            ])
+            .collect(),
+        // Not in the order of their evaluations.
+        allocs: (0..count)
+            .map(|i| {
+                let of = format!("e{:05}", count - 1 - i);
+                alloc(&format!("a{i:05}"), &of, "live", "complete", ended())
+            })
+            .chain([
+                alloc("a-dead", "e-dead", "j", "complete", ended()),
+                alloc("a-live", "e-live", "live", "running", ended()),
+            ])
+            .collect(),
+        deployments: vec![deployment("d", "j", "failed", 1, ended())],
+        nodes: vec![node("n2", "down", 1)],
+    };
+    let mut store = StateStore::new();
+    world.write(&mut store);
+    let found = |state: &Snapshot| plan(state, &GcConfig::default(), now(), true, true, true);
+    let parts = found(&store.reader().snapshot()).parts();
+    assert_eq!(parts.len(), 8);
+    for part in parts {
+        let targets = part.evals.len() + part.allocs.len();
+        assert!(targets <= 20_000, "{targets}");
+        let index = store.reader().snapshot().index() + 1;
+        let mut txn = store.txn(index).unwrap();
+        ronin_server::commit::apply(&mut txn, Write::Gc(part), 0).unwrap();
+        let state = txn.commit();
+        let lost = |a: &&Arc<Allocation>| state.eval(&a.eval_id).is_none();
+        assert_eq!(state.allocs().find(lost), None);
+        // What a new leader finds: all that is left but the live job's.
+        let left = found(&state);
+        assert_eq!(left.evals.len(), state.evals().count() - 1);
+        assert_eq!(left.allocs.len(), state.allocs().count() - 1);
+        assert_eq!(left.jobs.len(), state.jobs().count() - 1);
+        assert_eq!(left.deployments.len(), state.deployments().count());
+        assert_eq!(left.nodes.len(), state.nodes().count());
+    }
+    assert!(found(&store.reader().snapshot()).is_empty());
 }

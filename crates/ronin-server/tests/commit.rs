@@ -1298,6 +1298,47 @@ mod outbox_parts {
         }
     }
 
+    // req: STS-4 (raft liveness Q5: many launches, cancelled or failed
+    // evaluations go in several writes, in their order)
+    #[test]
+    fn writes_of_splits_what_grows_with_the_cluster() {
+        let evals = |of: &str| -> Vec<_> {
+            let one = |i| Arc::new(eval(&format!("{of}{i}"), "pending", 1));
+            (0..201).map(one).collect()
+        };
+        let launch = |id: &str| Launch {
+            child: Arc::new(Job {
+                id: id.into(),
+                ..job()
+            }),
+            launch_time: jiff::Timestamp::UNIX_EPOCH,
+            forced: false,
+        };
+        let outbox = Outbox {
+            cancel: evals("c"),
+            failed: evals("f"),
+            launches: vec![launch("a"), launch("b")],
+            ..Default::default()
+        };
+        let (cancel, failed) = (outbox.cancel.clone(), outbox.failed.clone());
+        let writes = writes_of(outbox, &SeqIdGen::default());
+        let of = |i: usize| match &writes[i] {
+            Write::Cancel(l) | Write::Failed(l) => l.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!([of(0), of(1), of(2)].concat(), cancel);
+        assert_eq!([of(3), of(4), of(5)].concat(), failed);
+        let launched: Vec<_> = writes[6..]
+            .iter()
+            .map(|w| match w {
+                Write::Launches(l) if l.len() == 1 => (l[0].0.child.id.as_str(), &l[0].1),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!([launched[0].0, launched[1].0], ["a", "b"]);
+        assert_ne!(launched[0].1, launched[1].1, "an evaluation each");
+    }
+
     // req: STS-4 (a deployment that ends on its own write refreshes its
     // job's status; other deployment updates leave it; plan Q119)
     #[test]

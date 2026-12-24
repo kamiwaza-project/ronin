@@ -57,9 +57,9 @@
 //! writer deletes it only if it is still at that index, so an object that
 //! changed in between (a job registered again, a node back up) stays.
 //! Deletes are idempotent, so a plan asked for again does no harm. A plan
-//! is written in up to four parts ([`GcPlan::parts`]), as the reference
-//! writes a forced collection (jobs HTTP API plan Q126; the timers'
-//! collections likewise, provisional).
+//! is written in four parts ([`GcPlan::parts`]), as the reference writes a
+//! forced collection (jobs HTTP API plan Q126; the timers' collections
+//! likewise, provisional), and in more when it is large.
 //!
 //! Intervals shorter than [`MIN_INTERVAL`] are raised to it, so a zero
 //! interval does not scan the state in a busy loop.
@@ -83,6 +83,11 @@ const DEPLOYMENT_TERMINAL: [&str; 3] = ["successful", "failed", "cancelled"];
 const JOB_DEAD: &str = "dead";
 const JOB_BATCH: &str = "batch";
 const NODE_DOWN: &str = "down";
+
+/// The most objects of a kind in one part of a collection. 10,000 evaluations
+/// and 10,000 allocations encode to 1.3 MB, and an entry of the Raft log has at
+/// most 16 MiB: that leaves a job 1,600 bytes for its ID and namespace.
+const PART: usize = 10_000;
 
 /// Garbage collection settings from the agent's `server` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,32 +176,49 @@ impl GcPlan {
     /// The plan split into the parts written one after the other, in the
     /// recorded order (jobs HTTP API plan Q126, `system.toml`): the
     /// evaluations with their allocations, the jobs, the deployments, then
-    /// the nodes (provisional position). Empty parts are left out.
+    /// the nodes (provisional position). A part has at most [`PART`] objects
+    /// of a kind. Empty parts are left out.
+    ///
+    /// The writing may end after any part, so an evaluation goes no earlier
+    /// than its allocations: one left without it stays as long as its job.
     #[must_use]
-    pub fn parts(self) -> Vec<GcPlan> {
+    pub fn parts(&self) -> Vec<GcPlan> {
         let none = GcPlan::default;
-        [
-            GcPlan {
-                evals: self.evals,
-                allocs: self.allocs,
-                ..none()
-            },
-            GcPlan {
-                jobs: self.jobs,
-                ..none()
-            },
-            GcPlan {
-                deployments: self.deployments,
-                ..none()
-            },
-            GcPlan {
-                nodes: self.nodes,
-                ..none()
-            },
-        ]
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect()
+        let mut allocs: Vec<_> = self.allocs.chunks(PART).collect();
+        let mut evals = self.evals.chunks(PART);
+        let shared = GcPlan {
+            allocs: allocs.pop().unwrap_or_default().to_vec(),
+            evals: evals.next().unwrap_or_default().to_vec(),
+            ..none()
+        };
+        let allocs = allocs.into_iter().map(|c| GcPlan {
+            allocs: c.to_vec(),
+            ..none()
+        });
+        let evals = evals.map(|c| GcPlan {
+            evals: c.to_vec(),
+            ..none()
+        });
+        let jobs = self.jobs.chunks(PART).map(|c| GcPlan {
+            jobs: c.to_vec(),
+            ..none()
+        });
+        let deployments = self.deployments.chunks(PART).map(|c| GcPlan {
+            deployments: c.to_vec(),
+            ..none()
+        });
+        let nodes = self.nodes.chunks(PART).map(|c| GcPlan {
+            nodes: c.to_vec(),
+            ..none()
+        });
+        allocs
+            .chain([shared])
+            .chain(evals)
+            .chain(jobs)
+            .chain(deployments)
+            .chain(nodes)
+            .filter(|p| !p.is_empty())
+            .collect()
     }
 }
 

@@ -60,7 +60,10 @@
 //!   leadership moved on does not halt it, and neither does a plan or an
 //!   evaluation write over [`MAX_ENTRY`] (raft liveness plan Q5): the next
 //!   leader would compute it again. Its ticket fails, the worker nacks, and
-//!   the broker's delivery limit ends the evaluation as failed. A halted
+//!   the broker's delivery limit ends the evaluation as failed. Launches,
+//!   collections and ended evaluations go in several entries
+//!   ([`commit::writes_of`]); drains and deployment writes are one each, and
+//!   halt the log over the limit. A halted
 //!   machine refuses writes before they are proposed, and
 //!   [`RaftLog::halted`] reports it as well. A snapshot install could bring
 //!   the machine back; nothing sends one to a single server, so its agent

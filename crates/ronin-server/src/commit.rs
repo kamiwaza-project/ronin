@@ -1901,32 +1901,32 @@ fn with_its_jobs(state: &State, mut result: PlanResult) -> PlanResult {
     result
 }
 
+/// The most evaluations in one write. One of 50 task groups that found no node
+/// among 1000 classes encodes to 146 kB, and an entry has at most 16 MiB.
+const EVALS_PER_WRITE: usize = 100;
+
 /// The writes of `outbox`, in the order of its fields; each periodic
 /// launch's evaluation gets an ID from `ids`, and each plan carries its job
-/// once.
+/// once. What grows with the cluster goes in several writes, each complete by
+/// itself: the log may take only the first of them (raft liveness plan Q5).
 #[must_use]
 pub fn writes_of(outbox: Outbox, ids: &dyn IdGen) -> Vec<Write> {
     let mut writes = Vec::new();
-    if !outbox.cancel.is_empty() {
-        writes.push(Write::Cancel(outbox.cancel));
-    }
-    if !outbox.failed.is_empty() {
-        writes.push(Write::Failed(outbox.failed));
-    }
+    let cancel = outbox.cancel.chunks(EVALS_PER_WRITE);
+    writes.extend(cancel.map(|c| Write::Cancel(c.to_vec())));
+    let failed = outbox.failed.chunks(EVALS_PER_WRITE);
+    writes.extend(failed.map(|c| Write::Failed(c.to_vec())));
     if !outbox.expired.is_empty() {
         writes.push(Write::Expired(outbox.expired));
     }
     if !outbox.drain.is_empty() {
         writes.push(Write::Drain(outbox.drain));
     }
-    if !outbox.launches.is_empty() {
-        let launches = outbox
-            .launches
-            .into_iter()
-            .map(|l| (l, ids.generate().to_string()))
-            .collect();
-        writes.push(Write::Launches(launches));
-    }
+    // One each: a launch holds its whole job.
+    writes.extend(outbox.launches.into_iter().map(|l| {
+        let eval_id = ids.generate().to_string();
+        Write::Launches(vec![(l, eval_id)])
+    }));
     // A collection is written in its parts, one write each (plan Q126).
     writes.extend(outbox.gc.parts().into_iter().map(Write::Gc));
     if !outbox.deployments.is_empty() {
