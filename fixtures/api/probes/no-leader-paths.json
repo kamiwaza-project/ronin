@@ -1,0 +1,483 @@
+{
+  "exchanges": [
+    {
+      "name": "follower-unknown",
+      "request": {
+        "method": "GET",
+        "path": "/v1/nope"
+      },
+      "status": 404,
+      "elapsed_ms": 7,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-bare-job",
+      "request": {
+        "method": "GET",
+        "path": "/v1/job"
+      },
+      "status": 307,
+      "elapsed_ms": 6,
+      "headers": {
+        "Content-Length": "44",
+        "Content-Type": "text/html; charset=utf-8",
+        "Location": "/v1/job/",
+        "Vary": "Accept-Encoding"
+      },
+      "body": "<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n"
+    },
+    {
+      "name": "follower-refused",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/jobs"
+      },
+      "status": 405,
+      "elapsed_ms": 7,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "follower-autopilot-post",
+      "request": {
+        "method": "POST",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "status": 404,
+      "elapsed_ms": 6,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "follower-unknown-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/nope?stale"
+      },
+      "status": 404,
+      "elapsed_ms": 6,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-unknown-put",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/nope"
+      },
+      "status": 404,
+      "elapsed_ms": 4,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-unknown-gzip",
+      "request": {
+        "method": "GET",
+        "path": "/v1/nope",
+        "headers": {
+          "Accept-Encoding": "gzip"
+        }
+      },
+      "status": 404,
+      "elapsed_ms": 6,
+      "headers": {
+        "Content-Encoding": "gzip",
+        "Content-Length": "20",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-refused-gzip",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/jobs",
+        "headers": {
+          "Accept-Encoding": "gzip"
+        }
+      },
+      "status": 405,
+      "elapsed_ms": 7,
+      "headers": {
+        "Content-Encoding": "gzip",
+        "Content-Length": "39",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "follower-head",
+      "request": {
+        "method": "HEAD",
+        "path": "/v1/jobs"
+      },
+      "status": 405,
+      "elapsed_ms": 5,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-refused-vars",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/vars"
+      },
+      "status": 405,
+      "elapsed_ms": 9,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding, Origin",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "follower-refused-var",
+      "request": {
+        "method": "POST",
+        "path": "/v1/var/x"
+      },
+      "status": 400,
+      "elapsed_ms": 16,
+      "headers": {
+        "Content-Length": "21",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding, Origin",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Request body is empty"
+    },
+    {
+      "name": "follower-raft-configuration-put",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/raft/configuration"
+      },
+      "status": 405,
+      "elapsed_ms": 16,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-raft-peer-get",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/raft/peer"
+      },
+      "status": 404,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "follower-job-slash",
+      "request": {
+        "method": "GET",
+        "path": "/v1/job/"
+      },
+      "status": 404,
+      "elapsed_ms": 8,
+      "headers": {
+        "Content-Length": "13",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "0",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "job not found"
+    },
+    {
+      "name": "noleader-jobs",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 500,
+      "elapsed_ms": 5174,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-unknown",
+      "request": {
+        "method": "GET",
+        "path": "/v1/nope"
+      },
+      "status": 404,
+      "elapsed_ms": 4,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "noleader-bare-job",
+      "request": {
+        "method": "GET",
+        "path": "/v1/job"
+      },
+      "status": 307,
+      "elapsed_ms": 4,
+      "headers": {
+        "Content-Length": "44",
+        "Content-Type": "text/html; charset=utf-8",
+        "Location": "/v1/job/",
+        "Vary": "Accept-Encoding"
+      },
+      "body": "<a href=\"/v1/job/\">Temporary Redirect</a>.\n\n"
+    },
+    {
+      "name": "noleader-refused",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/jobs"
+      },
+      "status": 405,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "noleader-autopilot-post",
+      "request": {
+        "method": "POST",
+        "path": "/v1/operator/autopilot/configuration"
+      },
+      "status": 404,
+      "elapsed_ms": 4,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "noleader-unknown-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/nope?stale"
+      },
+      "status": 404,
+      "elapsed_ms": 4,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "noleader-unknown-put",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/nope"
+      },
+      "status": 404,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "noleader-unknown-gzip",
+      "request": {
+        "method": "GET",
+        "path": "/v1/nope",
+        "headers": {
+          "Accept-Encoding": "gzip"
+        }
+      },
+      "status": 404,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Encoding": "gzip",
+        "Content-Length": "20",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "noleader-refused-gzip",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/jobs",
+        "headers": {
+          "Accept-Encoding": "gzip"
+        }
+      },
+      "status": 405,
+      "elapsed_ms": 4,
+      "headers": {
+        "Content-Encoding": "gzip",
+        "Content-Length": "39",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "noleader-head",
+      "request": {
+        "method": "HEAD",
+        "path": "/v1/jobs"
+      },
+      "status": 405,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": ""
+    },
+    {
+      "name": "noleader-refused-vars",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/vars"
+      },
+      "status": 405,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding, Origin",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "noleader-refused-var",
+      "request": {
+        "method": "POST",
+        "path": "/v1/var/x"
+      },
+      "status": 400,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "21",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding, Origin",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Request body is empty"
+    },
+    {
+      "name": "noleader-raft-configuration-put",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/raft/configuration"
+      },
+      "status": 405,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding"
+      },
+      "body": ""
+    },
+    {
+      "name": "noleader-raft-peer-get",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/raft/peer"
+      },
+      "status": 404,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "noleader-job-slash",
+      "request": {
+        "method": "GET",
+        "path": "/v1/job/"
+      },
+      "status": 500,
+      "elapsed_ms": 5120,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-jobs-again",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 500,
+      "elapsed_ms": 5044,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    }
+  ]
+}
