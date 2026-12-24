@@ -1,6 +1,6 @@
 # Raft safety (R2c: group identity, membership guard, forwarding semantics, RPC limits) Implementation Plan
 
-**Status:** Tasks 1 to 7 done, final review open (2026-12-24). It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
+**Status:** done 2026-12-24, final review included. It follows R2b (`2026-12-22-raft-operations.md`). R2d, a later plan, takes:
 - first: a follower gets no heartbeat while a snapshot is on its way to it (openraft 0.9.26), so in a group without commits it calls an election after 450 to 600 ms and the transfer starts over, possibly for ever. The fix belongs in kiyome-raft; ronin reconsiders its Raft timeouts (heartbeat 50 ms, election 150 to 300 ms) at the same time;
 - a bound for writes that wait on a leader which lost its majority;
 - a documented way out for a group that lost its majority for good;
@@ -113,7 +113,7 @@
   - Tag `ronin_raft=1` is announced once the server's effective membership is not empty. A vote alone is no membership: a new server stores one with the first heartbeat, long before its first snapshot is installed. If it leaves the configuration in between, it must still look like a fresh server, or it is never added again.
   - `eligible` also requires: the candidate's group is unknown, or ours is unknown, or they are equal.
   - While our own ID is unknown, a leader adds no server that gossips a `ronin_group` and is not a member yet. Otherwise it could add another group's server and then take that group's ID (Q1).
-  - Task 5 replaces that rule with a stricter one: a leader adds a non-member only if it gossips our known `ronin_group`, or gossips neither `ronin_group` nor `ronin_raft`, which means it has no Raft log yet. Any other server already belongs to some group, named or not. It is skipped and warned about once: `cluster: not adding server <name>: it already belongs to a Raft group`.
+  - Task 5 replaces that rule with a stricter one: a leader adds a non-member only if it gossips our known `ronin_group`, or gossips neither `ronin_group` nor `ronin_raft`, which means it knows no membership yet. Any other server already belongs to some group, named or not. It is skipped and warned about once: `cluster: not adding server <name>: it already belongs to a Raft group`.
   - A server of another group is warned about once: `cluster: ignoring server <name>: Raft group <hex> is not ours`.
 - **Q4. The guard.**
   - `up` = `me` plus every member, voter or learner, that answered a Raft request within `UP_WITHIN = 2 s` (provisional), from the leader's `Contacts`. IDs are distinct.
@@ -163,7 +163,7 @@
   - `forward_pool` times a call out after `FORWARD_TIMEOUT = 90 s`: 30 s for the body, the commit, 30 s for the reply. `blocking_pool` keeps the long-poll timeout. A refused large request otherwise hangs its caller for that long, since kiyome-rpc ends the stream without a reset.
   - All values are provisional.
 - **Q10. Forwarded marker.**
-  - `pub struct Forwarded;` is inserted into the request extensions by `Local::answer`. `forward::forwards` checks the extension, never a header.
+  - `pub struct Forwarded;` is inserted into the request extensions by `Local::answer`. `forward::needs_leader` checks the extension, never a header.
   - The follower no longer sends `X-Ronin-Forwarded`, and a client's header is ignored.
   - `?stale` keeps only GET and HEAD local. Recorded deviation: 2.0.7 keeps `PUT /v1/system/gc?stale` on the server (200 at once even without a leader) while a `?stale` job register is forwarded; ronin forwards every `?stale` write, so only `gc?stale` without a leader differs (500 after 5 s). Document it in http-api.md as a ronin deviation.
 
