@@ -1,0 +1,850 @@
+//! Operating a group: forwarding to the leader, remove-peer, leadership
+//! transfer and autopilot (RFT-004, WIRE-005).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)] // test-only
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
+use ronin::agent::{Agent, Ports};
+use ronin_cli::AgentArgs;
+use ronin_gossip::{ServerPool, raft_id};
+use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[path = "support/cluster.rs"]
+mod agents;
+#[path = "support/pool.rs"]
+mod pool;
+mod support;
+
+use agents::{
+    args, body, config_ids, configure, crash_a_follower, failed, follower, formed, ghost,
+    gossip_status, has_job, header, json_at, peer_rows, polled, quick, register, register_body,
+    remove_peer, request, request_with, status, stop_all, three, uuid_of, uuids, view, voters,
+};
+use pool::{env, raw_pool, rng, tags};
+use support::once_closed;
+
+// req: RFT-004 (a server that leaves gracefully is removed from Raft)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_left_server_is_removed_from_raft() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let leader_rpc = agents[leader].rpc_addr();
+    agents.remove(follower(leader)).stop().await.unwrap();
+    let leader = agents
+        .iter()
+        .position(|a| a.rpc_addr() == leader_rpc)
+        .unwrap();
+    let mut want: Vec<String> = agents.iter().map(|a| a.rpc_addr().to_string()).collect();
+    want.sort();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while view(&agents[leader]).await.1 != want {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the leader lists two peers within 10 s");
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (operator raft list-peers names every server by its agent
+// UUID and its `<node>.<region>`, on every server)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn list_peers_shows_every_servers_uuid_and_name() {
+    let (_dirs, agents) = three().await;
+    formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let mut want = Vec::new();
+    for agent in &agents {
+        let me = json_at(agent, "/v1/agent/self").await;
+        let id = me["member"]["Tags"]["id"].as_str().unwrap().to_owned();
+        want.push((id, me["member"]["Name"].as_str().unwrap().to_owned()));
+    }
+    want.sort();
+    let mut names: Vec<&str> = want.iter().map(|(_, n)| n.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.global", "b.global", "c.global"]);
+    // Gossip may tell a follower of the others a moment after the group formed.
+    let shown = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut all = true;
+            for agent in &agents {
+                all &= peer_rows(agent).await == want;
+            }
+            if all {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if shown.is_err() {
+        let mut views = Vec::new();
+        for agent in &agents {
+            views.push(peer_rows(agent).await);
+        }
+        panic!("want {want:?} on every server, got {views:?}");
+    }
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (a write on a follower is forwarded to the leader, which
+// commits it: the answer carries the leader's index, every server has it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_on_a_follower_reaches_the_leader() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let r = request(
+        agents[f].http_addr,
+        "PUT",
+        "/v1/jobs",
+        &register_body("forwarded"),
+    )
+    .await;
+    assert_eq!(status(&r), 200, "{r}");
+    let index: u64 = header(&r, "x-nomad-index").parse().unwrap();
+    let leaders = agents[leader]
+        .raft_log()
+        .raft()
+        .metrics()
+        .borrow()
+        .last_applied;
+    assert!(index > 0 && index <= leaders.unwrap().index, "{r}");
+    for agent in &agents {
+        has_job(agent, "forwarded", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (a consistent read on a follower is answered by the
+// leader: a job just registered there reads at once, at the leader's index)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consistent_read_on_a_follower_is_answered_by_the_leader() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    register(&agents[leader], "read-through").await;
+    // The scheduler goes on writing: the leader's index before and after.
+    let path = "/v1/job/read-through";
+    let index = |r: &str| -> u64 { header(r, "x-nomad-index").parse().unwrap() };
+    let before = index(&request(agents[leader].http_addr, "GET", path, "").await);
+    let r = request(agents[f].http_addr, "GET", path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let after = index(&request(agents[leader].http_addr, "GET", path, "").await);
+    assert!(
+        (before..=after).contains(&index(&r)),
+        "{before} {r} {after}"
+    );
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (a client's `X-Ronin-Forwarded` header is no mark: a
+// follower forwards the write, and the leader applies it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_cannot_forge_the_forwarded_mark() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let r = request_with(
+        agents[follower(leader)].http_addr,
+        "PUT",
+        "/v1/jobs",
+        "X-Ronin-Forwarded: 1\r\n",
+        &register_body("forged"),
+    )
+    .await;
+    assert_eq!(status(&r), 200, "{r}");
+    let r = request(agents[leader].http_addr, "GET", "/v1/job/forged", "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    stop_all(agents).await;
+}
+
+// req: API-003, WIRE-004 (a follower's stale read carries the milliseconds
+// since the leader last contacted it, its agent/self the same as a Go
+// duration; a forwarded or leader-served read carries 0)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_reports_its_last_contact() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let contact = |r: &str| -> u64 { header(r, "x-nomad-lastcontact").parse().unwrap() };
+    let r = request(agents[f].http_addr, "GET", "/v1/jobs?stale", "").await;
+    assert!(contact(&r) < 1000, "{r}");
+    let r = request(agents[f].http_addr, "GET", "/v1/jobs", "").await;
+    assert_eq!(contact(&r), 0, "{r}");
+    let r = request(agents[leader].http_addr, "GET", "/v1/jobs?stale", "").await;
+    assert_eq!(contact(&r), 0, "{r}");
+    let me = json_at(&agents[f], "/v1/agent/self").await;
+    let text = me["stats"]["raft"]["last_contact"].as_str().unwrap();
+    // Some time always passed since the last contact: never the leader's `0`.
+    assert_ne!(text, "0");
+    assert!(
+        ronin_structs::duration::parse_go(text).is_some_and(|d| d < Duration::from_secs(1)),
+        "{text}"
+    );
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (the agent routes answer locally: a follower's agent/self
+// is its own)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_routes_are_never_forwarded() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let me = json_at(&agents[f], "/v1/agent/self").await;
+    let own = ronin::agent::read_or_create_node_id(agents[f].data_dir()).unwrap();
+    assert_eq!(me["member"]["Tags"]["id"], own.to_string());
+    stop_all(agents).await;
+}
+
+// req: WIRE-004 (the RPC session refuses a method it does not serve and a
+// forwarded request that is none, and reads requests up to 16 MiB)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_rpc_method_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = AgentArgs {
+        bootstrap_expect: 1,
+        ..args("one", dir.path(), None)
+    };
+    let agent = Agent::start(&one, Ports::ephemeral(), rng()).await.unwrap();
+    let pool = Pool::new(
+        TokioNet,
+        PoolConfig::new(Preamble {
+            tls: None,
+            byte: SESSION_BYTE,
+        }),
+    );
+    let addr = agent.rpc_addr().to_string();
+    let refused = pool.call(&addr, "Ronin.Nope", &[0xc0]).await.unwrap_err();
+    assert_eq!(refused.to_string(), "unknown method Ronin.Nope");
+    let garbled = pool.call(&addr, METHOD_HTTP, &[0xc0]).await.unwrap_err();
+    assert!(matches!(garbled, CallError::Remote(_)), "{garbled}");
+    let req = HttpRequest {
+        method: "GET".into(),
+        path_and_query: "/v1/jobs".into(),
+        ..HttpRequest::default()
+    };
+    let reply = pool
+        .call(&addr, METHOD_HTTP, &ronin_rpc::encode(&req).unwrap())
+        .await
+        .unwrap();
+    let answer: HttpResponse = ronin_rpc::decode(&reply).unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, b"[]");
+    // The session reads requests above kiyome-rpc's 4 MiB default.
+    let large = HttpRequest {
+        method: "PUT".into(),
+        path_and_query: "/v1/jobs".into(),
+        body: vec![b' '; 5 << 20],
+        ..HttpRequest::default()
+    };
+    let reply = pool
+        .call(&addr, METHOD_HTTP, &ronin_rpc::encode(&large).unwrap())
+        .await
+        .unwrap();
+    let answer: HttpResponse = ronin_rpc::decode(&reply).unwrap();
+    // Answered: the routes refuse a body over their own limit.
+    assert_eq!(answer.status, 413, "{answer:?}");
+    agent.stop().await.unwrap();
+}
+
+/// Asserts for `secs` that every one of `agents` keeps exactly `want` in
+/// its Raft configuration.
+async fn kept_out(agents: &[&Agent], want: &[String], secs: u64) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < until {
+        for agent in agents {
+            assert_eq!(config_ids(agent).await, want, "{}", agent.rpc_addr());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+// req: RFT-004 (remove-peer of a follower answers 200 with an empty body;
+// the configuration lists two, and the removed server stays out for 30 s
+// although it is alive in gossip)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_peer_takes_a_follower_out() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let f = follower(leader);
+    let gone = uuid_of(&agents[f]);
+    let path = format!("/v1/operator/raft/peer?id={gone}");
+    let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    assert_eq!(body(&r), "", "{r}");
+    let rest: Vec<&Agent> = (0..3).filter(|i| *i != f).map(|i| &agents[i]).collect();
+    let want = uuids(&rest);
+    // Every remaining server applies the change.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for agent in &rest {
+            while config_ids(agent).await != want {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    })
+    .await
+    .expect("the configuration lists two");
+    assert_eq!(gossip_status(&agents[leader], &gone).await, "alive");
+    kept_out(&rest, &want, 30).await;
+    assert_eq!(gossip_status(&agents[leader], &gone).await, "alive");
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (remove-peer of the leader itself: the other two elect a
+// leader among them and keep the removed server out)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_leader_elects_another() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let gone = uuid_of(&agents[leader]);
+    let path = format!("/v1/operator/raft/peer?id={gone}");
+    let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let rest: Vec<&Agent> = (0..3)
+        .filter(|i| *i != leader)
+        .map(|i| &agents[i])
+        .collect();
+    formed(&rest, 15).await;
+    kept_out(&rest, &uuids(&rest), 10).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (raft safety Q4, Q5: with one of three voters dead, removing
+// the other follower would leave no healthy majority: the provisional 500,
+// and nothing changes; removing the dead one is 200)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_peer_without_a_healthy_majority_is_refused() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(false, 0)).await;
+    let all = uuids(&agents.iter().collect::<Vec<_>>());
+    let dead = uuid_of(&agents[follower(leader)]);
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    failed(&agents[leader], &dead, 15).await;
+    let other = uuid_of(&agents[1 - leader]);
+    let r = remove_peer(&agents[leader], &other).await;
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(
+        body(&r),
+        format!("removing {other} would leave no healthy majority")
+    );
+    assert_eq!(config_ids(&agents[leader]).await, all);
+    let r = remove_peer(&agents[leader], &dead).await;
+    assert_eq!(status(&r), 200, "{r}");
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (raft safety Q5: a removal that does not commit within 10 s
+// is the provisional 500: both followers just crashed, and the leader does
+// not know yet)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remove_peer_that_does_not_commit_times_out() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(false, 0)).await;
+    let leader = agents.remove(leader);
+    let gone = uuid_of(&agents[0]);
+    for agent in agents {
+        agent.crash().await;
+    }
+    let start = std::time::Instant::now();
+    let r = remove_peer(&leader, &gone).await;
+    assert!(start.elapsed() >= Duration::from_secs(10));
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), "the membership change did not commit within 10s");
+    leader.stop().await.unwrap();
+}
+
+// req: RFT-004 (removing the only voter is the recorded 500, and nothing
+// changes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_the_last_voter_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = AgentArgs {
+        bootstrap_expect: 1,
+        ..args("one", dir.path(), None)
+    };
+    let agent = Agent::start(&one, Ports::ephemeral(), rng()).await.unwrap();
+    let me = uuid_of(&agent);
+    let path = format!("/v1/operator/raft/peer?id={me}");
+    let r = request(agent.http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), "need at least one voter in configuration: {[]}");
+    assert_eq!(config_ids(&agent).await, [me]);
+    agent.stop().await.unwrap();
+}
+
+/// Waits up to 10 s until every one of `agents` names `leader`'s RPC
+/// address as the leader.
+async fn all_follow(agents: &[Agent], leader: SocketAddr) {
+    let want = leader.to_string();
+    let followed = tokio::time::timeout(Duration::from_secs(10), async {
+        for agent in agents {
+            while polled(agent, "/v1/status/leader").await != want.as_str() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    })
+    .await;
+    if followed.is_err() {
+        let mut views = Vec::new();
+        for agent in agents {
+            views.push(polled(agent, "/v1/status/leader").await);
+        }
+        panic!("every server follows {want} within 10 s: {views:?}");
+    }
+}
+
+// req: RFT-004 (transfer-leadership to a follower answers `Noop: false`
+// from the old leader to the target, and every server follows the target)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transfer_leadership_moves_the_leader() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let t = follower(leader);
+    let path = format!(
+        "/v1/operator/raft/transfer-leadership?id={}",
+        uuid_of(&agents[t])
+    );
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let v: serde_json::Value = serde_json::from_str(body(&r)).unwrap();
+    let end =
+        |a: &Agent| serde_json::json!({"Address": a.rpc_addr().to_string(), "ID": uuid_of(a)});
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "Err": null,
+            "From": end(&agents[leader]),
+            "Noop": false,
+            "To": end(&agents[t]),
+        })
+    );
+    all_follow(&agents, agents[t].rpc_addr()).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-004 (a transfer to a learner is refused, and the leader stays;
+// provisional text, plan Q7; remove-peer takes the learner out)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_to_a_learner_is_refused() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let id = Uuid::new_v4();
+    let ghost = ghost(&agents, leader, id).await;
+    let path = format!("/v1/operator/raft/transfer-leadership?id={id}");
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), format!("server {id} is not a voter"));
+    all_follow(&agents, agents[leader].rpc_addr()).await;
+    let path = format!("/v1/operator/raft/peer?id={id}");
+    let r = request(agents[leader].http_addr, "DELETE", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let refs: Vec<&Agent> = agents.iter().collect();
+    kept_out(&[&agents[leader]], &uuids(&refs), 3).await;
+    ghost.shutdown().await;
+    stop_all(agents).await;
+}
+
+/// An RPC session router that drops every call: it answers `nil`, and an
+/// election it is asked for never starts.
+#[derive(Clone)]
+struct Mute;
+
+impl kiyome_rpc::Router for Mute {
+    fn call(
+        &self,
+        _: String,
+        _: Vec<u8>,
+        _: SocketAddr,
+    ) -> impl Future<Output = kiyome_rpc::Reply> + Send {
+        std::future::ready(Ok(vec![0xc0]))
+    }
+}
+
+/// A Raft voter outside any agent: its log, served on its RPC port with
+/// [`Mute`], and its gossip pool.
+struct MuteVoter {
+    log: Arc<ronin_server::raft::RaftLog>,
+    stop: CancellationToken,
+    served: tokio::task::JoinHandle<()>,
+    pool: ServerPool,
+    _dir: tempfile::TempDir,
+}
+
+/// Joins a [`MuteVoter`] with agent UUID `id` to `agents[leader]`, and
+/// waits until the leader made it a voter.
+async fn mute_voter(agents: &[Agent], leader: usize, id: Uuid) -> MuteVoter {
+    use ronin_server::raft::{LogDeps, RaftLog, RaftLogConfig, serve_rpc};
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let env = env();
+    let clock: Arc<dyn kiyome_core::Clock> = Arc::new(kiyome_core::SystemClock::new());
+    let leader_handle = ronin_server::LeaderHandle::new(
+        ronin_server::Leader::new(ronin_server::LeaderConfig::default(), &env),
+        Arc::clone(&clock),
+    );
+    let (log, _) = RaftLog::open(
+        RaftLogConfig {
+            data_dir: dir.path().to_path_buf(),
+            node: raft_id(&id),
+            addr: addr.to_string(),
+            ..RaftLogConfig::default()
+        },
+        LogDeps {
+            leader: leader_handle,
+            clock,
+            ids: Arc::new(kiyome_core::RandomIdGen),
+            events: Arc::new(ronin_server::events::EventBroker::new(
+                ronin_server::events::BUFFER_FRAMES,
+            )),
+            limits: ronin_fsm::Limits::DEFAULT,
+        },
+    )
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    let served = serve_rpc(listener, &log, Mute, stop.clone());
+    let pool = raw_pool("mute.global", tags(id, "global", Some(1), addr.port())).await;
+    pool.join(&[agents[leader].serf_addr().to_string()])
+        .await
+        .unwrap();
+    let voter = serde_json::json!(id.to_string());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let v = json_at(&agents[leader], "/v1/operator/raft/configuration").await;
+            if v["Servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["ID"] == voter && s["Voter"] == true)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the leader makes it a voter");
+    MuteVoter {
+        log,
+        stop,
+        served,
+        pool,
+        _dir: dir,
+    }
+}
+
+// req: RFT-004 (a transfer whose target never starts an election is the
+// 500 `leadership transfer to <id> timed out` after 10 s, and the leader
+// stays; provisional text, plan Q7)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_that_does_not_happen_times_out() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let id = Uuid::new_v4();
+    let mute = mute_voter(&agents, leader, id).await;
+    let path = format!("/v1/operator/raft/transfer-leadership?id={id}");
+    let start = std::time::Instant::now();
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    let took = start.elapsed();
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), format!("leadership transfer to {id} timed out"));
+    assert!(
+        took >= Duration::from_secs(10) && took < Duration::from_secs(15),
+        "{took:?}"
+    );
+    all_follow(&agents, agents[leader].rpc_addr()).await;
+    stop_all(agents).await;
+    mute.stop.cancel();
+    let _ = mute.served.await;
+    mute.log.shutdown().await;
+    mute.pool.shutdown().await;
+}
+
+/// Waits up to `secs` until `agent`'s autopilot health satisfies `ok`;
+/// that health.
+async fn health_until(
+    agent: &Agent,
+    secs: u64,
+    ok: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let path = "/v1/operator/autopilot/health";
+    let found = tokio::time::timeout(Duration::from_secs(secs), async {
+        loop {
+            let v = json_at(agent, path).await;
+            if ok(&v) {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if let Ok(v) = found {
+        return v;
+    }
+    panic!("not within {secs} s: {}", json_at(agent, path).await)
+}
+
+/// The row of server `id` in `health`.
+fn row<'a>(health: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    health["Servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["ID"] == id)
+        .unwrap_or_else(|| panic!("no row {id}: {health}"))
+}
+
+// req: RFT-005 (three servers in contact are all healthy: each row alive,
+// in contact within LastContactThreshold, and the cluster tolerates one
+// failure; a follower answers through the leader)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn health_reports_every_server() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let v = health_until(&agents[follower(leader)], 10, |v| v["Healthy"] == true).await;
+    assert_eq!(v["FailureTolerance"], 1, "{v}");
+    assert_eq!(v["Leader"], uuid_of(&agents[leader]), "{v}");
+    let mut voters: Vec<String> = v["Voters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    voters.sort();
+    assert_eq!(voters, uuids(&agents.iter().collect::<Vec<_>>()));
+    for agent in &agents {
+        let r = row(&v, &uuid_of(agent));
+        assert_eq!(r["SerfStatus"], "alive", "{v}");
+        assert_eq!(r["Healthy"], true, "{v}");
+        let contact = r["LastContact"].as_str().unwrap();
+        let nanos = ronin_structs::duration::parse_go_signed(contact).unwrap();
+        assert!((0..200_000_000).contains(&nanos), "{v}");
+    }
+    assert_eq!(row(&v, &uuid_of(&agents[leader]))["LastContact"], "0s");
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (a crashed server turns unhealthy within 20 s: its row
+// failed and unhealthy, the cluster unhealthy and tolerating no failure)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crashed_server_turns_unhealthy() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(false, 0)).await;
+    let gone = uuid_of(&agents[follower(leader)]);
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    let v = health_until(&agents[leader], 20, |v| {
+        row(v, &gone)["SerfStatus"] == "failed"
+    })
+    .await;
+    assert_eq!(row(&v, &gone)["Healthy"], false, "{v}");
+    assert_eq!(v["Healthy"], false, "{v}");
+    assert_eq!(v["FailureTolerance"], 0, "{v}");
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (with ServerStabilizationTime lowered, the leader removes
+// the crashed server: two voters remain, healthy, and writes commit)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn autopilot_removes_a_dead_server_and_keeps_quorum() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    let want = uuids(&agents.iter().collect::<Vec<_>>());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for agent in &agents {
+            while config_ids(agent).await != want {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .expect("the dead server leaves the configuration");
+    let v = health_until(&agents[leader], 5, |v| v["Healthy"] == true).await;
+    assert_eq!(v["Voters"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["FailureTolerance"], 0, "{v}");
+    register(&agents[leader], "after-cleanup").await;
+    for agent in &agents {
+        has_job(agent, "after-cleanup", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+/// Crashes a follower of three with cleanup `on` and `min_quorum`, and
+/// asserts that the configuration keeps all three for 5 s after the
+/// crashed server failed in gossip.
+async fn dead_server_stays(on: bool, min_quorum: u64) {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(on, min_quorum)).await;
+    let all = uuids(&agents.iter().collect::<Vec<_>>());
+    let gone = uuid_of(&agents[follower(leader)]);
+    let (_, _, leader) = crash_a_follower(&mut agents).await;
+    failed(&agents[leader], &gone, 15).await;
+    kept_out(&agents.iter().collect::<Vec<_>>(), &all, 5).await;
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (with MinQuorum 3, the crashed server of three stays)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn autopilot_respects_min_quorum() {
+    dead_server_stays(true, 3).await;
+}
+
+// req: RFT-005 (with CleanupDeadServers off, the crashed server stays)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleanup_off_keeps_dead_servers() {
+    dead_server_stays(false, 0).await;
+}
+
+// req: RFT-005 (raft safety Q6: a dead voter that gossip pruned, so its
+// status is `none`, is cleaned up like a failed one)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pruned_dead_voter_is_cleaned_up() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(false, 0)).await;
+    let gone = uuid_of(&agents[follower(leader)]);
+    let (f, _, leader) = crash_a_follower(&mut agents).await;
+    failed(&agents[leader], &gone, 15).await;
+    let path = format!(
+        "/v1/agent/force-leave?node={}.global&prune=1",
+        ["a", "b", "c"][f]
+    );
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for agent in &agents {
+            while !gossip_status(agent, &gone).await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    })
+    .await
+    .expect("gossip forgets the pruned member");
+    configure(&agents[leader], &quick(true, 0)).await;
+    let want = uuids(&agents.iter().collect::<Vec<_>>());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while config_ids(&agents[leader]).await != want {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the pruned server leaves the configuration");
+    stop_all(agents).await;
+}
+
+/// Starts an empty server with the name `n` had among [`three`] on its
+/// `ports`, joining `leader`; its data directory.
+async fn replace(
+    agents: &mut Vec<Agent>,
+    n: usize,
+    ports: Ports,
+    leader: usize,
+) -> tempfile::TempDir {
+    let empty = tempfile::tempdir().unwrap();
+    let join = Some(agents[leader].serf_addr());
+    let args = args(["a", "b", "c"][n], empty.path(), join);
+    agents.push(once_closed(|| Agent::start(&args, ports, rng())).await);
+    empty
+}
+
+// req: RFT-002 (a crashed follower the leader has replicated to comes back
+// with an empty data directory at its address: it does not answer for the old
+// ID, whose log would seem to have shrunk, which panics a debug build's
+// leader; the leader goes on in its term, and the group ends with three
+// voters)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_replaced_at_its_address_leaves_the_leader_running() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    // Off until the new server has joined: the old ID must still be there.
+    configure(&agents[leader], &quick(false, 0)).await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    let term = |agent: &Agent| agent.raft_log().raft().metrics().borrow().current_term;
+    let before = term(&agents[leader]);
+    let _empty = replace(&mut agents, f, ports, leader).await;
+    voters(&agents[leader], 4).await;
+    register(&agents[leader], "replaced").await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let refs: Vec<&Agent> = agents.iter().collect();
+    assert_eq!(formed(&refs, 20).await, leader);
+    assert_eq!(term(&agents[leader]), before);
+    assert_eq!(config_ids(&agents[leader]).await, uuids(&refs));
+    for agent in &agents {
+        has_job(agent, "replaced", 5).await;
+    }
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (raft safety Q4, Q6: a crashed voter that comes back with an
+// empty data directory at its old address is a new server; contact is known
+// by address, and the old ID is cleaned up all the same)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_replaced_at_its_address_is_cleaned_up() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    // Off until the new server has joined: the old ID must still be there.
+    configure(&agents[leader], &quick(false, 0)).await;
+    let (f, ports, old) = crash_a_follower(&mut agents).await;
+    // The next leader has replicated nothing to the crashed server yet.
+    let leader = follower(old);
+    let to = uuid_of(&agents[leader]);
+    let path = format!("/v1/operator/raft/transfer-leadership?id={to}");
+    let r = request(agents[old].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    let _empty = replace(&mut agents, f, ports, leader).await;
+    voters(&agents[leader], 4).await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let refs: Vec<&Agent> = agents.iter().collect();
+    let leader = formed(&refs, 20).await;
+    assert_eq!(config_ids(&agents[leader]).await, uuids(&refs));
+    stop_all(agents).await;
+}
+
+// req: RFT-005 (raft safety Q6: three servers restarted without anyone to
+// join know nobody in gossip, but Raft reconnects them: none is cleaned up)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn servers_alone_in_gossip_stay_voters() {
+    let (dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    configure(&agents[leader], &quick(true, 0)).await;
+    let mut ports = Vec::new();
+    for agent in agents.drain(..) {
+        ports.push(Ports {
+            rpc: agent.rpc_addr().port(),
+            serf: 0,
+            http: 0,
+        });
+        agent.crash().await;
+    }
+    for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
+        let args = args(name, dirs[n].path(), None);
+        agents.push(once_closed(|| Agent::start(&args, ports[n], rng())).await);
+    }
+    let refs: Vec<&Agent> = agents.iter().collect();
+    formed(&refs, 15).await;
+    // Every server's row but its own is unhealthy all along.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let leader = formed(&refs, 5).await;
+    let members = json_at(&agents[leader], "/v1/agent/members").await;
+    assert_eq!(members["Members"].as_array().unwrap().len(), 1, "{members}");
+    let voters = peer_rows(&agents[leader]).await.len();
+    assert_eq!(voters, 3);
+    stop_all(agents).await;
+}
