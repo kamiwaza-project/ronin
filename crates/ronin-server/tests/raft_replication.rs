@@ -19,19 +19,20 @@ use kiyome_raft::network::{
 };
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
 use kiyome_raft::openraft::raft::{
-    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,
+    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, VoteRequest,
 };
 use kiyome_raft::openraft::storage::{RaftStateMachine, Snapshot, SnapshotMeta};
 use kiyome_raft::openraft::{
-    BasicNode, Entry as RaftEntry, EntryPayload, LogId, OptionalSend, Raft, ServerState,
-    StorageError, StoredMembership, Vote,
+    BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, OptionalSend, Raft,
+    ServerState, StorageError, StoredMembership, Vote,
 };
 use kiyome_testkit::FakeClock;
 use ronin_fsm::Limits;
 use ronin_rpc::{GROUP_LEN, RpcConnector};
-use ronin_server::commit::{CommitError, VarOp, Write};
+use ronin_server::commit::{Applied, CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::log::{Log, LogError};
+use ronin_server::raft::log::{LEADER_WAIT, QUORUM_LOST};
 use ronin_server::raft::{
     ArchiveBuf, Entry, Machine, RaftLog, RaftLogConfig, TypeConfig, Waiters, encode,
 };
@@ -833,4 +834,149 @@ async fn long_install(later: usize, most: u64) {
     assert!(elections <= most, "{before:?} to {settled:?}");
     assert!(state.snapshot().eval("b0").is_some());
     assert_one_transfer(&chunks);
+}
+
+// --- A write whose leader lost its majority or its lead (raft liveness plan Q4) ---
+
+/// What `write` gives, or `None` once `log`'s server lost its majority: the
+/// race of the HTTP API.
+async fn raced(log: &RaftLog, write: Write) -> Option<Result<(u64, Applied), LogError>> {
+    tokio::select! {
+        biased;
+        answer = log.write(write) => Some(answer),
+        () = log.majority_lost() => None,
+    }
+}
+
+/// Waits until `raft` has an entry after `last`.
+async fn proposed(raft: &Raft<TypeConfig>, last: Option<u64>) {
+    raft.wait(Some(WAIT))
+        .metrics(|m| m.last_log_index > last, "the write is proposed")
+        .await
+        .unwrap();
+}
+
+// req: RFT-002 (raft liveness Q4: a write of a leader with its majority is
+// waited for, however long it takes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_write_with_a_majority_is_waited_for() {
+    let dirs = dirs();
+    let mut servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let leads = servers[l].leadership.wait_for(Option::is_some);
+    tokio::time::timeout(WAIT, leads).await.unwrap().unwrap();
+    // The machine reports the write to the leader's handle, held meanwhile.
+    let handle = servers[l].handle.clone();
+    let (ready, taken) = tokio::sync::oneshot::channel();
+    let hold = std::thread::spawn(move || {
+        handle.with(|_| {
+            ready.send(()).unwrap();
+            std::thread::sleep(QUORUM_LOST + Duration::from_secs(1));
+        });
+    });
+    taken.await.unwrap();
+    let started = Instant::now();
+    let answer = raced(&servers[l].log, eval_write("slow")).await;
+    assert!(matches!(answer, Some(Ok(_))), "{answer:?}");
+    assert!(started.elapsed() > QUORUM_LOST, "{:?}", started.elapsed());
+    hold.join().unwrap();
+}
+
+// req: RFT-002 (raft liveness Q4: a write whose leader steps down and is
+// elected again is waited for, and commits)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_survives_a_reelection() {
+    let dirs = dirs();
+    let [one, two] = two_voters(&dirs).await;
+    // A leader refuses votes just after its election.
+    tokio::time::sleep(longest_wait(one.raft())).await;
+    let before = one.raft().metrics().borrow().clone();
+    let (stop, task) = two.serving.lock().unwrap().take().unwrap();
+    stop.cancel();
+    task.await.unwrap();
+    let log = Arc::clone(&one.log);
+    let answer = tokio::spawn(async move { raced(&log, eval_write("waiting")).await });
+    proposed(one.raft(), before.last_log_index).await;
+    let last = LogId::new(CommittedLeaderId::new(8, 9), 1000);
+    let asked = VoteRequest::new(Vote::new(9, 9), Some(last));
+    let mut client = dialler((&one.addr, 1), None).await;
+    let voted = client.vote(asked, RPCOption::new(WAIT)).await.unwrap();
+    assert!(voted.vote_granted, "{voted:?}");
+    // The other server, reachable again, elects the one with the entry.
+    let _serving = serve(TcpListener::bind(&two.addr).await.unwrap(), &two.log);
+    let answer = tokio::time::timeout(WAIT, answer).await.unwrap().unwrap();
+    assert!(matches!(answer, Some(Ok(_))), "{answer:?}");
+    let now = one.raft().metrics().borrow().clone();
+    assert!(now.current_term > 9, "{now:?}");
+    assert!(one.log.reader().snapshot().eval("waiting").is_some());
+}
+
+// req: RFT-002 (raft liveness Q4: a server that knows another leader has no
+// majority to lose, however long that lasts)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_loses_no_majority() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let follower = &servers[(l + 1) % 3];
+    let known = follower.raft().wait(Some(WAIT));
+    known
+        .current_leader(servers[l].node, "it follows")
+        .await
+        .unwrap();
+    let longer = LEADER_WAIT + Duration::from_secs(1);
+    let lost = tokio::time::timeout(longer, follower.log.majority_lost()).await;
+    assert!(lost.is_err());
+}
+
+// req: RFT-002 (raft liveness Q4: while another leader is known a write is
+// waited for without a bound; it is answered since that leader's log replaces
+// its entry)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_replaced_by_a_new_leader_is_answered() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    servers[l].log.write(eval_write("before")).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    let rest = [(l + 1) % 3, (l + 2) % 3];
+    for i in rest {
+        servers[i].stop().await;
+    }
+    let old = &servers[l];
+    let before = old.raft().metrics().borrow().clone();
+    let log = Arc::clone(&old.log);
+    let answer = tokio::spawn(async move { log.write(eval_write("replaced")).await });
+    proposed(old.raft(), before.last_log_index).await;
+    // What the new leader sends: its own entry in place of the write's.
+    let new = &servers[rest[0]];
+    let index = before.last_log_index.unwrap() + 1;
+    let log_id = LogId::new(CommittedLeaderId::new(9, new.node), index);
+    let entry = encode(&eval_write("other"), 0, None).unwrap();
+    let request = AppendEntriesRequest {
+        vote: Vote::new_committed(9, new.node),
+        prev_log_id: before.last_applied,
+        entries: vec![RaftEntry {
+            log_id,
+            payload: EntryPayload::Normal(entry),
+        }],
+        leader_commit: Some(log_id),
+    };
+    let mut client = dialler((&old.addr, old.node), None).await;
+    let sent = client.append_entries(request, RPCOption::new(WAIT)).await;
+    assert!(
+        matches!(sent, Ok(AppendEntriesResponse::Success)),
+        "{sent:?}"
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
+    let answer = answer.expect("the write is answered").unwrap();
+    assert_eq!(answer, Err(LogError::NotLeader(new.addr.clone())));
+    let applied = old.raft().wait(Some(WAIT));
+    applied
+        .applied_index(Some(index), "the other entry")
+        .await
+        .unwrap();
+    let state = old.log.reader().snapshot();
+    assert!(state.eval("other").is_some());
+    assert!(state.eval("replaced").is_none());
 }

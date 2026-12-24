@@ -858,7 +858,6 @@ async fn back(dirs: &[tempfile::TempDir; 3], n: usize, ports: Ports, join: &Agen
 /// Registers job `id` through `agent`, whose leader has just lost its
 /// majority: the recorded 500 within 4 s.
 async fn register_is_lost(agent: &Agent, id: &str) {
-    let start = std::time::Instant::now();
     let body_of = register_body(id);
     let answer = request(agent.http_addr, "PUT", "/v1/jobs", &body_of);
     let r = tokio::time::timeout(Duration::from_secs(4), answer)
@@ -866,7 +865,29 @@ async fn register_is_lost(agent: &Agent, id: &str) {
         .expect("the write is answered");
     assert_eq!(status(&r), 500, "{r}");
     assert_eq!(body(&r), "leadership lost while committing log");
-    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+/// Asks the leader `lead` for a vote of a later term until it steps down.
+async fn step_down(lead: &Agent) {
+    use kiyome_raft::network::StreamNetworkFactory;
+    use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
+    use kiyome_raft::openraft::raft::VoteRequest;
+    use kiyome_raft::openraft::{BasicNode, CommittedLeaderId, LogId, Vote};
+    let log = lead.raft_log();
+    let metrics = log.raft().metrics();
+    let me = metrics.borrow().id;
+    let connector = ronin_rpc::RpcConnector::default();
+    let mut client = StreamNetworkFactory::<ronin_server::raft::TypeConfig, _>::new(connector)
+        .new_client(me, &BasicNode::new(lead.rpc_addr().to_string()))
+        .await;
+    // A leader refuses votes in the first second after its election.
+    while metrics.borrow().current_term < 99 {
+        let last = LogId::new(CommittedLeaderId::new(98, 9), 1000);
+        let asked = VoteRequest::new(Vote::new(99, 9), Some(last));
+        let answer = client.vote(asked, RPCOption::new(Duration::from_secs(1)));
+        answer.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// Waits until `agent` has job `id`, which was registered exactly once.
@@ -890,6 +911,46 @@ async fn a_write_without_a_majority_is_answered() {
     register_is_lost(&lead, "waiting").await;
     let r = request(lead.http_addr, "GET", "/v1/job/waiting?stale", "").await;
     assert_eq!(status(&r), 404, "{r}");
+    let follower = back(&dirs, f, ports, &lead).await;
+    for agent in [&lead, &follower] {
+        registered_once(agent, "waiting").await;
+    }
+    stop_all(vec![follower, lead]).await;
+}
+
+// req: API-003, RFT-002 (raft liveness Q4: the same for a register whose
+// leader steps down while nobody can be elected: 500 once no leader has been
+// known for 5 s)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_whose_leader_stepped_down_is_answered() {
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    let lead = agents.remove(leader);
+    agents.remove(0).crash().await;
+    let log = lead.raft_log();
+    let before = log.raft().metrics().borrow().last_log_index;
+    let started = std::time::Instant::now();
+    let http = lead.http_addr;
+    let answer =
+        tokio::spawn(
+            async move { request(http, "PUT", "/v1/jobs", &register_body("waiting")).await },
+        );
+    log.raft()
+        .wait(Some(Duration::from_secs(2)))
+        .metrics(|m| m.last_log_index > before, "the write is proposed")
+        .await
+        .unwrap();
+    step_down(&lead).await;
+    let r = tokio::time::timeout(Duration::from_secs(8), answer)
+        .await
+        .expect("the write is answered")
+        .unwrap();
+    let took = started.elapsed();
+    assert_eq!(status(&r), 500, "{r}");
+    assert_eq!(body(&r), "leadership lost while committing log");
+    assert!(took >= Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    // It alone has the entry, so it leads again and commits it.
     let follower = back(&dirs, f, ports, &lead).await;
     for agent in [&lead, &follower] {
         registered_once(agent, "waiting").await;

@@ -267,8 +267,9 @@ pub trait ClusterStatus: Send + Sync + Debug {
     fn last_contact(&self) -> std::time::Duration {
         std::time::Duration::ZERO
     }
-    /// Ends once this server leads and has lost its majority; never on one
-    /// that does not lead or needs no other (raft liveness plan Q4).
+    /// Ends once this server leads and has lost its majority, or stepped
+    /// down and knows no leader for a while; never on one that needs no
+    /// other or knows another leader (raft liveness plan Q4).
     fn majority_lost(&self) -> BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
     }
@@ -547,8 +548,8 @@ fn operator_and_agent_routes() -> Router<Api> {
 }
 
 /// The variables routes, every answer marked as
-/// [`variables::vary_both`] says.
-fn variable_routes() -> Router<Api> {
+/// [`variables::vary_both`] says, those of [`bounded`] too.
+fn variable_routes(api: &Api) -> Router<Api> {
     Router::new()
         .route("/v1/vars", get(variables::list))
         .route("/v1/var/", get(variables::no_path))
@@ -558,6 +559,10 @@ fn variable_routes() -> Router<Api> {
                 .put(variables::put)
                 .delete(variables::delete),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            api.clone(),
+            bounded::bounded,
+        ))
         .layer(axum::middleware::map_response(variables::vary_both))
 }
 
@@ -586,7 +591,6 @@ fn slash_and_deployment_routes() -> Router<Api> {
             "/v1/deployment/",
             get(|s, b| deployments::read(s, Path(String::new()), b)),
         )
-        .merge(variable_routes())
         .route("/v1/namespaces", get(namespaces::list))
         .route(
             "/v1/namespace",
@@ -645,7 +649,7 @@ fn slash_and_deployment_routes() -> Router<Api> {
 
 /// The routes and the conventions of every route.
 fn routes(api: Api) -> Router {
-    Router::new()
+    let others = Router::new()
         .route("/v1/allocations", get(allocs::list))
         .route("/v1/allocation/{alloc_id}", get(allocs::read))
         .route(
@@ -729,11 +733,15 @@ fn routes(api: Api) -> Router {
         )
         .merge(slash_and_deployment_routes())
         .merge(operator_and_agent_routes())
-        // Innermost, so its 500 follows the conventions too.
+        // Inside the conventions, so its 500 follows them too.
         .route_layer(axum::middleware::from_fn_with_state(
             api.clone(),
             bounded::bounded,
-        ))
+        ));
+    // In this order: the fallback of the router merged last stays, and that
+    // of the variables routes is marked as theirs.
+    variable_routes(&api)
+        .merge(others)
         .layer(axum::middleware::from_fn(conventions::pretty))
         .route_layer(axum::middleware::from_fn(conventions::protocol_and_methods))
         .layer(axum::middleware::from_fn(conventions::compress))

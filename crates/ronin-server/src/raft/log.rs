@@ -20,7 +20,8 @@
 //!   [`RaftLog::confirmed`] says when a majority of the voters last answered
 //!   this leader. It counts on while the metrics stand still, as they do
 //!   while openraft's core is held up. [`RaftLog::majority_lost`] ends once
-//!   that is [`QUORUM_LOST`] ago; the log's own writes wait on regardless.
+//!   that is [`QUORUM_LOST`] ago, or no leader is known for [`LEADER_WAIT`];
+//!   the log's own writes wait on regardless.
 //! - **Group (raft safety plan Q1).** The group's ID, 16 random bytes, is
 //!   kept in `<data_dir>/server/raft-group`. The bootstrapper creates it
 //!   before it initializes the group; a follower adopts it from the
@@ -102,6 +103,14 @@ pub const SHUT_DOWN: &str = "the log shut down";
 /// How long a server may lead without an answer of a majority of the voters
 /// before it counts as no leader (raft safety plan Q7, provisional).
 pub const QUORUM_LOST: Duration = Duration::from_secs(2);
+
+/// How long a request that needs a leader waits for one (recorded:
+/// `fixtures/api/probes/no-leader.json`), and a write already taken after its
+/// leader stepped down. An election took up to 1.93 s here.
+pub const LEADER_WAIT: Duration = Duration::from_secs(5);
+
+/// How often [`RaftLog::majority_lost`] looks.
+const LOST_POLL: Duration = Duration::from_millis(50);
 
 /// Where a server keeps its log and how it snapshots.
 #[derive(Debug, Clone)]
@@ -381,6 +390,22 @@ impl Confirmed {
     }
 }
 
+/// One look of [`RaftLog::majority_lost`], `now`, at when a majority last
+/// `confirmed` this server's lead and whether it `follows` another leader.
+/// `leaderless` keeps since when it has been neither.
+fn lost(
+    leaderless: &mut Option<tokio::time::Instant>,
+    confirmed: Option<Duration>,
+    follows: bool,
+    now: tokio::time::Instant,
+) -> bool {
+    if confirmed.is_none() && !follows {
+        return now - *leaderless.get_or_insert(now) >= LEADER_WAIT;
+    }
+    *leaderless = None;
+    confirmed.is_some_and(|ago| ago >= QUORUM_LOST)
+}
+
 /// The log of a server in a Raft group. See the module docs.
 pub struct RaftLog {
     raft: Raft<TypeConfig>,
@@ -540,15 +565,24 @@ impl RaftLog {
     }
 
     /// Ends once this server leads and no majority has confirmed it for
-    /// [`QUORUM_LOST`]; never for the only voter.
+    /// [`QUORUM_LOST`], or once it saw no leader for [`LEADER_WAIT`] in a
+    /// row: it stepped down and none followed, or it was elected and no
+    /// majority has answered it since. Never for the only voter, and not
+    /// while another leader is known: that one's log settles the writes this
+    /// server still waits for.
     pub async fn majority_lost(&self) {
+        let mut leaderless = None;
         loop {
-            // `None`, as on a server that does not lead: none to lose yet.
-            let ago = self.confirmed().unwrap_or_default();
-            if ago >= QUORUM_LOST {
+            let follows = {
+                let metrics = self.raft.metrics();
+                let leader = metrics.borrow().current_leader;
+                leader.is_some_and(|l| l != self.node)
+            };
+            let now = tokio::time::Instant::now();
+            if lost(&mut leaderless, self.confirmed(), follows, now) {
                 return;
             }
-            tokio::time::sleep(QUORUM_LOST.saturating_sub(ago)).await;
+            tokio::time::sleep(LOST_POLL).await;
         }
     }
 
@@ -882,6 +916,29 @@ mod tests {
         // It leads as a learner of a single voter: not its own majority.
         m.membership_config = voters(&[2]);
         assert_eq!(Confirmed::of(&m, now), Some(Confirmed::At(at)));
+    }
+
+    // req: RFT-002 (raft liveness Q4: a majority is lost 2 s after its last
+    // answer, or after 5 s in a row without a leader; a leader known in
+    // between starts them anew)
+    #[test]
+    fn a_majority_is_lost_after_two_or_five_seconds() {
+        let start = tokio::time::Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let ago = |ms| Some(Duration::from_millis(ms));
+        let since = &mut None;
+        assert!(!lost(since, ago(1999), false, at(0)));
+        assert!(lost(since, ago(2000), false, at(0)));
+        for (confirmed, follows) in [(ago(0), false), (None, true)] {
+            *since = None;
+            assert!(!lost(since, None, false, at(0)));
+            assert!(!lost(since, None, false, at(4999)));
+            assert!(!lost(since, confirmed, follows, at(5000)));
+            assert!(!lost(since, None, false, at(6000)));
+            assert!(!lost(since, None, false, at(10_999)));
+            assert!(lost(since, None, false, at(11_000)));
+        }
+        assert!(!lost(since, None, true, at(60_000)));
     }
 
     // req: RFT-002 (raft safety Q1: a group that cannot be stored is

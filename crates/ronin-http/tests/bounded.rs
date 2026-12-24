@@ -79,6 +79,28 @@ async fn a_handler_that_panicked_is_a_500() {
     assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+// req: API-003, API-004 (raft liveness Q4: the 500s of a variable write carry
+// both `Vary` values, as every variables answer does)
+#[tokio::test]
+async fn a_variable_write_keeps_its_vary() {
+    let mut lost = api(&StateStore::new());
+    lost.cluster = Arc::new(NoMajority);
+    let mut panics = api(&StateStore::new());
+    panics.log = Arc::new(Panics);
+    for (api, want) in [(lost, ERR_LEADERSHIP_LOST), (panics, "")] {
+        for (method, body) in [
+            ("PUT", json!({"Path": "p", "Items": {"a": "b"}})),
+            ("DELETE", Value::Null),
+        ] {
+            let r = send(api.clone(), method, "/v1/var/p", &body).await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let vary: Vec<_> = r.headers().get_all("vary").iter().collect();
+            assert_eq!(vary, ["Accept-Encoding", "Origin"], "{method} {want}");
+            assert!(text(r).await.contains(want), "{method} {want}");
+        }
+    }
+}
+
 // req: API-003, RFT-004 (raft liveness Q4: reads, the paths each server
 // answers itself, and the membership changes, which bound themselves, are not
 // bounded)

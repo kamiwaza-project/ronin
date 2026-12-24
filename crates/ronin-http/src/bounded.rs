@@ -1,8 +1,9 @@
 //! The bound on a write's answer (raft liveness plan Q4).
 //!
 //! openraft never gives up a lead, so a write whose leader lost its majority
-//! waits until the majority is back. [`bounded`] answers its request once the
-//! majority is lost ([`crate::ClusterStatus::majority_lost`]), as 2.0.7 does
+//! waits until the majority is back; one whose leader stepped down waits for
+//! the next leader. [`bounded`] answers its request once the majority is lost
+//! or no leader follows ([`crate::ClusterStatus::majority_lost`]), as 2.0.7 does
 //! (`fixtures/api/probes/lost-quorum.json`). It bounds the answer, not the
 //! write: the handler runs in a task of its own and goes on, also when the
 //! client goes away. So a route of several writes is never cut between two of

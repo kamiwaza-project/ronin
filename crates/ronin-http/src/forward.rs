@@ -49,9 +49,7 @@ use crate::{Api, router};
 #[derive(Debug, Clone, Copy)]
 pub struct Forwarded;
 
-/// How long a request that needs a leader waits for one (recorded:
-/// `fixtures/api/probes/no-leader.json`).
-pub const LEADER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub use ronin_server::raft::log::LEADER_WAIT;
 
 /// A forwarded request to a path each server answers itself (provisional).
 pub const ERR_NOT_FORWARDED: &str = "this path is answered by each server, not forwarded";

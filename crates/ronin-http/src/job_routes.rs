@@ -453,8 +453,9 @@ pub async fn validate(
 pub const ERR_NO_LEADER: &str = "No cluster leader";
 
 /// A forced launch until its write is committed: dropped before that (the
-/// write failed, or the request was dropped), it is abandoned, so it no
-/// longer counts as on its way.
+/// write failed, or the handler panicked), it is abandoned, so it no longer
+/// counts as on its way. A client that goes away drops nothing
+/// ([`crate::bounded`]).
 struct PendingLaunch<'a> {
     leader: &'a LeaderHandle,
     launch: Option<Launch>,

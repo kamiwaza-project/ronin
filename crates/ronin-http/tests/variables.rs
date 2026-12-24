@@ -948,6 +948,10 @@ async fn variables_answer_both_vary_values() {
     let r = gzipped(&api, "GET", "/v1/var/a//b", "").await;
     assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(vary_lines(&r), ["Accept-Encoding"]);
+    // An unknown path is no variables answer.
+    let r = gzipped(&api, "GET", "/v1/nope", "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(vary_lines(&r), ["Accept-Encoding"]);
 }
 
 // req: VAR-001 (a path ending in `/` is a variable of its own: no
