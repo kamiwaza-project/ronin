@@ -259,6 +259,7 @@ async fn an_unknown_rpc_method_is_refused() {
     let req = HttpRequest {
         method: "GET".into(),
         path_and_query: "/v1/jobs".into(),
+        leader: agent.raft_log().node(),
         ..HttpRequest::default()
     };
     let reply = pool
@@ -273,6 +274,7 @@ async fn an_unknown_rpc_method_is_refused() {
         method: "PUT".into(),
         path_and_query: "/v1/jobs".into(),
         body: vec![b' '; 5 << 20],
+        leader: agent.raft_log().node(),
         ..HttpRequest::default()
     };
     let reply = pool
@@ -1017,4 +1019,98 @@ async fn a_forwarded_write_without_a_majority_is_answered() {
     stop_all(agents).await;
     mute.log.shutdown().await;
     mute.pool.shutdown().await;
+}
+
+/// Whether `agent` acknowledges job `id`; anything but a 200 is the 500 `No
+/// cluster leader`, within 7 s.
+async fn acknowledges(agent: &Agent, id: &str) -> bool {
+    let body_of = register_body(id);
+    let answer = request(agent.http_addr, "PUT", "/v1/jobs", &body_of);
+    let r = tokio::time::timeout(Duration::from_secs(7), answer)
+        .await
+        .expect("the write is answered");
+    if status(&r) == 200 {
+        return true;
+    }
+    assert_eq!((status(&r), body(&r)), (500, "No cluster leader"), "{r}");
+    false
+}
+
+// req: WIRE-004, RFT-002 (raft liveness Q7: a leader that lost its data
+// directory and leads a new group at its old address takes no write its old
+// followers forward to it; what they acknowledge is in their own group)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_group_at_the_leaders_address_takes_no_forwarded_write() {
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let crashed = agents.remove(leader);
+    let ports = Ports {
+        rpc: crashed.rpc_addr().port(),
+        serf: crashed.serf_addr().port(),
+        http: 0,
+    };
+    let elections = |on: bool| {
+        for agent in &agents {
+            agent.raft_log().raft().runtime_config().elect(on);
+        }
+    };
+    // The followers know no other leader until the new group was asked.
+    elections(false);
+    crashed.crash().await;
+    let empty = tempfile::tempdir().unwrap();
+    let alone = AgentArgs {
+        bootstrap_expect: 1,
+        ..args(["a", "b", "c"][leader], empty.path(), None)
+    };
+    let alone = once_closed(|| Agent::start(&alone, ports, rng())).await;
+    let mut acknowledged = Vec::new();
+    for n in 0..10 {
+        for (f, agent) in agents.iter().enumerate() {
+            let id = format!("before-{f}-{n}");
+            if acknowledges(agent, &id).await {
+                acknowledged.push(id);
+            }
+        }
+    }
+    for agent in &agents {
+        let named = polled(agent, "/v1/status/leader").await;
+        assert_eq!(named, alone.rpc_addr().to_string());
+    }
+    elections(true);
+    for (f, agent) in agents.iter().enumerate() {
+        let id = format!("after-{f}");
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !acknowledges(agent, &id).await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the followers elect a leader");
+        acknowledged.push(id);
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    for agent in &agents {
+        loop {
+            let jobs = json_at(agent, "/v1/jobs?stale").await;
+            let jobs = jobs.as_array().unwrap().iter();
+            let jobs: BTreeSet<&str> = jobs.map(|j| j["ID"].as_str().unwrap()).collect();
+            let lost = acknowledged.iter().filter(|id| !jobs.contains(id.as_str()));
+            let lost: Vec<_> = lost.collect();
+            if lost.is_empty() {
+                break;
+            }
+            let waits = tokio::time::Instant::now() < until;
+            assert!(
+                waits,
+                "{} of {} lost: {lost:?}",
+                lost.len(),
+                acknowledged.len()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let taken = json_at(&alone, "/v1/jobs?stale").await;
+    assert_eq!(taken, serde_json::json!([]));
+    stop_all(agents).await;
+    alone.stop().await.unwrap();
 }

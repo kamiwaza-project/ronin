@@ -658,7 +658,8 @@ impl RaftLog {
     }
 
     /// This server's Raft node ID.
-    pub(crate) fn node(&self) -> u64 {
+    #[must_use]
+    pub fn node(&self) -> u64 {
         self.node
     }
 

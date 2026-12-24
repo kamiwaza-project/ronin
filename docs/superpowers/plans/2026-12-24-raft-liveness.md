@@ -1,6 +1,6 @@
 # Raft liveness (R2d: snapshot transfers, timers, bounded writes, entry size) Implementation Plan
 
-**Status:** planned 2026-12-24. It follows R2c (`2026-12-23-raft-safety.md`). R2e, a later plan, takes what R2c listed for R2d and this plan does not:
+**Status:** done 2026-12-24. It follows R2c (`2026-12-23-raft-safety.md`). R2e, a later plan, takes what R2c listed for R2d and this plan does not:
 - **first:** a server that joins after a snapshot restore silently lacks the restored state (seen 2026-12-24 with one restored server and a learner). The restore keeps the old log, and the joiner replays that instead of getting the snapshot;
 - a log from before the limit of Task 6 that holds an entry over 16 MiB: it never reaches another server, and a group of several can stop (kiyome-raft is to send such an entry alone, and to pause after `entry too large`);
 - a membership change restarts all replication in openraft, and with it a snapshot on its way to another server;
@@ -16,7 +16,8 @@
 - `stream_byte` for Phase 2 clients; the RPC listener stopping last while forwarded writes are untracked;
 - `HoldBack::observe` with a stale membership snapshot restarting a hold-back;
 - a server removed between its first snapshot and learning the group ID, which is never added again (reasoned, not seen);
-- an unnamed leader taking the tag of a member rebuilt with bootstrap under its old node ID.
+- an unnamed leader taking the tag of a member rebuilt with bootstrap under its old node ID;
+- `Ronin.Elect` names neither the server nor the group it is for, unlike a forwarded request since Task 7 (a server that leads alone ignores it).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -69,7 +70,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 
 - **Q7. Who a forwarded request is for** (added 2026-12-24). A follower forwards to the address of the leader it last knew. A leader that lost its data directory and was started again with `-bootstrap-expect=1` leads a new group at that address at once, and until the followers elect another leader it would acknowledge their writes and lose them.
   - `HttpRequest` carries the leader's Raft node ID and the sender's group ID (`None` while it knows none). A server answers only when the node ID is its own and the groups are equal or one is unknown. Otherwise it applies nothing and answers 500 `No cluster leader`.
-  - Both fields are ronin-internal (ADR-0017). Servers from before and after this change cannot forward to each other; since kiyome-raft 0.10 such a group is upgraded by restarting all its servers together anyway.
+  - Both fields are ronin-internal (ADR-0017). A server from before this change cannot forward to one after it; the other way round the request is answered without the check (`rpc.md` §1); since kiyome-raft 0.10 such a group is upgraded by restarting all its servers together anyway.
 
 ## Review Focus
 

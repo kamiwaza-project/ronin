@@ -546,7 +546,7 @@ async fn the_leader_answers_a_forwarded_request() {
             method: "GET".into(),
             path_and_query: "/v1/jobs?pretty".into(),
             headers: vec![("x-a".into(), "1".into())],
-            body: Vec::new(),
+            ..HttpRequest::default()
         })
         .await;
     assert_eq!(answer.status, 200);

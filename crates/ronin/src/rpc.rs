@@ -84,6 +84,9 @@ impl Router for Methods {
             METHOD_HTTP => {
                 let req: HttpRequest = decode(&body).map_err(ErrorReply::from)?;
                 let local = self.http.get().cloned().ok_or(ERR_NOT_SERVING)?;
+                if !is_for(&req, self.log.as_ref().ok_or(ERR_NOT_SERVING)?) {
+                    return Err(ERR_NO_LEADER.into());
+                }
                 // The future is dropped when the caller goes away: a read may
                 // stop with it, anything else runs to its end. A spawned
                 // answer that panicked has status 0, which the forwarding
@@ -143,6 +146,15 @@ fn pool_config(call_timeout: Duration) -> PoolConfig {
     }
 }
 
+/// Whether the sender of `req` takes the server of `log` for its leader:
+/// another server may serve at the address of one that lost its data (raft
+/// liveness plan Q7). A group either side does not know yet is no reason
+/// against it.
+fn is_for(req: &HttpRequest, log: &RaftLog) -> bool {
+    let groups = req.group.zip(log.group().get());
+    req.leader == log.node() && groups.is_none_or(|(theirs, ours)| theirs == ours)
+}
+
 /// Whether `req` may wait for a change: a `GET` carrying `index`.
 fn long_poll(req: &HttpRequest) -> bool {
     req.method == "GET" && has_index(&req.path_and_query)
@@ -158,28 +170,40 @@ pub(crate) struct PoolForwarder {
     pub(crate) blocking_pool: Pool<TokioNet>,
 }
 
-impl Forwarder for PoolForwarder {
-    fn leader(&self) -> Option<String> {
+impl PoolForwarder {
+    /// The leader's Raft node ID and RPC address, both from one reading of
+    /// the metrics; `None` when this server leads or no leader is known.
+    fn target(&self) -> Option<(u64, String)> {
         let metrics = self.log.raft().metrics();
         let m = metrics.borrow();
-        m.current_leader
-            .filter(|l| *l != m.id)
-            .and_then(|l| m.membership_config.membership().get_node(&l))
-            .map(|n| n.addr.clone())
+        let leader = m.current_leader.filter(|l| *l != m.id)?;
+        let node = m.membership_config.membership().get_node(&leader)?;
+        Some((leader, node.addr.clone()))
+    }
+}
+
+impl Forwarder for PoolForwarder {
+    fn leader(&self) -> Option<String> {
+        self.target().map(|(_, addr)| addr)
     }
 
-    fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
+    fn forward(&self, mut req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         Box::pin(async move {
+            let target = self.target();
+            if let Some((leader, _)) = &target {
+                req.leader = *leader;
+            }
+            req.group = self.log.group().get();
             // Only a value too large has no msgpack form.
             let body = encode(&req).ok().filter(|b| b.len() <= MAX_VALUE);
             let body = body.ok_or(ERR_TOO_LARGE)?;
-            let leader = self.leader().ok_or(ERR_NO_LEADER)?;
+            let (_, addr) = target.ok_or(ERR_NO_LEADER)?;
             let pool = if long_poll(&req) {
                 &self.blocking_pool
             } else {
                 &*self.pool
             };
-            let reply = pool.call(&leader, METHOD_HTTP, &body).await;
+            let reply = pool.call(&addr, METHOD_HTTP, &body).await;
             decode(&reply.map_err(forward_error)?)
         })
     }
@@ -190,7 +214,7 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test-only
 
     use super::*;
-    use crate::agent::{lone_log, test_log};
+    use crate::agent::{NODE, lone_log, test_log};
     use kiyome_core::{RandomIdGen, SystemClock};
     use kiyome_raft::openraft::BasicNode;
     use ronin_http::{AgentInfo, Api};
@@ -302,12 +326,13 @@ mod tests {
         }
     }
 
-    /// The session's methods over `log`, with `replies` bytes of replies.
-    fn methods(log: Arc<dyn Log>, replies: usize) -> Methods {
+    /// The session's methods over `log`, with `replies` bytes of replies, on
+    /// the server of the Raft log `me`.
+    fn methods(log: Arc<dyn Log>, me: &Arc<RaftLog>, replies: usize) -> Methods {
         Methods {
             http: Arc::new(OnceLock::from(Local::new(api(log)))),
+            log: Some(Arc::clone(me)),
             replies: Arc::new(Semaphore::new(replies)),
-            ..Methods::default()
         }
     }
 
@@ -315,6 +340,7 @@ mod tests {
         HttpRequest {
             method: "GET".into(),
             path_and_query: path_and_query.into(),
+            leader: NODE,
             ..HttpRequest::default()
         }
     }
@@ -325,16 +351,68 @@ mod tests {
             method: "PUT".into(),
             path_and_query: "/v1/namespace".into(),
             body: br#"{"Name":"n"}"#.to_vec(),
+            leader: NODE,
             ..HttpRequest::default()
         }
+    }
+
+    // req: WIRE-004 (raft liveness Q7: a request that names another node or
+    // another group is refused, a read too, and nothing is applied; a group
+    // unknown on either side is no reason)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_for_another_leader_is_refused() {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let log = lone_log(dirs[0].path()).await;
+        let ours = log.group().get();
+        assert!(ours.is_some());
+        // The same node before it knows its group.
+        let unnamed = (NODE, "127.0.0.1:1".to_owned(), false);
+        let unnamed = test_log(dirs[1].path(), unnamed).await;
+        assert_eq!(unnamed.group().get(), None);
+        let theirs = Some([9; ronin_rpc::GROUP_LEN]);
+        for (me, leader, group, served) in [
+            (&log, NODE + 1, ours, false),
+            (&log, NODE + 1, None, false),
+            (&log, NODE, theirs, false),
+            (&log, NODE, None, true),
+            (&unnamed, NODE + 1, ours, false),
+            (&unnamed, NODE, ours, true),
+            (&unnamed, NODE, None, true),
+            (&log, NODE, ours, true),
+        ] {
+            let methods = methods(Arc::clone(&log) as Arc<dyn Log>, me, RPC_REPLY_BUDGET);
+            let last = || log.raft().metrics().borrow().last_log_index;
+            for (req, writes) in [(get("/v1/namespaces"), false), (put(), true)] {
+                let case = format!("{} for {leader} of {group:?}", req.method);
+                let req = HttpRequest {
+                    leader,
+                    group,
+                    ..req
+                };
+                let before = last();
+                let body = encode(&req).unwrap();
+                let answer = methods.call(METHOD_HTTP.into(), body, PEER).await;
+                if served {
+                    let answer: HttpResponse = decode(&answer.unwrap()).unwrap();
+                    assert_eq!(answer.status, 200, "{case}");
+                } else {
+                    assert_eq!(answer.unwrap_err().text, ERR_NO_LEADER, "{case}");
+                }
+                assert_eq!(last() > before, served && writes, "{case}");
+            }
+        }
+        unnamed.shutdown().await;
+        log.shutdown().await;
     }
 
     // req: WIRE-004 (cancel-safety: a forwarded write runs to its end when
     // the caller goes away mid-call, and holds the read budget until then)
     #[tokio::test]
     async fn a_forwarded_write_outlives_its_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = lone_log(dir.path()).await;
         let log = Arc::new(Gated::default());
-        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, RPC_REPLY_BUDGET);
+        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, &me, RPC_REPLY_BUDGET);
         let reads = Arc::new(Semaphore::new(1));
         let mut body = Body::new(encode(&put()).unwrap());
         body.hold(Arc::clone(&reads).try_acquire_owned().unwrap());
@@ -358,6 +436,7 @@ mod tests {
         assert!(back.is_ok(), "the request's charge is back");
         // The gated log refuses every write: nothing was committed.
         assert_eq!(log.reader().snapshot().index(), 0);
+        me.shutdown().await;
     }
 
     // req: WIRE-004 (raft safety Q9: a forwarded answer holds its size of
@@ -369,7 +448,7 @@ mod tests {
         let log = lone_log(dir.path()).await;
         // An answer far over a yamux stream window (256 KiB): a client that
         // does not read stalls it.
-        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, RPC_REPLY_BUDGET);
+        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, &log, RPC_REPLY_BUDGET);
         let job = serde_json::json!({"Job": {
             "ID": "large", "Name": "large", "Type": "service", "Datacenters": ["dc1"],
             "Meta": {"k": "v".repeat(700 << 10)},
@@ -445,7 +524,7 @@ mod tests {
     async fn no_answer_waits_for_the_reply_budget() {
         let dir = tempfile::tempdir().unwrap();
         let log = lone_log(dir.path()).await;
-        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, 1 << 10);
+        let methods = methods(Arc::clone(&log) as Arc<dyn Log>, &log, 1 << 10);
         let call = |req: HttpRequest| {
             let body = Body::new(encode(&req).unwrap());
             let call = methods.call_charged(METHOD_HTTP.into(), body, PEER);
@@ -499,7 +578,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap().to_string();
             let log = test_log(dir.path(), (node, addr.clone(), node == 1)).await;
-            let methods = methods(Arc::clone(&log) as Arc<dyn Log>, RPC_REPLY_BUDGET);
+            let methods = methods(Arc::clone(&log) as Arc<dyn Log>, &log, RPC_REPLY_BUDGET);
             let served = serve_rpc(listener, &log, methods, stop.clone());
             servers.push((log, addr, served));
         }
@@ -542,6 +621,51 @@ mod tests {
         }
         follower.shutdown().await;
         leader.shutdown().await;
+        stop.cancel();
+        for (_, _, served) in servers {
+            served.await.unwrap();
+        }
+    }
+
+    // req: WIRE-004 (raft liveness Q7: a follower names its group: the node
+    // ID it follows, leading another group at that address, refuses it)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_forwarded_request_names_its_group() {
+        let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        // Another group whose only server is node 1, too.
+        let other = lone_log(dirs[2].path()).await;
+        let stop = CancellationToken::new();
+        let mut servers = Vec::new();
+        for (node, dir) in (NODE..=2).zip(&dirs) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let log = test_log(dir.path(), (node, addr.clone(), node == NODE)).await;
+            let methods = methods(Arc::clone(&other) as Arc<dyn Log>, &other, RPC_REPLY_BUDGET);
+            let served = serve_rpc(listener, &log, methods, stop.clone());
+            servers.push((log, addr, served));
+        }
+        let (leader, _, _) = servers.first().unwrap();
+        let (follower, follows_at, _) = servers.last().unwrap();
+        let learner = BasicNode::new(follows_at);
+        leader.raft().add_learner(2, learner, true).await.unwrap();
+        let forwarder = PoolForwarder {
+            log: Arc::clone(follower),
+            pool: Arc::new(forward_pool()),
+            blocking_pool: blocking_pool(),
+        };
+        tokio::time::timeout(WAIT, async {
+            while follower.group().get().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the follower knows its group");
+        assert!(forwarder.leader().is_some(), "it took it from its leader");
+        let refused = forwarder.forward(put()).await.unwrap_err();
+        assert_eq!(refused, ERR_NO_LEADER);
+        for log in [follower, leader, &other] {
+            log.shutdown().await;
+        }
         stop.cancel();
         for (_, _, served) in servers {
             served.await.unwrap();

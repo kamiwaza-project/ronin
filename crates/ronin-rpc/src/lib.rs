@@ -81,7 +81,9 @@ pub fn unknown_method(name: &str) -> ErrorReply {
     format!("unknown method {name}").into()
 }
 
-/// An HTTP request a server forwards to its leader ([`METHOD_HTTP`]).
+/// An HTTP request a server forwards to its leader ([`METHOD_HTTP`]). One
+/// without `leader`, as a ronin from before 2026-12-24 sends it, does not
+/// decode.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpRequest {
     /// `GET`, `PUT`, ….
@@ -93,6 +95,10 @@ pub struct HttpRequest {
     /// The body.
     #[serde(with = "raw")]
     pub body: Vec<u8>,
+    /// The Raft node ID of the leader it is for.
+    pub leader: u64,
+    /// The sender's Raft group ID; `None` while it knows none.
+    pub group: Option<[u8; GROUP_LEN]>,
 }
 
 /// The leader's answer to an [`HttpRequest`].
@@ -448,6 +454,8 @@ mod tests {
             path_and_query: "/v1/jobs?pretty".into(),
             headers: vec![("a".into(), "1".into()), ("a".into(), "2".into())],
             body: b"{}".to_vec(),
+            leader: u64::MAX,
+            group: Some([0xab; GROUP_LEN]),
         };
         let bytes = encode(&req).unwrap();
         assert_eq!(&bytes[1..9], b"\xa4body\xa2{}", "{bytes:x?}");
@@ -469,6 +477,37 @@ mod tests {
             encode(&u128::MAX).unwrap_err(),
             "u128 does not fit in msgpack"
         );
+    }
+
+    // req: WIRE-004 (raft liveness Q7: a request of a ronin that names no
+    // leader is refused; such a ronin reads ours, and drops the new fields)
+    #[test]
+    fn a_request_without_its_leader_is_refused() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Older {
+            method: String,
+            path_and_query: String,
+            headers: Vec<(String, String)>,
+            #[serde(with = "raw")]
+            body: Vec<u8>,
+        }
+        let older = Older {
+            method: "PUT".into(),
+            path_and_query: "/v1/jobs".into(),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        };
+        let err = decode::<HttpRequest>(&encode(&older).unwrap()).unwrap_err();
+        assert_eq!(err, "missing field `leader`");
+        let ours = HttpRequest {
+            method: "PUT".into(),
+            path_and_query: "/v1/jobs".into(),
+            body: b"{}".to_vec(),
+            leader: 7,
+            group: Some([0xab; GROUP_LEN]),
+            ..HttpRequest::default()
+        };
+        assert_eq!(decode::<Older>(&encode(&ours).unwrap()).unwrap(), older);
     }
 
     // req: WIRE-004 (a session body decodes within a bound on its elements)

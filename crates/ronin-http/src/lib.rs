@@ -361,7 +361,8 @@ pub trait Forwarder: Send + Sync + Debug {
     /// The leader's RPC address; `None` when this server leads or no leader
     /// is known.
     fn leader(&self) -> Option<String>;
-    /// `req`, answered by the leader; the error is the text of the 500.
+    /// `req`, answered by the leader, which it names in `req`; the error is
+    /// the text of the 500.
     fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>>;
 }
 

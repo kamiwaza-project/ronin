@@ -133,7 +133,7 @@ pub fn plaintext_warning(bind: IpAddr, key: bool) -> Option<String> {
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The dev agent's Raft node ID (plan Q7).
-const NODE: u64 = 1;
+pub(crate) const NODE: u64 = 1;
 
 /// The agent UUID kept in `<dir>/server/node-id`: created on the first
 /// start, read afterwards (plan Q7). It is written before `raft.db` is, so

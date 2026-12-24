@@ -149,6 +149,8 @@ async fn outgoing(request: Request) -> Option<HttpRequest> {
             .unwrap_or_default(),
         headers,
         body: body.to_vec(),
+        // The forwarder names the leader.
+        ..HttpRequest::default()
     })
 }
 
