@@ -473,7 +473,8 @@ async fn restore_is_refused_with_another_member() {
 // --- Long transfers and installs (raft liveness plan Q1, Q3) ---
 
 /// A server with the default timers, small snapshot chunks and no log
-/// behind its snapshots.
+/// behind its snapshots. Only [`Small::write_and_purge`] takes one: a newer
+/// one during a transfer would need a second transfer.
 struct Small {
     log: Arc<RaftLog>,
     addr: String,
@@ -492,7 +493,6 @@ impl Small {
                 node,
                 addr: addr.clone(),
                 bootstrap: node == 1,
-                snapshot_threshold: 4,
                 trailing_logs: 0,
                 snapshot_chunk: 120,
                 ..RaftLogConfig::default()
@@ -515,17 +515,21 @@ impl Small {
         self.log.raft()
     }
 
-    /// Writes as the leader, `name` in the evaluations' IDs, until the log
-    /// is purged and no snapshot is due; the last index.
+    /// Writes as the leader, `name` in the evaluations' IDs, then takes a
+    /// snapshot, which purges the log up to the last entry; its index.
     async fn write_and_purge(&self, name: &str) -> u64 {
+        let mut last = 0;
         for i in 0..20 {
             let write = eval_write(&format!("{name}{i}"));
-            self.log.write(write).await.unwrap();
+            (last, _) = self.log.write(write).await.unwrap();
         }
-        let last = self.raft().metrics().borrow().last_log_index.unwrap();
+        self.raft().trigger().snapshot().await.unwrap();
         self.raft()
             .wait(Some(WAIT))
-            .metrics(|m| m.purged.is_some_and(|p| p.index + 4 > last), "purged")
+            .metrics(
+                |m| m.purged.is_some_and(|p| p.index == last) && m.last_log_index == Some(last),
+                "purged",
+            )
             .await
             .unwrap();
         last
