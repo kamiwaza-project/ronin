@@ -726,9 +726,15 @@ async fn a_server_that_never_got_its_first_snapshot_is_added_again() {
         .await
         .unwrap();
     let alone = joiner("b", dirs[1].path(), None);
-    let b = Agent::start(&alone, Ports::ephemeral(), rng())
-        .await
-        .unwrap();
+    // It comes back at its ports once the leader noticed that it is gone: at
+    // those that the system hands out, another test may listen by then.
+    let rpc = 10_000 + u16::try_from(std::process::id() % 5_000).unwrap() * 2;
+    let ports = Ports {
+        rpc,
+        serf: rpc + 1,
+        http: 0,
+    };
+    let b = Agent::start(&alone, ports, rng()).await.unwrap();
     // No snapshot can be stored, so the first one stops b's Raft.
     let snapshots = dirs[1].path().join("server/snapshots");
     std::fs::remove_dir_all(&snapshots).unwrap();
@@ -739,12 +745,6 @@ async fn a_server_that_never_got_its_first_snapshot_is_added_again() {
         .await
         .expect("the snapshot reaches b");
     let id = uuid_of(&b);
-    // Gossip takes the crashed member back at its serf address.
-    let ports = Ports {
-        rpc: b.rpc_addr().port(),
-        serf: b.serf_addr().port(),
-        http: 0,
-    };
     b.crash().await;
     std::fs::remove_file(&snapshots).unwrap();
     failed(&a, &id, 15).await;
@@ -752,6 +752,7 @@ async fn a_server_that_never_got_its_first_snapshot_is_added_again() {
     let _ = remove_peer(&a, &id).await;
     assert_eq!(config_ids(&a).await, uuids(&[&a]));
     let args = joiner("b", dirs[1].path(), Some(a.serf_addr()));
+    // Gossip takes the crashed member back at its serf address.
     let b = once_closed(|| Agent::start(&args, ports, rng())).await;
     assert!(b.raft_log().raft().is_initialized().await.unwrap());
     formed(&[&a, &b], 30).await;
