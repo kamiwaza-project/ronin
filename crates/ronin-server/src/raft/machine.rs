@@ -35,7 +35,10 @@
 //!   leader's past the entry that halted it; the reason it clears stays
 //!   readable ([`Machine::cleared_halt`]).
 //! - **Snapshots.** A snapshot is the Nomad archive of
-//!   [`snapshot::save`](crate::snapshot::save), kept in the snapshot
+//!   [`snapshot::save`](crate::snapshot::save) and one record more, with what
+//!   an entry can change and Nomad's records do not hold, so a server that
+//!   starts from it, or gets it from its leader, has the whole state. One of
+//!   an earlier build lacks that record (`FRESH`). It is kept in the snapshot
 //!   directory as `<n>.snap` with openraft's metadata in `<n>.json`; `n`
 //!   counts up from when the state was read, so an installed snapshot stays
 //!   the newest while an older build ends after it. The two newest pairs are
@@ -76,7 +79,7 @@ use super::log::GroupFile;
 use super::restores::Archives;
 use crate::commit::{self, Applied};
 use crate::events::{self, EventBroker};
-use crate::log::{LogError, RESTORE_PANICKED, install_restored};
+use crate::log::{LogError, RESTORE_PANICKED, install_restored, set_defaults};
 use crate::runtime::blocking;
 use crate::{LeaderHandle, Leadership};
 
@@ -199,6 +202,13 @@ type Pair = (SnapshotMeta<u64, BasicNode>, Vec<u8>);
 
 /// How many snapshot pairs are kept.
 const KEEP: usize = 2;
+
+/// Where a snapshot of an earlier build, which lacks the autopilot
+/// configuration, gets the default one: at the index every server's store
+/// starts with ([`bootstrap`](crate::node_pools::bootstrap)). Each server
+/// snapshots at an index of its own, and a check-and-set must find the same
+/// one on all of them.
+const FRESH: u64 = 1;
 
 /// What the `.json` of a pair that did not read ends in from then on.
 const UNREADABLE: &str = "json.unreadable";
@@ -597,8 +607,11 @@ impl Machine {
             .ok_or_else(|| MachineError::SnapshotId(meta.snapshot_id.clone()))?;
         let archive =
             archive::read_archive_with_limits(data, limits).map_err(ArchiveStateError::from)?;
-        let decoded =
+        let mut decoded =
             StateStore::decode_snapshot(&archive.state_bin).map_err(ArchiveStateError::from)?;
+        if !decoded.is_whole() {
+            set_defaults(&mut decoded, FRESH);
+        }
         let (index, log) = (
             archive.meta.index,
             meta.last_log_id.map_or(0, |id| id.index),
@@ -808,8 +821,8 @@ impl RaftSnapshotBuilder<TypeConfig> for Machine {
         let index = state.index();
         let term = meta.last_log_id.map_or(0, |id| id.leader_id.term);
         let archive_meta = ArchiveMeta::new(term, index, 0, Configuration::default(), 0);
-        let data =
-            crate::snapshot::save(&state, &archive_meta, 0).map_err(|e| write_error(&e.into()))?;
+        let data = crate::snapshot::save_raft(&state, &archive_meta)
+            .map_err(|e| write_error(&e.into()))?;
         self.persist(n, &meta, &data).map_err(|e| write_error(&e))?;
         Ok(Snapshot {
             meta,

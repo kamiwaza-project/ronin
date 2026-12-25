@@ -13,7 +13,9 @@ use ronin_structs::{
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Variable;
 
-use crate::snapshot::{MAX_RESTORE_ELEMENTS, MIN_RECORD_BYTES, Record, Records, SnapshotError};
+use crate::snapshot::{
+    MAX_RESTORE_ELEMENTS, MIN_RECORD_BYTES, RaftPart, Record, Records, SnapshotError,
+};
 use crate::state::{Data, Index, NsKey};
 use crate::table::Table;
 use crate::watch::WatchKey;
@@ -100,12 +102,20 @@ const UNINSTALLED: u64 = u64::MAX;
 pub struct Decoded {
     data: Data,
     table_index: Vec<(Table, u64)>,
+    whole: bool,
 }
 
 impl Decoded {
+    /// Whether the snapshot is one of the Raft group, which holds all of its
+    /// state ([`StateExt::write_raft_snapshot`](crate::StateExt::write_raft_snapshot)).
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.whole
+    }
+
     /// Gives the state the configurations it lacks, as written at `index`,
-    /// the one it is to be installed at: `scheduler` if it has none, and
-    /// `autopilot`, which no snapshot has.
+    /// the one it is to be installed at: `scheduler` and `autopilot`. An
+    /// operator's save never has the latter.
     pub fn set_missing_configs(
         &mut self,
         index: u64,
@@ -120,11 +130,13 @@ impl Decoded {
             }));
             self.table_index.push((Table::SchedulerConfig, index));
         }
-        self.data.autopilot_config = Some(Arc::new(AutopilotConfig {
-            create_index: index,
-            modify_index: index,
-            ..autopilot
-        }));
+        if self.data.autopilot_config.is_none() {
+            self.data.autopilot_config = Some(Arc::new(AutopilotConfig {
+                create_index: index,
+                modify_index: index,
+                ..autopilot
+            }));
+        }
     }
 }
 
@@ -196,14 +208,14 @@ impl StateStore {
     ) -> Result<Decoded, SnapshotError> {
         let mut scratch = StateStore::new();
         let mut txn = scratch.next_txn();
-        let mut table_index = Vec::new();
+        let mut last = Last::default();
         let budget = state_bin.len() / MIN_RECORD_BYTES;
         for (n, rec) in Records::new(state_bin, Budget::new(elements))?.enumerate() {
             let rec = rec?;
             if n >= budget {
                 return Err(SnapshotError::TooManyRecords(budget));
             }
-            txn.apply(rec, &mut table_index);
+            txn.apply(rec, &mut last);
         }
         // The tables written so far have data; their index records, if any,
         // follow.
@@ -211,7 +223,7 @@ impl StateStore {
         for t in written {
             txn.set_table_index(t, UNINSTALLED);
         }
-        for e in table_index {
+        for e in last.table_index {
             match Table::from_name(&e.key) {
                 Some(t) => txn.set_table_index(t, e.value),
                 None => {
@@ -219,10 +231,15 @@ impl StateStore {
                 }
             }
         }
+        let whole = last.raft_part.is_some();
+        if let Some(part) = last.raft_part {
+            txn.apply_raft_part(part);
+        }
         let state = txn.state();
         Ok(Decoded {
             data: Data::clone(state),
             table_index: state.table_indexes().collect(),
+            whole,
         })
     }
 
@@ -263,6 +280,14 @@ impl StateStore {
             journal: Journal::default(),
         }
     }
+}
+
+/// The restored records that apply after all data.
+#[derive(Debug, Default)]
+struct Last {
+    /// Data sets indexes, too.
+    table_index: Vec<SnapshotIndexEntry>,
+    raft_part: Option<RaftPart>,
 }
 
 /// A write transaction at one Raft index.
@@ -340,9 +365,8 @@ impl Txn<'_> {
         self.touch(table, &[]);
     }
 
-    /// Applies one restored record. Index records are collected into
-    /// `table_index`: they apply after all data, which sets indexes too.
-    fn apply(&mut self, rec: Record, table_index: &mut Vec<SnapshotIndexEntry>) {
+    /// Applies one restored record, or keeps it in `last`.
+    fn apply(&mut self, rec: Record, last: &mut Last) {
         match rec {
             Record::Node(mut v) => {
                 // `Drain` is JSON-only: the record does not carry it.
@@ -360,7 +384,23 @@ impl Txn<'_> {
             Record::Namespace(v) => self.upsert_namespace(v),
             Record::SchedulerConfig(v) => self.set_scheduler_config(v),
             Record::Opaque(kind, raw) => self.data().opaque.push_back((kind, raw)),
-            Record::Index(e) => table_index.push(e),
+            Record::Index(e) => last.table_index.push(e),
+            Record::RaftPart(part) => last.raft_part = Some(part),
+        }
+    }
+
+    /// Applies what only a Raft snapshot holds.
+    fn apply_raft_part(&mut self, part: RaftPart) {
+        let data = self.data();
+        data.autopilot_config = part.autopilot_config;
+        let variables = part.variables.into_iter();
+        data.variables = variables
+            .map(|v| (ns_key(&v.namespace, &v.path), v))
+            .collect();
+        for t in Table::UNSAVED {
+            if let Some(e) = part.table_index.iter().find(|e| e.key == t.name()) {
+                self.set_table_index(t, e.value);
+            }
         }
     }
 
@@ -824,7 +864,7 @@ mod tests {
     fn restored_records_are_not_journaled() {
         let mut store = StateStore::new();
         let mut txn = store.next_txn();
-        let mut table_index = Vec::new();
+        let mut last = Last::default();
         for rec in [
             Record::Node(Node {
                 id: "n".into(),
@@ -851,7 +891,7 @@ mod tests {
                 ..Default::default()
             }),
         ] {
-            txn.apply(rec, &mut table_index);
+            txn.apply(rec, &mut last);
         }
         let s = txn.state();
         assert_eq!(

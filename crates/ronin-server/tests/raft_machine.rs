@@ -32,12 +32,18 @@ use ronin_server::raft::{
     Waiters, encode,
 };
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
-use ronin_state::{StateExt, StateStore};
+use ronin_state::{StateStore, Table};
+use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Items;
 use ronin_structs::{Evaluation, Namespace, Node};
 use sha2::Digest as _;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
+
+#[path = "support/whole.rs"]
+mod whole;
+
+use whole::{Whole, autopilot_write, variable_write, whole};
 
 /// This server's Raft node ID.
 const NODE: u64 = 1;
@@ -161,10 +167,8 @@ fn state_index(f: &Fixture) -> u64 {
     f.machine.reader().snapshot().index()
 }
 
-fn state_bytes(m: &Machine) -> Vec<u8> {
-    let mut out = Vec::new();
-    m.reader().snapshot().write_snapshot(&mut out).unwrap();
-    out
+fn state(m: &Machine) -> Whole {
+    whole(&m.reader().snapshot())
 }
 
 // req: FSM-1
@@ -462,6 +466,9 @@ async fn snapshot_of(m: &mut Machine) -> kiyome_raft::openraft::storage::Snapsho
 enum Op {
     Node(String, String),
     Namespace(String),
+    Autopilot(u64),
+    Variable(String, bool),
+    NoVariable(String),
     Refused,
     Blank,
 }
@@ -470,6 +477,9 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         ("[a-e]{1,2}", "[xy]").prop_map(|(id, pool)| Op::Node(id, pool)),
         "[a-e]{1,2}".prop_map(Op::Namespace),
+        any::<u64>().prop_map(Op::Autopilot),
+        ("[a-c]", any::<bool>()).prop_map(|(path, locked)| Op::Variable(path, locked)),
+        "[a-c]".prop_map(Op::NoVariable),
         Just(Op::Refused),
         Just(Op::Blank),
     ]
@@ -487,6 +497,13 @@ fn payload(op: &Op) -> EntryPayload<TypeConfig> {
             name: name.clone(),
             ..Default::default()
         })),
+        Op::Autopilot(logs) => autopilot_write(*logs),
+        Op::Variable(path, locked) => variable_write(path, *locked),
+        Op::NoVariable(path) => Write::DeleteVariable {
+            namespace: "default".into(),
+            path: path.clone(),
+            cas: None,
+        },
         Op::Refused => refused_variable(),
         Op::Blank => return EntryPayload::Blank,
     };
@@ -516,7 +533,7 @@ proptest! {
             // The copy is at the source's index, with its base.
             assert_eq!(copy.reader().snapshot().index(), source.reader().snapshot().index());
             assert_eq!(copy.base(), source.base());
-            assert_eq!(state_bytes(&copy), state_bytes(&source));
+            assert_eq!(state(&copy), state(&source));
             assert_eq!(copy.applied_state().await.unwrap(), source.applied_state().await.unwrap());
             assert_eq!(copy.get_current_snapshot().await.unwrap().unwrap().meta, snapshot.meta);
         });
@@ -702,7 +719,7 @@ async fn open_loads_the_newest_snapshot() {
     let newer = snapshot_of(&mut f.machine).await;
 
     let mut reopened = open(dir.path()).machine;
-    assert_eq!(state_bytes(&reopened), state_bytes(&f.machine));
+    assert_eq!(state(&reopened), state(&f.machine));
     // At the store's own index: the blank entry wrote nothing.
     assert_eq!(reopened.reader().snapshot().index(), 2);
     assert!(reopened.reader().snapshot().eval("e2").is_some());
@@ -747,6 +764,80 @@ async fn open_loads_the_newest_snapshot() {
             .meta,
         third.meta
     );
+}
+
+/// The write of an evaluation, then of all that only a Raft snapshot keeps,
+/// as entries 1 to 4.
+fn unsaved_writes() -> [RaftEntry<TypeConfig>; 4] {
+    [
+        write_at(1, &eval_write("e1"), 0, None),
+        write_at(2, &autopilot_write(7), 0, None),
+        write_at(3, &variable_write("free", false), 0, None),
+        write_at(4, &variable_write("held", true), 0, None),
+    ]
+}
+
+/// What an operator's save of `m`'s state has as `state.bin`.
+fn saved(m: &Machine) -> Vec<u8> {
+    let state = m.reader().snapshot();
+    let meta = ArchiveMeta::new(1, state.index(), 0, Configuration::default(), 1);
+    let archive = ronin_server::snapshot::save(&state, &meta, 0).unwrap();
+    ronin_fsm::read_archive(archive.as_slice())
+        .unwrap()
+        .state_bin
+}
+
+// req: SNAP-002, FSM-3 (raft restore Task 6: what only a Raft snapshot keeps
+// is in no save, also after a start from such a snapshot)
+#[tokio::test]
+async fn a_saved_snapshot_has_no_autopilot_configuration() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // The same state without those writes.
+    let mut bare = open(a.path()).machine;
+    let writes = unsaved_writes();
+    bare.apply([writes[0].clone()]).await.unwrap();
+    let want = saved(&bare);
+
+    let mut machine = open(b.path()).machine;
+    machine.apply(writes).await.unwrap();
+    assert_eq!(saved(&machine), want);
+    snapshot_of(&mut machine).await;
+    let reopened = open(b.path()).machine;
+    assert_eq!(state(&reopened), state(&machine));
+    assert_eq!(saved(&reopened), want);
+}
+
+// req: RFT-003 (raft restore Task 6: a snapshot of an earlier build has no
+// autopilot configuration: it gets the default one, at the index every
+// server's store starts with)
+#[tokio::test]
+async fn an_older_raft_snapshot_gets_the_default_autopilot_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = open(dir.path()).machine;
+    let scheduler = Write::SchedulerConfig {
+        config: Box::default(),
+        cas: None,
+    };
+    let scheduler = write_at(5, &scheduler, 0, None);
+    machine.apply(unsaved_writes()).await.unwrap();
+    machine.apply([scheduler]).await.unwrap();
+    snapshot_of(&mut machine).await;
+    // An earlier build stored what an operator's save has.
+    let before = machine.reader().snapshot();
+    let meta = ArchiveMeta::new(1, before.index(), 0, Configuration::default(), 0);
+    let older = ronin_server::snapshot::save(&before, &meta, 0).unwrap();
+    std::fs::write(dir.path().join(format!("{:020}.snap", 1)), older).unwrap();
+
+    let state = open(dir.path()).machine.reader().snapshot();
+    assert_eq!(state.index(), 5);
+    let default = AutopilotConfig {
+        create_index: 1,
+        modify_index: 1,
+        ..Default::default()
+    };
+    assert_eq!(state.autopilot_config().map(|c| **c), Some(default));
+    assert_eq!(state.scheduler_config(), before.scheduler_config());
+    assert_eq!(state.variables(None, "").count(), 0);
 }
 
 /// A machine over `dir` that keeps restored archives there, one of each
@@ -831,6 +922,30 @@ async fn a_restore_lands_above_the_state_and_the_archive() {
         .unwrap();
     assert_eq!(state_index(&f), 53);
     assert_eq!(f.machine.halted(), None);
+}
+
+// req: SNAP-001 (raft restore Q7, Task 6: a file of the snapshot directory
+// may be the last copy of a state, so an operator's restore takes all it has)
+#[tokio::test]
+async fn a_restored_raft_snapshot_gives_all_it_has() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut source = open(a.path()).machine;
+    source.apply(unsaved_writes()).await.unwrap();
+    let archive = snapshot_of(&mut source).await.snapshot.into_inner();
+    let (mut f, ids) = restoring(b.path(), &[&archive]);
+    let restore = restore_at(9, &ids[0], None);
+    f.machine.apply([restore]).await.unwrap();
+    assert_eq!(state_index(&f), 9);
+    let (was, is) = (source.reader().snapshot(), f.machine.reader().snapshot());
+    assert!(is.eval("e1").is_some());
+    assert_eq!(is.autopilot_config().unwrap().max_trailing_logs, 7);
+    assert_eq!(is.autopilot_config(), was.autopilot_config());
+    assert_eq!(state(&f.machine).3, state(&source).3);
+    assert_eq!(is.variables(None, "").count(), 2);
+    assert_eq!(is.table_index(Table::Variables), 4);
+    // What it lacks comes with the restore, and a save has no more than ever.
+    assert_eq!(is.scheduler_config().unwrap().modify_index, 9);
+    assert_eq!(is.opaque_records().count(), 0);
 }
 
 /// Applies a write, the restore of `id` and a write on `f`, which must halt
@@ -1012,7 +1127,7 @@ async fn an_installed_server_matches_one_that_applied() {
     second.apply(next).await.unwrap();
     assert_eq!(first.reader().snapshot().index(), 16);
     assert_eq!(second.reader().snapshot().index(), 16);
-    assert_eq!(state_bytes(&first), state_bytes(&second));
+    assert_eq!(state(&first), state(&second));
 }
 
 // req: FSM-2 (a halted machine snapshots its frozen state once and hands
@@ -1034,7 +1149,7 @@ async fn a_halted_machine_snapshots_its_frozen_state() {
         .await
         .unwrap();
     let reason = f.machine.halted().unwrap();
-    let bytes = state_bytes(&f.machine);
+    let before_halt = state(&f.machine);
 
     let frozen = snapshot_of(&mut f.machine).await;
     assert_ne!(frozen.meta.snapshot_id, before.meta.snapshot_id);
@@ -1043,7 +1158,7 @@ async fn a_halted_machine_snapshots_its_frozen_state() {
     assert_eq!(again.meta, frozen.meta);
     assert_eq!(again.snapshot.get_ref(), frozen.snapshot.get_ref());
     assert_eq!(dir_files(dir.path()).len(), 4);
-    assert_eq!((state_bytes(&f.machine), state_index(&f)), (bytes, 2));
+    assert_eq!((state(&f.machine), state_index(&f)), (before_halt, 2));
     assert_eq!(f.machine.halted(), Some(reason.clone()));
     let halts = f.machine.halts();
     assert_eq!(*halts.borrow(), Some(reason.clone()));

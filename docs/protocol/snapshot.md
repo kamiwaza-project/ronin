@@ -63,4 +63,14 @@ Record types observed so far, with the stored type (checked by `cargo xtask sche
 | 30 | RootKeyMeta |
 | 64 | Namespace |
 
-*Open:* the record types of tables the captures have not populated yet (ACL, CSI, deployments with canaries, …), and how restore treats unknown types.
+## 3. Snapshots of ronin's Raft group
+
+ronin's own (RFT-003, FSM-3, ADR-0017), not observed: a Raft snapshot, `<data_dir>/server/snapshots/<n>.snap`, is the archive above. Its `state.bin` ends with one record more, type 255, for what an entry of the Raft log can change and no Nomad record holds. An operator's save never has that record.
+
+- **The value** is a msgpack map of `autopilot_config` (the configuration in its JSON form, or nil), `variables` (each in its JSON form, its items in clear) and `table_index` (the values of type 2 for the tables `scheduler_config`, `variables` and `job_submission`). A key that is missing reads as empty.
+- **Secrets.** The variables are in clear in this file, as they are in the Raft log (`raft.db`) until the keyring milestone. So protect `data_dir`, and treat a copy of such a file as a secret.
+- **An operator's restore** of such a file (`gossip.md`, Lost Raft state) takes that record too: the autopilot configuration keeps its indexes and the variables are back. A Nomad server was not tried with it; give one a save instead.
+- **A snapshot from before this record (2026-12-25)** has no autopilot configuration and no variables. A server that starts from one, or gets one from its leader, has the default autopilot configuration, with `CreateIndex` and `ModifyIndex` 1 as in a new group. What was set before that snapshot is lost on that server, while one that still has it in its log keeps it. So after the upgrade, write the autopilot configuration once more, without `cas`, if it was ever changed, and the variables too.
+- **A build from before this record** reads such a snapshot and keeps the record as one it does not know. It starts without an autopilot configuration (`GET /v1/operator/autopilot/configuration` is a 404) and without variables, as it always did after a snapshot. But it also writes the record into every later save and snapshot, unchanged: an operator's save then holds the variables in clear, and a later build that starts from such a snapshot takes the old values. So do not go back to such a build.
+
+*Open (§2):* the record types of tables the captures have not populated yet (ACL, CSI, deployments with canaries, …), and how restore treats unknown types.

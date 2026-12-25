@@ -43,6 +43,7 @@ use ronin_server::raft::{
 use ronin_server::snapshot::RestoreError;
 use ronin_server::{Leader, LeaderConfig};
 use ronin_state::{StateReader, StateStore};
+use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::variable::Items;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -52,6 +53,7 @@ use tokio_util::sync::CancellationToken;
 
 mod support;
 
+use support::whole::{autopilot_write, variable_write};
 use support::{
     ArchiveMethods, SPREAD, Server, Serving, WAIT, ask, assert_identical, bind_again, captured,
     default_policy, deps, dialler, dirs, eval, eval_write, first_entry, group, id_of, install_as,
@@ -271,6 +273,61 @@ async fn a_lagging_server_installs_a_snapshot() {
     assert!(servers[lag].log.reader().snapshot().eval("last").is_some());
 }
 
+/// Writes what only a Raft snapshot keeps, then evaluations until `s`, which
+/// leads, purged its log past those writes; its autopilot configuration.
+async fn write_and_purge(s: &Server) -> AutopilotConfig {
+    s.log.write(autopilot_write(7)).await.unwrap();
+    s.log.write(variable_write("free", false)).await.unwrap();
+    s.log.write(variable_write("held", true)).await.unwrap();
+    let written = s.raft().metrics().borrow().last_log_index;
+    for i in 0..10 {
+        s.log.write(eval_write(&format!("p{i}"))).await.unwrap();
+    }
+    let purged = |m: &RaftMetrics<_, _>| m.purged.map(|p| p.index) > written;
+    s.raft()
+        .wait(Some(WAIT))
+        .metrics(purged, "the leader purges those writes")
+        .await
+        .unwrap();
+    let config = **s.log.reader().snapshot().autopilot_config().unwrap();
+    assert_eq!(config.max_trailing_logs, 7);
+    assert!(config.modify_index > config.create_index, "{config:?}");
+    config
+}
+
+// req: RFT-003, FSM-3 (raft restore Task 6: also what is in no operator's
+// save survives a restart whose log no longer has it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_raft_snapshot_keeps_the_autopilot_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(1, dir.path(), (4, 0)).await;
+    leader(std::slice::from_ref(&s), &[0]).await;
+    let config = write_and_purge(&s).await;
+    let before = s.state();
+    s.reopen().await;
+    leader(std::slice::from_ref(&s), &[0]).await;
+    let state = s.log.reader().snapshot();
+    assert_eq!(state.autopilot_config().map(|c| **c), Some(config));
+    assert_eq!(s.state(), before);
+}
+
+// req: RFT-003, FSM-3 (raft restore Task 6: the same on a follower that got
+// the leader's snapshot; the servers' states are the same as a whole)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_that_installs_a_snapshot_has_the_autopilot_configuration() {
+    let dirs = dirs();
+    let mut servers = group(&dirs, (4, 0)).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let lag = (l + 1) % 3;
+    servers[lag].stop().await;
+    let config = write_and_purge(&servers[l]).await;
+    servers[lag].reopen().await;
+    settle(&servers, &[0, 1, 2]).await;
+    let state = servers[lag].log.reader().snapshot();
+    assert_eq!(state.autopilot_config().map(|c| **c), Some(config));
+    assert_identical(&servers, &[0, 1, 2]);
+}
+
 // req: SNAP-001 (a follower reads a leader's snapshot within its own
 // limits: over them, the install fails and halts that follower, and the
 // other two keep committing)
@@ -379,7 +436,7 @@ async fn a_snapshot_that_cannot_be_stored_leaves_the_old_state() {
     let mut s = Server::start(2, dir.path(), default_policy()).await;
     let write = encode(&eval_write("e1"), 0, None).unwrap();
     commit_as(&s, vec![first_entry()], 1, write).await;
-    let old = s.bytes();
+    let old = s.state();
     let snapshots = dir.path().join("server/snapshots");
     std::fs::remove_dir_all(&snapshots).unwrap();
     std::fs::write(&snapshots, b"x").unwrap();
@@ -391,7 +448,7 @@ async fn a_snapshot_that_cannot_be_stored_leaves_the_old_state() {
     s.stop().await;
     std::fs::remove_file(&snapshots).unwrap();
     s.reopen().await;
-    assert!(s.bytes() == old, "the old state");
+    assert!(s.state() == old, "the old state");
     install_as(&s.addr, captured()).await.unwrap();
 }
 
@@ -416,7 +473,7 @@ async fn a_restored_state_survives_a_restart() {
     );
     assert_eq!(state.table_index(Table::Jobs), 44);
     assert_eq!(state.autopilot_config().unwrap().create_index, index);
-    let (bytes, restored) = (s.bytes(), s.index());
+    let (bytes, restored) = (s.state(), s.index());
 
     s.reopen().await;
     s.raft()
@@ -424,7 +481,7 @@ async fn a_restored_state_survives_a_restart() {
         .state(ServerState::Leader, "it leads again")
         .await
         .unwrap();
-    assert_eq!((s.index(), s.bytes() == bytes), (restored, true));
+    assert_eq!((s.index(), s.state() == bytes), (restored, true));
     assert_eq!(s.log.reader().snapshot().table_index(Table::Jobs), 44);
     let (next, _) = s.log.write(eval_write("after")).await.unwrap();
     assert!(next > restored);

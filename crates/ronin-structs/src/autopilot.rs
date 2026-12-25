@@ -2,9 +2,9 @@
 //! protocol schema: its fields, their order and their JSON form come from
 //! the public API docs
 //! (<https://developer.hashicorp.com/nomad/api-docs/operator/autopilot>)
-//! and the recorded scenario `raft.toml`. It is never in a snapshot (the
-//! reference's restore writes it anew); its msgpack form, in ronin's Raft
-//! log entries only, is its JSON form.
+//! and the recorded scenario `raft.toml`. It is never in an operator's
+//! snapshot (the reference's restore writes it anew); its msgpack form, in
+//! ronin's Raft log entries and Raft snapshots only, is its JSON form.
 
 use serde::de::{Deserialize, Deserializer, Error as _};
 use serde::ser::{Serialize, SerializeStruct as _, Serializer};

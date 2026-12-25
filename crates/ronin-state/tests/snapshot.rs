@@ -400,7 +400,19 @@ fn a_decoded_snapshot_takes_the_configurations_it_lacks() {
     let mut own = StateStore::new();
     let mut txn = own.txn(4).unwrap();
     txn.set_scheduler_config(config("spread"));
+    txn.set_autopilot_config(AutopilotConfig {
+        max_trailing_logs: 8,
+        ..Default::default()
+    });
     txn.commit();
+    // A Raft snapshot has an autopilot configuration of its own, too.
+    let mut whole = Vec::new();
+    own.snapshot().write_raft_snapshot(&mut whole).unwrap();
+    let mut decoded = StateStore::decode_snapshot(&whole).unwrap();
+    decoded.set_missing_configs(9, config("binpack"), autopilot);
+    let s = StateStore::new().install(9, decoded).unwrap();
+    assert_eq!(s.scheduler_config(), own.snapshot().scheduler_config());
+    assert_eq!(s.autopilot_config(), own.snapshot().autopilot_config());
     for (source, algorithm) in [(StateStore::new(), "binpack"), (own, "spread")] {
         let mut bin = Vec::new();
         source.snapshot().write_snapshot(&mut bin).unwrap();
@@ -418,6 +430,63 @@ fn a_decoded_snapshot_takes_the_configurations_it_lacks() {
         assert_eq!((set.create_index, set.modify_index), (9, 9));
         assert_eq!(set.max_trailing_logs, 7);
     }
+}
+
+// req: FSM-3, SNAP-002 (raft restore Task 6: a Raft snapshot is an operator's
+// save and one record more, with all that save lacks; it is not kept as an
+// unknown record, so the next save is the first one again)
+#[test]
+fn a_raft_snapshot_has_what_a_save_lacks() {
+    use ronin_structs::autopilot::AutopilotConfig;
+    use ronin_structs::variable::Variable;
+    let variable = |namespace: &str, path: &str| Variable {
+        namespace: namespace.into(),
+        path: path.into(),
+        items: [("key".to_owned(), format!("{namespace}/{path}"))].into(),
+        ..Default::default()
+    };
+    let mut store = StateStore::new();
+    let mut txn = store.txn(3).unwrap();
+    txn.upsert_job(job("web"));
+    txn.upsert_job_submission(submission("web", 0));
+    txn.commit();
+    let mut txn = store.txn(4).unwrap();
+    txn.set_scheduler_config(ronin_structs::SchedulerConfiguration::default());
+    txn.set_autopilot_config(AutopilotConfig {
+        create_index: 2,
+        modify_index: 4,
+        ..Default::default()
+    });
+    txn.commit();
+    let mut txn = store.txn(5).unwrap();
+    txn.upsert_variable(variable("a", "p"));
+    txn.upsert_variable(variable("b", "p"));
+    txn.upsert_variable(Variable {
+        items: std::collections::BTreeMap::new(),
+        ..variable("b", "q")
+    });
+    let s = txn.commit();
+
+    let (mut save, mut raft) = (Vec::new(), Vec::new());
+    s.write_snapshot(&mut save).unwrap();
+    s.write_raft_snapshot(&mut raft).unwrap();
+    assert_eq!(raft[..save.len()], save);
+    assert_eq!(raft[save.len()], 255);
+    assert!(!StateStore::decode_snapshot(&save).unwrap().is_whole());
+    let decoded = StateStore::decode_snapshot(&raft).unwrap();
+    assert!(decoded.is_whole());
+
+    let r = StateStore::new().install(9, decoded).unwrap();
+    assert_eq!(r.autopilot_config(), s.autopilot_config());
+    assert!(r.variables(None, "").eq(s.variables(None, "")));
+    assert_eq!(r.variables(None, "").count(), 3);
+    assert!(r.table_indexes().eq(s.table_indexes()));
+    assert_eq!(r.table_index(Table::JobSubmission), 3);
+    assert_eq!(r.table_index(Table::SchedulerConfig), 4);
+    assert_eq!(r.table_index(Table::Variables), 5);
+    let mut again = Vec::new();
+    r.write_snapshot(&mut again).unwrap();
+    assert_eq!(again, save);
 }
 
 fn submission(job: &str, version: u64) -> ronin_structs::JobSubmission {

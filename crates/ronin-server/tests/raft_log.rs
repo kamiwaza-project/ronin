@@ -297,7 +297,7 @@ async fn a_snapshot_without_its_log_is_refused() {
         .await
         .unwrap();
     take_snapshot(&s).await;
-    let bytes = s.bytes();
+    let state = s.state();
     s.stop().await;
     let db = dir.path().join("server/raft.db");
     std::fs::remove_file(&db).unwrap();
@@ -317,7 +317,9 @@ async fn a_snapshot_without_its_log_is_refused() {
     let fresh = tempfile::tempdir().unwrap();
     let new = single(fresh.path()).await;
     new.log.restore(Box::new(copy)).await.unwrap();
-    assert!(new.bytes() == bytes, "the state is back");
+    // All of it but its index, which is the restore's.
+    let back = (state.0 + 1, state.1, state.2, state.3);
+    assert_eq!(new.state(), back);
 
     let mut store = RedbLogStore::<TypeConfig>::open(&db).unwrap();
     store.save_vote(&Vote::new(1, 1)).await.unwrap();
@@ -382,14 +384,14 @@ async fn a_single_server_survives_a_restart() {
     let mut s = single(dir.path()).await;
     s.log.write(eval_write("e1")).await.unwrap();
     let (index, _) = s.log.write(eval_write("e2")).await.unwrap();
-    let bytes = s.bytes();
+    let bytes = s.state();
     s.reopen().await;
     s.raft()
         .wait(Some(WAIT))
         .state(ServerState::Leader, "it leads again")
         .await
         .unwrap();
-    assert_eq!((s.index(), s.bytes() == bytes), (index, true));
+    assert_eq!((s.index(), s.state() == bytes), (index, true));
     let (next, _) = s.log.write(eval_write("e3")).await.unwrap();
     assert!(next > index);
 }
@@ -1058,7 +1060,7 @@ async fn a_restore_not_applied_yet_is_applied_after_a_restart() {
         .await
         .unwrap();
     s.log.write(eval_write("after")).await.unwrap();
-    let ran_on = (s.index(), s.bytes());
+    let ran_on = (s.index(), s.state());
     s.stop().await;
     // It does not know either that the entries are committed.
     let mut store = log_store(dir.path()).await;
@@ -1069,7 +1071,7 @@ async fn a_restore_not_applied_yet_is_applied_after_a_restart() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((s.index(), s.bytes() == ran_on.1), (ran_on.0, true));
+    assert_eq!((s.index(), s.state() == ran_on.1), (ran_on.0, true));
     assert_eq!(s.log.reader().snapshot().table_index(Table::Jobs), 44);
 }
 
@@ -1087,7 +1089,7 @@ async fn opening_the_log_deletes_unnamed_archives() {
     for name in strays.iter().map(String::as_str).chain(operators) {
         std::fs::write(server.join(name), b"x").unwrap();
     }
-    let bytes = s.bytes();
+    let bytes = s.state();
     s.reopen().await;
     let [snap, tmp] = operators;
     let mut archives = [&kept, &strays[0], snap, tmp];
@@ -1103,7 +1105,7 @@ async fn opening_the_log_deletes_unnamed_archives() {
     assert_eq!(restores(dir.path()), archives);
     s.reopen().await;
     assert_eq!(restores(dir.path()), operators);
-    assert_eq!(s.bytes(), bytes);
+    assert_eq!(s.state(), bytes);
 }
 
 /// A leading single server that restored [`captured`] and keeps no entry in
@@ -1224,7 +1226,7 @@ async fn a_lost_snapshot_does_not_cost_the_archive() {
 async fn a_halted_log_restores_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
-    let bytes = s.bytes();
+    let bytes = s.state();
     let (mut upload, archive) = UnixStream::pair().unwrap();
     let arriving = tokio::spawn({
         let log = Arc::clone(&s.log);
@@ -1236,7 +1238,7 @@ async fn a_halted_log_restores_nothing() {
     drop(upload);
     let halted = "the log halted: stop";
     assert_eq!(arriving.await.unwrap().unwrap_err().to_string(), halted);
-    assert_eq!(s.bytes(), bytes);
+    assert_eq!(s.state(), bytes);
 
     let (_upload, archive) = UnixStream::pair().unwrap();
     let refused = tokio::time::timeout(Duration::from_secs(2), s.log.restore(Box::new(archive)));

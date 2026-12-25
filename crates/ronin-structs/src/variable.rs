@@ -17,8 +17,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::VariableMetadata;
 use crate::duration::{format_go, parse_go};
 
-/// A stored variable.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// A stored variable. The derived `Deserialize` reads what `Serialize`
+/// writes.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
 pub struct Variable {
     /// Its namespace.
     pub namespace: String,

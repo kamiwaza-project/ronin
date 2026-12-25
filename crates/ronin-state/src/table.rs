@@ -28,8 +28,8 @@ pub enum Table {
     /// The scheduler configuration. Nomad's snapshots carry no index
     /// record for it, so it is not in [`Table::ALL`] (plan Q93).
     SchedulerConfig,
-    /// Variables: held in memory only until the keyring milestone, so not
-    /// in [`Table::ALL`] (snapshots), plan Q85.
+    /// Variables: held decrypted until the keyring milestone, so not in
+    /// [`Table::ALL`] (snapshots), plan Q85.
     Variables,
     /// Job submissions (the submitted sources) by job and version. Nomad's
     /// snapshots carry no index record for them, so they are not in
@@ -54,6 +54,11 @@ impl Table {
         Self::Namespaces,
         Self::NodePools,
     ];
+
+    /// The tables without an index record in Nomad's snapshots: only a Raft
+    /// snapshot has their indexes.
+    pub(crate) const UNSAVED: [Self; 3] =
+        [Self::SchedulerConfig, Self::Variables, Self::JobSubmission];
 
     /// The table's name in snapshot index records (observed in the 2.0.7
     /// capture, docs/protocol/snapshot.md §2).

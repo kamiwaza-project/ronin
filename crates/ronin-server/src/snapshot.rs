@@ -28,6 +28,18 @@ pub fn save(
     Ok(write_archive(Vec::new(), meta, &bin, mtime)?)
 }
 
+/// The archive of `state` for a snapshot of the Raft group: that of [`save`],
+/// with the part of the state that Nomad's records do not hold
+/// (`docs/protocol/snapshot.md` §3).
+pub(crate) fn save_raft(
+    state: &Snapshot,
+    meta: &SnapshotMeta,
+) -> Result<Vec<u8>, ArchiveStateError> {
+    let mut bin = Vec::new();
+    state.write_raft_snapshot(&mut bin)?;
+    Ok(write_archive(Vec::new(), meta, &bin, 0)?)
+}
+
 /// Why a restore changed nothing; but after [`RestoreError::MajorityLost`] and
 /// [`LogError::Halted`] nobody knows whether it did, or still will.
 #[derive(Debug, thiserror::Error)]

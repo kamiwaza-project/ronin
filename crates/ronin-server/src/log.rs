@@ -281,9 +281,17 @@ async fn decode_archive<T: Send + 'static>(
     .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?
 }
 
-/// Installs the restored state `decoded` in `store` at `index`, with what a
-/// snapshot lacks at the same index (plan Q101): the scheduler configuration
-/// when it has none, and the autopilot configuration, never in one.
+/// Gives `decoded` the configurations it lacks, as written at `index` (plan
+/// Q101): the scheduler configuration when it has none, and the autopilot
+/// configuration.
+pub(crate) fn set_defaults(decoded: &mut Decoded, index: u64) {
+    let scheduler = ronin_scheduler::select::nomad_defaults();
+    decoded.set_missing_configs(index, scheduler, AutopilotConfig::default());
+}
+
+/// Installs the restored state `decoded` in `store` at `index`, with what the
+/// snapshot lacks at the same index ([`set_defaults`]): the autopilot
+/// configuration unless it is a Raft snapshot's file.
 ///
 /// These defaults are part of what a restore's Raft entry means: a build that
 /// changes them applies the same entry to another state than the servers
@@ -293,8 +301,7 @@ pub(crate) fn install_restored(
     index: u64,
     mut decoded: Decoded,
 ) -> Result<Snapshot, SnapshotError> {
-    let scheduler = ronin_scheduler::select::nomad_defaults();
-    decoded.set_missing_configs(index, scheduler, AutopilotConfig::default());
+    set_defaults(&mut decoded, index);
     store.install(index, decoded)
 }
 

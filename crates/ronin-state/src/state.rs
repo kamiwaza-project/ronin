@@ -61,14 +61,15 @@ pub struct Data {
     pub(crate) namespaces: OrdMap<String, Arc<Namespace>>,
     pub(crate) node_pools: OrdMap<String, Arc<NodePool>>,
 
-    /// Variables by `(namespace, path)`, decrypted (plan Q85).
+    /// Variables by `(namespace, path)`, decrypted; only in Raft snapshots
+    /// (plan Q85).
     pub(crate) variables: OrdMap<NsKey, Arc<Variable>>,
 
     /// The scheduler configuration, once written (plan Q93).
     pub(crate) scheduler_config: Option<Arc<SchedulerConfiguration>>,
 
-    /// The autopilot configuration, once written: no table index, not in
-    /// snapshots (plan Q104).
+    /// The autopilot configuration, once written: no table index, only in
+    /// Raft snapshots (plan Q104).
     pub(crate) autopilot_config: Option<Arc<AutopilotConfig>>,
 }
 
@@ -113,11 +114,22 @@ pub trait StateExt {
     /// [`SnapshotError::Io`] if writing fails, [`SnapshotError::Encode`] if an
     /// object has no msgpack form.
     fn write_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError>;
+
+    /// Writes this state as the `state.bin` of a snapshot of the Raft group:
+    /// [`write_snapshot`](Self::write_snapshot), then what that leaves out.
+    ///
+    /// # Errors
+    /// As [`write_snapshot`](Self::write_snapshot).
+    fn write_raft_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError>;
 }
 
 impl StateExt for State {
     fn write_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError> {
         snapshot::write(self, out)
+    }
+
+    fn write_raft_snapshot<W: Write>(&self, out: &mut W) -> Result<(), SnapshotError> {
+        snapshot::write_raft(self, out)
     }
 }
 

@@ -38,13 +38,16 @@ use ronin_server::raft::{
     serve_raft, serve_rpc,
 };
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
-use ronin_state::StateExt;
 use ronin_structs::Evaluation;
 use sha2::Digest as _;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+pub mod whole;
+
+use whole::{Whole, whole};
 
 /// How long a test waits for the group to get somewhere.
 pub const WAIT: Duration = Duration::from_secs(20);
@@ -198,18 +201,14 @@ impl Server {
         self.log.raft()
     }
 
+    #[allow(dead_code)] // not used by every binary that takes this module
     pub fn index(&self) -> u64 {
         self.log.reader().snapshot().index()
     }
 
-    pub fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.log
-            .reader()
-            .snapshot()
-            .write_snapshot(&mut out)
-            .unwrap();
-        out
+    /// All of its state.
+    pub fn state(&self) -> Whole {
+        whole(&self.log.reader().snapshot())
     }
 
     #[allow(dead_code)] // not used by every binary that takes this module
@@ -404,13 +403,8 @@ pub fn assert_identical(servers: &[Server], running: &[usize]) {
     let first = &servers[running[0]];
     for &i in &running[1..] {
         assert_eq!(
-            servers[i].index(),
-            first.index(),
-            "node {}",
-            servers[i].node
-        );
-        assert!(
-            servers[i].bytes() == first.bytes(),
+            servers[i].state(),
+            first.state(),
             "node {}",
             servers[i].node
         );

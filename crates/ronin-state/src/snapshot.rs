@@ -7,6 +7,10 @@
 //! tables the store does not model, is kept as-is and written back on save,
 //! so data ronin does not understand yet survives a restore/save round trip.
 //!
+//! A snapshot of the Raft group ends with one record of ronin's own,
+//! [`RaftPart`]: what a log entry can change and Nomad's records do not hold.
+//! It is never among the records kept as-is, so no operator's save has it.
+//!
 //! Saving writes the record types in the order observed in Nomad 2.0.7
 //! snapshots (index records first, by table name). Within a type, records
 //! come in key order; Nomad's restore does not depend on that order.
@@ -15,11 +19,13 @@ use std::io::Write;
 use std::sync::Arc;
 
 use kiyome_codec::{Budget, Value};
+use ronin_structs::autopilot::AutopilotConfig;
+use ronin_structs::variable::Variable;
 use ronin_structs::{
     Allocation, Deployment, Evaluation, Job, JobSubmission, JobSummary, Namespace, Node, NodePool,
     SchedulerConfiguration, SnapshotIndexEntry,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::State;
 use crate::state::Data;
@@ -39,6 +45,8 @@ mod kind {
     pub const JOB_SUBMISSION: u8 = 29;
     pub const SCHEDULER_CONFIG: u8 = 13;
     pub const NAMESPACE: u8 = 64;
+    /// ronin's own, far from the types observed.
+    pub const RAFT_PART: u8 = 255;
 }
 
 /// The header Nomad 2.0.7 writes: an empty msgpack map.
@@ -102,6 +110,18 @@ pub enum SnapshotError {
     Io(#[from] std::io::Error),
 }
 
+/// What a log entry can change and an operator's save does not hold: the last
+/// record of a Raft snapshot. Later builds read it, so a new field needs a
+/// default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RaftPart {
+    pub(crate) autopilot_config: Option<Arc<AutopilotConfig>>,
+    pub(crate) variables: Vec<Arc<Variable>>,
+    /// Of the tables in [`Table::UNSAVED`].
+    pub(crate) table_index: Vec<SnapshotIndexEntry>,
+}
+
 /// One decoded record.
 #[derive(Debug)]
 #[allow(
@@ -121,6 +141,7 @@ pub(crate) enum Record {
     Namespace(Namespace),
     SchedulerConfig(SchedulerConfiguration),
     JobSubmission(JobSubmission),
+    RaftPart(RaftPart),
     /// A record type the store does not model, kept as encoded.
     Opaque(u8, Arc<[u8]>),
 }
@@ -174,6 +195,7 @@ impl<'a> Records<'a> {
             kind::NAMESPACE => typed(body, budget, Record::Namespace),
             kind::SCHEDULER_CONFIG => typed(body, budget, Record::SchedulerConfig),
             kind::JOB_SUBMISSION => typed(body, budget, Record::JobSubmission),
+            kind::RAFT_PART => typed(body, budget, Record::RaftPart),
             _ => {
                 let (_, used) = kiyome_codec::from_slice_partial_budget::<Value>(body, budget)?;
                 let raw = body.get(..used).unwrap_or_default();
@@ -237,29 +259,45 @@ fn records<'a, W: Write, T: Serialize + 'a>(
     values.into_iter().try_for_each(|v| record(out, kind, &**v))
 }
 
-/// Writes `state` as `state.bin` (SNAP-002), for
-/// [`StateExt::write_snapshot`](crate::StateExt::write_snapshot).
-pub(crate) fn write<W: Write>(state: &State, out: &mut W) -> Result<(), SnapshotError> {
-    out.write_all(&[HEADER])?;
-
-    let mut index: Vec<SnapshotIndexEntry> = Table::ALL
-        .iter()
-        .map(|&t| (t, state.table_index(t)))
+/// The index records of `tables`, without those never written.
+fn table_index(state: &State, tables: &[Table]) -> Vec<SnapshotIndexEntry> {
+    let tables = tables.iter().map(|&t| (t, state.table_index(t)));
+    tables
         .filter(|&(_, i)| i > 0)
         .map(|(t, value)| SnapshotIndexEntry {
             key: t.name().to_owned(),
             value,
         })
-        .chain(
-            state
-                .other_table_index
-                .iter()
-                .map(|(key, &value)| SnapshotIndexEntry {
-                    key: key.clone(),
-                    value,
-                }),
-        )
-        .collect();
+        .collect()
+}
+
+/// Writes `state` as the `state.bin` of a Raft snapshot, for
+/// [`StateExt::write_raft_snapshot`](crate::StateExt::write_raft_snapshot).
+pub(crate) fn write_raft<W: Write>(state: &State, out: &mut W) -> Result<(), SnapshotError> {
+    write(state, out)?;
+    let part = RaftPart {
+        autopilot_config: state.autopilot_config.clone(),
+        variables: state.variables.values().cloned().collect(),
+        table_index: table_index(state, &Table::UNSAVED),
+    };
+    record(out, kind::RAFT_PART, &part)
+}
+
+/// Writes `state` as `state.bin` (SNAP-002), for
+/// [`StateExt::write_snapshot`](crate::StateExt::write_snapshot).
+pub(crate) fn write<W: Write>(state: &State, out: &mut W) -> Result<(), SnapshotError> {
+    out.write_all(&[HEADER])?;
+
+    let mut index = table_index(state, &Table::ALL);
+    index.extend(
+        state
+            .other_table_index
+            .iter()
+            .map(|(key, &value)| SnapshotIndexEntry {
+                key: key.clone(),
+                value,
+            }),
+    );
     index.sort_by(|a, b| a.key.cmp(&b.key));
     index.iter().try_for_each(|e| record(out, kind::INDEX, e))?;
 
