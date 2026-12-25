@@ -19,7 +19,9 @@
 - a server removed between its first snapshot and learning the group ID, which is never added again (reasoned, not seen);
 - an unnamed leader taking the tag of a member rebuilt with bootstrap under its old node ID;
 - `Ronin.Elect` names neither the server nor the group it is for, unlike a forwarded request since Task 7 (a server that leads alone ignores it);
-- drains and deployment writes over 16 MiB halt the log;
+- drains, deployment writes, expired nodes and lapsed locks over 16 MiB halt the log, and the parts of a collection are bounded by count, not by bytes;
+- many periodic launches due at once are committed one after another, and plans wait behind them (not measured);
+- a finished batch job that gets a new evaluation in the middle of a large collection can run part of it again (reasoned; before the split the whole job could);
 - disconnects and follow-ups of an older job version keep their job in the plan's entry;
 - both followers crash and one returns on a new port within 2 s: a readdress that cannot commit; its recovery is untested;
 - a follower that goes down during a transfer gets the old snapshot in full first; a membership change also restarts a transfer that is complete but not acknowledged;
