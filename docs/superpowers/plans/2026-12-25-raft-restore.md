@@ -188,6 +188,29 @@ Added after Task 3, which found it: the autopilot configuration is in no snapsho
 - [ ] **Step 5: Docs, gates, 5× cluster run, mutants.**
 - [ ] **Step 6: Commit.** `feat(server): restore and save a snapshot through any server`
 
+### Task 7: kiyome-crates v0.14.0, and a filter costs no leader its lead (runs before Task 5)
+
+Added after Task 4. The list routes and `DELETE /v1/evaluations` evaluate a filter on the runtime's threads, without an end. unsu found that 256 terms of a slow regular expression keep all threads of a leader busy until it loses its lead; ronin evaluates in the same way.
+
+**Files:**
+- Modify: `Cargo.toml`, `Cargo.lock` (the pin); `crates/ronin-http/src/{listing,evals,snapshot}.rs`; `crates/ronin-server/src/raft/log.rs`
+- Modify: `docs/protocol/{http-api,rpc}.md`
+- Test: `crates/ronin-http/tests/listing.rs`, `crates/ronin/tests/cluster_ops.rs`
+
+**Interfaces:**
+- Consumes: `kiyome_bexpr::Filter::matches_while`, the `blocking` helper's way of checking the runtime's flavor.
+- Produces: every evaluation of a filter goes through one function with the values below.
+
+- [ ] **Step 1: What the review of Task 4 left.** `confirmed_index` and `commit_restore` refuse on a halted log. A leader that is silent for the save's 30 s is not called "too far behind". The lead is confirmed again within `LEADER_WAIT` while the server still leads, not once with 300 ms. The 11 s test takes its wait as a parameter.
+- [ ] **Step 2: Adopt v0.14.0.** The pin alone; the gates.
+- [ ] **Step 3: Write the failing tests.**
+  - `a_slow_filter_costs_no_election`: three agents with two runtime threads each, enough jobs, eight clients with a filter of 256 distinct terms of `[ -~][ -~]{1000}[\x01-\x05]` in at most 16 distinct patterns against the leader: the term is unchanged, and a write is answered meanwhile.
+  - `a_filter_that_takes_too_long_is_ended`: 400 with the text below, for a list, `/v1/evaluations/count` and `DELETE /v1/evaluations`; the last one deletes nothing.
+- [ ] **Step 4: Run them.** Expected: they fail; if the first one does not, say in the report what it took.
+- [ ] **Step 5: Implement.** Off the runtime's threads (`block_in_place` where the runtime has several), at most half the machine's cores at once (at least one), and 10 s for each evaluation of a request, the wait for its turn included (provisional). After that: 400 `filter took longer than 10s`. A request without a filter waits for nothing. The limit of `parse` on a regular expression stays as it is.
+- [ ] **Step 6: Docs, gates, 5× cluster run, mutants.** The text and the limits are ronin's own, not in the reference: say so.
+- [ ] **Step 7: Commit,** one commit per part: `fix(raft): …` for Step 1, `build: adopt kiyome-crates v0.14.0`, `fix(http): a slow filter costs no leader its lead`
+
 ### Task 5: What an operator should see
 
 **Files:**
