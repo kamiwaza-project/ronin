@@ -988,6 +988,37 @@ async fn a_restore_of_an_unknown_leader_is_held_back() {
     assert_eq!(restores(dir.path()), [""; 0]);
 }
 
+// req: SNAP-001, RFT-002 (raft restore Q5: a server that joins gets the
+// archives the log names; a request of an old leader, which the log refuses,
+// names none)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_restore_names_no_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let ours = captured();
+    let theirs = [captured(), vec![7]].concat();
+    for archive in [&ours, &theirs] {
+        put_archive(dir.path(), archive);
+    }
+    let send = |term, archive: &[u8]| {
+        let restore = RaftEntry {
+            log_id: log_id(1),
+            payload: EntryPayload::Normal(restore_entry(archive)),
+        };
+        append_as(&s.addr, None, term, (None, vec![first_entry(), restore]))
+    };
+    let taken = send(2, &ours).await;
+    assert!(
+        matches!(taken, Ok(AppendEntriesResponse::Success)),
+        "{taken:?}"
+    );
+    assert_eq!(s.log.named_archives(), [id_of(&ours)]);
+    let refused = send(1, &theirs).await;
+    let higher = matches!(refused, Ok(AppendEntriesResponse::HigherVote(_)));
+    assert!(higher, "{refused:?}");
+    assert_eq!(s.log.named_archives(), [id_of(&ours)]);
+}
+
 /// Serves `archive` in parts of `part` bytes. From the offset `ends` on it
 /// says that it was asked, and never answers.
 #[derive(Clone)]
@@ -1016,7 +1047,7 @@ impl Router for Parts {
     async fn call(&self, method: String, body: Vec<u8>, _: std::net::SocketAddr) -> Reply {
         assert_eq!(method, METHOD_ARCHIVE);
         let req: ArchiveRequest = decode(&body)?;
-        assert_eq!((req.node, req.group), (2, None));
+        assert_eq!(req.group, None);
         let offset = usize::try_from(req.offset).unwrap();
         self.offsets.lock().unwrap().push(offset);
         if offset >= self.ends {
@@ -1168,10 +1199,8 @@ async fn an_archive_is_served_in_parts() {
     let bytes = [vec![1; 4 << 20], vec![2; 3]].concat();
     put_archive(dir.path(), &bytes);
     let part = |sha256, offset| {
-        let (node, group) = (2, None);
         s.log.archive_part(&ArchiveRequest {
-            node,
-            group,
+            group: None,
             sha256,
             offset,
         })

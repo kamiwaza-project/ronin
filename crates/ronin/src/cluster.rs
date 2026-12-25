@@ -79,7 +79,7 @@ use ronin_server::raft::{RaftLog, TypeConfig};
 use ronin_server::worker::BoxFuture;
 use ronin_structs::autopilot::AutopilotConfig;
 use tokio::sync::watch;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod plan;
@@ -104,6 +104,9 @@ const STAGE_WAIT: Duration = TICK;
 
 /// What handing a server those archives is called in a line.
 const STAGING: &str = "handing the archives of restores to";
+
+/// Under what it is noted that a server is still taking them.
+const TAKING: &str = "waiting for the archives of restores at";
 
 /// One line on stderr.
 fn say(line: &impl AsRef<str>) {
@@ -262,6 +265,15 @@ impl Reported {
                 format!("ronin agent: {what} Raft peer {name} failed: {e:#}")
             }),
         }
+    }
+
+    /// The line that server `id` is still taking the archives of restores:
+    /// once until it holds them.
+    fn taking_line(&mut self, id: u64) -> Option<String> {
+        self.failed.insert((id, TAKING)).then(|| {
+            let name = self.name(id);
+            format!("cluster: waiting for server {name} to take the archives of restores")
+        })
     }
 
     /// Prints [`Self::outcome`]'s line, if any.
@@ -500,7 +512,7 @@ fn footing(
 /// the IDs `hold` holds back, then the cleanup of dead servers by the
 /// `cluster`'s health (plan Q12).
 async fn reconcile(
-    (log, cluster): (&RaftLog, &RaftCluster),
+    (log, cluster): (&Arc<RaftLog>, &RaftCluster),
     servers: &[(SerfMember, ServerTags)],
     (region, hold): (&str, &Mutex<HoldBack>),
     me: u64,
@@ -616,16 +628,26 @@ async fn reconcile(
 }
 
 /// Has the servers `plan` adds, but for leader `me`, take the archives of
-/// `log` ([`staged`]), and drops those from it that lack one.
-async fn stage(log: &RaftLog, plan: &mut Reconcile, me: u64, reported: &mut Reported) {
-    let new = plan.add.iter().chain(&plan.readdress);
-    let mut lacking = BTreeSet::new();
-    for (id, node) in new.filter(|(id, _)| *id != me) {
-        let staged = staged(log, *id, &node.addr).await;
-        if staged.is_err() {
-            lacking.insert(*id);
+/// `log` ([`staged`]), all at once, and drops those from it that lack one.
+async fn stage(log: &Arc<RaftLog>, plan: &mut Reconcile, me: u64, reported: &mut Reported) {
+    let mut asked = JoinSet::new();
+    for (id, node) in plan.add.iter().chain(&plan.readdress) {
+        if *id != me {
+            let (log, id, addr) = (Arc::clone(log), *id, node.addr.clone());
+            asked.spawn(async move { (id, staged(&log, id, &addr).await) });
         }
-        reported.report(*id, STAGING, staged);
+    }
+    let mut lacking = BTreeSet::new();
+    for (id, staged) in asked.join_all().await {
+        if let Some(Ok(())) = staged {
+            reported.report(id, TAKING, Ok(()));
+        } else {
+            lacking.insert(id);
+        }
+        match staged {
+            Some(ended) => reported.report(id, STAGING, ended),
+            None => reported.taking_line(id).iter().for_each(say),
+        }
     }
     // A member is readdressed all the same: without contact it would call
     // elections. It goes on with its pull.
@@ -635,20 +657,15 @@ async fn stage(log: &RaftLog, plan: &mut Reconcile, me: u64, reported: &mut Repo
 /// Has server `id` at `addr` take the archive of every restore that `log`,
 /// the leader's, still names: it would otherwise look for them at a leader it
 /// may not find in the membership it has read by then (raft restore plan
-/// Q5).
-///
-/// # Errors
-/// While it lacks one, after [`STAGE_WAIT`] at the latest: the server goes on
-/// taking it.
-async fn staged(log: &RaftLog, id: u64, addr: &str) -> anyhow::Result<()> {
+/// Q5). `None` if it has not after [`STAGE_WAIT`]: it goes on.
+async fn staged(log: &RaftLog, id: u64, addr: &str) -> Option<anyhow::Result<()>> {
     let all = async {
         for archive in log.named_archives() {
             log.stage(archive, id, addr).await?;
         }
         Ok(())
     };
-    let done = tokio::time::timeout(STAGE_WAIT, all).await;
-    done.unwrap_or_else(|_| Err(anyhow::anyhow!("not done within {STAGE_WAIT:?}, going on")))
+    tokio::time::timeout(STAGE_WAIT, all).await.ok()
 }
 
 /// Ends the joint configuration of `raft` on its last set.
@@ -773,7 +790,7 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test-only
 
     use super::*;
-    use crate::agent::lone_log;
+    use crate::agent::{NODE, lone_log};
     use crate::rpc::forward_pool;
 
     /// The cluster of [`lone_log`]'s log, with no gossip; it is `self`.
@@ -789,26 +806,71 @@ mod tests {
         )
     }
 
-    // req: SNAP-001, RFT-004 (raft restore Q5: a tick waits a second for a
-    // server to take the archives; without a restore it asks nothing)
+    // req: SNAP-001, RFT-004 (raft restore Q5: a tick waits a second for all
+    // the servers that are to take the archives; one to be added waits until
+    // it holds them, a member at a new address does not; without a restore
+    // none is asked)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_tick_does_not_wait_for_a_long_pull() {
         let dir = tempfile::tempdir().unwrap();
         let log = lone_log(dir.path()).await;
-        // It takes the connection and never answers.
-        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = mute.local_addr().unwrap().to_string();
-        staged(&log, 2, &addr).await.unwrap();
+        // They take the connection and never answer.
+        let mut mute = Vec::new();
+        for _ in 0..3 {
+            mute.push(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+        }
+        let at = |i: usize| BasicNode::new(mute[i].local_addr().unwrap());
+        let plan = Reconcile {
+            add: vec![(2, at(0)), (3, at(1))],
+            readdress: vec![(4, at(2))],
+            ..Reconcile::default()
+        };
+        let mut r = Reported::default();
+        let mut staged = plan.clone();
+        stage(&log, &mut staged, NODE, &mut r).await;
+        assert_eq!(staged, plan);
+
         let snap = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
         );
         let archive = std::fs::File::open(snap).unwrap();
         log.restore(Box::new(archive)).await.unwrap();
-        let slow = tokio::time::timeout(STAGE_WAIT * 5, staged(&log, 2, &addr)).await;
-        let slow = slow.expect("it does not wait").unwrap_err();
-        assert_eq!(slow.to_string(), "not done within 1s, going on");
+        let begun = Instant::now();
+        stage(&log, &mut staged, NODE, &mut r).await;
+        let took = begun.elapsed();
+        assert!(took < STAGE_WAIT * 2, "one after another: {took:?}");
+        let moved = Reconcile {
+            add: Vec::new(),
+            ..plan.clone()
+        };
+        assert_eq!(staged, moved);
+        assert_eq!(r.failed, BTreeSet::from([2, 3, 4].map(|id| (id, TAKING))));
+        for asked in &mute {
+            let asked = tokio::time::timeout(STAGE_WAIT, asked.accept()).await;
+            asked.expect("the server is asked").unwrap();
+        }
+        // This server holds them.
+        let mut own = plan.clone();
+        stage(&log, &mut own, 2, &mut Reported::default()).await;
+        assert_eq!(own.add, plan.add[..1]);
         log.shutdown().await;
+    }
+
+    // req: RFT-004, SNAP-001 (raft restore Q5: a server that takes long is no
+    // failure, and is reported once until it holds the archives)
+    #[test]
+    fn a_server_taking_archives_is_reported_once() {
+        let mut r = Reported::default();
+        let line = Some("cluster: waiting for server 2 to take the archives of restores".into());
+        assert_eq!(r.taking_line(2), line);
+        assert_eq!(r.taking_line(2), None);
+        r.report(2, TAKING, Ok(()));
+        assert_eq!(r.taking_line(2), line);
+        let failed = r.outcome(2, STAGING, Err(anyhow::anyhow!("full")));
+        let failed = failed.unwrap();
+        let want = "ronin agent: handing the archives of restores to Raft peer 2 failed: full";
+        assert_eq!(failed, want);
     }
 
     // req: RFT-004 (raft liveness Q5: a transfer asks again only once the old

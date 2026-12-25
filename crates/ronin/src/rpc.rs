@@ -5,17 +5,15 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use kiyome_rpc::{
-    Body, ChargedReply, ErrorReply, Pool, PoolConfig, Preamble, Reply, Router, TokioNet,
-};
+use kiyome_rpc::{Body, ChargedReply, ErrorReply, Pool, Reply, Router, TokioNet};
 use ronin_http::Forwarder;
 use ronin_http::blocking::has_index;
 use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_rpc::{
     ArchivePart, ArchiveRequest, ERR_TOO_LARGE, GROUP_LEN, HttpRequest, HttpResponse, MAX_VALUE,
-    METHOD_ARCHIVE, METHOD_ELECT, METHOD_HTTP, METHOD_STAGE, SESSION_BYTE, StageRequest, decode,
-    encode, forward_error, unknown_method,
+    METHOD_ARCHIVE, METHOD_ELECT, METHOD_HTTP, METHOD_STAGE, StageRequest, decode, encode,
+    forward_error, pool_config, unknown_method,
 };
 use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
@@ -162,18 +160,6 @@ pub(crate) fn blocking_pool() -> Pool<TokioNet> {
     Pool::new(TokioNet, pool_config(longest + Duration::from_secs(30)))
 }
 
-/// Values up to [`MAX_VALUE`], and calls of at most `call_timeout`.
-fn pool_config(call_timeout: Duration) -> PoolConfig {
-    PoolConfig {
-        max_value: MAX_VALUE,
-        call_timeout,
-        ..PoolConfig::new(Preamble {
-            tls: None,
-            byte: SESSION_BYTE,
-        })
-    }
-}
-
 /// Whether a request for server `node` of a sender in `group` is for the
 /// server of `log`: another server may serve at the address of one that lost
 /// its data (raft liveness plan Q7).
@@ -247,8 +233,9 @@ mod tests {
     use crate::agent::{NODE, lone_log, test_log};
     use kiyome_core::{RandomIdGen, SystemClock};
     use kiyome_raft::openraft::BasicNode;
+    use kiyome_rpc::PoolConfig;
     use ronin_http::{AgentInfo, Api};
-    use ronin_rpc::ArchiveId;
+    use ronin_rpc::{ArchiveId, SESSION_BYTE};
     use ronin_server::log::Log;
     use ronin_server::raft::{RpcLimits, serve_rpc, serve_rpc_with};
     use tokio::io::AsyncWriteExt as _;
@@ -464,7 +451,6 @@ mod tests {
         ] {
             let case = format!("{node} {group:?}");
             let req = ArchiveRequest {
-                node,
                 group,
                 sha256,
                 offset: 1,
@@ -506,6 +492,8 @@ mod tests {
         for method in [METHOD_ARCHIVE, METHOD_STAGE] {
             assert!(call(&methods, method, vec![0xc0]).await.is_err());
         }
+        let other = call(&methods, "Ronin.Other", vec![0xc0]).await;
+        assert_eq!(other.unwrap_err().text, "unknown method Ronin.Other");
         log.shutdown().await;
     }
 

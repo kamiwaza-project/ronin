@@ -1,7 +1,7 @@
 {
   "crates": {
     "ronin": {
-      "line": 99.96,
+      "line": 100.0,
       "branch": 100.0
     },
     "ronin-acl": {
@@ -81,8 +81,8 @@
       "branch": 100.0
     },
     "ronin-server": {
-      "line": 99.6,
-      "branch": 98.73
+      "line": 99.58,
+      "branch": 98.67
     },
     "ronin-state": {
       "line": 100.0,

@@ -98,7 +98,7 @@ use kiyome_rpc::{CallError, Pool, TokioNet};
 use ronin_fsm::Limits;
 use ronin_rpc::{
     ArchiveRequest, Contacts, GROUP_LEN, Group, METHOD_STAGE, RpcConnector, StageRequest,
-    group_hex, group_id, unknown_method,
+    group_hex, group_id, pool_config, unknown_method,
 };
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
@@ -672,12 +672,12 @@ impl RaftLog {
             contacts: cfg.contacts,
             heard: Heard::default(),
             confirmed,
-            pulls: Pulls::new(archives, cfg.node, groups.group().clone()),
+            pulls: Pulls::new(archives, groups.group().clone()),
             groups,
             halt,
             this: this.clone(),
             addr: cfg.addr,
-            stages: restores::pool(STAGE_TIMEOUT),
+            stages: Pool::new(TokioNet, pool_config(STAGE_TIMEOUT)),
             one_restore: tokio::sync::Mutex::default(),
             restoring: tokio::sync::Mutex::default(),
         });

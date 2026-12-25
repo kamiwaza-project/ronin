@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use kiyome_raft::network::Connector;
 use kiyome_rpc::{
-    Action, BoxIo, CallError, DispatchTable, ErrorReply, Preamble, ReadError, TokioNet, dial,
+    Action, BoxIo, CallError, DispatchTable, ErrorReply, PoolConfig, Preamble, ReadError, TokioNet,
+    dial,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -133,9 +134,6 @@ pub struct ArchiveId {
 /// Asks any server of a group for a part of an archive ([`METHOD_ARCHIVE`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveRequest {
-    /// The Raft node ID of the server that asks: it may know no more than the
-    /// address of the one it asks.
-    pub node: u64,
     /// The sender's Raft group ID; `None` while it knows none.
     pub group: Option<[u8; GROUP_LEN]>,
     /// The archive's [`ArchiveId::sha256`].
@@ -276,6 +274,20 @@ impl Group {
     #[must_use]
     pub fn hex(&self) -> Option<String> {
         self.get().as_ref().map(group_hex)
+    }
+}
+
+/// What a pool of sessions to other servers is made from: values up to
+/// [`MAX_VALUE`], and calls of at most `call_timeout`.
+#[must_use]
+pub fn pool_config(call_timeout: Duration) -> PoolConfig {
+    PoolConfig {
+        max_value: MAX_VALUE,
+        call_timeout,
+        ..PoolConfig::new(Preamble {
+            tls: None,
+            byte: SESSION_BYTE,
+        })
     }
 }
 
@@ -529,13 +541,21 @@ mod tests {
         );
     }
 
+    // req: WIRE-004 (raft restore Q6: a part of an archive is larger than what
+    // a pool takes by default, and handing one over takes longer)
+    #[test]
+    fn a_pool_takes_what_ronin_sends() {
+        let cfg = pool_config(Duration::from_secs(7));
+        assert_eq!(cfg.max_value, MAX_VALUE);
+        assert_eq!(cfg.call_timeout, Duration::from_secs(7));
+    }
+
     // req: WIRE-004 (raft restore Q6: a part of an archive crosses a session
     // as one raw value; the requests name the archive and the server)
     #[test]
     fn archive_requests_round_trip() {
         let (sha256, group) = ([0xab; 32], Some([7; GROUP_LEN]));
         let archive = ArchiveRequest {
-            node: 1,
             group,
             sha256,
             offset: u64::MAX,

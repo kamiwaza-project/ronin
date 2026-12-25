@@ -346,9 +346,9 @@ impl<R> Serve<R> {
             Request::Snapshot(chunk) => Some(chunk.vote),
             _ => None,
         };
-        let lacking = match &mut envelope.request {
+        let (names, lacking) = match &mut envelope.request {
             Request::Append(rpc) => self.gate(rpc),
-            _ => None,
+            _ => Default::default(),
         };
         let mut response = network::respond(&self.raft, envelope.request).await;
         let accepted = match &response {
@@ -366,6 +366,13 @@ impl<R> Serve<R> {
                 AppendEntriesResponse::Success | AppendEntriesResponse::PartialSuccess(_)
             ))
         );
+        if matched {
+            // Only now: a request of an old leader does not name what the log
+            // holds.
+            for (index, id) in names {
+                self.pulls.archives.name(index, id);
+            }
+        }
         if let (Some(lacking), Response::Append(Ok(success @ AppendEntriesResponse::Success))) =
             (lacking, &mut response)
         {
@@ -391,16 +398,16 @@ impl<R> Serve<R> {
     }
 
     /// Cuts `rpc` before the first restore entry whose archive this server
-    /// lacks (module docs), and notes the archives of those it keeps.
-    fn gate(&self, rpc: &mut AppendEntriesRequest<TypeConfig>) -> Option<Lacking> {
-        let archives = &self.pulls.archives;
-        let lacking = cut(rpc, |id| archives.has(id));
-        for entry in &rpc.entries {
-            if let Some(id) = named(entry) {
-                archives.name(entry.log_id.index, id);
-            }
-        }
-        lacking
+    /// lacks (module docs); also the archives the entries it keeps name, by
+    /// index.
+    fn gate(
+        &self,
+        rpc: &mut AppendEntriesRequest<TypeConfig>,
+    ) -> (Vec<(u64, ArchiveId)>, Option<Lacking>) {
+        let lacking = cut(rpc, |id| self.pulls.archives.has(id));
+        let names = rpc.entries.iter();
+        let names = names.filter_map(|e| Some((e.log_id.index, named(e)?)));
+        (names.collect(), lacking)
     }
 
     /// Has what is `lacking` pulled from its leader, then waits [`HOLD`];
@@ -413,7 +420,7 @@ impl<R> Serve<R> {
             node.map(|n| n.addr.clone())
         };
         if let Some(leader) = leader {
-            self.pulls.start(lacking.archive, &leader);
+            self.pulls.start(lacking.archive, lacking.entry, &leader);
         }
         if (self.held.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(HELD_UNANSWERED) {
             return false;
@@ -427,6 +434,8 @@ impl<R> Serve<R> {
 #[derive(Debug, PartialEq, Eq)]
 struct Lacking {
     archive: ArchiveId,
+    /// The index of the entry that names it.
+    entry: u64,
     /// The Raft node ID of the leader that sent it.
     leader: u64,
     /// The last entry that is left, or the one before the request.
@@ -440,12 +449,16 @@ fn cut(
     hold: impl Fn(&ArchiveId) -> bool,
 ) -> Option<Lacking> {
     let mut entries = rpc.entries.iter().enumerate();
-    let (at, archive) = entries.find_map(|(at, e)| Some((at, named(e).filter(|id| !hold(id))?)))?;
+    let (at, entry, archive) = entries.find_map(|(at, e)| {
+        let lacking = named(e).filter(|id| !hold(id))?;
+        Some((at, e.log_id.index, lacking))
+    })?;
     rpc.entries.truncate(at);
     let kept = rpc.entries.last().map(|e| e.log_id).or(rpc.prev_log_id);
     rpc.leader_commit = rpc.leader_commit.min(kept);
     Some(Lacking {
         archive,
+        entry,
         leader: rpc.vote.leader_id.node_id,
         kept,
     })
@@ -538,6 +551,7 @@ mod tests {
         let lacking = |archive, kept| {
             Some(Lacking {
                 archive,
+                entry: kept + 1,
                 leader: 8,
                 kept: Some(at(kept)),
             })

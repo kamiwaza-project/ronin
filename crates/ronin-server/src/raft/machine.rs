@@ -450,8 +450,8 @@ impl Machine {
     }
 
     /// The archive's index and state of the restore entry at Raft index
-    /// `index` with `payload`, decoded without the machine's lock on a blocking thread; or why there
-    /// is none.
+    /// `index` with `payload`, decoded without the machine's lock on a
+    /// blocking thread; or why there is none.
     async fn restored(&self, index: u64, payload: &[u8]) -> Result<(u64, Decoded), String> {
         let id: ArchiveId =
             kiyome_codec::from_slice(payload).map_err(|e| DecodeError::from(e).to_string())?;
@@ -623,6 +623,7 @@ impl Machine {
         // Its entry may be covered, and is never applied then.
         if let Some(archives) = &self.archives {
             archives.unstage();
+            archives.applied(log);
         }
         Ok(next_snapshot(&mut inner))
     }
@@ -832,8 +833,12 @@ impl RaftStateMachine<TypeConfig> for Machine {
             };
             // Per entry: decoding a restore must not hold it.
             let mut inner = lock(&self.inner);
+            let index = entry.log_id.index;
             self.apply_one(&mut inner, entry, restored);
             self.publish_halt(&inner);
+            if let Some(archives) = &self.archives {
+                archives.applied(index);
+            }
             applied.push(());
         }
         Ok(applied)
@@ -940,6 +945,34 @@ mod tests {
         let limits = Limits::DEFAULT;
         machine.install(&newer(), &archive, limits).unwrap();
         fs::remove_file(&file).unwrap();
+        assert!(archives.take(&id).is_err());
+
+        // One that arrives later for an entry the snapshot covers.
+        archives.fetch(&id, Some(5), archive.as_slice()).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(archives.take(&id).is_err());
+    }
+
+    // req: SNAP-001 (raft restore Q4: a state decoded for an entry does not
+    // stay in memory when another leader's entry is applied in its place)
+    #[tokio::test]
+    async fn another_entry_in_its_place_drops_a_staged_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = machine(dir.path().join("snapshots"));
+        let mut machine = machine.with_archives(dir.path()).unwrap();
+        let snapshot = machine.build_snapshot().await.unwrap();
+        let archive = snapshot.snapshot.into_inner();
+        let archives = machine.archives.clone().unwrap();
+        let id = archives
+            .hold(Box::new(Cursor::new(archive.clone())))
+            .unwrap();
+        archives.fetch(&id, Some(1), archive.as_slice()).unwrap();
+        fs::remove_file(archives.path(&id.sha256)).unwrap();
+        let blank = kiyome_raft::openraft::Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 9), 1),
+            payload: EntryPayload::Blank,
+        };
+        machine.apply([blank]).await.unwrap();
         assert!(archives.take(&id).is_err());
     }
 
