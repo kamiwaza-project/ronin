@@ -830,10 +830,11 @@ mod tests {
             while arriving.load(Ordering::Relaxed) < sent.len() {
                 let renamed = lock(&archives.renamed);
                 let at = arriving.load(Ordering::Relaxed);
-                if let Some(sent) = sent.get(at).filter(|_| *renamed) {
+                let there = sent.get(at).is_none_or(|sent| {
                     let sha256 = Sha256::digest(sent).into();
-                    assert!(archives.path(&sha256).exists(), "noted, but not there");
-                }
+                    archives.path(&sha256).exists()
+                });
+                assert!((there, *renamed) != (false, true), "noted, but not there");
                 drop(renamed);
                 std::thread::yield_now();
             }
