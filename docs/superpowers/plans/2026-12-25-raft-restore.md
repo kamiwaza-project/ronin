@@ -135,13 +135,36 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - `a_restore_without_a_majority_is_answered`: before the proposal the text of Q7 (a shortened `SPREAD_WAIT`) and nothing changed; after it `leadership lost while committing log` within 3 s.
   - `an_older_server_refuses_the_restore`: a member that answers `unknown method`; the text of Q7, no entry.
   - `the_same_archive_restored_twice`: the second one replaces writes made in between.
-  - `a_client_that_goes_away_stops_no_restore`: cut after the proposal; the follow-up writes are there.
+  - `a_client_that_goes_away_stops_no_restore`: cut after the proposal; the restored state is there, the default configurations included.
 - [ ] **Step 2: Run them.** Expected: they fail with today's refusal.
 - [ ] **Step 3: Implement** per Q7. A learner is staged too, but counts for no majority.
 - [ ] **Step 4: Measure** a restore of 100 MB on three agents: the total time, how long writes stop, the peak memory of one process. Numbers into the report and `http-api.md` (Q11).
 - [ ] **Step 5: Docs.** `http-api.md`: what each failure answers, and that after the unknown outcome the operator checks the state and repeats the restore, which replaces the writes made in between.
 - [ ] **Step 6: Gates, 5× cluster run, mutants.**
 - [ ] **Step 7: Commit.** `feat(server): restore a snapshot on a running group`
+
+### Task 6: A Raft snapshot keeps the whole state (runs before Task 4)
+
+Added after Task 3, which found it: the autopilot configuration is in no snapshot archive, as in 2.0.7, but Raft's own snapshots use the same archive. After such a snapshot and a restart, or on a follower that installed one, the configuration is gone: the operator's setting is lost, `GET /v1/operator/autopilot/configuration` is a 404 on that server, and the servers differ.
+
+**Files:**
+- Modify: `crates/ronin-server/src/raft/machine.rs`, `crates/ronin-server/src/snapshot.rs`; `crates/ronin-state/src/` and `crates/ronin-fsm/src/lib.rs` as far as needed
+- Modify: `docs/protocol/{rpc,http-api}.md`, `docs/protocol/snapshot.md`
+- Test: `crates/ronin-server/tests/{raft_machine,raft_replication}.rs`
+
+**Interfaces:**
+- Produces: a Raft snapshot (`build_snapshot`, `persist`, `install`) that carries every part of `State` an entry can change. An operator's save (`GET /v1/operator/snapshot`) stays as it is, byte for byte, and an operator's restore still sets the defaults (Q7).
+
+- [ ] **Step 1: Look for more of them.** Compare every field of `State` (and of the machine) with what a Raft snapshot writes; list each one the snapshot drops in the report, and carry it too if an entry can change it.
+- [ ] **Step 2: Write the failing tests.**
+  - `a_raft_snapshot_keeps_the_autopilot_configuration`: a write of it, a snapshot, the log purged, a restart: the same configuration with the same indexes.
+  - `a_follower_that_installs_a_snapshot_has_the_autopilot_configuration`: the same on a follower that got the leader's snapshot; the whole states are identical.
+  - `an_older_raft_snapshot_gets_the_default_autopilot_configuration`: a stored snapshot without one starts with the defaults, not with none.
+  - `a_saved_snapshot_has_no_autopilot_configuration`: an operator's save after a write of it holds nothing the recorded archives do not hold.
+- [ ] **Step 3: Run them.** Expected: the first three fail.
+- [ ] **Step 4: Implement**, the smallest way that keeps the two archives apart: a member or record that only Raft's snapshots have and that `Ronin`'s own reader takes.
+- [ ] **Step 5: Docs, gates, 5× cluster run, mutants.** The docs say what a build before this one does with such a snapshot.
+- [ ] **Step 6: Commit.** `fix(raft): a snapshot of the group keeps the autopilot configuration`
 
 ### Task 4: Restore and save through a follower
 
