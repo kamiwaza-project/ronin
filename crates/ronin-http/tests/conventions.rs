@@ -94,39 +94,53 @@ mod pretty {
         assert_eq!(bytes(empty).await, b"[]\n");
     }
 
-    // req: API-004 (the indent keeps strings with escapes, key order and
-    // empty containers; whitespace between tokens is dropped)
-    #[test]
-    fn indent_keeps_strings_and_order() {
-        use ronin_http::conventions::indent;
-        let got = indent(br#"{"b":[1,{"a":"x\"],{"}],"c":{},"d":[] ,"e":"\\"}"#);
-        let want = "{\n    \"b\": [\n        1,\n        {\n            \"a\": \"x\\\"],{\"\n        }\n    ],\n    \"c\": {},\n    \"d\": [],\n    \"e\": \"\\\\\"\n}\n";
-        assert_eq!(String::from_utf8(got).unwrap(), want);
+    /// The answer to `GET uri` of a route that answers `json`.
+    async fn answer(uri: &str, json: String) -> Response {
+        use axum::http::header::CONTENT_TYPE;
+        let route = || async { ([(CONTENT_TYPE, "application/json")], json) };
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(route))
+            .layer(axum::middleware::from_fn(ronin_http::conventions::pretty));
+        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.oneshot(request).await.unwrap()
     }
 
     // req: API-004 (a body that claims JSON but does not parse passes
     // unchanged)
     #[tokio::test]
     async fn broken_json_passes_unchanged() {
-        use axum::Router;
-        use axum::http::header::CONTENT_TYPE;
-        use axum::routing::get;
-        let app = Router::new()
-            .route(
-                "/",
-                get(|| async { ([(CONTENT_TYPE, "application/json")], "{") }),
-            )
-            .layer(axum::middleware::from_fn(ronin_http::conventions::pretty));
-        let r = app
-            .oneshot(
-                Request::builder()
-                    .uri("/?pretty")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let r = answer("/?pretty", "{".into()).await;
         assert_eq!(bytes(r).await, b"{");
+    }
+
+    // req: API-004, ARC-6 (ronin's own limit: what would grow over 1 MiB and
+    // over 16 times its length, as deep nesting does, is sent as it is)
+    #[tokio::test]
+    async fn pretty_growth_is_bounded() {
+        // `n` zeros in `depth` nested arrays.
+        for (depth, n, formatted) in [
+            (120, 10, true),      // about 250 times, to 60 KB
+            (1, 300_000, true),   // about 4 times, to 2 MB
+            (120, 10_000, false), // about 240 times, to 5 MB
+        ] {
+            let zeros = vec!["0"; n].join(",");
+            let json = format!("{}{zeros}{}", "[".repeat(depth), "]".repeat(depth));
+            let plain = answer("/", json.clone()).await;
+            let r = answer("/?pretty", json.clone()).await;
+            assert_eq!(r.status(), plain.status());
+            if !formatted {
+                assert_eq!(r.headers(), plain.headers());
+            }
+            let body = String::from_utf8(bytes(r).await).unwrap();
+            assert!(
+                body.len() <= (16 * json.len()).max(1 << 20),
+                "{}",
+                body.len()
+            );
+            assert_eq!(body != json, formatted, "{depth} {n}");
+            let minimized: String = body.split_whitespace().collect();
+            assert!(minimized == json, "{depth} {n}");
+        }
     }
 
     // req: API-004 (writes are formatted too, and keep their index header)

@@ -9,7 +9,7 @@
 //! value, `null` leaves it as it is, a `null` body writes all zeros) and answers the bare
 //! `true`, or `false` when `cas` names another `ModifyIndex` (the write
 //! still takes an index). The body is read as Go's decoder reads it
-//! ([`crate::gojson`]): type errors first, naming the field as the body
+//! ([`kiyome_http::gojson`]): type errors first, naming the field as the body
 //! spells it, then the durations as `time.ParseDuration` reads them; every
 //! error behind the lead `Error parsing autopilot config: `. `POST` and
 //! `DELETE` are the 404 `Invalid method`.
@@ -22,12 +22,12 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
+use kiyome_http::gojson::{self, Node, check_scalar, fold_eq, parse_uint, value_unmarshal};
 use ronin_server::commit::Write;
 use ronin_structs::autopilot::AutopilotConfig;
 use ronin_structs::duration::{format_go_signed, parse_go_signed};
 
 use crate::Api;
-use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, value_unmarshal};
 use crate::operator::ConfigWriteQuery;
 use crate::response::ApiError;
 use crate::writes::refused;

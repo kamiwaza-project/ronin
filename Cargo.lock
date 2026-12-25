@@ -1527,6 +1527,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiyome-http"
+version = "0.13.0"
+source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.13.0#1c211f11395ecb8420edc6a503900a118a2cd286"
+dependencies = [
+ "flate2",
+ "kiyome-gotypes",
+]
+
+[[package]]
 name = "kiyome-raft"
 version = "0.13.0"
 source = "git+https://github.com/kiyome-project/kiyome-crates?tag=v0.13.0#1c211f11395ecb8420edc6a503900a118a2cd286"
@@ -2396,6 +2405,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "kiyome-core",
+ "kiyome-http",
  "kiyome-raft",
  "kiyome-testkit",
  "regex",

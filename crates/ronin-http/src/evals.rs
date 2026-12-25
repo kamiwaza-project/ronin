@@ -9,7 +9,7 @@
 //! `DELETE /v1/evaluations` deletes evaluations by ID or by filter (public
 //! evaluations API docs; recorded `system.toml`; plan Q128). Its checks
 //! come in the recorded order: the body (read as Go's decoder reads it,
-//! [`crate::gojson`]), then the broker, which must be paused through the
+//! [`kiyome_http::gojson`]), then the broker, which must be paused through the
 //! scheduler configuration's `PauseEvalBroker`, then each ID in turn. A
 //! filter matches evaluations in every namespace and ignores paging
 //! (provisional). One write deletes them; the leader drops them from the
@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::response::Response;
+use kiyome_http::gojson::{self, Node, check_scalar, fold_eq, string_array, value_unmarshal};
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
 use ronin_state::Table;
@@ -38,7 +39,6 @@ use serde::{Deserialize, Serialize};
 use crate::Api;
 use crate::allocs::stub;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{self, Node, check_scalar, fold_eq, string_array, value_unmarshal};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{
     ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,

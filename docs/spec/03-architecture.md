@@ -74,6 +74,7 @@ Protocol-neutral code lives in the public repository [kiyome-crates](https://git
 | `kiyome-raft` | openraft integration: network, log store, snapshots; re-exports openraft (RFT-001) |
 | `kiyome-gotypes` | Go value semantics of the wire types (`GoZero`, `GoTime`, `Bytes`, durations); re-exported as `ronin_structs::{go, duration}` |
 | `kiyome-bexpr` | go-bexpr filter expressions; re-exported as `ronin_structs::filter` |
+| `kiyome-http` | HTTP helpers without a web framework: request bodies as Go's JSON decoder reads them, content codings, `?pretty` |
 | `kiyome-xtask` | the repository gates behind `cargo xtask`, configured by `xtask.toml` |
 
 `cargo xtask layers` checks ronin's own crates; kiyome-crates checks the layers of its crates. A change to a shared crate is made in kiyome-crates, released as a new tag and taken up here by bumping the tag (with `./dev` and `devenv/tools.toml`, see [13](13-dev-environment.md)).

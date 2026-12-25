@@ -12,7 +12,7 @@
 //!
 //! None carries index headers. A refused write is a 400 `Invalid request`,
 //! followed by Go's decoder text when the body did not decode. The body is
-//! read as Go's decoder reads it ([`crate::gojson`]).
+//! read as Go's decoder reads it ([`kiyome_http::gojson`]).
 //!
 //! - Observed on the 2.0.7 reference (`docs/protocol/http-api.md`): keys
 //!   match without case, a repeated key's later value wins, a missing or
@@ -27,10 +27,10 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
+use kiyome_http::gojson::{self, Node, fold_eq, string_array, unmarshal, value_unmarshal};
 use ronin_server::{WorkerState, WorkerStatus};
 use serde::{Serialize, Serializer};
 
-use crate::gojson::{self, Node, fold_eq, string_array, unmarshal, value_unmarshal};
 use crate::response::ApiError;
 use crate::{Api, SchedulerSettings, SchedulerWorker};
 

@@ -9,13 +9,16 @@
 //!
 //! `PUT` and `POST` replace the whole configuration (a field left out is
 //! its zero value) and answer `{"Index", "Updated"}`. The body is read as
-//! Go's decoder reads it ([`crate::gojson`]), its errors behind the lead
+//! Go's decoder reads it ([`kiyome_http::gojson`]), its errors behind the lead
 //! `Error parsing scheduler config: `. `cas` is checked in the write: a
 //! mismatch changes nothing but takes an index (`Updated: false`).
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::response::Response;
+use kiyome_http::gojson::{
+    self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal,
+};
 use ronin_server::commit::Write;
 use ronin_state::Table;
 use ronin_structs::{PreemptionConfig, SchedulerConfiguration};
@@ -23,7 +26,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
-use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal};
 use crate::response::{ApiError, json_read, json_write};
 use crate::writes::refused;
 

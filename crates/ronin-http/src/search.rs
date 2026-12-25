@@ -4,7 +4,7 @@
 //! Q138–Q141).
 //!
 //! A request names a [`Context`], or `all` for every one. Its body is read
-//! as Go's decoder reads it ([`crate::gojson`]): an empty body is 400
+//! as Go's decoder reads it ([`kiyome_http::gojson`]): an empty body is 400
 //! `Request body is empty`, a broken one 400 with Go's text
 //! (`prefix-no-body`, `prefix-broken-body`). A context outside the list is
 //! the 500 of [`context_error`] (`context-bogus`, `context-variables`,
@@ -67,6 +67,7 @@ use std::collections::BTreeMap;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
+use kiyome_http::gojson::{self, fold_eq, unmarshal, value_unmarshal};
 use ronin_state::Table;
 use ronin_structs::variable::Variable;
 use ronin_structs::{Allocation, Deployment, Evaluation, Job, Namespace, Node, NodePool};
@@ -74,7 +75,6 @@ use serde::Serialize;
 
 use crate::Api;
 use crate::blocking::HEADER_LAST_CONTACT;
-use crate::gojson::{self, fold_eq, unmarshal, value_unmarshal};
 use crate::jobs::{GivenNamespace, NAMESPACE_ANY};
 use crate::query::Query;
 use crate::response::{ApiError, DEFAULT_NAMESPACE, json_read};

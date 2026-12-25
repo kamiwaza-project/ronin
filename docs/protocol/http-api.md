@@ -55,11 +55,17 @@ Recorded 2026-12-13. The public HTTP API overview (https://developer.hashicorp.c
   - Any presence of the key formats the JSON (`?pretty`, `?pretty=false`), unless the value is exactly `0`. A curl session also saw `=FALSE`, `=f`, `=no`, `=00`, `=1` and `=-1` format.
   - The indent is 4 spaces and the body ends with `\n` (`[\n    "<addr>"\n]\n`, `"<addr>"\n`).
   - Text errors are unchanged. Writes are formatted too (curl session).
+  - **ronin's own limit (provisional):** JSON whose formatted form would be larger than 1 MiB and larger than 16 times the JSON is sent as it is, with the same status and headers. Only deep nesting grows that much: each line has 4 spaces for each level, and a job's `Config` may hold any JSON.
 - **Compression:**
   - `Accept-Encoding: gzip` gives `Content-Encoding: gzip`; `deflate` gives raw DEFLATE (RFC 1951, no zlib header).
   - The highest q-value wins (`deflate, gzip;q=0.5` gives deflate).
   - `gzip;q=0`, `*` and upper-case `GZIP` are not compressed.
   - Tiny bodies and text 404s are compressed too.
+  - Not recorded, ronin's choice: gzip wins a tie; `Q` counts as `q`; a coding with a malformed q-value (RFC 9110: at most three decimals, at most 1) is refused.
+- **JSON bodies of requests** whose errors are the texts of Go's decoder (variables, evaluations, search, the scheduler, autopilot and `/v1/agent/schedulers` configurations):
+  - A body that is not JSON gets the decoder's text: `invalid character 'o' in literal null (expecting 'u')` for a body such as `nope` (steps `not-json` of `variables`, `operator` and `system`, `autopilot-not-json` of `raft`). Some routes put their own text in front.
+  - A value of the wrong type is named with its path: `json: cannot unmarshal number into Go struct field .Items.x of type string` (`variables`, step `number-item`).
+  - ronin's own limit (provisional): a body nested deeper than 1000 levels is refused with `exceeded max depth`.
 - **`X-Nomad-LastContact: 0`:** on every state read, 200 or 404, plain, `stale` or blocking. It is not on status routes or writes. The value is 0 on the leader. On a follower (probed 2026-12-23 against 2.0.7, `fixtures/api/probes/no-leader.json`): a default read carries `0` (inferred: the leader answers it); a `stale` read carries an integer (`63`), which grows while no leader is there: the milliseconds since the last contact with one.
 - **Tokens:** without ACLs, `X-Nomad-Token`, `Authorization: Bearer …`, `Authorization: Basic …` and `?token=` are ignored; the answer is the same as without them.
 - **Refused methods:** a method a known path does not take, `HEAD` and `OPTIONS` included, is 405 `Invalid method` with `text/plain; charset=utf-8`, `Vary` and `X-Nomad-Protocol`, and no `Allow` header (steps `options-jobs`, `method-refused`, `method-refused-gzip`, `head-*`). A `HEAD` answer sends no body but keeps the length of `Invalid method` (`Content-Length: 14`, 39 when gzipped; seen with curl, not in the recording).

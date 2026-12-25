@@ -12,9 +12,10 @@
 //! Formatting and compressing run on tokio's blocking pool, so a large
 //! answer does not hold up an async worker; a formatted, compressed answer
 //! still holds about three times its minimized size in memory while it is
-//! built. The event stream (API-007) streams, so it sits outside them all
-//! and applies [`compress_answer`] and [`protocol_value`] to its errors
-//! only (`crate::events`).
+//! built, a deeply nested one up to the limit of [`pretty`]. The event
+//! stream (API-007) streams, so it sits outside them all and applies
+//! [`compress_answer`] and [`protocol_value`] to its errors only
+//! (`crate::events`).
 
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -24,6 +25,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Version};
 use axum::middleware::Next;
 use axum::response::Response;
+use kiyome_http::{Coding, indent, negotiate};
 use serde::de::IgnoredAny;
 
 use crate::response::{TEXT_PLAIN, pretty_flag};
@@ -39,67 +41,11 @@ pub fn query_value<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-/// `json` (valid, minimized or not) indented by 4 spaces, with a trailing
-/// newline; strings and key order are kept as they are, and empty
-/// containers stay `[]` and `{}`.
-#[must_use]
-pub fn indent(json: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(json.len() * 2);
-    let mut depth = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut bytes = json.iter().copied().peekable();
-    let newline = |out: &mut Vec<u8>, depth: usize| {
-        out.push(b'\n');
-        out.extend(std::iter::repeat_n(b' ', depth * 4));
-    };
-    while let Some(b) = bytes.next() {
-        if in_string {
-            out.push(b);
-            match (escaped, b) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => {
-                in_string = true;
-                out.push(b);
-            }
-            b'{' | b'[' => {
-                out.push(b);
-                let close = if b == b'{' { b'}' } else { b']' };
-                if bytes.peek() == Some(&close) {
-                    // An empty container stays on one line.
-                    out.push(close);
-                    bytes.next();
-                } else {
-                    depth += 1;
-                    newline(&mut out, depth);
-                }
-            }
-            b'}' | b']' => {
-                depth = depth.saturating_sub(1);
-                newline(&mut out, depth);
-                out.push(b);
-            }
-            b',' => {
-                out.push(b);
-                newline(&mut out, depth);
-            }
-            b':' => out.extend_from_slice(b": "),
-            b if b.is_ascii_whitespace() => {}
-            b => out.push(b),
-        }
-    }
-    out.push(b'\n');
-    out
-}
-
 /// Formats a JSON answer when the request asks for `pretty` (Q48, Q49).
+///
+/// One that would get larger than 1 MiB and 16 times its length is sent as it
+/// is (ronin's own limit): the spaces before each line grow with the depth, and
+/// a job's `Config` may be nested as deep as its user likes.
 pub async fn pretty(request: Request, next: Next) -> Response {
     let wanted = pretty_flag(query_value(request.uri().query(), "pretty"));
     let response = next.run(request).await;
@@ -115,8 +61,8 @@ pub async fn pretty(request: Request, next: Next) -> Response {
     let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
     let formatted = off_worker(move || Formatted {
         indented: serde_json::from_slice::<IgnoredAny>(&bytes)
-            .is_ok()
-            .then(|| indent(&bytes)),
+            .ok()
+            .and_then(|_| indent(&bytes, bytes.len().saturating_mul(16).max(1 << 20))),
         original: bytes,
     })
     .await;
@@ -130,7 +76,8 @@ pub async fn pretty(request: Request, next: Next) -> Response {
     Response::from_parts(parts, body)
 }
 
-/// A JSON body, and its indented form when it is valid JSON.
+/// A JSON body, and its indented form when it is valid JSON and that is not
+/// too large.
 #[derive(Default)]
 struct Formatted {
     indented: Option<Vec<u8>>,
@@ -143,82 +90,6 @@ struct Formatted {
 /// no client is left to read.
 async fn off_worker<T: Default + Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work).await.unwrap_or_default()
-}
-
-/// A content coding the API compresses with (Q50).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Coding {
-    /// gzip.
-    Gzip,
-    /// Raw DEFLATE (RFC 1951), as the reference sends it.
-    Deflate,
-}
-
-impl Coding {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Gzip => "gzip",
-            Self::Deflate => "deflate",
-        }
-    }
-}
-
-/// A q-value in thousandths (`1` → 1000, `0.5` → 500): at most one digit
-/// before the point and three after (RFC 9110); anything else is `None`.
-fn thousandths(q: &str) -> Option<u32> {
-    let (whole, fraction) = q.split_once('.').unwrap_or((q, ""));
-    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if whole.len() != 1 || fraction.len() > 3 || !digits(whole) || !digits(fraction) {
-        return None;
-    }
-    let padded = format!("{whole}{fraction:0<3}");
-    padded.parse().ok().filter(|q| *q <= 1000)
-}
-
-/// The coding `accept` (the request's `Accept-Encoding` values, joined)
-/// asks for (Q50): `gzip` or `deflate`, matched case-sensitively, with
-/// their q-values (`q` or `Q`, RFC 9110; default 1; 0 or a malformed q
-/// refuses); the highest q
-/// wins, gzip on a tie; `*` and other codings are ignored.
-#[must_use]
-pub fn negotiate(accept: &str) -> Option<Coding> {
-    accept
-        .split(',')
-        .filter_map(|item| {
-            let mut parts = item.split(';').map(str::trim);
-            let coding = match parts.next() {
-                Some("gzip") => Coding::Gzip,
-                Some("deflate") => Coding::Deflate,
-                _ => return None,
-            };
-            let q = parts
-                .filter_map(|p| p.split_once('='))
-                .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
-                .map_or(Some(1000), |(_, v)| thousandths(v.trim()))
-                .unwrap_or(0);
-            (q > 0).then_some((q, coding == Coding::Gzip, coding))
-        })
-        .max_by_key(|(q, gzip, _)| (*q, *gzip))
-        .map(|(_, _, coding)| coding)
-}
-
-/// `bytes` compressed with `coding`.
-fn compressed(coding: Coding, bytes: &[u8]) -> Vec<u8> {
-    use std::io::Write as _;
-    let level = flate2::Compression::default();
-    // Writing into a Vec cannot fail.
-    match coding {
-        Coding::Gzip => {
-            let mut e = flate2::write::GzEncoder::new(Vec::new(), level);
-            let _ = e.write_all(bytes);
-            e.finish().unwrap_or_default()
-        }
-        Coding::Deflate => {
-            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), level);
-            let _ = e.write_all(bytes);
-            e.finish().unwrap_or_default()
-        }
-    }
 }
 
 /// The coding the request's `Accept-Encoding` values ask for (Q50).
@@ -256,7 +127,8 @@ pub async fn compress_answer(coding: Option<Coding>, mut response: Response) -> 
     let (mut parts, body) = response.into_parts();
     // Answers are built in memory, so reading them back cannot fail.
     let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
-    let body = off_worker(move || compressed(coding, &bytes)).await;
+    // Writing to memory does not fail.
+    let body = off_worker(move || coding.encode(&bytes).unwrap_or_default()).await;
     parts.headers.remove(CONTENT_LENGTH);
     // A gzipped snapshot loses its type (recorded `save-gzip`, plan Q100).
     if parts

@@ -11,7 +11,7 @@
 //! runs of `/` collapsed (Q87).
 //!
 //! `PUT /v1/var/:path` reads its body as Go's decoder does
-//! ([`crate::gojson`]): its texts are the reference's (Q88). The body's
+//! ([`kiyome_http::gojson`]): its texts are the reference's (Q88). The body's
 //! `Namespace` wins over the query's (observed). A write answers the
 //! variable at the write's index; `DELETE` answers 204. A refused
 //! check-and-set is 409 with the current variable, or the zero body at
@@ -22,6 +22,9 @@ use axum::extract::{Path, Request, State};
 use axum::http::header::{CONTENT_TYPE, VARY};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use kiyome_http::gojson::{
+    self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal,
+};
 use ronin_jobspec::validate::multierror_texts;
 use ronin_server::commit::{CommitError, VarConflict, VarOp, Write};
 use ronin_server::log::LogError;
@@ -39,7 +42,6 @@ use serde::Deserialize;
 use crate::Api;
 use crate::blocking::{BlockingQuery, blocking};
 use crate::conventions::redirect_to;
-use crate::gojson::{self, Node, check_scalar, fold_eq, parse_uint, unmarshal, value_unmarshal};
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::query::Query;
 use crate::response::{ApiError, HEADER_INDEX, Scope, TEXT_PLAIN, json_read, json_write};
