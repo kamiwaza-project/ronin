@@ -24,7 +24,8 @@
 //! - **Reconcile.** While this server leads, it adds every candidate that
 //!   is no member yet as a learner, without waiting for it, unless that one
 //!   already belongs to a Raft group not known as ours, named or not
-//!   ([`Reconcile::withhold_joined`]); on a later tick
+//!   ([`Reconcile::withhold_joined`]), or does not yet hold the archive of
+//!   every restore the log still names ([`staged`]); on a later tick
 //!   it promotes the learner to a voter once the learner holds the latest
 //!   membership entry. It removes every voter whose member `left`, unless
 //!   an alive candidate carries the same ID (the server came back under
@@ -96,6 +97,13 @@ const TICK: Duration = Duration::from_secs(1);
 /// How long a tick or `remove-peer` waits for a change to commit (raft
 /// safety plan Q5, provisional).
 pub(crate) const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a tick waits for a server to take the archives of restores before
+/// it is added; the next one asks again.
+const STAGE_WAIT: Duration = TICK;
+
+/// What handing a server those archives is called in a line.
+const STAGING: &str = "handing the archives of restores to";
 
 /// One line on stderr.
 fn say(line: &impl AsRef<str>) {
@@ -507,10 +515,8 @@ async fn reconcile(
     let (nodes, configs, caught_up, joint) = {
         let metrics = raft.metrics();
         let m = metrics.borrow();
-        let members = m.membership_config.membership();
-        let nodes: BTreeMap<u64, BasicNode> =
-            members.nodes().map(|(id, n)| (*id, n.clone())).collect();
-        let configs = members.get_joint_config().clone();
+        let nodes = members(&m);
+        let configs = m.membership_config.membership().get_joint_config().clone();
         // A learner caught up once it holds the latest membership entry: a
         // check that never waits, so a slow learner is left alone until then.
         let caught_up: BTreeSet<u64> = nodes
@@ -551,6 +557,7 @@ async fn reconcile(
     reported.joined_lines(joined).iter().for_each(say);
     reported.refused_lines(refused).iter().for_each(say);
     let touched = plan.ids();
+    stage(log, &mut plan, me, reported).await;
     // Each change is one membership entry; a node already in the membership
     // is never added again, since every entry restarts all replication.
     for (id, node) in plan.add {
@@ -606,6 +613,42 @@ async fn reconcile(
     let remove = |id| changed(raft, removal(voters.contains(&id), id));
     reported.remove_dead(touched, &judge, &remove).await;
     reported.settle();
+}
+
+/// Has the servers `plan` adds, but for leader `me`, take the archives of
+/// `log` ([`staged`]), and drops those from it that lack one.
+async fn stage(log: &RaftLog, plan: &mut Reconcile, me: u64, reported: &mut Reported) {
+    let new = plan.add.iter().chain(&plan.readdress);
+    let mut lacking = BTreeSet::new();
+    for (id, node) in new.filter(|(id, _)| *id != me) {
+        let staged = staged(log, *id, &node.addr).await;
+        if staged.is_err() {
+            lacking.insert(*id);
+        }
+        reported.report(*id, STAGING, staged);
+    }
+    // A member is readdressed all the same: without contact it would call
+    // elections. It goes on with its pull.
+    plan.add.retain(|(id, _)| !lacking.contains(id));
+}
+
+/// Has server `id` at `addr` take the archive of every restore that `log`,
+/// the leader's, still names: it would otherwise look for them at a leader it
+/// may not find in the membership it has read by then (raft restore plan
+/// Q5).
+///
+/// # Errors
+/// While it lacks one, after [`STAGE_WAIT`] at the latest: the server goes on
+/// taking it.
+async fn staged(log: &RaftLog, id: u64, addr: &str) -> anyhow::Result<()> {
+    let all = async {
+        for archive in log.named_archives() {
+            log.stage(archive, id, addr).await?;
+        }
+        Ok(())
+    };
+    let done = tokio::time::timeout(STAGE_WAIT, all).await;
+    done.unwrap_or_else(|_| Err(anyhow::anyhow!("not done within {STAGE_WAIT:?}, going on")))
 }
 
 /// Ends the joint configuration of `raft` on its last set.
@@ -744,6 +787,28 @@ mod tests {
             "self.global".into(),
             since,
         )
+    }
+
+    // req: SNAP-001, RFT-004 (raft restore Q5: a tick waits a second for a
+    // server to take the archives; without a restore it asks nothing)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tick_does_not_wait_for_a_long_pull() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = lone_log(dir.path()).await;
+        // It takes the connection and never answers.
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = mute.local_addr().unwrap().to_string();
+        staged(&log, 2, &addr).await.unwrap();
+        let snap = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+        );
+        let archive = std::fs::File::open(snap).unwrap();
+        log.restore(Box::new(archive)).await.unwrap();
+        let slow = tokio::time::timeout(STAGE_WAIT * 5, staged(&log, 2, &addr)).await;
+        let slow = slow.expect("it does not wait").unwrap_err();
+        assert_eq!(slow.to_string(), "not done within 1s, going on");
+        log.shutdown().await;
     }
 
     // req: RFT-004 (raft liveness Q5: a transfer asks again only once the old

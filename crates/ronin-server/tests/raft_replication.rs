@@ -49,8 +49,8 @@ mod support;
 
 use support::{
     Server, Serving, WAIT, ask, assert_identical, bind_again, captured, default_policy, deps,
-    dialler, dirs, eval, eval_write, first_entry, group, install_as, leader, log_id, once_closed,
-    serve, settle, single, write_of,
+    dialler, dirs, eval, eval_write, first_entry, group, id_of, install_as, leader, log_id,
+    name_of, once_closed, put_archive, restore_entry, restores, serve, settle, single, write_of,
 };
 
 fn refused_variable() -> Write {
@@ -476,6 +476,142 @@ async fn restore_is_refused_with_another_member() {
         "{refused:?}"
     );
     assert_eq!(first.index(), index);
+}
+
+// --- Servers that lack a restore's archive (raft restore plan Q5) ---
+
+/// Has `first`, which leads, add `joiner` as a learner, and waits until that
+/// one has applied its log.
+async fn join(first: &Server, joiner: &Server) {
+    let node = BasicNode::new(&joiner.addr);
+    let raft = first.raft();
+    raft.add_learner(joiner.node, node, true).await.unwrap();
+    let last = raft.metrics().borrow().last_log_index;
+    let applied = joiner.raft().wait(Some(WAIT));
+    applied
+        .applied_index_at_least(last, "the learner caught up")
+        .await
+        .unwrap();
+}
+
+// req: SNAP-001, RFT-003 (raft restore Q5, Review Focus: a server that joins
+// after a restore has the restored state and what followed, whether the
+// restore's entry is still in the log or purged; also after it restarted)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_joining_after_a_restore_has_its_state() {
+    for purged in [false, true] {
+        let dirs = dirs();
+        let policy = (1000, if purged { 0 } else { 1000 });
+        let first = Server::start(1, dirs[0].path(), policy).await;
+        first
+            .raft()
+            .wait(Some(WAIT))
+            .state(ServerState::Leader, "node 1 leads")
+            .await
+            .unwrap();
+        first.serve_archives().await;
+        let archive = captured();
+        first
+            .log
+            .restore(Box::new(std::io::Cursor::new(archive.clone())))
+            .await
+            .unwrap();
+        let (last, _) = first.log.write(eval_write("after")).await.unwrap();
+        assert_eq!(first.log.named_archives(), [id_of(&archive)]);
+        if purged {
+            first.raft().trigger().snapshot().await.unwrap();
+            first
+                .raft()
+                .wait(Some(WAIT))
+                .metrics(|m| m.purged == m.last_applied, "purged")
+                .await
+                .unwrap();
+            assert_eq!(first.log.named_archives(), []);
+        }
+
+        let mut servers = [first, Server::start(2, dirs[1].path(), policy).await];
+        join(&servers[0], &servers[1]).await;
+        assert_eq!(servers[0].index(), last);
+        assert_identical(&servers, &[0, 1]);
+        let pulled = restores(dirs[1].path());
+        assert_eq!(pulled.is_empty(), purged, "{pulled:?}");
+        let named = servers[1].log.named_archives();
+        assert_eq!(named, servers[0].log.named_archives());
+
+        servers[1].reopen().await;
+        servers[0].log.write(eval_write("again")).await.unwrap();
+        let last = servers[0].raft().metrics().borrow().last_log_index;
+        servers[1]
+            .raft()
+            .wait(Some(WAIT))
+            .applied_index_at_least(last, "it goes on")
+            .await
+            .unwrap();
+        assert_identical(&servers, &[0, 1]);
+        assert_eq!(servers[1].log.named_archives(), named);
+    }
+}
+
+// req: SNAP-001, RFT-003 (raft restore Q5, Review Focus: a server that can
+// never take the archive does not stop the leader's purge, and the snapshot
+// then brings it the restored state)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_never_gets_the_archive_is_caught_up_by_snapshot() {
+    let dirs = dirs();
+    let servers = group(&dirs, (10, 0)).await;
+    settle(&servers, &[0, 1, 2]).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let without = (l + 1) % 3;
+    let archive = captured();
+    for i in (0..3).filter(|i| *i != without) {
+        put_archive(dirs[i].path(), &archive);
+    }
+    let raft = servers[l].raft();
+    let term = |s: &Server| s.raft().metrics().borrow().current_term;
+    let before: Vec<_> = servers.iter().map(term).collect();
+    let entry = restore_entry(&archive);
+    let id = raft.client_write(entry).await.unwrap().log_id;
+    for i in 0..60 {
+        let write = eval_write(&format!("e{i}"));
+        servers[l].log.write(write).await.unwrap();
+    }
+    raft.wait(Some(WAIT))
+        .metrics(|m| m.purged > Some(id), "the restore is purged")
+        .await
+        .unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert_eq!(servers.iter().map(term).collect::<Vec<_>>(), before);
+    assert_eq!(restores(dirs[without].path()), [""; 0]);
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q5: the leader that restored is gone
+// with its disk; the one elected, which must hold the archive, hands it on)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_leader_serves_the_archive() {
+    let dirs = dirs();
+    let servers = group(&dirs, default_policy()).await;
+    settle(&servers, &[0, 1, 2]).await;
+    let old = leader(&servers, &[0, 1, 2]).await;
+    let [with, without] = [(old + 1) % 3, (old + 2) % 3];
+    let archive = captured();
+    put_archive(dirs[old].path(), &archive);
+    put_archive(dirs[with].path(), &archive);
+    let raft = servers[old].raft();
+    let entry = restore_entry(&archive);
+    let id = raft.client_write(entry).await.unwrap().log_id;
+    servers[old].stop().await;
+    std::fs::remove_dir_all(dirs[old].path()).unwrap();
+
+    assert_eq!(leader(&servers, &[with, without]).await, with);
+    let applied = servers[without].raft().metrics().borrow().last_applied;
+    assert!(applied.unwrap() < id, "{applied:?}");
+    servers[with].serve_archives().await;
+    settle(&servers, &[with, without]).await;
+    assert_identical(&servers, &[with, without]);
+    let applied = servers[without].raft().metrics().borrow().last_applied;
+    assert!(applied.unwrap() >= id, "{applied:?}");
+    assert_eq!(restores(dirs[without].path()), [name_of(&archive)]);
 }
 
 // --- Long transfers and installs (raft liveness plan Q1, Q3) ---

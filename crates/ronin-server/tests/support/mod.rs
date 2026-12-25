@@ -22,19 +22,25 @@ use kiyome_raft::openraft::{
     BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, Membership, Raft,
     ServerState, StoredMembership, Vote,
 };
+use kiyome_rpc::{Reply, Router};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
-use ronin_rpc::{GROUP_LEN, Group, RpcConnector, group_hex};
+use ronin_rpc::{
+    ArchivePart, ArchiveRequest, GROUP_LEN, Group, METHOD_ARCHIVE, METHOD_STAGE, RpcConnector,
+    StageRequest, decode, group_hex, unknown_method,
+};
 use ronin_server::commit::Write;
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::Log;
 use ronin_server::raft::{
-    LogDeps, OpenError, RaftLog, RaftLogConfig, TypeConfig, encode, serve_raft,
+    ArchiveId, Entry, LogDeps, OpenError, RESTORE_KIND, RaftLog, RaftLogConfig, TypeConfig, encode,
+    serve_raft, serve_rpc,
 };
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
 use ronin_state::StateExt;
 use ronin_structs::Evaluation;
+use sha2::Digest as _;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -67,6 +73,30 @@ pub fn serve(listener: TcpListener, log: &RaftLog) -> Serving {
     let stop = CancellationToken::new();
     let task = serve_raft(listener, log, stop.clone());
     Mutex::new(Some((stop, task)))
+}
+
+/// The methods with which servers hand each other archives, as ronin's agent
+/// serves them.
+#[derive(Clone)]
+struct ArchiveMethods(Arc<RaftLog>);
+
+impl Router for ArchiveMethods {
+    async fn call(&self, method: String, body: Vec<u8>, _: std::net::SocketAddr) -> Reply {
+        let answer = match method.as_str() {
+            METHOD_ARCHIVE => {
+                let req: ArchiveRequest = decode(&body)?;
+                ronin_rpc::encode(&ArchivePart(self.0.archive_part(&req)?))
+            }
+            METHOD_STAGE => {
+                let req: StageRequest = decode(&body)?;
+                assert_eq!(req.node, self.0.node());
+                self.0.pull(req.archive, &req.from).await?;
+                ronin_rpc::encode(&())
+            }
+            _ => return Err(unknown_method(&method)),
+        };
+        Ok(answer?)
+    }
 }
 
 impl Server {
@@ -103,6 +133,21 @@ impl Server {
             task.await.unwrap();
         }
         self.log.shutdown().await;
+    }
+
+    /// Serves [`ArchiveMethods`] too from now on, until it is opened again.
+    /// Without it no other server can pull an archive from this one.
+    #[allow(dead_code)] // not used by every binary that takes this module
+    pub async fn serve_archives(&self) {
+        let serving = self.serving.lock().unwrap().take();
+        let (stop, task) = serving.unwrap();
+        stop.cancel();
+        task.await.unwrap();
+        let listener = bind_again(&self.addr).await;
+        let stop = CancellationToken::new();
+        let methods = ArchiveMethods(Arc::clone(&self.log));
+        let task = serve_rpc(listener, &self.log, methods, stop.clone());
+        *self.serving.lock().unwrap() = Some((stop, task));
     }
 
     /// Stops the server and opens it again over the same directory.
@@ -416,6 +461,58 @@ pub fn captured() -> Vec<u8> {
         "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
     ))
     .unwrap()
+}
+
+/// The names in the directory of the restored archives of the server over
+/// `dir`.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn restores(dir: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(dir.join("server/restores")).unwrap();
+    let mut names: Vec<_> = files
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// What names the archive `bytes`.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn id_of(bytes: &[u8]) -> ArchiveId {
+    ArchiveId {
+        sha256: sha2::Sha256::digest(bytes).into(),
+        size: u64::try_from(bytes.len()).unwrap(),
+    }
+}
+
+/// The name an archive of `bytes` is kept under.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn name_of(bytes: &[u8]) -> String {
+    let sha256 = id_of(bytes).sha256;
+    let hex = sha256
+        .iter()
+        .fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
+    format!("{hex}.snap")
+}
+
+/// Puts the archive `bytes` where the running server over `dir` keeps them.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn put_archive(dir: &Path, bytes: &[u8]) {
+    let restores = dir.join("server/restores");
+    let whole = restores.join("test.part");
+    std::fs::write(&whole, bytes).unwrap();
+    std::fs::rename(whole, restores.join(name_of(bytes))).unwrap();
+}
+
+/// The entry that restores the archive `bytes`.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn restore_entry(bytes: &[u8]) -> Entry {
+    Entry {
+        kind: RESTORE_KIND,
+        ignore_unknown: false,
+        now: 0,
+        proposer: None,
+        payload: kiyome_codec::to_vec(&id_of(bytes)).unwrap(),
+    }
 }
 
 /// Asks node `target` at `addr` for `vote` through kiyome-raft's client

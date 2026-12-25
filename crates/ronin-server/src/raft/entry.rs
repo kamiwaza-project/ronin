@@ -47,8 +47,11 @@
 //! msgpack [`ArchiveId`] of the snapshot archive that replaces the state
 //! (raft restore plan Q2). A server that does not know it halts.
 
+use kiyome_raft::openraft::{Entry as RaftEntry, EntryPayload};
+pub use ronin_rpc::ArchiveId;
 use serde::{Deserialize, Serialize};
 
+use super::machine::TypeConfig;
 use crate::commit::Write;
 
 /// The kind of the entry that names the Raft group (module docs).
@@ -57,13 +60,15 @@ pub const GROUP_KIND: u8 = 37;
 /// The kind of the entry that restores a snapshot archive (module docs).
 pub const RESTORE_KIND: u8 = 39;
 
-/// A snapshot archive by its content: the bytes as they were sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ArchiveId {
-    /// The SHA-256 of all its bytes.
-    pub sha256: [u8; 32],
-    /// How many bytes it has.
-    pub size: u64,
+/// The archive the restore entry `entry` names; `None` for any other entry,
+/// and for one that names none, which halts the machine.
+pub(crate) fn named(entry: &RaftEntry<TypeConfig>) -> Option<ArchiveId> {
+    match &entry.payload {
+        EntryPayload::Normal(e) if e.kind == RESTORE_KIND => {
+            kiyome_codec::from_slice(&e.payload).ok()
+        }
+        _ => None,
+    }
 }
 
 /// One Raft log entry: a write, with what every server applies it with.

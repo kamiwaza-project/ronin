@@ -43,14 +43,14 @@ use ronin_structs::{
     DriverInfo, Evaluation, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
     NodeResources, PeriodicConfig, Resources, Task, TaskGroup,
 };
-use sha2::Digest as _;
 use tokio_util::sync::CancellationToken;
 
 mod support;
 
 use support::{
-    Server, WAIT, captured, default_policy, deps, dirs, eval, eval_write, group, group_file,
-    install_as, leader, once_closed, settle, single, stored, vote_as, write_of,
+    Server, WAIT, captured, default_policy, deps, dirs, eval, eval_write, group, group_file, id_of,
+    install_as, leader, name_of, once_closed, put_archive, restore_entry, restores, settle, single,
+    stored, vote_as, write_of,
 };
 
 fn register() -> Write {
@@ -969,26 +969,6 @@ async fn log_store(dir: &Path) -> RedbLogStore<TypeConfig> {
     once_closed(|| std::future::ready(RedbLogStore::open(&path))).await
 }
 
-/// The names in the directory of the restored archives of the server over
-/// `dir`.
-fn restores(dir: &Path) -> Vec<String> {
-    let files = std::fs::read_dir(dir.join("server/restores")).unwrap();
-    let mut names: Vec<_> = files
-        .map(|f| f.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-/// The name an archive of `bytes` is kept under.
-fn name_of(bytes: &[u8]) -> String {
-    let sha256 = sha2::Sha256::digest(bytes);
-    let hex = sha256
-        .iter()
-        .fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
-    format!("{hex}.snap")
-}
-
 // req: SNAP-001, RFT-003 (raft restore Q2, Q3: a restore is an entry that
 // names the archive, which is kept as it was sent)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1032,8 +1012,36 @@ async fn a_restore_is_a_log_entry() {
     assert_eq!(kinds, [10, RESTORE_KIND, 17]);
     assert!(!entries[1].ignore_unknown);
     let id: ArchiveId = kiyome_codec::from_slice(&entries[1].payload).unwrap();
-    assert_eq!(id.size, u64::try_from(sent.len()).unwrap());
-    assert_eq!(id.sha256[..], sha2::Sha256::digest(&sent)[..]);
+    assert_eq!(id, id_of(&sent));
+}
+
+// req: SNAP-001 (raft restore Q5: a server that joins needs the archives of
+// the entries it gets from the log: one is named until its entry is purged)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_is_named_until_its_entry_is_purged() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    put_archive(dir.path(), &captured());
+    let entry = restore_entry(&captured());
+    let at = s.raft().client_write(entry).await.unwrap().log_id.index;
+    s.raft().trigger().snapshot().await.unwrap();
+    s.raft()
+        .wait(Some(WAIT))
+        .metrics(
+            |m| m.snapshot.is_some_and(|id| id.index >= at),
+            "a snapshot",
+        )
+        .await
+        .unwrap();
+    for (upto, named) in [(at - 1, vec![id_of(&captured())]), (at, vec![])] {
+        s.raft().trigger().purge_log(upto).await.unwrap();
+        s.raft()
+            .wait(Some(WAIT))
+            .metrics(|m| m.purged.is_some_and(|id| id.index == upto), "purged")
+            .await
+            .unwrap();
+        assert_eq!(s.log.named_archives(), named);
+    }
 }
 
 // req: SNAP-001, RFT-003 (raft restore, Review Focus: the entry is in the log

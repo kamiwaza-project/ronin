@@ -56,8 +56,13 @@
 //!   and every server that applies it installs the same state at the same
 //!   index. What the archive lacks is written after it, before the next batch
 //!   of the leader's outbox. All of it goes on without its caller. Only
-//!   without any other member, a learner too, for now: a server that gets the
-//!   entry without the archive halts.
+//!   without any other member, a learner too, for now.
+//! - **Archives (raft restore plan Q5, Q6).** No server takes a restore's
+//!   entry into its log before it holds the archive: the RPC listener keeps
+//!   the entry back and has the archive pulled from the leader. A server that
+//!   is about to join is asked first to take every archive this log still
+//!   names ([`RaftLog::stage`]): it may not learn the leader's address from
+//!   the entries before the restore.
 //! - **Halts (plan Q31).** As in [`LocalLog`](crate::log::LocalLog): a
 //!   write of the leader's outbox that fails halts the log, and every later
 //!   write is refused with the first reason. A write refused because
@@ -87,11 +92,14 @@ use kiyome_raft::network::{StreamNetworkFactory, frame_len};
 use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
 use kiyome_raft::openraft::storage::{RaftLogReader, RaftLogStorage, RaftStateMachine};
 use kiyome_raft::openraft::{
-    BasicNode, Config, ConfigError, EntryPayload, LogId, Raft, RaftMetrics, ServerState,
-    SnapshotPolicy,
+    BasicNode, Config, ConfigError, LogId, Raft, RaftMetrics, ServerState, SnapshotPolicy,
 };
+use kiyome_rpc::{CallError, Pool, TokioNet};
 use ronin_fsm::Limits;
-use ronin_rpc::{Contacts, GROUP_LEN, Group, RpcConnector, group_hex, group_id};
+use ronin_rpc::{
+    ArchiveRequest, Contacts, GROUP_LEN, Group, METHOD_STAGE, RpcConnector, StageRequest,
+    group_hex, group_id, unknown_method,
+};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -99,12 +107,12 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::entry::{ArchiveId, Entry, GROUP_KIND, Proposal, RESTORE_KIND, encode};
+use super::entry::{ArchiveId, Entry, GROUP_KIND, Proposal, RESTORE_KIND, encode, named};
 use super::listener::Heard;
 use super::machine::{
     Machine, MachineError, Outcome, TypeConfig, Waiters, pairs, unread, write_atomic,
 };
-use super::restores::{self, Archives};
+use super::restores::{self, Archives, PART, Pulls, hex};
 use crate::applier::Ticket;
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
@@ -143,6 +151,10 @@ pub const MAX_ENTRY: usize = 16 << 20;
 /// reaches another server, and openraft tries again without a pause (`rpc.md`
 /// §1, "Large entries"); until kiyome-raft sends such an entry by itself.
 const MAX_FRAME: u32 = (16 << 20) + (1 << 10);
+
+/// How long one [`RaftLog::stage`] may take, the other server's pull and
+/// decoding included (provisional).
+const STAGE_TIMEOUT: Duration = Duration::from_mins(11);
 
 /// How often [`RaftLog::majority_lost`] looks.
 const LOST_POLL: Duration = Duration::from_millis(50);
@@ -436,31 +448,47 @@ async fn initialized(
     Ok((voted || last.is_some(), last))
 }
 
-/// The archives the restore entries in `store` name, committed or not. Read
-/// one entry at a time: each may have [`MAX_ENTRY`] bytes.
-async fn named_archives(
+/// Notes in `archives` those the restore entries in `store` name, committed or
+/// not. Read one entry at a time: each may have [`MAX_ENTRY`] bytes.
+async fn note_named(
     store: &mut RedbLogStore<TypeConfig>,
-) -> Result<Vec<ArchiveId>, StartError<u64>> {
+    archives: &Archives,
+) -> Result<(), StartError<u64>> {
     let log = store.get_log_state().await?;
     // The purged one is not read any more.
     let first = log.last_purged_log_id.map_or(0, |id| id.index);
     let last = log.last_log_id.map_or(0, |id| id.index);
-    let mut named = Vec::new();
     for index in first..=last {
         for entry in store.try_get_log_entries(index..=index).await? {
-            if let EntryPayload::Normal(e) = entry.payload
-                && e.kind == RESTORE_KIND
-            {
-                // One that names none halts the machine.
-                named.extend(kiyome_codec::from_slice::<ArchiveId>(&e.payload));
+            if let Some(id) = named(&entry) {
+                archives.name(index, id);
             }
         }
     }
-    Ok(named)
+    Ok(())
+}
+
+/// Why a server did not take an archive ([`RaftLog::stage`]).
+#[derive(Debug, thiserror::Error)]
+pub enum StageError {
+    /// The server at this address runs a ronin that knows no restore entry:
+    /// one would halt it.
+    #[error("server {0} cannot take part in a restore")]
+    UnknownMethod(String),
+    /// Any other failure.
+    #[error("server {addr} does not hold the archive {archive}: {why}")]
+    Failed {
+        /// The server's address.
+        addr: String,
+        /// The archive's SHA-256, in hex.
+        archive: String,
+        /// Why.
+        why: String,
+    },
 }
 
 /// One line on stderr.
-fn stderr(line: &str) {
+pub(super) fn stderr(line: &str) {
     let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
@@ -515,7 +543,12 @@ pub struct RaftLog {
     halt: watch::Sender<Option<String>>,
     /// This log, for a restore to go on without its caller.
     this: Weak<Self>,
-    archives: Archives,
+    /// The address other servers reach it at.
+    addr: String,
+    /// The archives of restores.
+    pulls: Pulls,
+    /// For [`RaftLog::stage`].
+    stages: Pool<TokioNet>,
     /// Held by the restore that runs; a later one waits before it reads its
     /// archive.
     one_restore: tokio::sync::Mutex<()>,
@@ -592,8 +625,8 @@ impl RaftLog {
                 _ => {}
             }
         }
-        let named = named_archives(&mut store).await.map_err(Box::new)?;
         let archives = Archives::open(&dir, deps.limits)?;
+        note_named(&mut store, &archives).await.map_err(Box::new)?;
         machine.archives = Some(archives.clone());
         // `raft.db`, `snapshots`, `restores` and `server` itself are there for good
         // before anything relies on them, and the group file is gone.
@@ -605,7 +638,7 @@ impl RaftLog {
         let (store, durable) = paired.map_err(|e| unpaired(e, &dir))?;
         // No check of the log against the snapshots is left to refuse this
         // start, and nothing is proposed yet.
-        if let Some(line) = archives.tidy(&named, applied.is_some())? {
+        if let Some(line) = archives.tidy(applied.is_some())? {
             stderr(&line);
         }
         let connector = RpcConnector::default()
@@ -622,7 +655,7 @@ impl RaftLog {
         .map_err(Box::new)?;
         if cfg.bootstrap && !raft.is_initialized().await.map_err(Box::new)? {
             groups.found()?;
-            let members = BTreeMap::from([(cfg.node, BasicNode::new(cfg.addr))]);
+            let members = BTreeMap::from([(cfg.node, BasicNode::new(&cfg.addr))]);
             raft.initialize(members).await.map_err(Box::new)?;
         }
         let halt = watch::Sender::new(None);
@@ -639,10 +672,12 @@ impl RaftLog {
             contacts: cfg.contacts,
             heard: Heard::default(),
             confirmed,
+            pulls: Pulls::new(archives, cfg.node, groups.group().clone()),
             groups,
             halt,
             this: this.clone(),
-            archives,
+            addr: cfg.addr,
+            stages: restores::pool(STAGE_TIMEOUT),
             one_restore: tokio::sync::Mutex::default(),
             restoring: tokio::sync::Mutex::default(),
         });
@@ -727,6 +762,68 @@ impl RaftLog {
     /// it until it succeeds, it does nothing afterwards.
     pub fn keep_group(&self) {
         self.groups.keep();
+    }
+
+    /// The archives that restore entries still in this server's log name.
+    #[must_use]
+    pub fn named_archives(&self) -> Vec<ArchiveId> {
+        let purged = self.raft.metrics().borrow().purged;
+        self.pulls
+            .archives
+            .named(purged.map_or(0, |id| id.index + 1))
+    }
+
+    /// The part of an archive that `req` asks for, at most 4 MiB. Reads the
+    /// disk.
+    ///
+    /// # Errors
+    /// Why there is none.
+    pub fn archive_part(&self, req: &ArchiveRequest) -> Result<Vec<u8>, String> {
+        let part = self.pulls.archives.part(&req.sha256, req.offset, PART);
+        part.map_err(|e| format!("archive {}: {e}", hex(&req.sha256)))
+    }
+
+    /// Takes the archive `id` from the server at `from`, unless this one
+    /// holds it. It joins a pull that runs, and tries itself if that one
+    /// fails; the pull goes on when the caller goes away.
+    ///
+    /// # Errors
+    /// Why this server does not hold it.
+    pub async fn pull(&self, id: ArchiveId, from: &str) -> Result<(), String> {
+        self.pulls.pull(id, from).await
+    }
+
+    /// For the RPC listener.
+    pub(crate) fn pulls(&self) -> &Pulls {
+        &self.pulls
+    }
+
+    /// Has server `node` at `addr` pull the archive `id` from this one, and
+    /// waits until it holds it. The other server goes on when this call is
+    /// given up.
+    ///
+    /// # Errors
+    /// [`StageError`] when it does not hold it.
+    pub async fn stage(&self, id: ArchiveId, node: u64, addr: &str) -> Result<(), StageError> {
+        let failed = |why| StageError::Failed {
+            addr: addr.to_owned(),
+            archive: hex(&id.sha256),
+            why,
+        };
+        let request = StageRequest {
+            node,
+            group: self.group().get(),
+            archive: id,
+            from: self.addr.clone(),
+        };
+        let request = ronin_rpc::encode(&request).map_err(failed)?;
+        match self.stages.call(addr, METHOD_STAGE, &request).await {
+            Ok(_) => Ok(()),
+            Err(CallError::Remote(why)) if why == unknown_method(METHOD_STAGE).text => {
+                Err(StageError::UnknownMethod(addr.to_owned()))
+            }
+            Err(e) => Err(failed(e.to_string())),
+        }
     }
 
     /// This server's Raft node ID.
@@ -914,13 +1011,13 @@ impl RaftLog {
         if let Some(reason) = self.refusal() {
             return Err(LogError::Halted(reason).into());
         }
-        let archives = self.archives.clone();
+        let archives = self.pulls.archives.clone();
         let held = tokio::task::spawn_blocking(move || archives.hold(archive)).await;
         let id = held.map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;
         let _turn = self.restoring.lock().await;
         let restored = self.propose_restore(&id).await;
         // Applied, it is taken already; otherwise it only takes memory.
-        self.archives.unstage();
+        self.pulls.archives.unstage();
         let (index, _) = restored?;
         for write in missing_after_restore(&self.machine.reader().snapshot()) {
             // The restore stands without them.

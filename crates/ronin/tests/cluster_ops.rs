@@ -19,6 +19,7 @@ use ronin::agent::{Agent, Ports};
 use ronin_cli::AgentArgs;
 use ronin_gossip::{ServerPool, raft_id};
 use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
+use ronin_server::log::Log as _;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -412,6 +413,106 @@ async fn removing_the_last_voter_is_refused() {
     assert_eq!(body(&r), "need at least one voter in configuration: {[]}");
     assert_eq!(config_ids(&agent).await, [me]);
     agent.stop().await.unwrap();
+}
+
+// --- Servers added after a restore (raft restore plan Q5) ---
+
+/// Server `name` in `dir`, joining `join`; without one it founds a group of
+/// its own.
+async fn alone(name: &str, dir: &std::path::Path, join: Option<&Agent>) -> Agent {
+    let args = AgentArgs {
+        bootstrap_expect: u32::from(join.is_none()),
+        ..args(name, dir, join.map(Agent::serf_addr))
+    };
+    Agent::start(&args, Ports::ephemeral(), rng())
+        .await
+        .unwrap()
+}
+
+/// Restores the 2.0.7 capture snapshot, whose job is `capture`, on `agent`.
+async fn restore(agent: &Agent) {
+    let snap = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+    );
+    let archive = std::fs::File::open(snap).unwrap();
+    agent.raft_log().restore(Box::new(archive)).await.unwrap();
+}
+
+/// How many archives of restores `agent` holds.
+fn archives(agent: &Agent) -> usize {
+    let dir = agent.data_dir().join("server/restores");
+    dir.read_dir().unwrap().count()
+}
+
+// req: SNAP-001, RFT-004 (raft restore Q5: a server that joins after a restore
+// has the restored jobs and what was written after it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_added_after_a_restore_has_the_jobs() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = alone("a", dirs[0].path(), None).await;
+    restore(&a).await;
+    register(&a, "after").await;
+    let b = alone("b", dirs[1].path(), Some(&a)).await;
+    formed(&[&a, &b], 15).await;
+    for id in ["capture", "after"] {
+        has_job(&b, id, 5).await;
+    }
+    assert_eq!(archives(&b), 1);
+    stop_all(vec![b, a]).await;
+}
+
+// req: SNAP-001, RFT-004 (raft restore Q5: the entries before a restore name
+// its leader then, not the one a later server gets them from, which joined
+// after it: it has that server take the archive before it adds it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joiner_that_does_not_know_the_leader_gets_the_archive() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let a = alone("a", dirs[0].path(), None).await;
+    restore(&a).await;
+    let b = alone("b", dirs[1].path(), Some(&a)).await;
+    formed(&[&a, &b], 15).await;
+    voters(&a, 2).await;
+    let r = remove_peer(&a, &uuid_of(&a)).await;
+    assert_eq!(status(&r), 200, "{r}");
+    formed(&[&b], 15).await;
+    a.stop().await.unwrap();
+    register(&b, "after").await;
+    assert_eq!(b.raft_log().named_archives().len(), 1, "still in the log");
+
+    let c = alone("c", dirs[2].path(), Some(&b)).await;
+    formed(&[&b, &c], 15).await;
+    for id in ["capture", "after"] {
+        has_job(&c, id, 5).await;
+    }
+    assert_eq!(archives(&c), 1);
+    stop_all(vec![c, b]).await;
+}
+
+// req: SNAP-001, RFT-004 (raft restore Q5: a server that cannot be handed the
+// archive of a restore is not added; the others are)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_takes_no_archive_is_not_added() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = alone("a", dirs[0].path(), None).await;
+    restore(&a).await;
+    // Port 1 is closed.
+    let id = Uuid::new_v4();
+    let ghost = raw_pool("ghost.global", tags(id, "global", Some(1), 1)).await;
+    ghost.join(&[a.serf_addr().to_string()]).await.unwrap();
+    let id = id.to_string();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while gossip_status(&a, &id).await != "alive" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the ghost is there");
+    let b = alone("b", dirs[1].path(), Some(&a)).await;
+    formed(&[&a, &b], 15).await;
+    kept_out(&[&a, &b], &uuids(&[&a, &b]), 3).await;
+    ghost.shutdown().await;
+    stop_all(vec![b, a]).await;
 }
 
 /// Waits up to 10 s until every one of `agents` names `leader`'s RPC

@@ -13,8 +13,9 @@ use ronin_http::blocking::has_index;
 use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_rpc::{
-    ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE, METHOD_ELECT, METHOD_HTTP, SESSION_BYTE,
-    decode, encode, forward_error, unknown_method,
+    ArchivePart, ArchiveRequest, ERR_TOO_LARGE, GROUP_LEN, HttpRequest, HttpResponse, MAX_VALUE,
+    METHOD_ARCHIVE, METHOD_ELECT, METHOD_HTTP, METHOD_STAGE, SESSION_BYTE, StageRequest, decode,
+    encode, forward_error, unknown_method,
 };
 use ronin_server::raft::RaftLog;
 use ronin_server::worker::BoxFuture;
@@ -25,8 +26,12 @@ const ERR_NOT_SERVING: &str = "the HTTP API is not serving yet";
 /// Unread answers left no room for this read's (provisional).
 const ERR_NO_ROOM: &str = "the leader is short of room for answers; repeat the read";
 
-/// The bytes the answers of [`METHOD_HTTP`] may hold while they wait for
-/// their peers to read them (provisional). One answer is at most
+/// The request names another server, or its sender is in another Raft group.
+const ERR_NOT_OURS: &str = "the request is for another server or Raft group";
+
+/// The bytes the answers of [`METHOD_HTTP`] and [`METHOD_ARCHIVE`] may hold
+/// while they wait for their peers to read them (provisional). One answer is
+/// at most
 /// [`MAX_VALUE`] and its headers, so it fits when nothing else is held.
 pub(crate) const RPC_REPLY_BUDGET: usize = 256 << 20;
 
@@ -35,8 +40,10 @@ pub(crate) const RPC_REPLY_BUDGET: usize = 256 << 20;
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The RPC session's methods (WIRE-004): [`METHOD_HTTP`], answered by this
-/// server's routes once they are built, and [`METHOD_ELECT`], which starts
-/// an election on this server's Raft `log`.
+/// server's routes once they are built, [`METHOD_ELECT`], which starts an
+/// election on this server's Raft `log`, and [`METHOD_ARCHIVE`] and
+/// [`METHOD_STAGE`], with which servers hand each other the archives of
+/// restores (raft restore plan Q6).
 #[derive(Debug, Clone)]
 pub(crate) struct Methods {
     pub(crate) http: Arc<OnceLock<Local>>,
@@ -84,7 +91,8 @@ impl Router for Methods {
             METHOD_HTTP => {
                 let req: HttpRequest = decode(&body).map_err(ErrorReply::from)?;
                 let local = self.http.get().cloned().ok_or(ERR_NOT_SERVING)?;
-                if !is_for(&req, self.log.as_ref().ok_or(ERR_NOT_SERVING)?) {
+                let log = self.log.as_ref().ok_or(ERR_NOT_SERVING)?;
+                if !is_for(req.leader, req.group, log) {
                     return Err(ERR_NO_LEADER.into());
                 }
                 // The future is dropped when the caller goes away: a read may
@@ -113,6 +121,26 @@ impl Router for Methods {
                 // A leader or a learner ignores it (openraft's trigger).
                 let elected = log.raft().trigger().elect().await;
                 elected.map_err(|e| ErrorReply::from(e.to_string()))?;
+                Ok(Body::new(encode(&())?))
+            }
+            METHOD_ARCHIVE => {
+                let req: ArchiveRequest = decode(&body).map_err(ErrorReply::from)?;
+                let log = Arc::clone(self.log.as_ref().ok_or(ERR_NOT_SERVING)?);
+                // Any member may be asked: the hash says what it answers.
+                if !same_group(req.group, &log) {
+                    return Err(ERR_NOT_OURS.into());
+                }
+                let panicked = Err("reading the archive panicked".into());
+                let part = tokio::task::spawn_blocking(move || log.archive_part(&req)).await;
+                self.charged(encode(&ArchivePart(part.unwrap_or(panicked)?))?, true)
+            }
+            METHOD_STAGE => {
+                let req: StageRequest = decode(&body).map_err(ErrorReply::from)?;
+                let log = self.log.as_ref().ok_or(ERR_NOT_SERVING)?;
+                if !is_for(req.node, req.group, log) {
+                    return Err(ERR_NOT_OURS.into());
+                }
+                log.pull(req.archive, &req.from).await?;
                 Ok(Body::new(encode(&())?))
             }
             _ => Err(unknown_method(&method)),
@@ -146,13 +174,18 @@ fn pool_config(call_timeout: Duration) -> PoolConfig {
     }
 }
 
-/// Whether the sender of `req` takes the server of `log` for its leader:
-/// another server may serve at the address of one that lost its data (raft
-/// liveness plan Q7). A group either side does not know yet is no reason
-/// against it.
-fn is_for(req: &HttpRequest, log: &RaftLog) -> bool {
-    let groups = req.group.zip(log.group().get());
-    req.leader == log.node() && groups.is_none_or(|(theirs, ours)| theirs == ours)
+/// Whether a request for server `node` of a sender in `group` is for the
+/// server of `log`: another server may serve at the address of one that lost
+/// its data (raft liveness plan Q7).
+fn is_for(node: u64, group: Option<[u8; GROUP_LEN]>, log: &RaftLog) -> bool {
+    node == log.node() && same_group(group, log)
+}
+
+/// Whether `group` is the Raft group of `log`. One that either side does not
+/// know yet is no reason against it.
+fn same_group(group: Option<[u8; GROUP_LEN]>, log: &RaftLog) -> bool {
+    let groups = group.zip(log.group().get());
+    groups.is_none_or(|(theirs, ours)| theirs == ours)
 }
 
 /// Whether `req` may wait for a change: a `GET` carrying `index`.
@@ -215,6 +248,7 @@ mod tests {
     use kiyome_core::{RandomIdGen, SystemClock};
     use kiyome_raft::openraft::BasicNode;
     use ronin_http::{AgentInfo, Api};
+    use ronin_rpc::ArchiveId;
     use ronin_server::log::Log;
     use ronin_server::raft::{RpcLimits, serve_rpc, serve_rpc_with};
     use tokio::io::AsyncWriteExt as _;
@@ -399,6 +433,79 @@ mod tests {
             }
         }
         unnamed.shutdown().await;
+        log.shutdown().await;
+    }
+
+    // req: WIRE-004, SNAP-001 (raft restore Q6: any server of the group hands
+    // out an archive, which counts as an answer waiting to be read; only the
+    // server that is named takes one; neither for another group)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archives_stay_in_their_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = lone_log(dir.path()).await;
+        let sha256 = [7; 32];
+        let restores = dir.path().join("server/restores");
+        std::fs::write(restores.join("07".repeat(32) + ".snap"), b"abc").unwrap();
+        let methods = Methods {
+            log: Some(Arc::clone(&log)),
+            ..Methods::default()
+        };
+        let call = |methods: &Methods, method: &str, body: Vec<u8>| {
+            let (methods, method) = (methods.clone(), method.to_owned());
+            async move { methods.call_charged(method, Body::new(body), PEER).await }
+        };
+        let ours = log.group().get();
+        let theirs = Some([9; GROUP_LEN]);
+        for (node, group, archive, stage) in [
+            (NODE, ours, true, true),
+            (NODE, None, true, true),
+            (NODE + 1, ours, true, false),
+            (NODE, theirs, false, false),
+        ] {
+            let case = format!("{node} {group:?}");
+            let req = ArchiveRequest {
+                node,
+                group,
+                sha256,
+                offset: 1,
+            };
+            let part = call(&methods, METHOD_ARCHIVE, encode(&req).unwrap()).await;
+            if archive {
+                let part = part.unwrap();
+                assert_eq!(part.charged(), part.len(), "{case}");
+                assert_eq!(decode(&part), Ok(ArchivePart(b"bc".to_vec())), "{case}");
+            } else {
+                assert_eq!(part.unwrap_err().text, ERR_NOT_OURS, "{case}");
+            }
+            let req = StageRequest {
+                node,
+                group,
+                archive: ArchiveId { sha256, size: 3 },
+                from: "127.0.0.1:1".into(),
+            };
+            let staged = call(&methods, METHOD_STAGE, encode(&req).unwrap()).await;
+            if stage {
+                assert_eq!(decode(&staged.unwrap()), Ok(()), "{case}");
+            } else {
+                assert_eq!(staged.unwrap_err().text, ERR_NOT_OURS, "{case}");
+            }
+        }
+        // One it does not hold, which nobody serves there.
+        let lacking = StageRequest {
+            node: NODE,
+            group: ours,
+            archive: ArchiveId { sha256, size: 4 },
+            from: "127.0.0.1:1".into(),
+        };
+        let lacking = encode(&lacking).unwrap();
+        let failed = call(&methods, METHOD_STAGE, lacking.clone()).await;
+        let failed = failed.unwrap_err().text;
+        assert!(failed.contains("refused"), "{failed}");
+        let early = call(&Methods::default(), METHOD_STAGE, lacking).await;
+        assert_eq!(early.unwrap_err().text, ERR_NOT_SERVING);
+        for method in [METHOD_ARCHIVE, METHOD_STAGE] {
+            assert!(call(&methods, method, vec![0xc0]).await.is_err());
+        }
         log.shutdown().await;
     }
 

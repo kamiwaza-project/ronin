@@ -3,8 +3,8 @@
 //!
 //! ronin routes [`RAFT_BYTE`], its own, and [`SESSION_BYTE`], the observed
 //! multiplexed session, on which it serves ronin-internal methods
-//! ([`METHOD_HTTP`], [`METHOD_ELECT`]; WIRE-004, ADR-0017); every other byte
-//! is refused.
+//! ([`METHOD_HTTP`], [`METHOD_ELECT`], [`METHOD_ARCHIVE`], [`METHOD_STAGE`];
+//! WIRE-004, ADR-0017); every other byte is refused.
 
 use std::collections::HashMap;
 use std::io;
@@ -40,6 +40,14 @@ pub const METHOD_HTTP: &str = "Ronin.Http";
 
 /// Asks a server to start an election: `()` → `()` (ronin-internal).
 pub const METHOD_ELECT: &str = "Ronin.Elect";
+
+/// Reads a part of a restore's archive: [`ArchiveRequest`] → [`ArchivePart`]
+/// (ronin-internal).
+pub const METHOD_ARCHIVE: &str = "Ronin.Archive";
+
+/// Has a server take a restore's archive from another one: [`StageRequest`]
+/// → `()` once it holds it (ronin-internal).
+pub const METHOD_STAGE: &str = "Ronin.Stage";
 
 /// A forwarded request or its answer over [`MAX_VALUE`] (provisional).
 pub const ERR_TOO_LARGE: &str = "forwarded request exceeds 16 MiB";
@@ -111,6 +119,48 @@ pub struct HttpResponse {
     /// The body.
     #[serde(with = "raw")]
     pub body: Vec<u8>,
+}
+
+/// A snapshot archive by its content: the bytes as they were sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ArchiveId {
+    /// The SHA-256 of all its bytes.
+    pub sha256: [u8; 32],
+    /// How many bytes it has.
+    pub size: u64,
+}
+
+/// Asks any server of a group for a part of an archive ([`METHOD_ARCHIVE`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveRequest {
+    /// The Raft node ID of the server that asks: it may know no more than the
+    /// address of the one it asks.
+    pub node: u64,
+    /// The sender's Raft group ID; `None` while it knows none.
+    pub group: Option<[u8; GROUP_LEN]>,
+    /// The archive's [`ArchiveId::sha256`].
+    pub sha256: [u8; 32],
+    /// Where the part starts.
+    pub offset: u64,
+}
+
+/// The answer to an [`ArchiveRequest`]: the bytes from its offset, as many as
+/// the server gives at once; none from the archive's end on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ArchivePart(#[serde(with = "raw")] pub Vec<u8>);
+
+/// Asks a server to take an archive ([`METHOD_STAGE`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageRequest {
+    /// The Raft node ID of the server it is for.
+    pub node: u64,
+    /// The sender's Raft group ID; `None` while it knows none.
+    pub group: Option<[u8; GROUP_LEN]>,
+    /// The archive to take.
+    pub archive: ArchiveId,
+    /// The RPC address of a server that holds it.
+    pub from: String,
 }
 
 /// Bytes as one value of the format, not a list of integers. In msgpack a raw
@@ -477,6 +527,33 @@ mod tests {
             encode(&u128::MAX).unwrap_err(),
             "u128 does not fit in msgpack"
         );
+    }
+
+    // req: WIRE-004 (raft restore Q6: a part of an archive crosses a session
+    // as one raw value; the requests name the archive and the server)
+    #[test]
+    fn archive_requests_round_trip() {
+        let (sha256, group) = ([0xab; 32], Some([7; GROUP_LEN]));
+        let archive = ArchiveRequest {
+            node: 1,
+            group,
+            sha256,
+            offset: u64::MAX,
+        };
+        let bytes = encode(&archive).unwrap();
+        assert_eq!(decode::<ArchiveRequest>(&bytes).unwrap(), archive);
+        let stage = StageRequest {
+            node: u64::MAX,
+            group: None,
+            archive: ArchiveId { sha256, size: 5 },
+            from: "127.0.0.1:4647".into(),
+        };
+        let bytes = encode(&stage).unwrap();
+        assert_eq!(decode::<StageRequest>(&bytes).unwrap(), stage);
+        let part = ArchivePart(vec![0xff; 3]);
+        let bytes = encode(&part).unwrap();
+        assert_eq!(bytes, b"\xa3\xff\xff\xff");
+        assert_eq!(decode::<ArchivePart>(&bytes).unwrap(), part);
     }
 
     // req: WIRE-004 (raft liveness Q7: a request of a ronin that names no

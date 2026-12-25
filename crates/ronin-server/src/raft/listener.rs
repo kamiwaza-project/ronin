@@ -25,6 +25,17 @@
 //! leader repeats it with every heartbeat. "Once" holds for 1024
 //! refusals.
 //!
+//! **Gate (raft restore plan Q5).** No server takes a restore's entry into its
+//! log before it holds the archive the entry names: then a majority holds the
+//! archive before the entry commits, and so does every server that can be
+//! elected. A request with such an entry whose archive is lacking is cut
+//! before it, and answered as a partial success up to there, [`HOLD`] late,
+//! since openraft sends the rest again at once. Meanwhile the archive is
+//! pulled from the leader, at its address in this server's membership. Every
+//! [`HELD_UNANSWERED`]th such request gets no answer: a leader purges nothing
+//! while an exchange is under way, so a server that can never take the archive
+//! would stop the purge that has it caught up by snapshot.
+//!
 //! Each `AppendEntries` and each snapshot chunk whose vote this server accepts
 //! is noted in the log's [`Heard`]: the leader's last contact (raft safety
 //! plan Q8, raft liveness plan Q3). openraft's own vote time does not serve,
@@ -35,12 +46,13 @@ use std::fmt::Display;
 use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kiyome_raft::network::{self, Envelope, Request, Response};
-use kiyome_raft::openraft::raft::AppendEntriesResponse;
-use kiyome_raft::openraft::{BasicNode, Membership, Raft, Vote};
+use kiyome_raft::openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
+use kiyome_raft::openraft::{BasicNode, LogId, Membership, Raft, Vote};
 use kiyome_rpc::{
     BodyDeadline, Closed, Conn, Handler, ListenerConfig, Reply, Report, Router, SessionConfig,
     TokioNet, serve_session,
@@ -52,8 +64,10 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::entry::{ArchiveId, named};
 use super::log::{GroupFile, RaftLog};
 use super::machine::TypeConfig;
+use super::restores::Pulls;
 
 /// How long a routed peer gets for its request and the answer:
 /// kiyome-rpc's `call_timeout` default.
@@ -101,6 +115,13 @@ impl Default for RpcLimits {
         }
     }
 }
+
+/// How late the answer to a request the gate cut is (module docs).
+const HOLD: Duration = Duration::from_millis(100);
+
+/// Of the requests the gate cut, every how manieth gets no answer (module
+/// docs).
+const HELD_UNANSWERED: u64 = 10;
 
 /// How kiyome-raft refuses a request for another server.
 const OTHER_NODE: &str = "frame for another node";
@@ -194,6 +215,8 @@ pub fn serve_rpc_with(
             raft: log.raft().clone(),
             heard: log.heard().clone(),
             groups: log.groups().clone(),
+            pulls: log.pulls().clone(),
+            held: Arc::default(),
             node: log.node(),
             refused: Arc::default(),
             router,
@@ -232,6 +255,9 @@ struct Serve<R> {
     raft: Raft<TypeConfig>,
     heard: Heard,
     groups: GroupFile,
+    pulls: Pulls,
+    /// How many requests the gate cut.
+    held: Arc<AtomicU64>,
     /// This server's Raft node ID.
     node: u64,
     /// The peer IPs refused for another group or [`OTHER_NODE`]: reported
@@ -314,13 +340,17 @@ impl<R> Serve<R> {
             }
             return Ok(());
         }
-        let envelope: Envelope<TypeConfig> = network::read_frame(&mut io).await?;
+        let mut envelope: Envelope<TypeConfig> = network::read_frame(&mut io).await?;
         network::check_target(&envelope, &self.node)?;
         let chunk_vote = match &envelope.request {
             Request::Snapshot(chunk) => Some(chunk.vote),
             _ => None,
         };
-        let response = network::respond(&self.raft, envelope.request).await;
+        let lacking = match &mut envelope.request {
+            Request::Append(rpc) => self.gate(rpc),
+            _ => None,
+        };
+        let mut response = network::respond(&self.raft, envelope.request).await;
         let accepted = match &response {
             Response::Append(Ok(a)) => !matches!(a, AppendEntriesResponse::HigherVote(_)),
             // The answer to a refused chunk carries the higher vote.
@@ -336,6 +366,14 @@ impl<R> Serve<R> {
                 AppendEntriesResponse::Success | AppendEntriesResponse::PartialSuccess(_)
             ))
         );
+        if let (Some(lacking), Response::Append(Ok(success @ AppendEntriesResponse::Success))) =
+            (lacking, &mut response)
+        {
+            *success = AppendEntriesResponse::PartialSuccess(lacking.kept);
+            if !self.hold(&lacking).await {
+                return Ok(());
+            }
+        }
         network::write_frame(&mut io, &response).await?;
         if let (None, Some(theirs), true) = (ours, theirs, matched) {
             let me = self.node;
@@ -351,6 +389,66 @@ impl<R> Serve<R> {
         }
         Ok(())
     }
+
+    /// Cuts `rpc` before the first restore entry whose archive this server
+    /// lacks (module docs), and notes the archives of those it keeps.
+    fn gate(&self, rpc: &mut AppendEntriesRequest<TypeConfig>) -> Option<Lacking> {
+        let archives = &self.pulls.archives;
+        let lacking = cut(rpc, |id| archives.has(id));
+        for entry in &rpc.entries {
+            if let Some(id) = named(entry) {
+                archives.name(entry.log_id.index, id);
+            }
+        }
+        lacking
+    }
+
+    /// Has what is `lacking` pulled from its leader, then waits [`HOLD`];
+    /// whether the request is answered at all.
+    async fn hold(&self, lacking: &Lacking) -> bool {
+        let leader = {
+            let metrics = self.raft.metrics();
+            let m = metrics.borrow();
+            let node = m.membership_config.membership().get_node(&lacking.leader);
+            node.map(|n| n.addr.clone())
+        };
+        if let Some(leader) = leader {
+            self.pulls.start(lacking.archive, &leader);
+        }
+        if (self.held.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(HELD_UNANSWERED) {
+            return false;
+        }
+        tokio::time::sleep(HOLD).await;
+        true
+    }
+}
+
+/// Why the gate cut a request.
+#[derive(Debug, PartialEq, Eq)]
+struct Lacking {
+    archive: ArchiveId,
+    /// The Raft node ID of the leader that sent it.
+    leader: u64,
+    /// The last entry that is left, or the one before the request.
+    kept: Option<LogId<u64>>,
+}
+
+/// Cuts `rpc` before its first restore entry whose archive this server does
+/// not `hold`, what the leader committed included; `None` if there is none.
+fn cut(
+    rpc: &mut AppendEntriesRequest<TypeConfig>,
+    hold: impl Fn(&ArchiveId) -> bool,
+) -> Option<Lacking> {
+    let mut entries = rpc.entries.iter().enumerate();
+    let (at, archive) = entries.find_map(|(at, e)| Some((at, named(e).filter(|id| !hold(id))?)))?;
+    rpc.entries.truncate(at);
+    let kept = rpc.entries.last().map(|e| e.log_id).or(rpc.prev_log_id);
+    rpc.leader_commit = rpc.leader_commit.min(kept);
+    Some(Lacking {
+        archive,
+        leader: rpc.vote.leader_id.node_id,
+        kept,
+    })
 }
 
 /// Notes `refusal` in `refused`, forgetting all others when that is full;
@@ -394,7 +492,75 @@ impl Heard {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use kiyome_raft::openraft::{CommittedLeaderId, Entry as RaftEntry, EntryPayload};
+
     use super::*;
+    use crate::raft::{Entry, GROUP_KIND, RESTORE_KIND};
+
+    // req: SNAP-001, RFT-002 (raft restore Q5: a request is cut before the
+    // first restore whose archive is lacking, with what the leader committed;
+    // one that names none goes on, and halts the machine)
+    #[test]
+    #[allow(clippy::unwrap_used)] // test-only
+    fn a_request_is_cut_before_a_lacking_archive() {
+        let at = |index| LogId::new(CommittedLeaderId::new(3, 8), index);
+        let id = |n| ArchiveId {
+            sha256: [n; 32],
+            size: n.into(),
+        };
+        let restore = |n| (RESTORE_KIND, kiyome_codec::to_vec(&id(n)).unwrap());
+        // The entries 5 to 9.
+        let payloads = [
+            (GROUP_KIND, kiyome_codec::to_vec(&id(9)).unwrap()),
+            restore(1),
+            (RESTORE_KIND, b"none".to_vec()),
+            restore(2),
+            restore(3),
+        ];
+        let request = |committed: u64| AppendEntriesRequest::<TypeConfig> {
+            vote: Vote::new_committed(4, 8),
+            prev_log_id: Some(at(4)),
+            leader_commit: Some(at(committed)),
+            entries: (5..)
+                .zip(&payloads)
+                .map(|(index, (kind, payload))| RaftEntry {
+                    log_id: at(index),
+                    payload: EntryPayload::Normal(Entry {
+                        kind: *kind,
+                        ignore_unknown: false,
+                        now: 0,
+                        proposer: None,
+                        payload: payload.clone(),
+                    }),
+                })
+                .collect(),
+        };
+        let lacking = |archive, kept| {
+            Some(Lacking {
+                archive,
+                leader: 8,
+                kept: Some(at(kept)),
+            })
+        };
+        for (held, committed, want, left, commit) in [
+            (&[1, 2, 3][..], 9, None, 5, 9),
+            (&[1, 3], 9, lacking(id(2), 7), 3, 7),
+            (&[1, 3], 6, lacking(id(2), 7), 3, 6),
+            (&[], 9, lacking(id(1), 5), 1, 5),
+        ] {
+            let mut rpc = request(committed);
+            let got = cut(&mut rpc, |a| held.iter().any(|n| *a == id(*n)));
+            assert_eq!(got, want, "{held:?}");
+            assert_eq!(rpc.entries.len(), left, "{held:?}");
+            assert_eq!(rpc.leader_commit, Some(at(commit)), "{held:?}");
+        }
+        // Nothing is left of it: up to the entry before.
+        let mut rpc = request(9);
+        rpc.entries.drain(..3);
+        rpc.prev_log_id = Some(at(7));
+        assert_eq!(cut(&mut rpc, |_| false), lacking(id(2), 7));
+        assert_eq!((rpc.entries.len(), rpc.leader_commit), (0, Some(at(7))));
+    }
 
     // req: WIRE-005 (a listener remembers the refusals of 1024 peers: one
     // more forgets them all, so peers with ever new addresses cost no memory)

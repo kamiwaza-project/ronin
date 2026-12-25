@@ -217,7 +217,7 @@ pub async fn crash_a_follower(agents: &mut Vec<Agent>) -> (usize, Ports, usize) 
 }
 
 /// Waits up to 10 s until `agent`'s Raft has exactly `n` voters, no change
-/// under way.
+/// under way: openraft refuses the next one until the last is committed.
 #[allow(dead_code)] // not used by every binary that takes this module
 pub async fn voters(agent: &Agent, n: usize) {
     let raft = agent.raft_log().raft().clone();
@@ -225,7 +225,8 @@ pub async fn voters(agent: &Agent, n: usize) {
         .metrics(
             |m| {
                 let config = m.membership_config.membership().get_joint_config();
-                config.len() == 1 && config[0].len() == n
+                let done = m.last_applied >= *m.membership_config.log_id();
+                done && config.len() == 1 && config[0].len() == n
             },
             "the voters",
         )

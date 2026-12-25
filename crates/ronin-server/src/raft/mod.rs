@@ -3,7 +3,8 @@
 //! - [`entry`]: a [`Write`](crate::commit::Write) as a Raft log entry.
 //! - [`machine`]: the state machine that applies committed entries.
 //! - [`log`]: the [`Log`](crate::log::Log) on openraft.
-//! - `restores`: the archives that restore entries name.
+//! - `restores`: the archives that restore entries name, and how a server
+//!   takes one from another.
 //! - [`listener`]: the RPC listener: Raft and the msgpack-RPC session.
 
 pub mod entry;
@@ -19,5 +20,5 @@ pub use listener::{
     Heard, REPLY_WRITE_DEADLINE, REQUEST_DEADLINE, RPC_READ_BUDGET, RpcLimits, SESSION_IDLE,
     refusal, serve_raft, serve_raft_with, serve_rpc, serve_rpc_with,
 };
-pub use log::{LogDeps, OpenError, RaftLog, RaftLogConfig, way_out};
+pub use log::{LogDeps, OpenError, RaftLog, RaftLogConfig, StageError, way_out};
 pub use machine::{ArchiveBuf, Machine, MachineError, Outcome, TypeConfig, Waiters, write_atomic};

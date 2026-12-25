@@ -16,12 +16,18 @@ use std::time::Duration;
 
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork};
 use kiyome_raft::openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
-use kiyome_raft::openraft::{BasicNode, Entry as RaftEntry, LogId, ServerState, Vote};
+use kiyome_raft::openraft::{
+    BasicNode, Entry as RaftEntry, EntryPayload, LogId, ServerState, Vote,
+};
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, Reply, Router, TokioNet};
-use ronin_rpc::{GROUP_LEN, MAX_VALUE, METHOD_HTTP, RAFT_BYTE, SESSION_BYTE, group_hex};
+use ronin_rpc::{
+    ArchivePart, ArchiveRequest, GROUP_LEN, MAX_VALUE, METHOD_ARCHIVE, METHOD_HTTP, RAFT_BYTE,
+    SESSION_BYTE, decode, encode, group_hex,
+};
 use ronin_server::log::{Log, LogError};
 use ronin_server::raft::{
-    Entry, GROUP_KIND, RpcLimits, TypeConfig, serve_raft, serve_raft_with, serve_rpc_with,
+    ArchiveId, Entry, GROUP_KIND, RpcLimits, StageError, TypeConfig, serve_raft, serve_raft_with,
+    serve_rpc_with,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,8 +38,9 @@ use tokio_util::sync::CancellationToken;
 mod support;
 
 use support::{
-    Server, Serving, WAIT, ask, assert_identical, default_policy, dialler, dirs, eval_write,
-    first_entry, group, group_file, leader, log_id, settle, single, stored, vote_as,
+    Server, Serving, WAIT, ask, assert_identical, captured, default_policy, dialler, dirs,
+    eval_write, first_entry, group, group_file, id_of, leader, log_id, name_of, put_archive,
+    restore_entry, restores, settle, single, stored, vote_as,
 };
 
 /// Sends node 2 at `addr` the append of leader 9 in `term` as a member of
@@ -894,4 +901,322 @@ async fn a_group_that_cannot_be_stored_is_not_founded() {
     let id = s.log.found_group().unwrap();
     assert_eq!(s.log.group().get(), Some(id));
     stored(dir.path(), &id).await;
+}
+
+// --- Archives of restores (raft restore plan Q5, Q6) ---
+
+/// The position of each server's Raft: its term, the leader it knows and its
+/// last log index.
+fn positions(servers: &[Server]) -> Vec<(u64, Option<u64>, Option<u64>)> {
+    let of = |s: &Server| {
+        let m = s.raft().metrics().borrow().clone();
+        (m.current_term, m.current_leader, m.last_log_index)
+    };
+    servers.iter().map(of).collect()
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q5: no server takes the entry of a
+// restore into its log without the archive, so it does not commit before a
+// majority has that; holding it back costs no election, and the entries before
+// it arrive)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_entry_is_taken_only_with_its_archive() {
+    let dirs = dirs();
+    // Their listeners serve no archives: neither follower can pull it.
+    let servers = group(&dirs, default_policy()).await;
+    settle(&servers, &[0, 1, 2]).await;
+    let l = leader(&servers, &[0, 1, 2]).await;
+    let [a, b] = [(l + 1) % 3, (l + 2) % 3];
+    servers[l].log.write(eval_write("before")).await.unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    let before = positions(&servers);
+
+    let archive = captured();
+    put_archive(dirs[l].path(), &archive);
+    let raft = servers[l].raft().clone();
+    let entry = restore_entry(&archive);
+    let restore = tokio::spawn(async move { raft.client_write(entry).await.unwrap().log_id });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let later = {
+        let log = Arc::clone(&servers[l].log);
+        tokio::spawn(async move { log.write(eval_write("later")).await.unwrap().0 })
+    };
+    // Longer than the leader's lease and the longest election timeout.
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let confirmed = servers[l].log.confirmed().unwrap();
+        assert!(confirmed < Duration::from_secs(1), "{confirmed:?}");
+    }
+    assert!(!restore.is_finished() && !later.is_finished());
+    let mut held = positions(&servers);
+    held[l].2 = before[l].2;
+    assert_eq!(held, before);
+
+    put_archive(dirs[a].path(), &archive);
+    let committed = tokio::time::timeout(Duration::from_secs(1), restore).await;
+    let id = committed.expect("committed with a majority").unwrap();
+    later.await.unwrap();
+    settle(&servers, &[l, a]).await;
+    assert_identical(&servers, &[l, a]);
+    assert!(servers[a].log.reader().snapshot().eval("before").is_none());
+    let applied = servers[b].raft().metrics().borrow().last_applied;
+    assert!(applied.unwrap() < id, "{applied:?}");
+
+    put_archive(dirs[b].path(), &archive);
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert_eq!(positions(&servers)[l].0, before[l].0, "the same term");
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q5: a leader that the membership does
+// not show is told, too, that a restore is not taken; every tenth request gets
+// no answer)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_of_an_unknown_leader_is_held_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let entry = RaftEntry {
+        log_id: log_id(0),
+        payload: EntryPayload::Normal(restore_entry(&captured())),
+    };
+    for n in 1..=10 {
+        let sent = append_as(&s.addr, None, 1, (None, vec![entry.clone()])).await;
+        let held = matches!(sent, Ok(AppendEntriesResponse::PartialSuccess(None)));
+        assert!(if n < 10 { held } else { sent.is_err() }, "{n}: {sent:?}");
+    }
+    assert_eq!(s.raft().metrics().borrow().last_log_index, None);
+    assert_eq!(restores(dir.path()), [""; 0]);
+}
+
+/// Serves `archive` in parts of `part` bytes. From the offset `ends` on it
+/// says that it was asked, and never answers.
+#[derive(Clone)]
+struct Parts {
+    archive: Arc<Vec<u8>>,
+    part: usize,
+    ends: usize,
+    asked: Arc<Notify>,
+    /// The offsets it was asked for.
+    offsets: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Parts {
+    fn new(archive: &[u8], part: usize, ends: usize) -> Self {
+        Self {
+            archive: Arc::new(archive.to_vec()),
+            part,
+            ends,
+            asked: Arc::default(),
+            offsets: Arc::default(),
+        }
+    }
+}
+
+impl Router for Parts {
+    async fn call(&self, method: String, body: Vec<u8>, _: std::net::SocketAddr) -> Reply {
+        assert_eq!(method, METHOD_ARCHIVE);
+        let req: ArchiveRequest = decode(&body)?;
+        assert_eq!((req.node, req.group), (2, None));
+        let offset = usize::try_from(req.offset).unwrap();
+        self.offsets.lock().unwrap().push(offset);
+        if offset >= self.ends {
+            self.asked.notify_one();
+            std::future::pending::<()>().await;
+        }
+        let end = self.archive.len().min(offset + self.part);
+        Ok(encode(&ArchivePart(self.archive[offset..end].to_vec()))?)
+    }
+}
+
+// req: SNAP-001 (raft restore Q3, Q5: a pull whose source goes away leaves no
+// file; a later one starts from the beginning, and one more has nothing to do)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_that_breaks_off_starts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let archive = captured();
+    let id = id_of(&archive);
+    let broken = Parts::new(&archive, 5000, 5000);
+    let (addr, stop, task) = limited(&s, broken.clone(), RpcLimits::default()).await;
+    let pull = tokio::spawn({
+        let (log, addr) = (Arc::clone(&s.log), addr.clone());
+        async move { log.pull(id, &addr).await }
+    });
+    tokio::time::timeout(WAIT, broken.asked.notified())
+        .await
+        .expect("it asks for the second part");
+    let arriving = restores(dir.path());
+    assert_eq!(arriving.len(), 1);
+    assert_ne!(arriving, [name_of(&archive)]);
+    stop.cancel();
+    task.await.unwrap();
+    let failed = tokio::time::timeout(WAIT, pull).await.expect("it ends");
+    failed.unwrap().unwrap_err();
+    assert_eq!(*broken.offsets.lock().unwrap(), [0, 5000]);
+    assert_eq!(restores(dir.path()), [""; 0]);
+
+    let whole = Parts::new(&archive, 5000, usize::MAX);
+    let (from, stop, task) = limited(&s, whole.clone(), RpcLimits::default()).await;
+    // Only a repeat from the same address waits, for 5 s.
+    let pulled = tokio::time::timeout(Duration::from_secs(3), s.log.pull(id, &from)).await;
+    pulled.expect("at once").unwrap();
+    assert_eq!(whole.offsets.lock().unwrap()[..3], [0, 5000, 10_000]);
+    assert_eq!(restores(dir.path()), [name_of(&archive)]);
+    let file = dir.path().join("server/restores").join(name_of(&archive));
+    assert_eq!(id_of(&std::fs::read(file).unwrap()), id);
+    stop.cancel();
+    task.await.unwrap();
+    s.log.pull(id, &from).await.expect("it is here");
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q5: a second request for an archive
+// joins the pull under way, which goes on when its caller goes away)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_outlives_its_caller_and_is_joined() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    // Its first part is as large as one gets.
+    let archive = [captured(), vec![7; 4 << 20]].concat();
+    let id = id_of(&archive);
+    // It answers the first part once it is told to.
+    let source = Holds {
+        parts: Parts::new(&archive, 4 << 20, usize::MAX),
+        open: Arc::default(),
+    };
+    let (addr, _stop, _task) = limited(&s, source.clone(), RpcLimits::default()).await;
+    let pull = || {
+        let (log, addr) = (Arc::clone(&s.log), addr.clone());
+        tokio::spawn(async move { log.pull(id, &addr).await })
+    };
+    let gone = pull();
+    tokio::time::timeout(WAIT, source.parts.asked.notified())
+        .await
+        .expect("it asks");
+    gone.abort();
+    assert!(gone.await.unwrap_err().is_cancelled());
+    let joined = pull();
+    // One of another archive waits for its turn, too; it is given up.
+    let other = s.log.pull(id_of(b"other"), &addr);
+    let other = tokio::time::timeout(Duration::from_millis(200), other).await;
+    assert!(other.is_err() && !joined.is_finished());
+    source.open.notify_one();
+    let joined = tokio::time::timeout(WAIT, joined).await.expect("it ends");
+    joined.unwrap().unwrap();
+    let offsets = source.parts.offsets.lock().unwrap().clone();
+    assert_eq!(
+        offsets.iter().filter(|o| **o == 0).count(),
+        1,
+        "{offsets:?}"
+    );
+}
+
+/// [`Parts`] whose first answer waits until `open`.
+#[derive(Clone)]
+struct Holds {
+    parts: Parts,
+    open: Arc<Notify>,
+}
+
+impl Router for Holds {
+    async fn call(&self, method: String, body: Vec<u8>, peer: std::net::SocketAddr) -> Reply {
+        let part = self.parts.call(method, body, peer).await;
+        if self.parts.offsets.lock().unwrap().len() == 1 {
+            self.parts.asked.notify_one();
+            self.open.notified().await;
+        }
+        part
+    }
+}
+
+// req: SNAP-001 (raft restore Q5: a server that sends another archive, or more
+// than it was asked for, leaves none here; it is not asked again for 5 s)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wrong_archive_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let archive = captured();
+    let longer = [archive.clone(), vec![0; 6000]].concat();
+    let source = Parts::new(&longer, 5000, usize::MAX);
+    let (addr, _stop, _task) = limited(&s, source.clone(), RpcLimits::default()).await;
+    let sha256 = [7; 32];
+    let id = id_of(&archive);
+    let other = ArchiveId {
+        sha256,
+        ..id_of(&longer)
+    };
+    let why = s.log.pull(other, &addr).await.unwrap_err();
+    assert_eq!(why, "snapshot archive does not match its SHA-256 checksum");
+    let why = s.log.pull(id, &addr).await.unwrap_err();
+    let limit = format!(
+        "snapshot archive is larger than the limit of {} bytes",
+        id.size
+    );
+    assert_eq!(why, limit);
+    assert_eq!(restores(dir.path()), [""; 0]);
+
+    let start = tokio::time::Instant::now();
+    assert_eq!(s.log.pull(id, &addr).await.unwrap_err(), limit);
+    assert!(start.elapsed() > Duration::from_secs(4), "{start:?}");
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q6: an archive goes in parts of 4
+// MiB; a server without it says which it lacks)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_is_served_in_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let bytes = [vec![1; 4 << 20], vec![2; 3]].concat();
+    put_archive(dir.path(), &bytes);
+    let part = |sha256, offset| {
+        let (node, group) = (2, None);
+        s.log.archive_part(&ArchiveRequest {
+            node,
+            group,
+            sha256,
+            offset,
+        })
+    };
+    let sha256 = id_of(&bytes).sha256;
+    assert_eq!(id_of(&part(sha256, 0).unwrap()), id_of(&bytes[..4 << 20]));
+    assert_eq!(part(sha256, 4 << 20).unwrap(), [2; 3]);
+    assert_eq!(part(sha256, (4 << 20) + 3).unwrap(), [0; 0]);
+    let why = part([0xab; 32], 0).unwrap_err();
+    assert!(
+        why.starts_with(&format!("archive {}: ", "ab".repeat(32))),
+        "{why}"
+    );
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q6, Q7: a server is asked to take an
+// archive from the one that asks; one that does not know the method is told
+// apart from one that fails)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_is_asked_to_take_an_archive() {
+    let dirs = dirs();
+    let one = single(dirs[0].path()).await;
+    let two = Server::start(2, dirs[1].path(), default_policy()).await;
+    let archive = captured();
+    let id = id_of(&archive);
+    put_archive(dirs[0].path(), &archive);
+    let old = one.log.stage(id, 2, &two.addr).await.unwrap_err();
+    assert!(matches!(old, StageError::UnknownMethod(_)), "{old:?}");
+    let want = format!("server {} cannot take part in a restore", two.addr);
+    assert_eq!(old.to_string(), want);
+
+    two.serve_archives().await;
+    let failed = one.log.stage(id, 2, &two.addr).await.unwrap_err();
+    assert!(matches!(failed, StageError::Failed { .. }), "{failed:?}");
+    let name = name_of(&archive);
+    let want = format!(
+        "server {} does not hold the archive {}: ",
+        two.addr,
+        name.trim_end_matches(".snap")
+    );
+    let failed = failed.to_string();
+    assert!(failed.starts_with(&want), "{failed}");
+    assert!(failed.contains("unknown method Ronin.Archive"), "{failed}");
+
+    one.serve_archives().await;
+    one.log.stage(id, 2, &two.addr).await.unwrap();
+    assert_eq!(restores(dirs[1].path()), [name]);
 }

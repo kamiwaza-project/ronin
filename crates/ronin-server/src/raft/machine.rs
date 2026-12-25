@@ -243,7 +243,7 @@ impl Waiters {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -449,16 +449,17 @@ impl Machine {
         lock(&self.inner).cleared.clone()
     }
 
-    /// The archive's index and state of the restore entry with `payload`,
-    /// decoded without the machine's lock on a blocking thread; or why there
+    /// The archive's index and state of the restore entry at Raft index
+    /// `index` with `payload`, decoded without the machine's lock on a blocking thread; or why there
     /// is none.
-    async fn restored(&self, payload: &[u8]) -> Result<(u64, Decoded), String> {
+    async fn restored(&self, index: u64, payload: &[u8]) -> Result<(u64, Decoded), String> {
         let id: ArchiveId =
             kiyome_codec::from_slice(payload).map_err(|e| DecodeError::from(e).to_string())?;
         let archives = self
             .archives
             .clone()
             .ok_or("this server keeps no archives")?;
+        archives.name(index, id);
         let path = archives.path(&id.sha256);
         let taken = tokio::task::spawn_blocking(move || archives.take(&id)).await;
         let why = match taken {
@@ -619,6 +620,10 @@ impl Machine {
             inner.cleared = Some(reason);
         }
         self.publish_halt(&inner);
+        // Its entry may be covered, and is never applied then.
+        if let Some(archives) = &self.archives {
+            archives.unstage();
+        }
         Ok(next_snapshot(&mut inner))
     }
 
@@ -821,7 +826,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
             let restored = match &entry.payload {
                 // A halted machine applies none, so it decodes none.
                 EntryPayload::Normal(e) if e.kind == RESTORE_KIND && self.halted().is_none() => {
-                    Some(self.restored(&e.payload).await)
+                    Some(self.restored(entry.log_id.index, &e.payload).await)
                 }
                 _ => None,
             };
@@ -880,19 +885,16 @@ mod tests {
     use crate::events::BUFFER_FRAMES;
     use crate::{Leader, LeaderConfig};
 
-    // req: RFT-003 (raft safety Q11: a build that began before an install and
-    // is stored after it does not replace the installed, newer snapshot)
-    #[test]
-    fn an_older_build_does_not_replace_a_newer_install() {
+    /// The machine of node 1 with an empty state over `snapshots`.
+    fn machine(snapshots: PathBuf) -> Machine {
         let clock = Arc::new(FakeClock::new(jiff::Timestamp::UNIX_EPOCH));
         let env = Env::new(
             clock.clone(),
             Arc::new(SeededRng::new(1)),
             Arc::new(SeqIdGen::default()),
         );
-        let dir = tempfile::tempdir().unwrap();
-        let machine = Machine::open(
-            dir.path().to_path_buf(),
+        Machine::open(
+            snapshots,
             1,
             StateStore::new(),
             Waiters::default(),
@@ -900,19 +902,55 @@ mod tests {
             watch::channel(None).1,
             Arc::new(EventBroker::new(BUFFER_FRAMES)),
         )
-        .unwrap();
-        let build = |mut machine: Machine| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap();
-            rt.block_on(machine.build_snapshot()).unwrap()
-        };
-        let archive = build(machine.clone()).snapshot.into_inner();
-        let newer = SnapshotMeta {
+        .unwrap()
+    }
+
+    fn build(mut machine: Machine) -> Snapshot<TypeConfig> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(machine.build_snapshot()).unwrap()
+    }
+
+    /// What the archive of an empty state is installed as.
+    fn newer() -> SnapshotMeta<u64, BasicNode> {
+        SnapshotMeta {
             last_log_id: Some(LogId::new(CommittedLeaderId::new(1, 9), 5)),
             last_membership: StoredMembership::default(),
             snapshot_id: "0-9-1".into(),
-        };
+        }
+    }
+
+    // req: SNAP-001 (raft restore Q4: a state decoded for an entry that an
+    // installed snapshot may cover does not stay in memory)
+    #[test]
+    fn an_install_drops_a_staged_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = machine(dir.path().join("snapshots"));
+        let machine = machine.with_archives(dir.path()).unwrap();
+        let archive = build(machine.clone()).snapshot.into_inner();
+        let archives = machine.archives.clone().unwrap();
+        let hold = || archives.hold(Box::new(Cursor::new(archive.clone())));
+        let id = hold().unwrap();
+        let file = archives.path(&id.sha256);
+        fs::remove_file(&file).unwrap();
+        archives.take(&id).expect("it is staged");
+
+        hold().unwrap();
+        let limits = Limits::DEFAULT;
+        machine.install(&newer(), &archive, limits).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(archives.take(&id).is_err());
+    }
+
+    // req: RFT-003 (raft safety Q11: a build that began before an install and
+    // is stored after it does not replace the installed, newer snapshot)
+    #[test]
+    fn an_older_build_does_not_replace_a_newer_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = machine(dir.path().to_path_buf());
+        let archive = build(machine.clone()).snapshot.into_inner();
+        let newer = newer();
 
         // The build waits for the files with its state and number taken.
         let files = lock(&machine.files);

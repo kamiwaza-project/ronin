@@ -3,7 +3,8 @@
 //!
 //! An archive is kept as it was sent, in
 //! `<data_dir>/server/restores/<sha256 in hex>.snap`. An entry that names it
-//! is in this server's log only after its file is on disk, so nothing is
+//! is in this server's log only after its file is on disk (the gate of the
+//! RPC listener), so nothing is
 //! deleted while the server runs. Opening the log deletes what an
 //! interrupted upload left, and each archive no entry in the log names, but
 //! only when it starts from a stored snapshot: an entry leaves the log once a
@@ -13,21 +14,39 @@
 //! The state decoded while the archive arrived is kept until the entry is
 //! applied, for one archive at a time. Without it, after a restart for
 //! example, the file is decoded again.
+//!
+//! A server that lacks an archive takes it in parts from one that has it
+//! ([`Pulls`]). It counts only once its size and its hash are those it was
+//! asked for by.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek as _, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use kiyome_rpc::{Pool, PoolConfig, Preamble, TokioNet};
 use ronin_fsm::archive::{Archive, ArchiveError, read_archive_with_limits};
 use ronin_fsm::{ArchiveStateError, Limits};
+use ronin_rpc::{
+    ArchivePart, ArchiveRequest, Group, MAX_VALUE, METHOD_ARCHIVE, SESSION_BYTE, decode as body,
+    encode,
+};
 use ronin_state::{Decoded, StateStore};
 use sha2::{Digest as _, Sha256};
+use tokio::runtime::Handle;
+use tokio::sync::OwnedMutexGuard;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::entry::ArchiveId;
-use super::machine::largest_archive;
+use super::listener::REPLY_WRITE_DEADLINE;
+use super::log::stderr;
+use super::machine::{largest_archive, lock};
+use crate::log::RESTORE_PANICKED;
 use crate::snapshot::RestoreError;
 
 /// A decoded archive: its ID, its index and its state.
@@ -42,6 +61,11 @@ pub(crate) struct Archives {
     dir: PathBuf,
     limits: Limits,
     staged: Arc<Mutex<Option<Staged>>>,
+    /// The archives the log's entries name, by their index; also of entries
+    /// it lost since.
+    named: Arc<Mutex<BTreeMap<u64, ArchiveId>>>,
+    /// Whether a file may have got its name without `dir` being synced since.
+    renamed: Arc<Mutex<bool>>,
 }
 
 impl Archives {
@@ -53,13 +77,30 @@ impl Archives {
             dir,
             limits,
             staged: Arc::default(),
+            named: Arc::default(),
+            // By a server that crashed.
+            renamed: Arc::new(Mutex::new(true)),
         })
     }
 
+    /// Notes that the log's entry at `index` names the archive `id`.
+    pub(crate) fn name(&self, index: u64, id: ArchiveId) {
+        lock(&self.named).insert(index, id);
+    }
+
+    /// The archives named from the log's entry `first` on.
+    pub(crate) fn named(&self, first: u64) -> Vec<ArchiveId> {
+        lock(&self.named)
+            .range(first..)
+            .map(|(_, id)| *id)
+            .collect()
+    }
+
     /// Deletes what interrupted uploads left, and the archives that are not
-    /// `named` by the log. Those stay on a server that did not start from a
+    /// named by the log. Those stay on a server that did not start from a
     /// `snapshot` (module docs); returns what to tell the operator then.
-    pub(crate) fn tidy(&self, named: &[ArchiveId], snapshot: bool) -> io::Result<Option<String>> {
+    pub(crate) fn tidy(&self, snapshot: bool) -> io::Result<Option<String>> {
+        let named = self.named(0);
         let named: Vec<_> = named.iter().map(|id| self.path(&id.sha256)).collect();
         let mut unnamed = kept(&self.dir)?;
         unnamed.retain(|path| !named.contains(path));
@@ -82,28 +123,40 @@ impl Archives {
 
     /// Where the archive `sha256` is kept.
     pub(crate) fn path(&self, sha256: &[u8; 32]) -> PathBuf {
-        let mut name = String::with_capacity(69);
-        for byte in sha256 {
-            // Writing to a string never fails.
-            let _ = write!(name, "{byte:02x}");
-        }
-        self.dir.join(name + ".snap")
+        self.dir.join(hex(sha256) + ".snap")
     }
 
     /// Reads, checks and decodes `archive`, and keeps it, on disk for good;
     /// its state is staged. One that is refused leaves nothing behind; only
     /// when the last sync fails its file stays, as an earlier entry may name
-    /// it too. Blocks for as long as the archive takes to arrive and to
-    /// decode.
+    /// it too, but does not count before a sync succeeds. Blocks for as long
+    /// as the archive takes to arrive and to decode.
     ///
     /// # Errors
     /// [`RestoreError`] for an archive that is not valid or over the limits,
     /// one no server could apply, and a file that cannot be written.
     pub(crate) fn hold(&self, archive: Box<dyn Read + Send>) -> Result<ArchiveId, RestoreError> {
+        self.keep(archive, None)
+    }
+
+    /// Keeps the archive `id` that `archive` reads from another server, as
+    /// [`Archives::hold`] does; never writes more than its size.
+    ///
+    /// # Errors
+    /// Those of [`Archives::hold`], and when it is not the archive `id`.
+    pub(crate) fn fetch(&self, id: &ArchiveId, archive: impl Read) -> Result<(), RestoreError> {
+        self.keep(archive, Some(id)).map(drop)
+    }
+
+    fn keep(
+        &self,
+        archive: impl Read,
+        want: Option<&ArchiveId>,
+    ) -> Result<ArchiveId, RestoreError> {
         // At most one state beside the one in use.
         self.unstage();
         let tmp = self.dir.join(format!("{}.tmp", Uuid::new_v4().simple()));
-        let held = self.receive(archive, &tmp);
+        let held = self.receive(archive, want, &tmp);
         if held.is_err() {
             // The next start deletes it otherwise.
             let _ = fs::remove_file(&tmp);
@@ -111,11 +164,24 @@ impl Archives {
         held
     }
 
-    /// [`Archives::hold`] by way of the temporary file `tmp`.
-    fn receive(&self, archive: impl Read, tmp: &Path) -> Result<ArchiveId, RestoreError> {
+    /// [`Archives::keep`] by way of the temporary file `tmp`.
+    fn receive(
+        &self,
+        archive: impl Read,
+        want: Option<&ArchiveId>,
+        tmp: &Path,
+    ) -> Result<ArchiveId, RestoreError> {
         let mut file = File::create_new(tmp).map_err(failed)?;
-        let cap = largest_archive(self.limits);
-        let (id, archive) = read(archive, &mut file, cap, self.limits)?;
+        // One that another server took is read as `take` will: no server
+        // refuses it for its own limits.
+        let (cap, limits) = match want {
+            Some(id) => (id.size, Limits::DEFAULT),
+            None => (largest_archive(self.limits), self.limits),
+        };
+        let (id, archive) = read(archive, &mut file, cap, limits)?;
+        if want.is_some_and(|want| *want != id) {
+            return Err(refused(ArchiveError::Checksum("archive")));
+        }
         let index = archive.meta.index;
         // An index this high would halt every server that applies the entry,
         // or the next one.
@@ -124,28 +190,33 @@ impl Archives {
         }
         let state = decode(&archive)?;
         file.sync_all().map_err(failed)?;
+        // Before it is there, so nobody sees it and takes it for synced.
+        *lock(&self.renamed) = true;
         fs::rename(tmp, self.path(&id.sha256)).map_err(failed)?;
-        let dir = File::open(&self.dir).map_err(failed)?;
-        dir.sync_all().map_err(failed)?;
-        *self.staged() = Some((id, index, state));
+        self.sync().map_err(failed)?;
+        *lock(&self.staged) = Some((id, index, state));
         Ok(id)
     }
 
-    /// Whether the archive `id` is on this server's disk.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for servers that pull archives")
-    )]
+    /// Syncs the directory if a file got its name since the last time.
+    fn sync(&self) -> io::Result<()> {
+        let mut renamed = lock(&self.renamed);
+        if *renamed {
+            File::open(&self.dir)?.sync_all()?;
+            *renamed = false;
+        }
+        Ok(())
+    }
+
+    /// Whether the archive `id` is on this server's disk for good, so the log
+    /// may name it.
     pub(crate) fn has(&self, id: &ArchiveId) -> bool {
-        fs::metadata(self.path(&id.sha256)).is_ok_and(|m| m.len() == id.size)
+        let file = fs::metadata(self.path(&id.sha256));
+        file.is_ok_and(|m| m.len() == id.size) && self.sync().is_ok()
     }
 
     /// Up to `len` bytes of the archive `sha256` from `offset`; none from
     /// its end on.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for servers that pull archives")
-    )]
     pub(crate) fn part(&self, sha256: &[u8; 32], offset: u64, len: usize) -> io::Result<Vec<u8>> {
         let mut file = File::open(self.path(sha256))?;
         file.seek(SeekFrom::Start(offset))?;
@@ -161,7 +232,7 @@ impl Archives {
     /// # Errors
     /// [`RestoreError`] when the file is missing or not the archive `id`.
     pub(crate) fn take(&self, id: &ArchiveId) -> Result<(u64, Decoded), RestoreError> {
-        let staged = self.staged().take_if(|(held, ..)| held == id);
+        let staged = lock(&self.staged).take_if(|(held, ..)| held == id);
         if let Some((_, index, state)) = staged {
             return Ok((index, state));
         }
@@ -176,11 +247,190 @@ impl Archives {
 
     /// Drops the staged state; its file stays.
     pub(crate) fn unstage(&self) {
-        *self.staged() = None;
+        *lock(&self.staged) = None;
+    }
+}
+
+/// The hash `sha256` as an archive's file is named by it.
+pub(crate) fn hex(sha256: &[u8; 32]) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in sha256 {
+        // Writing to a string never fails.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// The most bytes of an archive one [`METHOD_ARCHIVE`] answer carries.
+pub(super) const PART: usize = 4 << 20;
+
+/// How long a pull that failed is not begun again from the same server
+/// (provisional): a full disk must not keep the link busy.
+const PULL_PAUSE: Duration = Duration::from_secs(5);
+
+/// How long one call for a part may take: the time the other server has to
+/// write its answer.
+const PART_TIMEOUT: Duration = REPLY_WRITE_DEADLINE;
+
+/// A pull that failed: the archive, the server's address, why and when.
+#[derive(Debug)]
+struct Failure {
+    id: ArchiveId,
+    from: String,
+    why: String,
+    at: Instant,
+}
+
+/// Takes archives from other servers (raft restore plan Q5, Q6), one at a
+/// time. Clones share the turn.
+#[derive(Debug, Clone)]
+pub(crate) struct Pulls {
+    pub(super) archives: Archives,
+    /// This server's Raft node ID and its group, which its requests name.
+    node: u64,
+    group: Group,
+    pool: Arc<Pool<TokioNet>>,
+    /// Held by the pull that runs; the last one, if it failed.
+    turn: Arc<tokio::sync::Mutex<Option<Failure>>>,
+}
+
+impl Pulls {
+    pub(crate) fn new(archives: Archives, node: u64, group: Group) -> Self {
+        Self {
+            archives,
+            node,
+            group,
+            pool: Arc::new(pool(PART_TIMEOUT)),
+            turn: Arc::default(),
+        }
     }
 
-    fn staged(&self) -> MutexGuard<'_, Option<Staged>> {
-        self.staged.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Takes the archive `id` from the server at `from`, unless it is here
+    /// already, or once a pull that runs has ended without it. Goes on when
+    /// its caller goes away.
+    ///
+    /// # Errors
+    /// Why it is not here.
+    pub(crate) async fn pull(&self, id: ArchiveId, from: &str) -> Result<(), String> {
+        // Without a turn, which a pull of another archive may have for long.
+        if self.archives.has(&id) {
+            return Ok(());
+        }
+        let turn = Arc::clone(&self.turn).lock_owned().await;
+        let pulled = self.begin(turn, id, from).await;
+        pulled.unwrap_or_else(|_| Err(RESTORE_PANICKED.into()))
+    }
+
+    /// Begins [`Pulls::pull`] unless a pull runs.
+    pub(crate) fn start(&self, id: ArchiveId, from: &str) {
+        if let Ok(turn) = Arc::clone(&self.turn).try_lock_owned() {
+            drop(self.begin(turn, id, from));
+        }
+    }
+
+    /// Pulls in a task of its own, which holds the turn.
+    fn begin(
+        &self,
+        mut failed: OwnedMutexGuard<Option<Failure>>,
+        id: ArchiveId,
+        from: &str,
+    ) -> JoinHandle<Result<(), String>> {
+        let (this, from) = (self.clone(), from.to_owned());
+        tokio::spawn(async move {
+            if let Some(f) = failed.as_ref().filter(|f| f.id == id && f.from == from) {
+                tokio::time::sleep(PULL_PAUSE.saturating_sub(f.at.elapsed())).await;
+            }
+            if this.archives.has(&id) {
+                return Ok(());
+            }
+            let pulled = this.fetch(id, from.clone()).await;
+            if let Some(line) = note(&mut failed, id, from, pulled.clone().err()) {
+                stderr(&line);
+            }
+            pulled
+        })
+    }
+
+    async fn fetch(&self, id: ArchiveId, from: String) -> Result<(), String> {
+        let parts = Parts {
+            runtime: Handle::current(),
+            pool: Arc::clone(&self.pool),
+            from,
+            next: ArchiveRequest {
+                node: self.node,
+                group: self.group.get(),
+                sha256: id.sha256,
+                offset: 0,
+            },
+            part: Cursor::default(),
+        };
+        let archives = self.archives.clone();
+        let fetch = move || archives.fetch(&id, parts).map_err(|e| e.to_string());
+        let panicked = Err(RESTORE_PANICKED.into());
+        let fetched = tokio::task::spawn_blocking(fetch).await;
+        fetched.unwrap_or(panicked)
+    }
+}
+
+/// Notes in `failed` that a pull of `id` from `from` ended, `why` if it
+/// failed; the line that says so, once for the same failure in a row.
+fn note(
+    failed: &mut Option<Failure>,
+    id: ArchiveId,
+    from: String,
+    why: Option<String>,
+) -> Option<String> {
+    let last = failed.take();
+    let why = why?;
+    let said = last.is_some_and(|l| (l.id, &l.from, &l.why) == (id, &from, &why));
+    let hash = hex(&id.sha256);
+    let line = format!("raft: cannot take the archive {hash} of a restore from {from}: {why}");
+    *failed = Some(Failure {
+        id,
+        from,
+        why,
+        at: Instant::now(),
+    });
+    (!said).then_some(line)
+}
+
+/// A pool of sessions to other servers whose calls take at most `timeout`.
+pub(super) fn pool(timeout: Duration) -> Pool<TokioNet> {
+    let cfg = PoolConfig {
+        max_value: MAX_VALUE,
+        call_timeout: timeout,
+        ..PoolConfig::new(Preamble {
+            tls: None,
+            byte: SESSION_BYTE,
+        })
+    };
+    Pool::new(TokioNet, cfg)
+}
+
+/// Reads an archive from the server at `from`, part after part. Only on a
+/// blocking thread.
+struct Parts {
+    runtime: Handle,
+    pool: Arc<Pool<TokioNet>>,
+    from: String,
+    /// What it asks for next.
+    next: ArchiveRequest,
+    part: Cursor<Vec<u8>>,
+}
+
+impl Read for Parts {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.part.read(buf)?;
+        if n > 0 {
+            return Ok(n);
+        }
+        let request = encode(&self.next).map_err(io::Error::other)?;
+        let call = self.pool.call(&self.from, METHOD_ARCHIVE, &request);
+        let reply = self.runtime.block_on(call).map_err(io::Error::other)?;
+        let ArchivePart(part) = body(&reply).map_err(io::Error::other)?;
+        self.next.offset += u64::try_from(part.len()).unwrap_or(u64::MAX);
+        self.part = Cursor::new(part);
+        self.part.read(buf)
     }
 }
 
@@ -346,6 +596,127 @@ mod tests {
         assert!(archives.part(&sha256, 0, 60).is_err());
     }
 
+    // req: SNAP-001, FSM-2 (raft restore Q3, Q5: an archive another server
+    // sends is kept only as the one that was asked for, and no byte more is
+    // written; this server's own limits do not count)
+    #[test]
+    fn a_fetched_archive_is_the_one_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = Limits {
+            state_bin: 0,
+            small_member: 0,
+        };
+        let archives = Archives::open(dir.path(), none).unwrap();
+        let sent = [archive(5), vec![7; 100]].concat();
+        let size = u64::try_from(sent.len()).unwrap();
+        let sha256 = Sha256::digest(&sent).into();
+        let id = ArchiveId { sha256, size };
+        let other = ArchiveId {
+            sha256: [0; 32],
+            size,
+        };
+        let longer = ArchiveId {
+            size: size + 1,
+            ..id
+        };
+        let shorter = ArchiveId {
+            size: size - 1,
+            ..id
+        };
+        let sum = "snapshot archive does not match its SHA-256 checksum";
+        for (want, why) in [
+            (other, sum.to_owned()),
+            (longer, sum.to_owned()),
+            (
+                shorter,
+                format!(
+                    "snapshot archive is larger than the limit of {} bytes",
+                    size - 1
+                ),
+            ),
+        ] {
+            let refused = archives.fetch(&want, sent.as_slice()).unwrap_err();
+            assert_eq!(refused.to_string(), why);
+            assert_eq!(count(&archives), 0);
+        }
+        archives.fetch(&id, sent.as_slice()).unwrap();
+        assert!(archives.has(&id));
+        assert!(lock(&archives.staged).is_some());
+    }
+
+    // req: SNAP-001, RFT-003 (raft restore Q3: a file counts only once its name
+    // is synced too; a server that crashed may have left one that is not)
+    #[test]
+    fn an_archive_counts_once_its_name_is_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
+        assert!(*lock(&archives.renamed));
+        let hold = |index| archives.hold(Box::new(io::Cursor::new(archive(index))));
+        let id = hold(1).unwrap();
+        assert!(!*lock(&archives.renamed));
+        let again = Archives::open(dir.path(), LIMITS).unwrap();
+        assert!(again.has(&id));
+        assert!(!*lock(&again.renamed));
+    }
+
+    // req: SNAP-001 (raft restore Q5: the archives are those of the entries
+    // not purged yet)
+    #[test]
+    fn archives_are_named_by_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
+        let [one, two] = [1, 2].map(|n| ArchiveId {
+            sha256: [n; 32],
+            size: 1,
+        });
+        archives.name(7, two);
+        archives.name(5, one);
+        assert_eq!(archives.named(0), [one, two]);
+        assert_eq!(archives.named(5), [one, two]);
+        assert_eq!(archives.named(6), [two]);
+        assert_eq!(archives.named(8), []);
+    }
+
+    // req: SNAP-001 (raft restore Q5: a server that fails to take an archive
+    // again and again says so once)
+    #[test]
+    fn a_failing_pull_is_reported_once() {
+        let id = ArchiveId {
+            sha256: [0xab; 32],
+            size: 1,
+        };
+        let mut failed = None;
+        let mut note = |id, from: &str, why: Option<&str>| {
+            note(&mut failed, id, from.into(), why.map(str::to_owned))
+        };
+        let hash = "ab".repeat(32);
+        let line = |from: &str, why: &str| {
+            Some(format!(
+                "raft: cannot take the archive {hash} of a restore from {from}: {why}"
+            ))
+        };
+        assert_eq!(note(id, "a:1", Some("full")), line("a:1", "full"));
+        assert_eq!(note(id, "a:1", Some("full")), None);
+        assert_eq!(note(id, "a:1", Some("gone")), line("a:1", "gone"));
+        assert_eq!(note(id, "b:1", Some("gone")), line("b:1", "gone"));
+        assert_eq!(note(id, "b:1", None), None);
+        assert_eq!(note(id, "b:1", Some("gone")), line("b:1", "gone"));
+        let sha256 = [0xcd; 32];
+        assert!(note(ArchiveId { sha256, ..id }, "b:1", Some("gone")).is_some());
+    }
+
+    // req: SNAP-001, WIRE-004 (raft restore Q6: a server that does not answer
+    // is waited for as long as the pool says)
+    #[tokio::test]
+    async fn a_call_ends_with_its_timeout() {
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = mute.local_addr().unwrap().to_string();
+        let pool = pool(Duration::from_millis(100));
+        let call = pool.call(&addr, METHOD_ARCHIVE, &[0xc0]);
+        let ended = tokio::time::timeout(Duration::from_secs(5), call).await;
+        ended.expect("not the default of 30 s").unwrap_err();
+    }
+
     // req: SNAP-001 (raft restore Q4: the state decoded on arrival is used
     // once, for its own archive only; after that the file is read)
     #[test]
@@ -403,7 +774,7 @@ mod tests {
     fn tidying_deletes_only_what_is_ronins_and_unnamed() {
         let dir = tempfile::tempdir().unwrap();
         let archives = Archives::open(dir.path(), LIMITS).unwrap();
-        assert_eq!(archives.tidy(&[], false).unwrap(), None);
+        assert_eq!(archives.tidy(false).unwrap(), None);
         let id = archives
             .hold(Box::new(io::Cursor::new(archive(5))))
             .unwrap();
@@ -422,17 +793,26 @@ mod tests {
         }
         let there = |name: &str| archives.dir.join(name).exists();
 
-        let line = archives.tidy(&[id], false).unwrap().unwrap();
+        archives.name(3, id);
+        let line = archives.tidy(false).unwrap().unwrap();
         assert!(line.contains(archives.dir.to_str().unwrap()), "{line}");
         assert!(!line.contains('\n'), "{line}");
         assert_eq!(ours.map(there), [true, false]);
 
-        assert_eq!(archives.tidy(&[id], true).unwrap(), None);
+        assert_eq!(archives.tidy(true).unwrap(), None);
         assert!(!there(ours[0]));
         assert!(archives.has(&id));
-        assert_eq!(archives.tidy(&[id], false).unwrap(), None);
+        assert_eq!(archives.tidy(false).unwrap(), None);
         assert!(others.iter().all(|name| there(name)));
-        archives.tidy(&[], true).unwrap();
+        // Another entry took its place in the log.
+        archives.name(
+            3,
+            ArchiveId {
+                size: 0,
+                sha256: [0; 32],
+            },
+        );
+        archives.tidy(true).unwrap();
         assert!(!archives.has(&id));
     }
 
