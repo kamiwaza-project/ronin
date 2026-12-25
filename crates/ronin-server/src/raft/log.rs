@@ -48,8 +48,10 @@
 //!   take. A large entry needs more of it than a follower may be left without
 //!   contact, so the leader sends the heartbeats itself. An entry over
 //!   [`MAX_ENTRY`] is refused before it is proposed. One that an older log
-//!   holds blocks each follower it is due for, and can stop a group
-//!   (`rpc.md` §1, "Large entries": who is affected, and the way out).
+//!   holds is sent by itself, up to kiyome-raft's own limit of 64 MiB; a
+//!   larger one blocks each follower it is due for, and can stop a group
+//!   (`rpc.md` §1, "Large entries": who is affected, and the way out). After
+//!   a request that did not cross in time the next one holds half as much.
 //! - **Restore (raft restore plan Q2 to Q4).** The archive is read, checked,
 //!   decoded and stored first (`restores`), while writes go on; one that is
 //!   refused changes nothing. Then one small entry that names it is proposed,
@@ -145,11 +147,8 @@ pub const MAX_ENTRY: usize = 16 << 20;
 
 /// The most bytes of one request with entries: one of [`MAX_ENTRY`] and, with
 /// room to spare, the IDs and votes around it. Entries that wait together go in
-/// several requests.
-///
-/// shortcut: an entry over this, from a log older than [`MAX_ENTRY`], never
-/// reaches another server, and openraft tries again without a pause (`rpc.md`
-/// §1, "Large entries"); until kiyome-raft sends such an entry by itself.
+/// several requests. A larger one, from a log older than [`MAX_ENTRY`], goes in
+/// a request of its own, which may have more (`rpc.md` §1, "Large entries").
 const MAX_FRAME: u32 = (16 << 20) + (1 << 10);
 
 /// How long one [`RaftLog::stage`] may take, the other server's pull and

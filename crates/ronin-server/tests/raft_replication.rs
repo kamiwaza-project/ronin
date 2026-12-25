@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use kiyome_raft::durable;
 use kiyome_raft::log_store::RedbLogStore;
 use kiyome_raft::network::{
-    self, Envelope, Request, StreamNetworkFactory, read_frame, write_frame,
+    self, Envelope, MAX_FRAME, Request, StreamNetworkFactory, frame_len, read_frame, write_frame,
 };
 use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
 use kiyome_raft::openraft::raft::{
@@ -1198,6 +1198,84 @@ async fn waiting_large_entries_go_one_by_one() {
     written.expect("they commit").unwrap();
     let longest = lengths.lock().unwrap().iter().max().copied();
     assert!(longest < Some(MAX_ENTRY + 1024), "{longest:?}");
+}
+
+// req: RFT-002 (an entry over the limit, which a log from before it can hold,
+// reaches a server that joins and commits in the group; so does what follows)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_larger_entry_is_replicated() {
+    let dirs = dirs();
+    let one = Small::start(1, dirs[0].path(), "127.0.0.1:0").await;
+    let raft = one.raft();
+    raft.wait(Some(WAIT))
+        .state(ServerState::Leader, "node 1 leads")
+        .await
+        .unwrap();
+    // Not with `log.write`, which refuses it.
+    let large = || encode(&write_of(MAX_ENTRY + (1 << 20), 0), 0, None).unwrap();
+    raft.client_write(large()).await.unwrap();
+    let two = Small::start(2, dirs[1].path(), "127.0.0.1:0").await;
+    let written = tokio::time::timeout(WAIT, async {
+        raft.add_learner(2, BasicNode::new(&two.addr), true)
+            .await
+            .unwrap();
+        raft.change_membership([1, 2], false).await.unwrap();
+        raft.client_write(large()).await.unwrap();
+        one.log.write(eval_write("after")).await.unwrap()
+    });
+    let (index, _) = written.await.expect("they commit");
+    let applied = two.raft().wait(Some(WAIT));
+    applied
+        .applied_index_at_least(Some(index), "the follower has them")
+        .await
+        .unwrap();
+    assert!(two.log.reader().snapshot().eval("large").is_some());
+}
+
+// req: RFT-002 (the RPC listener takes the largest frame kiyome-raft sends)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_listener_takes_the_largest_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let request = |len| AppendEntriesRequest::<TypeConfig> {
+        vote: Vote::new_committed(1, 9),
+        prev_log_id: Some(log_id(0)),
+        entries: vec![RaftEntry {
+            log_id: log_id(1),
+            payload: EntryPayload::Normal(Entry {
+                kind: 250,
+                ignore_unknown: true,
+                now: 0,
+                proposer: None,
+                payload: vec![0; len],
+            }),
+        }],
+        leader_commit: Some(log_id(1)),
+    };
+    let max = usize::try_from(MAX_FRAME).unwrap();
+    let around = Envelope {
+        target: 2,
+        request: Request::Append(request(max / 2)),
+    };
+    let around = frame_len(&around).unwrap() - max / 2;
+    let first = AppendEntriesRequest {
+        prev_log_id: None,
+        entries: vec![first_entry()],
+        ..request(0)
+    };
+    let mut client = dialler((&s.addr, 2), None).await;
+    for rpc in [first, request(max - around)] {
+        let sent = client.append_entries(rpc, RPCOption::new(WAIT)).await;
+        assert!(
+            matches!(sent, Ok(AppendEntriesResponse::Success)),
+            "{sent:?}"
+        );
+    }
+    let applied = s.raft().wait(Some(WAIT));
+    applied
+        .applied_index(Some(1), "the entry is applied")
+        .await
+        .unwrap();
 }
 
 // req: RFT-002 (raft liveness Q5: a leader without writes sends a heartbeat
