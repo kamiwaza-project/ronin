@@ -1077,24 +1077,35 @@ impl RaftLog {
     }
 
     /// The state's index, once a majority of the voters confirmed that this
-    /// server leads: the state then has every write acknowledged before the
-    /// call, through whichever server (raft restore plan Q6). The majority is
-    /// asked again for up to [`LEADER_WAIT`] while this server leads: each time
-    /// it has 300 ms, which a slow disk or link can exceed.
+    /// server leads and the state has what was committed then: every write
+    /// acknowledged before the call, through whichever server (raft restore
+    /// plan Q6). The majority is asked again for up to [`LEADER_WAIT`] while
+    /// this server leads: each time it has 300 ms, which a slow disk or link
+    /// can exceed. The state has no limit here: an apply can take longer, such
+    /// as that of a large restore.
     ///
     /// # Errors
     /// [`LogError::NotLeader`] when this server does not lead, or no majority
-    /// says so; [`LogError::Halted`].
+    /// says so; [`LogError::Halted`], also once the log halts or stops.
     pub async fn confirmed_index(&self) -> Result<u64, LogError> {
         let confirmed = async {
-            while self.raft.ensure_linearizable().await.is_err() {
+            loop {
+                if let Ok((committed, _)) = self.raft.get_read_log_id().await {
+                    return Ok(committed.map(|id| id.index));
+                }
                 self.leading()?;
                 tokio::time::sleep(LOST_POLL).await;
             }
-            Ok(())
         };
         let confirmed = tokio::time::timeout(LEADER_WAIT, confirmed).await;
-        confirmed.unwrap_or_else(|_| Err(LogError::NotLeader(String::new())))?;
+        let committed = confirmed.unwrap_or_else(|_| Err(LogError::NotLeader(String::new())))?;
+        let raft = self.raft.wait(None);
+        tokio::select! {
+            reason = self.halted() => return Err(LogError::Halted(reason)),
+            applied = raft.applied_index_at_least(committed, "the index") => {
+                applied.map_err(|_| LogError::Halted(SHUT_DOWN.into()))?;
+            }
+        }
         // A halted machine skips entries, and openraft counts them as applied.
         if let Some(reason) = self.refusal() {
             return Err(LogError::Halted(reason));

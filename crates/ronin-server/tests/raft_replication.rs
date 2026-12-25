@@ -2038,6 +2038,84 @@ async fn a_halted_leader_gives_no_index_and_takes_no_archive() {
     assert_eq!(restores(dirs[l].path()), [""; 0]);
 }
 
+/// Holds back the applies of `s`, which leads, until the answer is dropped.
+async fn hold_applies(s: &Server) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel();
+    let (holds, held) = tokio::sync::oneshot::channel();
+    let handle = s.handle.clone();
+    std::thread::spawn(move || {
+        handle.with(|_| {
+            holds.send(()).unwrap();
+            // Fails once `release` is dropped.
+            let _ = released.recv();
+        });
+    });
+    held.await.unwrap();
+    release
+}
+
+/// Writes on `s`, whose applies are held back, and asks for its index once the
+/// write is committed; both answers.
+async fn index_behind_an_apply(s: &Server) -> [JoinHandle<Result<u64, LogError>>; 2] {
+    let (writes, asks) = (Arc::clone(&s.log), Arc::clone(&s.log));
+    let written = tokio::spawn(async move {
+        let written = writes.write(eval_write("one")).await;
+        written.map(|(index, _)| index)
+    });
+    let committed = async {
+        loop {
+            let (read, applied) = s.raft().get_read_log_id().await.unwrap();
+            if read > applied {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, committed).await.unwrap();
+    let index = tokio::spawn(async move { asks.confirmed_index().await });
+    [written, index]
+}
+
+// req: SNAP-002, RFT-002 (raft restore Q6: a leader that a majority confirmed
+// waits for its state however long an apply takes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_waits_for_a_slow_apply() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, _) = led(&servers).await;
+    let held = hold_applies(&servers[l]).await;
+    let [written, index] = index_behind_an_apply(&servers[l]).await;
+    tokio::time::sleep(LEADER_WAIT + Duration::from_secs(1)).await;
+    assert!(!index.is_finished(), "{:?}", index.await);
+    drop(held);
+    let written = written.await.unwrap().unwrap();
+    assert_eq!(index.await.unwrap().unwrap(), written);
+}
+
+// req: SNAP-002, FSM-2 (raft restore Q6: nobody waits for the apply of a log
+// that halted or stopped)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_waits_for_no_apply_of_a_log_that_ended() {
+    for stop in [false, true] {
+        let dirs = dirs();
+        let servers = archive_group(&dirs).await;
+        let (l, _) = led(&servers).await;
+        let held = hold_applies(&servers[l]).await;
+        let [_, index] = index_behind_an_apply(&servers[l]).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!index.is_finished(), "{:?}", index.await);
+        if stop {
+            servers[l].log.shutdown().await;
+        } else {
+            servers[l].log.halt("the disk is full");
+        }
+        let index = tokio::time::timeout(Duration::from_secs(1), index).await;
+        let index = index.expect("it is answered").unwrap();
+        assert!(matches!(index, Err(LogError::Halted(_))), "{index:?}");
+        drop(held);
+    }
+}
+
 /// The clock of a leader that has much to start with: once armed, the next
 /// look at it, which starting to lead takes, lasts that long.
 #[derive(Debug)]
