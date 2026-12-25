@@ -264,7 +264,7 @@ pub(crate) async fn halted(halt: &watch::Sender<Option<String>>) -> String {
 /// Reads `archive` within `limits` and decodes its state on a blocking
 /// thread, which holds `turn` even if the caller goes away; the archive's
 /// index and the state.
-pub(crate) async fn decode_archive<T: Send + 'static>(
+async fn decode_archive<T: Send + 'static>(
     archive: Box<dyn Read + Send>,
     limits: Limits,
     turn: T,

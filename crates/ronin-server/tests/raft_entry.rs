@@ -14,7 +14,7 @@ use ronin_server::commit::{Submission, VarOp, VersionRef, Write, apply};
 use ronin_server::dispatch::DispatchRequest;
 use ronin_server::eval_writes::EvalWrites;
 use ronin_server::plan_request::PlanRequest;
-use ronin_server::raft::{Entry, GROUP_KIND, Proposal, decode, encode};
+use ronin_server::raft::{ArchiveId, Entry, GROUP_KIND, Proposal, RESTORE_KIND, decode, encode};
 use ronin_server::variables::LockLapse;
 use ronin_server::{
     AllocHealth, DeploymentUpdate, DeploymentWrites, DrainCompletion, DrainWrites, Expired, GcPlan,
@@ -408,6 +408,24 @@ fn kind_table_is_pinned() {
     assert_eq!(kinds, (1..=36).chain([38]).collect::<Vec<u8>>());
     // req: RFT-002 (the group entry's kind is no write's)
     assert!(!kinds.contains(&GROUP_KIND));
+    // req: SNAP-001 (raft restore Q2: neither is the restore entry's)
+    assert_eq!(RESTORE_KIND, 39);
+    assert!(!kinds.contains(&RESTORE_KIND));
+}
+
+// req: SNAP-001, FSM-1 (raft restore Q2: what the restore entry carries)
+#[test]
+fn a_restore_payload_is_pinned() {
+    let id = ArchiveId {
+        sha256: [7; 32],
+        size: 300,
+    };
+    let bytes = kiyome_codec::to_vec(&id).unwrap();
+    let mut want = b"\x82\xa6sha256\xdc\x00\x20".to_vec();
+    want.extend([7; 32]);
+    want.extend(b"\xa4size\xcd\x01\x2c");
+    assert_eq!(bytes, want);
+    assert_eq!(kiyome_codec::from_slice::<ArchiveId>(&bytes).unwrap(), id);
 }
 
 #[test]

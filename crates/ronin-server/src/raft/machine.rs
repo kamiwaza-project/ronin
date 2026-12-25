@@ -7,8 +7,10 @@
 //! the same state.
 //!
 //! - **Index rule.** A write at Raft index `i` is applied at state index
-//!   `i + base`. Blank and membership entries change no state. `base`
-//!   changes only on a restore, and travels with each snapshot in its ID,
+//!   `i + base`. Blank and membership entries change no state. A restore
+//!   ([`RESTORE_KIND`]) at `i` is applied at `i + base` or just above its
+//!   archive's index, the higher of the two, and `base` follows from that.
+//!   No other entry changes it. It travels with each snapshot in its ID,
 //!   `<base>-<node>-<n>`. An installed snapshot puts the store at its
 //!   archive's index, the store's own index when it was built, so every
 //!   server that applied the same entries has the same state at the same
@@ -18,14 +20,18 @@
 //!   goes to the waiting writer only on the server that proposed the entry.
 //! - **Leader.** Commits are reported to the leader only while the
 //!   leadership watch reads `Some(term)`.
-//! - **Halts (FSM-2).** An entry that does not decode, or that names an
-//!   unknown kind without `ignore_unknown`, halts the machine: it applies
-//!   nothing more, answers each later write of this server with the reason,
-//!   and keeps its last applied ID, so a restart halts again. It still
-//!   snapshots its frozen state, since openraft stops on a failed build:
-//!   once, then it hands back that pair. A snapshot install brings it back,
-//!   replacing the whole state with the leader's past the entry that halted
-//!   it; the reason it clears stays readable ([`Machine::cleared_halt`]).
+//! - **Restores (raft restore plan Q4).** The state is decoded before the
+//!   machine is locked, on a blocking thread, unless it is still staged
+//!   (`restores`). A leader starts over on it.
+//! - **Halts (FSM-2).** An entry that does not decode, that names an
+//!   unknown kind without `ignore_unknown`, or whose archive is missing or
+//!   damaged, halts the machine: it applies nothing more, answers each later
+//!   write of this server with the reason, and keeps its last applied ID, so
+//!   a restart halts again. It still snapshots its frozen state, since
+//!   openraft stops on a failed build: once, then it hands back that pair. A
+//!   snapshot install brings it back, replacing the whole state with the
+//!   leader's past the entry that halted it; the reason it clears stays
+//!   readable ([`Machine::cleared_halt`]).
 //! - **Snapshots.** A snapshot is the Nomad archive of
 //!   [`snapshot::save`](crate::snapshot::save), kept in the snapshot
 //!   directory as `<n>.snap` with openraft's metadata in `<n>.json`; `n`
@@ -59,15 +65,16 @@ use kiyome_raft::openraft::{
 };
 use ronin_fsm::archive::{self, Configuration};
 use ronin_fsm::{ArchiveStateError, Limits, SnapshotMeta as ArchiveMeta};
-use ronin_state::{Decoded, SnapshotError, StateReader, StateStore};
+use ronin_state::{Decoded, StateReader, StateStore};
 use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 use tokio::sync::{oneshot, watch};
 
-use super::entry::{Entry, GROUP_KIND, decode};
+use super::entry::{ArchiveId, DecodeError, Entry, GROUP_KIND, RESTORE_KIND, decode};
 use super::log::GroupFile;
+use super::restores::Archives;
 use crate::commit::{self, Applied};
 use crate::events::{self, EventBroker};
-use crate::log::LogError;
+use crate::log::{LogError, RESTORE_PANICKED};
 use crate::{LeaderHandle, Leadership};
 
 kiyome_raft::openraft::declare_raft_types!(
@@ -110,20 +117,25 @@ impl ArchiveBuf {
         self.bytes.into_inner()
     }
 
-    /// An empty buffer for an archive whose members fit `limits`: their
-    /// sizes, plus 1/8192 of them for gzip's stored blocks and 64 KiB for
-    /// tar headers and padding.
+    /// An empty buffer for an archive whose members fit `limits`.
     fn receiving(limits: Limits) -> Self {
-        let members = limits
-            .state_bin
-            .saturating_add(limits.small_member.saturating_mul(2));
         Self {
             bytes: Cursor::default(),
-            cap: members
-                .saturating_add(members / 8192)
-                .saturating_add(64 * 1024),
+            cap: largest_archive(limits),
         }
     }
+}
+
+/// The most bytes of an archive whose members fit `limits`: their sizes,
+/// plus 1/8192 of them for gzip's stored blocks and 64 KiB for tar headers
+/// and padding.
+pub(super) fn largest_archive(limits: Limits) -> u64 {
+    let members = limits
+        .state_bin
+        .saturating_add(limits.small_member.saturating_mul(2));
+    members
+        .saturating_add(members / 8192)
+        .saturating_add(64 * 1024)
 }
 
 impl AsyncRead for ArchiveBuf {
@@ -293,6 +305,8 @@ pub struct Machine {
     limits: Limits,
     /// Where an applied group entry goes; `None` ignores it.
     group: Option<GroupFile>,
+    /// What an applied restore entry names; `None` halts on one.
+    pub(super) archives: Option<Archives>,
 }
 
 impl Machine {
@@ -337,6 +351,7 @@ impl Machine {
             halts: watch::Sender::new(None),
             limits: Limits::DEFAULT,
             group: None,
+            archives: None,
         };
         let mut loaded = Ok(());
         let mut unread = Vec::new();
@@ -384,6 +399,16 @@ impl Machine {
         self
     }
 
+    /// The machine, restoring the archives in `server_dir`, of which only
+    /// the `named` ones stay (raft restore plan Q3). A log opens them itself.
+    ///
+    /// # Errors
+    /// When their directory cannot be read or tidied.
+    pub fn with_archives(mut self, server_dir: &Path, named: &[ArchiveId]) -> io::Result<Self> {
+        self.archives = Some(Archives::open(server_dir, self.limits, named)?);
+        Ok(self)
+    }
+
     /// The committed state.
     #[must_use]
     pub fn reader(&self) -> StateReader {
@@ -424,29 +449,59 @@ impl Machine {
         lock(&self.inner).cleared.clone()
     }
 
-    /// Replaces the state with a restored one, `decoded` from an archive at
-    /// `meta_index`, at an index above both the state's and the archive's;
-    /// the next entry is applied above it (Q5). A leader starts over on it.
-    /// Returns the restore's index.
-    ///
-    /// # Errors
-    /// [`SnapshotError`] if the store refuses the state.
-    pub fn install_restore(&self, decoded: Decoded, meta_index: u64) -> Result<u64, SnapshotError> {
-        let mut inner = lock(&self.inner);
-        let last = inner.last_applied.map_or(0, |id| id.index);
-        let index = (last + inner.base).max(meta_index) + 1;
-        let state = inner.store.install(index, decoded)?;
-        inner.base = index - last;
+    /// The archive's index and state of the restore entry with `payload`,
+    /// decoded without the machine's lock on a blocking thread; or why there
+    /// is none.
+    async fn restored(&self, payload: &[u8]) -> Result<(u64, Decoded), String> {
+        let id: ArchiveId =
+            kiyome_codec::from_slice(payload).map_err(|e| DecodeError::from(e).to_string())?;
+        let archives = self
+            .archives
+            .clone()
+            .ok_or("this server keeps no archives")?;
+        let path = archives.path(&id.sha256);
+        let taken = tokio::task::spawn_blocking(move || archives.take(&id)).await;
+        let why = match taken {
+            Ok(Ok(state)) => return Ok(state),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => RESTORE_PANICKED.into(),
+        };
+        Err(format!("restoring {}: {why}", path.display()))
+    }
+
+    /// Applies the restore entry at Raft index `index`, whose state is
+    /// `restored` (module docs); not on a halted machine.
+    fn apply_restore(
+        &self,
+        inner: &mut Inner,
+        index: u64,
+        restored: Result<(u64, Decoded), String>,
+    ) -> Outcome {
+        let (archived, decoded) = restored.map_err(|e| halt(inner, index, e))?;
+        let above = index.checked_add(inner.base).zip(archived.checked_add(1));
+        let Some(state_index) = above.map(|(log, archive)| log.max(archive)) else {
+            return Err(halt(inner, index, "its state index is out of range"));
+        };
+        let installed = inner.store.install(state_index, decoded);
+        let state = installed.map_err(|e| halt(inner, index, e))?;
+        inner.base = state_index - index;
         self.leader.with(|leader| {
             if leader.is_leader() {
                 leader.establish(&state);
             }
         });
-        Ok(index)
+        Ok((state_index, Applied::default()))
     }
 
-    /// Applies one committed entry (module docs).
-    fn apply_one(&self, inner: &mut Inner, entry: kiyome_raft::openraft::Entry<TypeConfig>) {
+    /// Applies one committed entry (module docs); `restored` is what
+    /// [`Machine::restored`] gave for a restore entry, unless the machine
+    /// halted.
+    fn apply_one(
+        &self,
+        inner: &mut Inner,
+        entry: kiyome_raft::openraft::Entry<TypeConfig>,
+        restored: Option<Result<(u64, Decoded), String>>,
+    ) {
         let log_id = entry.log_id;
         let outcome = match entry.payload {
             EntryPayload::Normal(e) if e.kind == GROUP_KIND => {
@@ -456,7 +511,11 @@ impl Machine {
                 None
             }
             EntryPayload::Normal(e) => {
-                Some((e.proposer, self.apply_write(inner, log_id.index, &e)))
+                let outcome = match restored {
+                    Some(r) => Some(self.apply_restore(inner, log_id.index, r)),
+                    None => self.apply_write(inner, log_id.index, &e),
+                };
+                Some((e.proposer, outcome))
             }
             EntryPayload::Membership(m) if inner.halt.is_none() => {
                 inner.last_membership = StoredMembership::new(Some(log_id), m);
@@ -708,8 +767,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Machine {
         // the read, which an install may pass.
         let frozen = |meta: &SnapshotMeta<u64, BasicNode>| {
             let inner = lock(&self.inner);
-            (inner.halt.is_some(), inner.last_applied, Some(inner.base))
-                == (true, meta.last_log_id, base_of(&meta.snapshot_id))
+            (inner.halt.is_some(), inner.last_applied) == (true, meta.last_log_id)
         };
         if lock(&self.inner).halt.is_some()
             && let Ok(Some((meta, data))) = self.newest()
@@ -758,12 +816,21 @@ impl RaftStateMachine<TypeConfig> for Machine {
         I: IntoIterator<Item = kiyome_raft::openraft::Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        let mut inner = lock(&self.inner);
-        let applied = entries
-            .into_iter()
-            .map(|e| self.apply_one(&mut inner, e))
-            .collect();
-        self.publish_halt(&inner);
+        let mut applied = Vec::new();
+        for entry in entries {
+            let restored = match &entry.payload {
+                // A halted machine applies none, so it decodes none.
+                EntryPayload::Normal(e) if e.kind == RESTORE_KIND && self.halted().is_none() => {
+                    Some(self.restored(&e.payload).await)
+                }
+                _ => None,
+            };
+            // Per entry: decoding a restore must not hold it.
+            let mut inner = lock(&self.inner);
+            self.apply_one(&mut inner, entry, restored);
+            self.publish_halt(&inner);
+            applied.push(());
+        }
         Ok(applied)
     }
 

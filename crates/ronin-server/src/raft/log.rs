@@ -50,12 +50,14 @@
 //!   [`MAX_ENTRY`] is refused before it is proposed. One that an older log
 //!   holds blocks each follower it is due for, and can stop a group
 //!   (`rpc.md` §1, "Large entries": who is affected, and the way out).
-//! - **Restore (plan Q5).** Only with a single voter. It installs the
-//!   archive locally ([`Machine::install_restore`]), keeps a snapshot pair
-//!   of it at once, so a restart starts from it, and then writes what the
-//!   archive lacks through the log. Any other member, a learner too,
-//!   refuses it. A crash between the install and the pair loses the
-//!   restore, and the writes applied in between land on the old state.
+//! - **Restore (raft restore plan Q2 to Q4).** The archive is read, checked,
+//!   decoded and stored first (`restores`), while writes go on; one that is
+//!   refused changes nothing. Then one small entry that names it is proposed,
+//!   and every server that applies it installs the same state at the same
+//!   index. What the archive lacks is written after it, before the next batch
+//!   of the leader's outbox. All of it goes on without its caller. Only
+//!   without any other member, a learner too, for now: a server that gets the
+//!   entry without the archive halts.
 //! - **Halts (plan Q31).** As in [`LocalLog`](crate::log::LocalLog): a
 //!   write of the leader's outbox that fails halts the log, and every later
 //!   write is refused with the first reason. A write refused because
@@ -83,12 +85,12 @@ use kiyome_raft::durable::{self, StartError};
 use kiyome_raft::log_store::{RedbLogStore, StoreError};
 use kiyome_raft::network::{StreamNetworkFactory, frame_len};
 use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
-use kiyome_raft::openraft::storage::{RaftLogStorage, RaftStateMachine};
+use kiyome_raft::openraft::storage::{RaftLogReader, RaftLogStorage, RaftStateMachine};
 use kiyome_raft::openraft::{
-    BasicNode, Config, ConfigError, LogId, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
+    BasicNode, Config, ConfigError, EntryPayload, LogId, Raft, RaftMetrics, ServerState,
     SnapshotPolicy,
 };
-use ronin_fsm::{ArchiveStateError, Limits};
+use ronin_fsm::Limits;
 use ronin_rpc::{Contacts, GROUP_LEN, Group, RpcConnector, group_hex, group_id};
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::watch;
@@ -97,14 +99,17 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::entry::{Entry, GROUP_KIND, Proposal, encode};
+use super::entry::{ArchiveId, Entry, GROUP_KIND, Proposal, RESTORE_KIND, encode};
 use super::listener::Heard;
-use super::machine::{Machine, MachineError, TypeConfig, Waiters, pairs, unread, write_atomic};
+use super::machine::{
+    Machine, MachineError, Outcome, TypeConfig, Waiters, pairs, unread, write_atomic,
+};
+use super::restores::Archives;
 use crate::applier::Ticket;
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
 use crate::log::{
-    Log, LogError, decode_archive, halt, halt_when_done, halted, missing_after_restore,
+    Log, LogError, RESTORE_PANICKED, halt, halt_when_done, halted, missing_after_restore,
 };
 use crate::snapshot::RestoreError;
 use crate::worker::BoxFuture;
@@ -409,6 +414,29 @@ async fn initialized(
     Ok((voted || last.is_some(), last))
 }
 
+/// The archives the restore entries in `store` name, committed or not. Read
+/// one entry at a time: each may have [`MAX_ENTRY`] bytes.
+async fn named_archives(
+    store: &mut RedbLogStore<TypeConfig>,
+) -> Result<Vec<ArchiveId>, StartError<u64>> {
+    let log = store.get_log_state().await?;
+    // The purged one is not read any more.
+    let first = log.last_purged_log_id.map_or(0, |id| id.index);
+    let last = log.last_log_id.map_or(0, |id| id.index);
+    let mut named = Vec::new();
+    for index in first..=last {
+        for entry in store.try_get_log_entries(index..=index).await? {
+            if let EntryPayload::Normal(e) = entry.payload
+                && e.kind == RESTORE_KIND
+            {
+                // One that names none halts the machine.
+                named.extend(kiyome_codec::from_slice::<ArchiveId>(&e.payload));
+            }
+        }
+    }
+    Ok(named)
+}
+
 /// One line on stderr.
 fn stderr(line: &str) {
     let _ = writeln!(io::stderr().lock(), "{line}");
@@ -463,8 +491,15 @@ pub struct RaftLog {
     confirmed: watch::Receiver<Option<Confirmed>>,
     groups: GroupFile,
     halt: watch::Sender<Option<String>>,
-    /// Held by the restore that runs, and by an outbox batch.
-    restoring: Arc<tokio::sync::Mutex<()>>,
+    /// This log, for a restore to go on without its caller.
+    this: Weak<Self>,
+    archives: Archives,
+    /// Held by the restore that runs; a later one waits before it reads its
+    /// archive.
+    one_restore: tokio::sync::Mutex<()>,
+    /// Held by a restore from its proposal until what follows it is written,
+    /// and by an outbox batch.
+    restoring: tokio::sync::Mutex<()>,
 }
 
 impl Debug for RaftLog {
@@ -535,7 +570,10 @@ impl RaftLog {
                 _ => {}
             }
         }
-        // `raft.db`, `snapshots` and `server` itself are there for good
+        let named = named_archives(&mut store).await.map_err(Box::new)?;
+        let archives = Archives::open(&dir, deps.limits, &named)?;
+        machine.archives = Some(archives.clone());
+        // `raft.db`, `snapshots`, `restores` and `server` itself are there for good
         // before anything relies on them, and the group file is gone.
         for dir in [&dir, &cfg.data_dir] {
             std::fs::File::open(dir)?.sync_all()?;
@@ -570,7 +608,7 @@ impl RaftLog {
         let follow = follow_leadership(raft.metrics(), last_log, lead, confirm, halt.clone());
         tokio::spawn(follow);
         let metrics = raft.metrics();
-        let log = Arc::new(Self {
+        let log = Arc::new_cyclic(|this| Self {
             raft,
             machine,
             waiters,
@@ -581,7 +619,10 @@ impl RaftLog {
             confirmed,
             groups,
             halt,
-            restoring: Arc::default(),
+            this: this.clone(),
+            archives,
+            one_restore: tokio::sync::Mutex::default(),
+            restoring: tokio::sync::Mutex::default(),
         });
         let every = Duration::from_millis(cfg.heartbeat_ms);
         tokio::spawn(heartbeats(Arc::downgrade(&log), metrics, every));
@@ -808,6 +849,75 @@ impl RaftLog {
     fn refusal(&self) -> Option<String> {
         self.halt.borrow().clone().or(self.machine.halted())
     }
+
+    /// Proposes `entry` as this server's own, and waits for its outcome.
+    async fn propose(&self, mut entry: Entry) -> Outcome {
+        let (seq, mut outcome) = self.waiters.register();
+        entry.proposer = Some(Proposal {
+            node: self.node,
+            seq,
+        });
+        // The machine answers before openraft does, and also when
+        // openraft never will (a snapshot install covered the entry).
+        tokio::select! {
+            biased;
+            answered = &mut outcome => {
+                answered.unwrap_or_else(|_| Err(LogError::Halted(SHUT_DOWN.into())))
+            }
+            Err(e) = self.raft.client_write(entry) => {
+                self.waiters.take(seq);
+                Err(unwritten(&e))
+            }
+        }
+    }
+
+    /// The restore of `archive` (module docs); its state index.
+    async fn restore_through_log(
+        &self,
+        archive: Box<dyn Read + Send>,
+    ) -> Result<u64, RestoreError> {
+        let _one = self.one_restore.lock().await;
+        let others = self
+            .raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .nodes()
+            .any(|(id, _)| *id != self.node);
+        if others {
+            return Err(LogError::from(CommitError::Refused(MULTI_SERVER_RESTORE)).into());
+        }
+        let archives = self.archives.clone();
+        let held = tokio::task::spawn_blocking(move || archives.hold(archive)).await;
+        let id = held.map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;
+        let _turn = self.restoring.lock().await;
+        let restored = self.propose_restore(&id).await;
+        // Applied, it is taken already; otherwise it only takes memory.
+        self.archives.unstage();
+        let (index, _) = restored?;
+        for write in missing_after_restore(&self.machine.reader().snapshot()) {
+            // The restore stands without them.
+            drop(self.write(write).await);
+        }
+        Ok(index)
+    }
+
+    /// Proposes the entry that restores the archive `id`.
+    async fn propose_restore(&self, id: &ArchiveId) -> Outcome {
+        if let Some(reason) = self.refusal() {
+            return Err(LogError::Halted(reason));
+        }
+        let payload = kiyome_codec::to_vec(id).map_err(|e| CommitError::Failed(e.to_string()))?;
+        self.propose(Entry {
+            kind: RESTORE_KIND,
+            ignore_unknown: false,
+            now: 0,
+            proposer: None,
+            payload,
+        })
+        .await
+    }
 }
 
 /// Keeps `lead` at `Some(term)` while the metrics show this server
@@ -920,29 +1030,13 @@ impl Log for RaftLog {
             }
             // What `LocalLog` applies a write with.
             let now = i64::try_from(self.deps.clock.now().as_nanosecond()).unwrap_or(i64::MAX);
-            let mut entry =
+            let entry =
                 encode(&write, now, None).map_err(|e| CommitError::Failed(e.to_string()))?;
             let len = frame_len(&entry).map_err(|e| CommitError::Failed(e.to_string()))?;
             if len > MAX_ENTRY {
                 return Err(LogError::TooLarge(len));
             }
-            let (seq, mut outcome) = self.waiters.register();
-            entry.proposer = Some(Proposal {
-                node: self.node,
-                seq,
-            });
-            // The machine answers before openraft does, and also when
-            // openraft never will (a snapshot install covered the entry).
-            tokio::select! {
-                biased;
-                answered = &mut outcome => {
-                    answered.unwrap_or_else(|_| Err(LogError::Halted(SHUT_DOWN.into())))
-                }
-                Err(e) = self.raft.client_write(entry) => {
-                    self.waiters.take(seq);
-                    Err(unwritten(&e))
-                }
-            }
+            self.propose(entry).await
         })
     }
 
@@ -950,44 +1044,17 @@ impl Log for RaftLog {
         self.machine.reader()
     }
 
-    /// One restore at a time, and only with a single voter (plan Q5). The
-    /// archive is read within the log's limits and decoded off the
-    /// machine's lock. A failure before the state is installed changes
-    /// nothing; once it is, the restore stands even if a later step fails.
+    /// One restore at a time, through the log (module docs). A failure
+    /// before its entry is proposed changes nothing; once that is applied,
+    /// the restore stands even if a write after it fails.
     fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         Box::pin(async move {
-            let turn = Arc::clone(&self.restoring).lock_owned().await;
-            let others = self
-                .raft
-                .metrics()
-                .borrow()
-                .membership_config
-                .membership()
-                .nodes()
-                .any(|(id, _)| *id != self.node);
-            if others {
-                return Err(LogError::from(CommitError::Refused(MULTI_SERVER_RESTORE)).into());
-            }
-            let (meta_index, decoded, _turn) =
-                decode_archive(archive, self.deps.limits, turn).await?;
-            if let Some(reason) = self.refusal() {
-                return Err(LogError::Halted(reason).into());
-            }
-            let index = self
-                .machine
-                .install_restore(decoded, meta_index)
-                .map_err(ArchiveStateError::from)?;
-            // A restart starts from the restored state, not from the log.
-            self.machine.clone().build_snapshot().await.map_err(|e| {
-                LogError::from(CommitError::Failed(format!(
-                    "keeping the restored state: {e}"
-                )))
-            })?;
-            for write in missing_after_restore(&self.machine.reader().snapshot()) {
-                // The restore stands without them.
-                drop(self.write(write).await);
-            }
-            Ok(index)
+            // Gone only while the log is dropped, which the caller holds.
+            let log = self.this.upgrade();
+            let log = log.ok_or_else(|| LogError::Halted(SHUT_DOWN.into()))?;
+            tokio::spawn(async move { log.restore_through_log(archive).await })
+                .await
+                .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?
         })
     }
 

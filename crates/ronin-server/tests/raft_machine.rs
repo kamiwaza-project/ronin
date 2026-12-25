@@ -9,9 +9,10 @@
     clippy::indexing_slicing
 )] // test-only
 
-use std::io::SeekFrom;
-use std::path::Path;
-use std::sync::Arc;
+use std::io::{SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use kiyome_core::Env;
 use kiyome_raft::openraft::storage::{RaftStateMachine, SnapshotMeta};
@@ -22,17 +23,19 @@ use kiyome_raft::openraft::{
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use proptest::prelude::*;
 use ronin_fsm::{Configuration, Limits, SnapshotMeta as ArchiveMeta};
-use ronin_server::commit::{CommitError, VarOp, Write};
+use ronin_server::commit::{Applied, CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::events::{BUFFER_FRAMES, EventBroker};
 use ronin_server::log::{LocalLog, Log, LogError};
 use ronin_server::raft::{
-    ArchiveBuf, Entry, GROUP_KIND, Machine, Outcome, Proposal, TypeConfig, Waiters, encode,
+    ArchiveBuf, ArchiveId, Entry, GROUP_KIND, Machine, Outcome, Proposal, RESTORE_KIND, TypeConfig,
+    Waiters, encode,
 };
 use ronin_server::{Leader, LeaderConfig, LeaderHandle, Leadership};
 use ronin_state::{StateExt, StateStore};
 use ronin_structs::variable::Items;
 use ronin_structs::{Evaluation, Namespace, Node};
+use sha2::Digest as _;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 
@@ -520,26 +523,27 @@ proptest! {
     }
 }
 
-/// An archive of a state at `meta_index`, sent under raft log index
-/// `log_index` with snapshot ID `id`.
+/// An archive at `meta_index` of a state with the node `restored` and the
+/// pending evaluation `kept`.
+fn archive(meta_index: u64) -> Vec<u8> {
+    let mut store = StateStore::new();
+    let mut txn = store.next_txn();
+    txn.upsert_node(Node {
+        id: "restored".into(),
+        ..Default::default()
+    });
+    txn.upsert_eval(eval("kept"));
+    let meta = ArchiveMeta::new(1, meta_index, 0, Configuration::default(), 1);
+    ronin_server::snapshot::save(&txn.commit(), &meta, 0).unwrap()
+}
+
+/// The archive of `meta_index`, sent under raft log index `log_index` with
+/// snapshot ID `id`.
 fn sent_snapshot(
     meta_index: u64,
     log_index: u64,
     id: &str,
 ) -> (SnapshotMeta<u64, BasicNode>, Box<ArchiveBuf>) {
-    let mut store = StateStore::new();
-    let mut txn = store.txn(meta_index).unwrap();
-    txn.upsert_node(Node {
-        id: "restored".into(),
-        ..Default::default()
-    });
-    let state = txn.commit();
-    let archive = ronin_server::snapshot::save(
-        &state,
-        &ArchiveMeta::new(1, meta_index, 0, Configuration::default(), 1),
-        0,
-    )
-    .unwrap();
     let meta = SnapshotMeta {
         last_log_id: Some(log_id(log_index)),
         last_membership: StoredMembership::new(
@@ -548,7 +552,7 @@ fn sent_snapshot(
         ),
         snapshot_id: id.into(),
     };
-    (meta, Box::new(ArchiveBuf::from(archive)))
+    (meta, Box::new(ArchiveBuf::from(archive(meta_index))))
 }
 
 // req: SNAP-001 (a snapshot from the leader is buffered within the
@@ -745,47 +749,225 @@ async fn open_loads_the_newest_snapshot() {
     );
 }
 
-/// A restore (Q5) installs above the state and the log, and the next entry
-/// lands above it.
-// req: STS-3
+/// A machine over `dir` that keeps restored archives there, one of each
+/// `archives` among them.
+fn restoring(dir: &Path, archives: &[&[u8]]) -> (Fixture, Vec<ArchiveId>) {
+    let ids: Vec<_> = archives.iter().map(|a| id_of(a)).collect();
+    std::fs::create_dir_all(dir.join("restores")).unwrap();
+    for (id, archive) in ids.iter().zip(archives) {
+        std::fs::write(file_of(dir, id), archive).unwrap();
+    }
+    let mut f = open(&dir.join("snapshots"));
+    f.machine = f.machine.with_archives(dir, &ids).unwrap();
+    (f, ids)
+}
+
+fn id_of(archive: &[u8]) -> ArchiveId {
+    ArchiveId {
+        sha256: sha2::Sha256::digest(archive).into(),
+        size: archive.len().try_into().unwrap(),
+    }
+}
+
+/// Where a server over `dir` keeps the archive `id`.
+fn file_of(dir: &Path, id: &ArchiveId) -> PathBuf {
+    let hex = id
+        .sha256
+        .iter()
+        .fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
+    dir.join("restores").join(format!("{hex}.snap"))
+}
+
+/// The entry at `index` that restores `id`.
+fn restore_at(index: u64, id: &ArchiveId, proposer: Option<Proposal>) -> RaftEntry<TypeConfig> {
+    let entry = Entry {
+        kind: RESTORE_KIND,
+        ignore_unknown: false,
+        now: 0,
+        proposer,
+        payload: kiyome_codec::to_vec(id).unwrap(),
+    };
+    at(index, EntryPayload::Normal(entry))
+}
+
+// req: STS-3, SNAP-001 (raft restore Q4: a restore lands above the log and
+// the archive, and the next entry above it)
 #[tokio::test]
-async fn a_local_restore_lands_above_the_state_and_moves_base() {
+async fn a_restore_lands_above_the_state_and_the_archive() {
     let dir = tempfile::tempdir().unwrap();
-    let mut f = open(dir.path());
+    let (mut f, ids) = restoring(dir.path(), &[&archive(1), &archive(50)]);
+    let (low, high) = (&ids[0], &ids[1]);
+    f.leader
+        .with(|l| l.establish(&StateStore::new().snapshot()));
+    let (seq, mut rx) = f.waiters.register();
     f.machine
         .apply([
             write_at(1, &eval_write("e1"), 0, None),
             at(2, EntryPayload::Blank),
+            restore_at(3, low, Some(mine(seq))),
         ])
         .await
         .unwrap();
-    let decoded = |f: &Fixture| {
-        let mut bin = Vec::new();
-        f.machine
-            .reader()
-            .snapshot()
-            .write_snapshot(&mut bin)
-            .unwrap();
-        StateStore::decode_snapshot(&bin).unwrap()
-    };
-    // Below the log: above its index (2), not the state's (1).
-    assert_eq!(f.machine.install_restore(decoded(&f), 1).unwrap(), 3);
-    assert_eq!((state_index(&f), f.machine.base()), (3, 1));
+    // Below the log: at the entry's own index.
+    assert_eq!(received(&mut rx), Ok((3, Applied::default())));
+    assert_eq!((state_index(&f), f.machine.base()), (3, 0));
+    let state = f.machine.reader().snapshot();
+    assert!(state.eval("e1").is_none() && state.node("restored").is_some());
+    assert_eq!(f.machine.applied_state().await.unwrap().0, Some(log_id(3)));
     // Above the log: above the archive's index.
-    f.leader
-        .with(|l| l.establish(&StateStore::new().snapshot()));
-    assert_eq!(f.machine.install_restore(decoded(&f), 50).unwrap(), 51);
-    assert_eq!((state_index(&f), f.machine.base()), (51, 49));
-    // Below the log again: above the log's index plus base (2 + 49).
-    assert_eq!(f.machine.install_restore(decoded(&f), 1).unwrap(), 52);
-    assert_eq!((state_index(&f), f.machine.base()), (52, 50));
-    // The leader started over on the restored state: e1 is ready again.
+    f.machine.apply([restore_at(4, high, None)]).await.unwrap();
+    assert_eq!((state_index(&f), f.machine.base()), (51, 47));
+    // Below the log again: above the state before it.
+    f.machine.apply([restore_at(5, low, None)]).await.unwrap();
+    assert_eq!((state_index(&f), f.machine.base()), (52, 47));
+    // The leader started over on the restored state: `kept` is ready.
     assert_eq!(f.leader.read(|l| l.broker().stats().total_ready), 1);
     f.machine
-        .apply([write_at(3, &eval_write("e3"), 0, None)])
+        .apply([write_at(6, &eval_write("e6"), 0, None)])
         .await
         .unwrap();
     assert_eq!(state_index(&f), 53);
+    assert_eq!(f.machine.halted(), None);
+}
+
+/// Applies a write, the restore of `id` and a write on `f`, which must halt
+/// at the restore with nothing of it or after it applied; the reason.
+async fn halts_at_the_restore(f: &mut Fixture, id: &ArchiveId) -> String {
+    let (seq, mut rx) = f.waiters.register();
+    f.machine
+        .apply([
+            write_at(1, &eval_write("e1"), 0, None),
+            restore_at(2, id, Some(mine(seq))),
+            write_at(3, &eval_write("e3"), 0, None),
+        ])
+        .await
+        .unwrap();
+    let reason = f.machine.halted().expect("halted");
+    assert_eq!(received(&mut rx), Err(LogError::Halted(reason.clone())));
+    let state = f.machine.reader().snapshot();
+    assert_eq!((state.index(), f.machine.base()), (1, 0));
+    assert!(state.eval("e1").is_some() && state.eval("e3").is_none());
+    assert_eq!(f.machine.applied_state().await.unwrap().0, Some(log_id(1)));
+    reason
+}
+
+// req: FSM-2, SNAP-001 (raft restore Q4)
+#[tokio::test]
+async fn a_missing_archive_halts_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = restoring(dir.path(), &[]);
+    let id = id_of(&archive(5));
+    let reason = halts_at_the_restore(&mut f, &id).await;
+    let file = file_of(dir.path(), &id);
+    let want = format!("log entry 2: restoring {}: ", file.display());
+    assert!(reason.starts_with(&want), "{reason}");
+    assert!(reason.contains("No such file"), "{reason}");
+    // A machine that keeps no archives has none either.
+    let mut bare = open(&dir.path().join("other"));
+    let reason = halts_at_the_restore(&mut bare, &id).await;
+    assert_eq!(reason, "log entry 2: this server keeps no archives");
+}
+
+// req: FSM-2, SNAP-001 (raft restore Q4: also when what is wrong lies
+// behind the end of the gzip stream)
+#[tokio::test]
+async fn a_damaged_archive_halts_the_machine() {
+    let whole = [archive(5), vec![0; 100]].concat();
+    let id = id_of(&whole);
+    let flipped = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let longer = [whole.as_slice(), &[0]].concat();
+    let bad = [
+        flipped(0),
+        flipped(whole.len() / 3),
+        flipped(whole.len() - 1),
+        whole[..whole.len() - 1].to_vec(),
+        longer,
+    ];
+    for bytes in bad {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut f, _) = restoring(dir.path(), &[&whole]);
+        let file = file_of(dir.path(), &id);
+        std::fs::write(&file, bytes).unwrap();
+        let reason = halts_at_the_restore(&mut f, &id).await;
+        let want = format!("log entry 2: restoring {}: ", file.display());
+        assert!(reason.starts_with(&want), "{reason}");
+    }
+}
+
+// req: FSM-2, STS-3 (a restore entry that does not decode, or whose state
+// index is out of range)
+#[tokio::test]
+async fn a_restore_that_cannot_be_applied_halts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, ids) = restoring(dir.path(), &[&archive(u64::MAX)]);
+    let reason = halts_at_the_restore(&mut f, &ids[0]).await;
+    assert_eq!(reason, "log entry 2: its state index is out of range");
+    // A halted machine stays halted for its first reason.
+    f.machine
+        .apply([restore_at(3, &ids[0], None)])
+        .await
+        .unwrap();
+    assert_eq!(f.machine.halted(), Some(reason));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = restoring(dir.path(), &[]);
+    f.machine
+        .apply([at(1, unknown(RESTORE_KIND, false, None))])
+        .await
+        .unwrap();
+    let reason = f.machine.halted().unwrap();
+    assert!(reason.contains("decoding a log entry"), "{reason}");
+}
+
+// req: RFT-003, SNAP-001 (raft restore Q4: decoding takes seconds, and holds
+// neither the machine nor, on a runtime of one thread, any other task)
+#[tokio::test]
+async fn a_decoding_apply_does_not_hold_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = archive(5);
+    let (mut f, ids) = restoring(dir.path(), &[&bytes]);
+    f.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    // The archive is a pipe, which the test fills when it likes.
+    let file = file_of(dir.path(), &ids[0]);
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    let (opened, reading) = oneshot::channel();
+    let (release, waits) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        opened.send(()).unwrap();
+        let in_time = waits.recv_timeout(Duration::from_secs(10)).is_ok();
+        pipe.write_all(&bytes).unwrap();
+        in_time
+    });
+    let apply = tokio::spawn({
+        let mut machine = f.machine.clone();
+        let entries = [
+            restore_at(2, &ids[0], None),
+            write_at(3, &eval_write("e3"), 0, None),
+        ];
+        async move { machine.apply(entries).await }
+    });
+    let reads = tokio::time::timeout(Duration::from_secs(20), reading).await;
+    reads.expect("the archive is read").unwrap();
+    assert_eq!(f.machine.halted(), None);
+    let state = f.machine.reader().snapshot();
+    assert_eq!(state.index(), 1, "the old state answers");
+    assert_eq!(f.machine.applied_state().await.unwrap().0, Some(log_id(1)));
+    release.send(()).unwrap();
+    assert!(writer.join().unwrap(), "the machine was held");
+    apply.await.unwrap().unwrap();
+    let state = f.machine.reader().snapshot();
+    assert!(state.node("restored").is_some() && state.eval("e3").is_some());
+    assert_eq!(state.index(), 7);
 }
 
 // req: STS-3 (a server that installs a snapshot is at the index of one that
@@ -793,20 +975,12 @@ async fn a_local_restore_lands_above_the_state_and_moves_base() {
 #[tokio::test]
 async fn an_installed_server_matches_one_that_applied() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut first = open(a.path()).machine;
-    first
-        .apply([write_at(1, &eval_write("e1"), 0, None)])
-        .await
-        .unwrap();
+    let (f, ids) = restoring(a.path(), &[&archive(10)]);
+    let mut first = f.machine;
     // A restore moves base, which the snapshot carries.
-    let decoded = {
-        let mut bin = Vec::new();
-        first.reader().snapshot().write_snapshot(&mut bin).unwrap();
-        StateStore::decode_snapshot(&bin).unwrap()
-    };
-    first.install_restore(decoded, 10).unwrap();
     first
         .apply([
+            restore_at(1, &ids[0], None),
             write_at(2, &eval_write("e2"), 0, None),
             at(3, EntryPayload::Blank),
             write_at(4, &refused_variable(), 0, None),
@@ -849,20 +1023,11 @@ async fn a_halted_machine_snapshots_its_frozen_state() {
         .await
         .unwrap();
     let before = snapshot_of(&mut f.machine).await;
-    // A restore moves base without a new entry: the pair at the same last
-    // applied ID is no longer the state.
-    let decoded = {
-        let mut bin = Vec::new();
-        f.machine
-            .reader()
-            .snapshot()
-            .write_snapshot(&mut bin)
-            .unwrap();
-        StateStore::decode_snapshot(&bin).unwrap()
-    };
-    f.machine.install_restore(decoded, 5).unwrap();
     f.machine
-        .apply([at(2, unknown(200, false, None))])
+        .apply([
+            write_at(2, &eval_write("e2"), 0, None),
+            at(3, unknown(200, false, None)),
+        ])
         .await
         .unwrap();
     let reason = f.machine.halted().unwrap();
@@ -870,25 +1035,25 @@ async fn a_halted_machine_snapshots_its_frozen_state() {
 
     let frozen = snapshot_of(&mut f.machine).await;
     assert_ne!(frozen.meta.snapshot_id, before.meta.snapshot_id);
-    assert_eq!(frozen.meta.last_log_id, Some(log_id(1)));
+    assert_eq!(frozen.meta.last_log_id, Some(log_id(2)));
     let again = snapshot_of(&mut f.machine).await;
     assert_eq!(again.meta, frozen.meta);
     assert_eq!(again.snapshot.get_ref(), frozen.snapshot.get_ref());
     assert_eq!(dir_files(dir.path()).len(), 4);
-    assert_eq!((state_bytes(&f.machine), state_index(&f)), (bytes, 6));
+    assert_eq!((state_bytes(&f.machine), state_index(&f)), (bytes, 2));
     assert_eq!(f.machine.halted(), Some(reason.clone()));
     let halts = f.machine.halts();
     assert_eq!(*halts.borrow(), Some(reason.clone()));
 
     // The install clears the halt and keeps its reason.
     assert_eq!(f.machine.cleared_halt(), None);
-    let (meta, data) = sent_snapshot(7, 3, "4-2-1");
+    let (meta, data) = sent_snapshot(7, 4, "3-2-1");
     f.machine.install_snapshot(&meta, data).await.unwrap();
     assert_eq!(f.machine.halted(), None);
     assert_eq!(*halts.borrow(), None);
     assert_eq!(f.machine.cleared_halt(), Some(reason));
     f.machine
-        .apply([write_at(4, &eval_write("e4"), 0, None)])
+        .apply([write_at(5, &eval_write("e5"), 0, None)])
         .await
         .unwrap();
     assert_eq!(state_index(&f), 8);

@@ -27,7 +27,8 @@ use kiyome_raft::openraft::{
     ServerState, StorageError, StoredMembership, Vote,
 };
 use kiyome_testkit::FakeClock;
-use ronin_fsm::Limits;
+use ronin_fsm::archive::ArchiveError;
+use ronin_fsm::{ArchiveStateError, Limits};
 use ronin_rpc::{GROUP_LEN, RpcConnector};
 use ronin_server::commit::{Applied, CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
@@ -423,23 +424,29 @@ async fn a_restored_state_survives_a_restart() {
     assert!(next > restored);
 }
 
-// req: SNAP-001 (a restore whose snapshot cannot be kept says so)
+// req: SNAP-001 (a restore whose archive cannot be kept says so)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restore_that_cannot_be_kept_fails() {
     let dir = tempfile::tempdir().unwrap();
     let s = single(dir.path()).await;
-    let snapshots = dir.path().join("server/snapshots");
-    std::fs::remove_dir_all(&snapshots).unwrap();
-    std::fs::write(&snapshots, b"x").unwrap();
+    let restores = dir.path().join("server/restores");
+    std::fs::remove_dir_all(&restores).unwrap();
+    std::fs::write(&restores, b"x").unwrap();
+    let index = s.index();
     let failed = s
         .log
         .restore(Box::new(std::io::Cursor::new(captured())))
         .await;
     assert!(
-        matches!(&failed, Err(RestoreError::Log(LogError::Commit(CommitError::Failed(r))))
-            if r.starts_with("keeping the restored state")),
+        matches!(
+            &failed,
+            Err(RestoreError::Archive(ArchiveStateError::Archive(
+                ArchiveError::Io(_)
+            )))
+        ),
         "{failed:?}"
     );
+    assert_eq!(s.index(), index);
 }
 
 // req: SNAP-001 (Q5: a restore needs this server alone for now, a learner

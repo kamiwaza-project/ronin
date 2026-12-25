@@ -42,6 +42,10 @@
 //! Kind [`GROUP_KIND`], 37, is no [`Write`]: its payload is the 16 bytes of
 //! a Raft group ID the leader of a group without one proposes (raft safety
 //! plan Q1). It carries `ignore_unknown`, and [`decode`] does not know it.
+//!
+//! Kind [`RESTORE_KIND`], 39, is no [`Write`] either: its payload is the
+//! msgpack [`ArchiveId`] of the snapshot archive that replaces the state
+//! (raft restore plan Q2). A server that does not know it halts.
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +53,18 @@ use crate::commit::Write;
 
 /// The kind of the entry that names the Raft group (module docs).
 pub const GROUP_KIND: u8 = 37;
+
+/// The kind of the entry that restores a snapshot archive (module docs).
+pub const RESTORE_KIND: u8 = 39;
+
+/// A snapshot archive by its content: the bytes as they were sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ArchiveId {
+    /// The SHA-256 of all its bytes.
+    pub sha256: [u8; 32],
+    /// How many bytes it has.
+    pub size: u64,
+}
 
 /// One Raft log entry: a write, with what every server applies it with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +79,8 @@ pub struct Entry {
     pub now: i64,
     /// Who proposed the write, so that server answers its writer.
     pub proposer: Option<Proposal>,
-    /// The [`Write`], msgpack.
+    /// The [`Write`], msgpack; of the kinds that are none, see the module
+    /// docs.
     #[serde(with = "ronin_rpc::raw")]
     pub payload: Vec<u8>,
 }

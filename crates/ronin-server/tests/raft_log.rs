@@ -9,15 +9,17 @@
     clippy::indexing_slicing
 )] // test-only
 
-use std::path::PathBuf;
+use std::io::{Cursor, Write as _};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexMap;
 use kiyome_core::Supervisor;
 use kiyome_raft::log_store::RedbLogStore;
-use kiyome_raft::openraft::storage::RaftLogStorage;
-use kiyome_raft::openraft::{ServerState, Vote};
+use kiyome_raft::openraft::storage::{RaftLogReader, RaftLogStorage};
+use kiyome_raft::openraft::{EntryPayload, ServerState, Vote};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::Limits;
 use ronin_server::applier::PlanResult;
@@ -27,17 +29,21 @@ use ronin_server::eval_writes::EvalWrites;
 use ronin_server::log::{Log, LogError};
 use ronin_server::plan_request::PlanRequest;
 use ronin_server::raft::log::{LEADER_WAIT, MAX_ENTRY};
-use ronin_server::raft::{Entry, OpenError, RaftLog, RaftLogConfig, TypeConfig};
+use ronin_server::raft::{
+    ArchiveId, Entry, OpenError, RESTORE_KIND, RaftLog, RaftLogConfig, TypeConfig,
+};
 use ronin_server::scheduler::{PlanSink, SchedulerProcessor};
 use ronin_server::snapshot::RestoreError;
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
     Leader, LeaderHandle, ProcessError, Refused, WorkerConfig, WorkerDeps, WorkerPool,
 };
+use ronin_state::Table;
 use ronin_structs::{
     DriverInfo, Evaluation, Job, Node, NodeCpuResources, NodeDiskResources, NodeMemoryResources,
     NodeResources, PeriodicConfig, Resources, Task, TaskGroup,
 };
+use sha2::Digest as _;
 use tokio_util::sync::CancellationToken;
 
 mod support;
@@ -290,6 +296,7 @@ async fn a_snapshot_without_its_log_is_refused() {
         .restore(Box::new(std::io::Cursor::new(captured())))
         .await
         .unwrap();
+    take_snapshot(&s).await;
     let bytes = s.bytes();
     s.stop().await;
     let db = dir.path().join("server/raft.db");
@@ -938,6 +945,8 @@ async fn a_storage_error_halts_the_log_with_its_cause() {
     );
 }
 
+// --- Restores (raft restore plan Q2 to Q4) ---
+
 /// Has `s` take a snapshot of all it applied, and waits until it is stored.
 async fn take_snapshot(s: &Server) {
     let last = s.raft().metrics().borrow().last_log_index.unwrap();
@@ -950,4 +959,250 @@ async fn take_snapshot(s: &Server) {
         )
         .await
         .unwrap();
+}
+
+/// The log store of the stopped server over `dir`.
+async fn log_store(dir: &Path) -> RedbLogStore<TypeConfig> {
+    let path = dir.join("server/raft.db");
+    once_closed(|| std::future::ready(RedbLogStore::open(&path))).await
+}
+
+/// The names in the directory of the restored archives of the server over
+/// `dir`.
+fn restores(dir: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(dir.join("server/restores")).unwrap();
+    let mut names: Vec<_> = files
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The name an archive of `bytes` is kept under.
+fn name_of(bytes: &[u8]) -> String {
+    let sha256 = sha2::Sha256::digest(bytes);
+    let hex = sha256
+        .iter()
+        .fold(String::new(), |hex, b| format!("{hex}{b:02x}"));
+    format!("{hex}.snap")
+}
+
+// req: SNAP-001, RFT-003 (raft restore Q2, Q3: a restore is an entry that
+// names the archive, which is kept as it was sent)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_is_a_log_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    s.log.write(eval_write("before")).await.unwrap();
+    // What follows the gzip stream belongs to it.
+    let sent = [captured(), b"more".to_vec()].concat();
+    let restored = s.log.restore(Box::new(Cursor::new(sent.clone()))).await;
+    let index = restored.unwrap();
+    assert_eq!(index, 47);
+    let state = s.log.reader().snapshot();
+    assert!(state.eval("before").is_none(), "the archive's state");
+    assert_eq!(state.table_index(Table::Jobs), 44);
+    let follows = state.autopilot_config().unwrap().create_index;
+    assert_eq!(follows, index + 1);
+    assert_eq!(restores(dir.path()), [name_of(&sent)]);
+    let file = dir.path().join("server/restores").join(name_of(&sent));
+    assert_eq!(std::fs::read(file).unwrap(), sent);
+    assert!(
+        !dir.path()
+            .join("server/snapshots")
+            .read_dir()
+            .unwrap()
+            .any(|_| true)
+    );
+
+    s.stop().await;
+    let entries = log_store(dir.path()).await.try_get_log_entries(..).await;
+    let entries: Vec<_> = entries
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EntryPayload::Normal(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let kinds: Vec<_> = entries.iter().map(|e| e.kind).collect();
+    // Deployment writes, the restore, the autopilot configuration.
+    assert_eq!(kinds, [10, RESTORE_KIND, 17]);
+    assert!(!entries[1].ignore_unknown);
+    let id: ArchiveId = kiyome_codec::from_slice(&entries[1].payload).unwrap();
+    assert_eq!(id.size, u64::try_from(sent.len()).unwrap());
+    assert_eq!(id.sha256[..], sha2::Sha256::digest(&sent)[..]);
+}
+
+// req: SNAP-001, RFT-003 (raft restore, Review Focus: the entry is in the log
+// when the server stops, and applied only after its start)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_not_applied_yet_is_applied_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    s.log.write(eval_write("before")).await.unwrap();
+    // It starts from here, before the restore.
+    take_snapshot(&s).await;
+    s.log
+        .restore(Box::new(Cursor::new(captured())))
+        .await
+        .unwrap();
+    s.log.write(eval_write("after")).await.unwrap();
+    let ran_on = (s.index(), s.bytes());
+    s.stop().await;
+    // It does not know either that the entries are committed.
+    let mut store = log_store(dir.path()).await;
+    store.save_committed(None).await.unwrap();
+    drop(store);
+    s.reopen().await;
+    tokio::time::timeout(WAIT, s.leadership.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((s.index(), s.bytes() == ran_on.1), (ran_on.0, true));
+    assert_eq!(s.log.reader().snapshot().table_index(Table::Jobs), 44);
+}
+
+// req: SNAP-001 (raft restore Q3: what no entry names goes when the log
+// opens, and only then)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn opening_the_log_deletes_unnamed_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    // No entry stays in the log once a snapshot covers it.
+    let mut s = Server::start(1, dir.path(), (1000, 0)).await;
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "the single server leads")
+        .await
+        .unwrap();
+    s.log
+        .restore(Box::new(Cursor::new(captured())))
+        .await
+        .unwrap();
+    let kept = name_of(&captured());
+    let server = dir.path().join("server/restores");
+    let strays = [name_of(b"other"), "x.tmp".to_owned()];
+    for stray in &strays {
+        std::fs::write(server.join(stray), b"x").unwrap();
+    }
+    std::fs::write(server.join("operator.txt"), b"x").unwrap();
+    let bytes = s.bytes();
+    s.reopen().await;
+    assert_eq!(restores(dir.path()), [&kept, "operator.txt"]);
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "it leads again")
+        .await
+        .unwrap();
+
+    let last = s.raft().metrics().borrow().last_log_index.unwrap();
+    take_snapshot(&s).await;
+    s.raft()
+        .wait(Some(WAIT))
+        .metrics(|m| m.purged.is_some_and(|p| p.index >= last), "a purge")
+        .await
+        .unwrap();
+    assert_eq!(restores(dir.path()), [&kept, "operator.txt"]);
+    s.reopen().await;
+    assert_eq!(restores(dir.path()), ["operator.txt"]);
+    assert_eq!(s.bytes(), bytes);
+}
+
+// req: SNAP-001 (the recorded `restore-*` errors of `snapshot.toml`, whose
+// texts ronin-http makes from these)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bad_archive_leaves_no_file_and_no_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    s.log.write(eval_write("e1")).await.unwrap();
+    let last = || s.raft().metrics().borrow().last_log_index;
+    let before = (last(), s.index());
+    let file = |name: &str| {
+        let files = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/api/files/");
+        std::fs::read(format!("{files}{name}")).unwrap()
+    };
+    for (bad, why) in [
+        (Vec::new(), "snapshot archive: gzip: "),
+        (b"garbage".to_vec(), "snapshot archive: gzip: "),
+        (
+            b"this is not a snapshot archive, only text".to_vec(),
+            "snapshot archive: gzip: ",
+        ),
+        (file("not-tar.gz"), "snapshot archive: tar: "),
+        (
+            file("bad-sum.snap"),
+            "snapshot state.bin does not match its SHA-256 checksum",
+        ),
+        (file("no-sums.snap"), "snapshot archive has no SHA256SUMS"),
+    ] {
+        let refused = s.log.restore(Box::new(Cursor::new(bad))).await.unwrap_err();
+        assert!(matches!(refused, RestoreError::Archive(_)), "{refused:?}");
+        assert!(refused.to_string().starts_with(why), "{refused}");
+        assert_eq!((last(), s.index()), before, "{why}");
+        assert_eq!(restores(dir.path()), [""; 0], "{why}");
+    }
+    assert!(s.log.reader().snapshot().eval("e1").is_some());
+    // The next one is restored.
+    let good = s.log.restore(Box::new(Cursor::new(captured()))).await;
+    assert_eq!(good.unwrap(), 47);
+}
+
+// req: RFT-002, SNAP-001 (raft restore Q7: neither a write nor the leader's
+// outbox waits while an archive arrives or is decoded)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_go_on_while_an_archive_arrives() {
+    let l = leading().await;
+    let (mut upload, archive) = UnixStream::pair().unwrap();
+    let restore = tokio::spawn({
+        let log = Arc::clone(&l.s.log);
+        async move { log.restore(Box::new(archive)).await }
+    });
+    let sent = captured();
+    upload.write_all(&sent[..sent.len() / 2]).unwrap();
+    let restores = l.s.dir.join("server/restores");
+    until("the archive arrives", || {
+        restores.read_dir().unwrap().next().is_some()
+    })
+    .await;
+    let write = tokio::time::timeout(WAIT, l.s.log.write(eval_write("e1"))).await;
+    write.expect("no wait").unwrap();
+    l.s.handle.with(|l| {
+        l.requeue_deployment_writes(DeploymentWrites {
+            evals: vec![Arc::new(eval("o1"))],
+            ..Default::default()
+        });
+    });
+    let reader = l.s.log.reader();
+    until("the outbox is written", || {
+        reader.snapshot().eval("o1").is_some()
+    })
+    .await;
+    assert!(!restore.is_finished());
+    upload.write_all(&sent[sent.len() / 2..]).unwrap();
+    drop(upload);
+    restore.await.unwrap().unwrap();
+    assert!(reader.snapshot().eval("o1").is_none());
+    l.sup.shutdown(&*l.s.clock, WAIT).await.unwrap();
+    assert_eq!(l.outbox.await.unwrap(), Ok(()));
+}
+
+// req: SNAP-001, RFT-002 (a caller that goes away stops no restore halfway:
+// the writes that follow it are there)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_outlives_its_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let (mut upload, archive) = UnixStream::pair().unwrap();
+    let restore = s.log.restore(Box::new(archive));
+    let started = tokio::time::timeout(Duration::from_millis(10), restore).await;
+    assert!(started.is_err(), "it waits for the archive");
+    upload.write_all(&captured()).unwrap();
+    drop(upload);
+    let reader = s.log.reader();
+    until("the restore and what follows it", || {
+        reader.snapshot().index() == 48
+    })
+    .await;
+    let state = reader.snapshot();
+    assert_eq!(state.autopilot_config().unwrap().create_index, 48);
 }
