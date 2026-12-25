@@ -50,7 +50,7 @@ use crate::snapshot::RestoreError;
 
 /// A decoded archive.
 #[derive(Debug)]
-struct Staged {
+pub(crate) struct Staged {
     id: ArchiveId,
     /// The index of the log's entry it was taken for, if there was one.
     entry: Option<u64>,
@@ -182,7 +182,7 @@ impl Archives {
         want: Option<(&ArchiveId, Option<u64>)>,
     ) -> Result<ArchiveId, RestoreError> {
         // At most one state beside the one in use.
-        self.unstage();
+        drop(self.unstage());
         let tmp = self.dir.join(format!("{}.tmp", Uuid::new_v4().simple()));
         let held = self.receive(archive, want, &tmp);
         if held.is_err() {
@@ -287,19 +287,20 @@ impl Archives {
         Ok((archive.meta.index, decode(&archive)?))
     }
 
-    /// Drops the staged state; its file stays.
-    pub(crate) fn unstage(&self) {
-        lock(&self.staging).held = None;
+    /// Takes the staged state away, for the caller to drop; its file stays.
+    pub(crate) fn unstage(&self) -> Option<Staged> {
+        lock(&self.staging).held.take()
     }
 
-    /// Notes that the log is applied up to its entry `index`, and drops a
-    /// state staged for an entry up to there: a snapshot covered it, or
-    /// another leader's entry took its place.
-    pub(crate) fn applied(&self, index: u64) {
+    /// Notes that the log is applied up to its entry `index`, and takes a
+    /// state staged for an entry up to there away, for the caller to drop: a
+    /// snapshot covered it, or another leader's entry took its place.
+    #[must_use]
+    pub(crate) fn applied(&self, index: u64) -> Option<Staged> {
         let mut staging = lock(&self.staging);
         staging.applied = Some(index);
         let past = |s: &mut Staged| s.entry.is_some_and(|entry| entry <= index);
-        drop(staging.held.take_if(past));
+        staging.held.take_if(past)
     }
 }
 
@@ -708,9 +709,9 @@ mod tests {
         let staged = || lock(&archives.staging).held.is_some();
         fetch(Some(7));
         assert!(staged());
-        archives.applied(6);
+        assert!(archives.applied(6).is_none());
         assert!(staged());
-        archives.applied(7);
+        assert!(archives.applied(7).is_some());
         assert!(!staged());
         fetch(Some(7));
         assert!(!staged(), "applied while it arrived");
@@ -718,7 +719,7 @@ mod tests {
         assert!(staged());
         // One that no entry names yet.
         fetch(None);
-        archives.applied(8);
+        assert!(archives.applied(8).is_none());
         assert!(staged());
     }
 
@@ -831,7 +832,7 @@ mod tests {
         assert!(archives.take(&two).is_err());
 
         let two = hold(2).unwrap();
-        archives.unstage();
+        assert!(archives.unstage().is_some());
         assert_eq!(archives.take(&two).unwrap().0, 2);
         // One that is refused leaves no older state behind.
         let two = hold(2).unwrap();

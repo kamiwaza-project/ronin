@@ -1016,7 +1016,7 @@ impl RaftLog {
         let _turn = self.restoring.lock().await;
         let restored = self.propose_restore(&id).await;
         // Applied, it is taken already; otherwise it only takes memory.
-        self.pulls.archives.unstage();
+        drop(self.pulls.archives.unstage());
         let (index, _) = restored?;
         for write in missing_after_restore(&self.machine.reader().snapshot()) {
             // The restore stands without them.

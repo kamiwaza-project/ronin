@@ -620,12 +620,15 @@ impl Machine {
             inner.cleared = Some(reason);
         }
         self.publish_halt(&inner);
-        // Its entry may be covered, and is never applied then.
+        let n = next_snapshot(&mut inner);
+        drop(inner);
+        // Its entry may be covered, and is never applied then. Not under the
+        // machine's lock: freeing a state takes long.
         if let Some(archives) = &self.archives {
-            archives.unstage();
-            archives.applied(log);
+            drop(archives.unstage());
+            drop(archives.applied(log));
         }
-        Ok(next_snapshot(&mut inner))
+        Ok(n)
     }
 
     /// Writes the snapshot pair `n`, then removes all but the newest pairs.
@@ -831,13 +834,16 @@ impl RaftStateMachine<TypeConfig> for Machine {
                 }
                 _ => None,
             };
-            // Per entry: decoding a restore must not hold it.
-            let mut inner = lock(&self.inner);
             let index = entry.log_id.index;
-            self.apply_one(&mut inner, entry, restored);
-            self.publish_halt(&inner);
+            {
+                // Per entry: decoding a restore must not hold it.
+                let mut inner = lock(&self.inner);
+                self.apply_one(&mut inner, entry, restored);
+                self.publish_halt(&inner);
+            }
+            // Nor freeing the state of one that is not applied.
             if let Some(archives) = &self.archives {
-                archives.applied(index);
+                drop(archives.applied(index));
             }
             applied.push(());
         }

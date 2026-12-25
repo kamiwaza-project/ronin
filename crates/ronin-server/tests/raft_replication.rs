@@ -1253,11 +1253,12 @@ async fn the_listener_takes_the_largest_frame() {
         leader_commit: Some(log_id(1)),
     };
     let max = usize::try_from(MAX_FRAME).unwrap();
-    let around = Envelope {
-        target: 2,
-        request: Request::Append(request(max / 2)),
+    let framed = |len| {
+        let request = Request::Append(request(len));
+        frame_len(&Envelope { target: 2, request }).unwrap()
     };
-    let around = frame_len(&around).unwrap() - max / 2;
+    let around = framed(max / 2) - max / 2;
+    assert_eq!(framed(max - around), max);
     let first = AppendEntriesRequest {
         prev_log_id: None,
         entries: vec![first_entry()],
