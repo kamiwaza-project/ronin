@@ -37,7 +37,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
   - The answer waits 100 ms, because openraft sends the rest again at once.
   - **A new server** may not find the leader in the membership it has read so far: the leader can have joined, or changed its address, after the restore. So before the leader adds a learner, it stages every archive its log still names on it (`Ronin.Stage`). While that runs the server is not added; the reconcile asks again with its next tick and joins the pull already running.
   - Every tenth held request is left unanswered. Otherwise the exchange is always in flight, the leader never purges (tried), and a server that can never take the archive would block the purge for ever.
-- **Q6. The methods** (`Ronin.*`, internal, ADR-0017). Each names the server and the group it is for, checked like `Ronin.Http`, except that `Ronin.Archive` is answered by any member.
+- **Q6. The methods** (`Ronin.*`, internal, ADR-0017). Each names the server and the group it is for, checked like `Ronin.Http`, except `Ronin.Archive`: any member answers it, so it names only the group.
   - `Ronin.Archive { sha256, offset }`: up to 4 MiB of the file from `offset`.
   - `Ronin.Stage { archive, from }`: pull the archive from the address `from`, verify and decode it, store it, then answer.
   - `Ronin.Restore { archive, from }`: for the leader, from a follower that took the upload.
@@ -100,7 +100,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 
 **Interfaces:**
 - Consumes: `Archives` of Task 1.
-- Produces: `METHOD_ARCHIVE = "Ronin.Archive"`, `ArchiveRequest { node: u64, group: Option<[u8; GROUP_LEN]>, sha256: [u8; 32], offset: u64 }`; `METHOD_STAGE = "Ronin.Stage"`, `StageRequest { node, group, archive: ArchiveId, from: String }`; `RaftLog::stage(&self, id: ArchiveId, node: u64, addr: &str) -> Result<(), StageError>`, where `StageError` tells an unknown method apart; `RaftLog::named_archives(&self) -> Vec<ArchiveId>`; `RaftLog::archive_part(&self, &ArchiveRequest) -> Result<Vec<u8>, String>`; `RaftLog::pull(&self, id: ArchiveId, from: &str) -> Result<(), String>`, which joins a pull of the same archive already running. The pool for these calls lives in `RaftLog`.
+- Produces: `METHOD_ARCHIVE = "Ronin.Archive"`, `ArchiveRequest { group: Option<[u8; GROUP_LEN]>, sha256: [u8; 32], offset: u64 }`; `METHOD_STAGE = "Ronin.Stage"`, `StageRequest { node, group, archive: ArchiveId, from: String }`; `RaftLog::stage(&self, id: ArchiveId, node: u64, addr: &str) -> Result<(), StageError>`, where `StageError` tells an unknown method apart; `RaftLog::named_archives(&self) -> Vec<ArchiveId>`; `RaftLog::archive_part(&self, &ArchiveRequest) -> Result<Vec<u8>, String>`; `RaftLog::pull(&self, id: ArchiveId, from: &str) -> Result<(), String>`, which joins a pull of the same archive already running. The pool for these calls lives in `RaftLog`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `the_entry_is_taken_only_with_its_archive`: three servers, both followers without the archive and unable to pull: not committed for 5 s, longer than any election wait; term and leader unchanged; the entries before it are there. One follower gets the archive: committed within 1 s.
