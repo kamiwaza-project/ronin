@@ -18,9 +18,9 @@ use crate::VariableMetadata;
 use crate::duration::{format_go, parse_go};
 
 /// A stored variable. The derived `Deserialize` reads what `Serialize`
-/// writes.
+/// writes, and refuses a field of a later build, which it would lose.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
+#[serde(rename_all = "PascalCase", default, deny_unknown_fields)]
 pub struct Variable {
     /// Its namespace.
     pub namespace: String,
@@ -41,8 +41,9 @@ pub struct Variable {
 }
 
 /// A lock on a variable. The derived `Deserialize` reads what `Serialize`
-/// writes.
+/// writes, as [`Variable`]'s does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VariableLock {
     /// The lock's ID: the holder names it to renew or release.
     #[serde(rename = "ID")]

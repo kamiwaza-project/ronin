@@ -87,6 +87,19 @@ pub enum SnapshotError {
         #[source]
         source: kiyome_codec::Error,
     },
+    /// A record follows ronin's own (type 255), which ends a Raft snapshot;
+    /// a second one does too.
+    #[error(
+        "snapshot record {record} (type {kind}) at byte {offset}: it follows the record that ends a Raft snapshot"
+    )]
+    AfterLast {
+        /// Position of the record, from 0.
+        record: usize,
+        /// The record type byte.
+        kind: u8,
+        /// Byte offset of the record type in `state.bin`.
+        offset: usize,
+    },
     /// `state.bin` decodes into more elements than its budget
     /// ([`MAX_RESTORE_ELEMENTS`] for a restore).
     #[error("snapshot exceeds {limit} decoded elements")]
@@ -112,9 +125,9 @@ pub enum SnapshotError {
 
 /// What a log entry can change and an operator's save does not hold: the last
 /// record of a Raft snapshot. Later builds read it, so a new field needs a
-/// default.
+/// default; a build without that field refuses it, as it would lose it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct RaftPart {
     pub(crate) autopilot_config: Option<Arc<AutopilotConfig>>,
     pub(crate) variables: Vec<Arc<Variable>>,
@@ -153,6 +166,8 @@ pub(crate) struct Records<'a> {
     input: &'a [u8],
     offset: usize,
     record: usize,
+    /// [`Record::RaftPart`] was read: nothing may follow it.
+    ended: bool,
     budget: Budget,
 }
 
@@ -165,6 +180,7 @@ impl<'a> Records<'a> {
             input,
             offset: used,
             record: 0,
+            ended: false,
             budget,
         })
     }
@@ -211,9 +227,20 @@ impl Iterator for Records<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let rest = self.input.get(self.offset..).unwrap_or_default();
         let (&kind, body) = rest.split_first()?;
+        if self.ended {
+            let err = SnapshotError::AfterLast {
+                record: self.record,
+                kind,
+                offset: self.offset,
+            };
+            // Stop after the first error.
+            self.offset = self.input.len();
+            return Some(Err(err));
+        }
         let item = match Self::decode(kind, body, &mut self.budget) {
             Ok((rec, used)) => {
                 self.offset += 1 + used;
+                self.ended = matches!(rec, Record::RaftPart(_));
                 Ok(rec)
             }
             Err(source) => {
@@ -286,12 +313,40 @@ pub(crate) fn write_raft<W: Write>(state: &State, out: &mut W) -> Result<(), Sna
 /// Writes `state` as `state.bin` (SNAP-002), for
 /// [`StateExt::write_snapshot`](crate::StateExt::write_snapshot).
 pub(crate) fn write<W: Write>(state: &State, out: &mut W) -> Result<(), SnapshotError> {
+    // Every field by name: a new one does not compile until it is written
+    // here or in `write_raft`, or is known to follow from the others.
+    let Data {
+        other_table_index,
+        opaque,
+        nodes,
+        jobs,
+        job_versions,
+        job_summaries,
+        job_submissions,
+        evals,
+        allocs,
+        deployments,
+        namespaces,
+        node_pools,
+        scheduler_config,
+        // Only a Raft snapshot has them (`write_raft`).
+        variables: _,
+        autopilot_config: _,
+        // Built from the objects by a restore.
+        nodes_by_pool: _,
+        jobs_by_parent: _,
+        evals_by_job: _,
+        allocs_by_node: _,
+        allocs_by_job: _,
+        allocs_by_eval: _,
+        allocs_by_deployment: _,
+        deployments_by_job: _,
+    } = &**state;
     out.write_all(&[HEADER])?;
 
     let mut index = table_index(state, &Table::ALL);
     index.extend(
-        state
-            .other_table_index
+        other_table_index
             .iter()
             .map(|(key, &value)| SnapshotIndexEntry {
                 key: key.clone(),
@@ -301,22 +356,22 @@ pub(crate) fn write<W: Write>(state: &State, out: &mut W) -> Result<(), Snapshot
     index.sort_by(|a, b| a.key.cmp(&b.key));
     index.iter().try_for_each(|e| record(out, kind::INDEX, e))?;
 
-    records(out, kind::NODE, state.nodes.values())?;
-    records(out, kind::NODE_POOL, state.node_pools.values())?;
-    records(out, kind::JOB, state.jobs.values())?;
-    records(out, kind::EVAL, state.evals.values())?;
-    records(out, kind::ALLOC, state.allocs.values())?;
-    records(out, kind::JOB_SUMMARY, state.job_summaries.values())?;
-    records(out, kind::JOB_VERSION, state.job_versions.values())?;
-    records(out, kind::DEPLOYMENT, state.deployments.values())?;
-    records(out, kind::NAMESPACE, state.namespaces.values())?;
-    records(out, kind::SCHEDULER_CONFIG, state.scheduler_config.iter())?;
-    for (kind, raw) in &state.opaque {
+    records(out, kind::NODE, nodes.values())?;
+    records(out, kind::NODE_POOL, node_pools.values())?;
+    records(out, kind::JOB, jobs.values())?;
+    records(out, kind::EVAL, evals.values())?;
+    records(out, kind::ALLOC, allocs.values())?;
+    records(out, kind::JOB_SUMMARY, job_summaries.values())?;
+    records(out, kind::JOB_VERSION, job_versions.values())?;
+    records(out, kind::DEPLOYMENT, deployments.values())?;
+    records(out, kind::NAMESPACE, namespaces.values())?;
+    records(out, kind::SCHEDULER_CONFIG, scheduler_config.iter())?;
+    for (kind, raw) in opaque {
         out.write_all(&[*kind])?;
         out.write_all(raw)?;
     }
     // Last, as in the 2.0.7 capture (after record 30).
-    records(out, kind::JOB_SUBMISSION, state.job_submissions.values())?;
+    records(out, kind::JOB_SUBMISSION, job_submissions.values())?;
     Ok(())
 }
 

@@ -100,6 +100,32 @@ mod tests {
         assert_eq!(Table::from_name("csi_plugins"), None);
     }
 
+    // req: FSM-3 (raft restore Task 6: a table in neither list would lose its
+    // index in every snapshot)
+    #[test]
+    fn every_table_is_saved_or_known_not_to_be() {
+        // The next table in declaration order: a new one does not compile
+        // until it is here.
+        let next = |t| match t {
+            Table::Nodes => Some(Table::Jobs),
+            Table::Jobs => Some(Table::JobVersion),
+            Table::JobVersion => Some(Table::JobSummary),
+            Table::JobSummary => Some(Table::Evals),
+            Table::Evals => Some(Table::Allocs),
+            Table::Allocs => Some(Table::Deployment),
+            Table::Deployment => Some(Table::Namespaces),
+            Table::Namespaces => Some(Table::NodePools),
+            Table::NodePools => Some(Table::SchedulerConfig),
+            Table::SchedulerConfig => Some(Table::Variables),
+            Table::Variables => Some(Table::JobSubmission),
+            Table::JobSubmission => None,
+        };
+        let every: Vec<_> = std::iter::successors(Some(Table::Nodes), |&t| next(t)).collect();
+        let mut listed = [Table::ALL.as_slice(), &Table::UNSAVED].concat();
+        listed.sort_unstable();
+        assert_eq!(listed, every);
+    }
+
     /// Variables are not in snapshots yet (plan Q85): a snapshot's
     /// `variables` index record stays among the unmodelled ones.
     #[test]

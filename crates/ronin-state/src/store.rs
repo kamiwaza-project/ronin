@@ -173,9 +173,8 @@ impl StateStore {
     /// [`StateStore::decode_snapshot`], then [`StateStore::install`].
     ///
     /// # Errors
-    /// [`SnapshotError::ZeroIndex`] for index 0; [`SnapshotError::Header`] or
-    /// [`SnapshotError::Record`] for malformed input. On error the store is
-    /// unchanged.
+    /// [`SnapshotError::ZeroIndex`] for index 0; else as
+    /// [`StateStore::decode_snapshot`]. On error the store is unchanged.
     pub fn restore(&mut self, index: u64, state_bin: &[u8]) -> Result<Snapshot, SnapshotError> {
         self.install(index, Self::decode_snapshot(state_bin)?)
     }
@@ -189,7 +188,8 @@ impl StateStore {
     ///
     /// # Errors
     /// [`SnapshotError::Header`] or [`SnapshotError::Record`] for malformed
-    /// input; [`SnapshotError::TooManyRecords`] for more records than its
+    /// input; [`SnapshotError::AfterLast`] for a record after the one that
+    /// ends a Raft snapshot; [`SnapshotError::TooManyRecords`] for more records than its
     /// length allows (restore hardening R2); [`SnapshotError::Budget`] for
     /// more than [`MAX_RESTORE_ELEMENTS`] decoded elements.
     pub fn decode_snapshot(state_bin: &[u8]) -> Result<Decoded, SnapshotError> {

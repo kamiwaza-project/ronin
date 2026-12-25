@@ -13,9 +13,10 @@ use crate::duration::{format_go_signed, parse_go_signed};
 
 /// How the servers' autopilot runs. Durations are signed nanoseconds; JSON
 /// writes them as Go durations (`200ms`).
-/// The derived `Deserialize` reads what `Serialize` writes.
+/// The derived `Deserialize` reads what `Serialize` writes, and refuses a field
+/// of a later build, which it would lose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the recorded configuration has four independent switches"

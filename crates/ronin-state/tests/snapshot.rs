@@ -489,6 +489,77 @@ fn a_raft_snapshot_has_what_a_save_lacks() {
     assert_eq!(again, save);
 }
 
+// req: FSM-3, SNAP-001 (raft restore Task 6: ronin's own record is read
+// strictly. A field of a later build would be lost without a word, and two
+// records would hide one of them)
+#[test]
+fn a_damaged_raft_record_is_refused() {
+    use serde_json::json;
+    let mut save = vec![0x80];
+    rec(&mut save, 0, &node("n1"));
+    let decode = |records: &[(u8, serde_json::Value)]| {
+        let mut bin = save.clone();
+        let mut last = 0;
+        for (kind, value) in records {
+            last = bin.len();
+            rec(&mut bin, *kind, value);
+        }
+        (
+            StateStore::decode_snapshot(&bin).map(|d| d.is_whole()),
+            last,
+        )
+    };
+    let config = serde_json::to_value(ronin_structs::autopilot::AutopilotConfig::default());
+    let config = config.unwrap();
+    let mut later = config.clone();
+    later["Later"] = json!(1);
+    let lock = json!({"ID": "l", "TTL": "10s", "LockDelay": "0s"});
+    let good = json!({"autopilot_config": config, "variables": [{"Path": "p", "Lock": lock}]});
+    assert!(matches!(decode(&[(255, good.clone())]), (Ok(true), _)));
+
+    let mut later_lock = lock;
+    later_lock["Later"] = json!(1);
+    for bad in [
+        json!("text"),
+        json!({"variables": 1}),
+        json!({"later": 1}),
+        json!({"autopilot_config": later}),
+        json!({"variables": [{"Path": "p", "Later": 1}]}),
+        json!({"variables": [{"Path": "p", "Lock": later_lock}]}),
+    ] {
+        let (decoded, at) = decode(&[(255, bad.clone())]);
+        match decoded {
+            Err(SnapshotError::Record {
+                record: 1,
+                kind: 255,
+                offset,
+                source: _,
+            }) => assert_eq!(offset, at),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    // Nothing follows it: not a second one, and no record of a type the store
+    // knows or does not know.
+    for (after, value) in [(255, good.clone()), (2, json!({})), (30, json!({}))] {
+        let (decoded, at) = decode(&[(255, good.clone()), (after, value)]);
+        let err = decoded.unwrap_err();
+        match err {
+            SnapshotError::AfterLast {
+                record: 2,
+                kind,
+                offset,
+            } => assert_eq!((kind, offset), (after, at)),
+            other => panic!("{after}: {other:?}"),
+        }
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "snapshot record 2 (type {after}) at byte {at}: it follows the record that ends a Raft snapshot"
+            )
+        );
+    }
+}
+
 fn submission(job: &str, version: u64) -> ronin_structs::JobSubmission {
     ronin_structs::JobSubmission {
         format: "hcl2".into(),
