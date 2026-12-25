@@ -38,7 +38,7 @@ use agents::{
     register, remove_peer, request, status, stop_all, three, uuid_of, uuids, voters,
 };
 use pool::{BB, node, raw_pool, rng, tags, uuid};
-use support::once_closed;
+use support::{once_closed, own_ports};
 
 // req: WIRE-005 (a same-region server without the ronin marker never
 // enters the Raft membership)
@@ -116,11 +116,11 @@ async fn sees_grouped(agent: &Agent, name: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_group_in_the_region_is_not_added() {
     let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+    let a = Agent::start(&lone("a", dirs[0].path(), None), own_ports(), rng())
         .await
         .unwrap();
     let join = Some(a.serf_addr());
-    let b = Agent::start(&lone("b", dirs[1].path(), join), Ports::ephemeral(), rng())
+    let b = Agent::start(&lone("b", dirs[1].path(), join), own_ports(), rng())
         .await
         .unwrap();
     sees_grouped(&a, "b.global").await;
@@ -207,11 +207,11 @@ async fn an_old_group_gets_an_id() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_that_lost_its_group_takes_it_back() {
     let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+    let a = Agent::start(&lone("a", dirs[0].path(), None), own_ports(), rng())
         .await
         .unwrap();
     let joiner = |join| joiner("b", dirs[1].path(), join);
-    let b = Agent::start(&joiner(Some(a.serf_addr())), Ports::ephemeral(), rng())
+    let b = Agent::start(&joiner(Some(a.serf_addr())), own_ports(), rng())
         .await
         .unwrap();
     formed(&[&a, &b], 15).await;
@@ -268,7 +268,7 @@ async fn a_leader_that_lost_its_group_takes_it_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_without_an_id_adds_no_grouped_server() {
     let dir = tempfile::tempdir().unwrap();
-    let a = Agent::start(&lone("a", dir.path(), None), Ports::ephemeral(), rng())
+    let a = Agent::start(&lone("a", dir.path(), None), own_ports(), rng())
         .await
         .unwrap();
     // A member nobody sees in gossip.
@@ -322,11 +322,11 @@ async fn a_leader_without_an_id_adds_no_grouped_server() {
 /// Q1).
 async fn unnamed_pair() -> ([tempfile::TempDir; 2], Agent, Agent) {
     let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let mut a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+    let mut a = Agent::start(&lone("a", dirs[0].path(), None), own_ports(), rng())
         .await
         .unwrap();
     let b = joiner("b", dirs[1].path(), Some(a.serf_addr()));
-    let mut b = Agent::start(&b, Ports::ephemeral(), rng()).await.unwrap();
+    let mut b = Agent::start(&b, own_ports(), rng()).await.unwrap();
     formed(&[&a, &b], 15).await;
     // A learner added between the two steps of b's promotion would leave its
     // joint configuration behind, which the leader finishes later on.
@@ -371,12 +371,12 @@ async fn unnamed_pair() -> ([tempfile::TempDir; 2], Agent, Agent) {
 /// configuration `config`.
 async fn pair(config: &str) -> ([tempfile::TempDir; 2], Agent, Agent) {
     let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+    let a = Agent::start(&lone("a", dirs[0].path(), None), own_ports(), rng())
         .await
         .unwrap();
     configure(&a, config).await;
     let b = joiner("b", dirs[1].path(), Some(a.serf_addr()));
-    let b = Agent::start(&b, Ports::ephemeral(), rng()).await.unwrap();
+    let b = Agent::start(&b, own_ports(), rng()).await.unwrap();
     voters(&a, 2).await;
     (dirs, a, b)
 }
@@ -552,7 +552,7 @@ async fn a_joiner_wanted_by_two_groups_costs_one_election() {
     let before = term(&agents[leader]);
     let ours = agents[leader].raft_log().group().hex();
     let dir = tempfile::tempdir().unwrap();
-    let fresh = Agent::start(&joiner("d", dir.path(), None), Ports::ephemeral(), rng())
+    let fresh = Agent::start(&joiner("d", dir.path(), None), own_ports(), rng())
         .await
         .unwrap();
     let id = raft_id(&Uuid::parse_str(&uuid_of(&fresh)).unwrap());
@@ -622,7 +622,7 @@ async fn a_late_server_with_bootstrap_expect_joins_instead_of_bootstrapping() {
     std::fs::write(dir.path().join("server/node-id"), lowest.to_string()).unwrap();
     let late = Agent::start(
         &args("d", dir.path(), Some(agents[leader].serf_addr())),
-        Ports::ephemeral(),
+        own_ports(),
         rng(),
     )
     .await
@@ -677,7 +677,7 @@ async fn a_server_seeing_a_formed_group_waits_to_be_added() {
     for g in &group[1..] {
         g.join(&[group[0].local_addr().to_string()]).await.unwrap();
     }
-    let late = Agent::start(&args("d", dir.path(), join), Ports::ephemeral(), rng())
+    let late = Agent::start(&args("d", dir.path(), join), own_ports(), rng())
         .await
         .unwrap();
     let campaigned = campaigns(&late);
@@ -710,7 +710,7 @@ async fn a_server_seeing_a_formed_group_waits_to_be_added() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_that_never_got_its_first_snapshot_is_added_again() {
     let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let a = Agent::start(&lone("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+    let a = Agent::start(&lone("a", dirs[0].path(), None), own_ports(), rng())
         .await
         .unwrap();
     register(&a, "snapped").await;
@@ -726,14 +726,7 @@ async fn a_server_that_never_got_its_first_snapshot_is_added_again() {
         .await
         .unwrap();
     let alone = joiner("b", dirs[1].path(), None);
-    // It comes back at its ports once the leader noticed that it is gone: at
-    // those that the system hands out, another test may listen by then.
-    let rpc = 10_000 + u16::try_from(std::process::id() % 5_000).unwrap() * 2;
-    let ports = Ports {
-        rpc,
-        serf: rpc + 1,
-        http: 0,
-    };
+    let ports = own_ports();
     let b = Agent::start(&alone, ports, rng()).await.unwrap();
     // No snapshot can be stored, so the first one stops b's Raft.
     let snapshots = dirs[1].path().join("server/snapshots");
@@ -777,7 +770,7 @@ async fn a_server_with_only_a_vote_waits_to_be_added() {
         bootstrap_expect: 2,
         ..args("b", dirs[1].path(), None)
     };
-    let b = once_closed(|| Agent::start(&voted, Ports::ephemeral(), rng())).await;
+    let b = once_closed(|| Agent::start(&voted, own_ports(), rng())).await;
     let other = raw_pool("other.global", tags(uuid(9), "global", Some(1), 1)).await;
     other.join(&[b.serf_addr().to_string()]).await.unwrap();
     // Three ticks with two candidates, itself the lowest.
@@ -792,7 +785,7 @@ async fn a_server_with_only_a_vote_waits_to_be_added() {
     assert_eq!(metrics.membership_config.membership().nodes().count(), 0);
     other.shutdown().await;
     let a = lone("a", dirs[0].path(), Some(b.serf_addr()));
-    let a = Agent::start(&a, Ports::ephemeral(), rng()).await.unwrap();
+    let a = Agent::start(&a, own_ports(), rng()).await.unwrap();
     formed(&[&a, &b], 15).await;
     stop_all(vec![b, a]).await;
 }

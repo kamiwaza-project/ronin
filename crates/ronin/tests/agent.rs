@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 mod support;
 
-use support::once_closed;
+use support::{once_closed, own_ports};
 
 fn rng() -> Arc<dyn kiyome_core::Rng> {
     Arc::new(kiyome_core::SystemRng::with_seed(1))
@@ -2261,7 +2261,7 @@ fn server(dir: &std::path::Path) -> AgentArgs {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_single_server_keeps_its_state_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let agent = Agent::start(&server(dir.path()), Ports::ephemeral(), rng())
+    let agent = Agent::start(&server(dir.path()), own_ports(), rng())
         .await
         .unwrap();
     let id = json_at(&agent, "/v1/agent/self").await["member"]["Tags"]["id"].clone();
@@ -2714,7 +2714,7 @@ async fn register_on_leader(agents: &[&Agent], job: &str) {
 async fn a_restarted_member_of_a_larger_group_does_not_wait_to_lead() {
     use kiyome_raft::openraft::BasicNode;
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
-    let a = Agent::start(&server(dirs[0].path()), Ports::ephemeral(), rng())
+    let a = Agent::start(&server(dirs[0].path()), own_ports(), rng())
         .await
         .unwrap();
     let joiner = |n: &str, dir: &std::path::Path| AgentArgs {

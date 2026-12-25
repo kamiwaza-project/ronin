@@ -30,7 +30,7 @@ use agents::{
     register_body, request, status, stop_all, three, three_in, uuid_of, voters,
 };
 use pool::rng;
-use support::once_closed;
+use support::{once_closed, own_ports};
 
 // req: RFT-004 (three servers with -bootstrap-expect=3 form one group)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -71,10 +71,7 @@ async fn a_write_on_the_leader_is_applied_everywhere() {
 /// Restarts server `name` from `dir` on RPC port `rpc` (0: a new one),
 /// joining `join`.
 async fn restart(name: &str, dir: &std::path::Path, rpc: u16, join: SocketAddr) -> Agent {
-    let ports = Ports {
-        rpc,
-        ..Ports::ephemeral()
-    };
+    let ports = Ports { rpc, ..own_ports() };
     let args = args(name, dir, Some(join));
     once_closed(|| Agent::start(&args, ports, rng())).await
 }

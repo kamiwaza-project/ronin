@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use super::pool::{raw_pool, rng, tags};
+use super::support::own_ports;
 
 // --- Three agents on loopback ---
 
@@ -90,7 +91,7 @@ pub async fn three() -> ([tempfile::TempDir; 3], Vec<Agent>) {
 
 /// [`three`] over `dirs`.
 pub async fn three_in(dirs: &[tempfile::TempDir; 3]) -> Vec<Agent> {
-    let a = Agent::start(&args("a", dirs[0].path(), None), Ports::ephemeral(), rng())
+    let a = Agent::start(&args("a", dirs[0].path(), None), own_ports(), rng())
         .await
         .unwrap();
     let join = Some(a.serf_addr());
@@ -98,7 +99,7 @@ pub async fn three_in(dirs: &[tempfile::TempDir; 3]) -> Vec<Agent> {
     for (n, name) in ["b", "c"].into_iter().enumerate() {
         let dir = dirs[n + 1].path();
         agents.push(
-            Agent::start(&args(name, dir, join), Ports::ephemeral(), rng())
+            Agent::start(&args(name, dir, join), own_ports(), rng())
                 .await
                 .unwrap(),
         );

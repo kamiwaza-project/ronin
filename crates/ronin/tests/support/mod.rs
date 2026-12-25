@@ -2,8 +2,29 @@
 
 #![allow(clippy::panic)] // test-only
 
+use std::collections::hash_map::RandomState;
 use std::fmt::Display;
+use std::hash::BuildHasher as _;
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::time::Duration;
+
+use ronin::agent::Ports;
+
+/// Free ports for an agent that may come back at them. They lie below those
+/// that the system hands out: while the agent is down, another test's socket
+/// would get one of these and could keep it for longer than a restart tries.
+#[allow(dead_code)] // not used by every binary that takes this module
+pub fn own_ports() -> Ports {
+    loop {
+        let at = RandomState::new().hash_one(()) % 5_000;
+        let rpc = 10_000 + 2 * u16::try_from(at).unwrap_or_default();
+        let serf = rpc + 1;
+        let free = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
+        if free(rpc) && free(serf) && UdpSocket::bind((Ipv4Addr::LOCALHOST, serf)).is_ok() {
+            return Ports { http: 0, rpc, serf };
+        }
+    }
+}
 
 /// What `open` gives on a data directory this process had open before, on
 /// the ports it had. It tries again for up to 10 s while one of two passing
@@ -11,8 +32,8 @@ use std::time::Duration;
 /// - redb still has the log's file open. openraft's shutdown does not wait
 ///   for its replication tasks: while a peer is unreachable, one keeps the
 ///   file open a little longer.
-/// - A port is taken. It was handed out for port 0, so once it is free
-///   another test's socket may get it for a moment.
+/// - A port is taken, if it is not one of [`own_ports`]: once it is free,
+///   another test's socket may get it.
 pub async fn once_closed<T, E: Display, F>(mut open: impl FnMut() -> F) -> T
 where
     F: Future<Output = Result<T, E>>,

@@ -35,7 +35,7 @@ use agents::{
     remove_peer, request, request_with, status, stop_all, three, uuid_of, uuids, view, voters,
 };
 use pool::{env, raw_pool, rng, tags};
-use support::once_closed;
+use support::{once_closed, own_ports};
 
 // req: RFT-004 (a server that leaves gracefully is removed from Raft)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -244,7 +244,7 @@ async fn an_unknown_rpc_method_is_refused() {
         bootstrap_expect: 1,
         ..args("one", dir.path(), None)
     };
-    let agent = Agent::start(&one, Ports::ephemeral(), rng()).await.unwrap();
+    let agent = Agent::start(&one, own_ports(), rng()).await.unwrap();
     let pool = Pool::new(
         TokioNet,
         PoolConfig::new(Preamble {
@@ -405,7 +405,7 @@ async fn removing_the_last_voter_is_refused() {
         bootstrap_expect: 1,
         ..args("one", dir.path(), None)
     };
-    let agent = Agent::start(&one, Ports::ephemeral(), rng()).await.unwrap();
+    let agent = Agent::start(&one, own_ports(), rng()).await.unwrap();
     let me = uuid_of(&agent);
     let path = format!("/v1/operator/raft/peer?id={me}");
     let r = request(agent.http_addr, "DELETE", &path, "").await;
@@ -424,9 +424,7 @@ async fn alone(name: &str, dir: &std::path::Path, join: Option<&Agent>) -> Agent
         bootstrap_expect: u32::from(join.is_none()),
         ..args(name, dir, join.map(Agent::serf_addr))
     };
-    Agent::start(&args, Ports::ephemeral(), rng())
-        .await
-        .unwrap()
+    Agent::start(&args, own_ports(), rng()).await.unwrap()
 }
 
 /// The 2.0.7 capture snapshot, whose job is `capture`.
