@@ -22,7 +22,9 @@
 //!   leadership watch reads `Some(term)`.
 //! - **Restores (raft restore plan Q4).** The state is decoded before the
 //!   machine is locked, on a blocking thread, unless it is still staged
-//!   (`restores`). A leader starts over on it.
+//!   (`restores`). What it lacks is set with it ([`install_restored`]), so
+//!   the entry leaves nothing for a leader to write that may be gone by then.
+//!   A leader starts over on it.
 //! - **Halts (FSM-2).** An entry that does not decode, that names an
 //!   unknown kind without `ignore_unknown`, or whose archive is missing or
 //!   damaged, halts the machine: it applies nothing more, answers each later
@@ -74,7 +76,7 @@ use super::log::GroupFile;
 use super::restores::Archives;
 use crate::commit::{self, Applied};
 use crate::events::{self, EventBroker};
-use crate::log::{LogError, RESTORE_PANICKED};
+use crate::log::{LogError, RESTORE_PANICKED, install_restored};
 use crate::runtime::blocking;
 use crate::{LeaderHandle, Leadership};
 
@@ -486,7 +488,8 @@ impl Machine {
         let Some(state_index) = above.map(|(log, archive)| log.max(archive)) else {
             return Err(halt(inner, index, "its state index is out of range"));
         };
-        let installed = inner.store.install(state_index, decoded);
+        // Freeing the state before it takes long, too.
+        let installed = blocking(|| install_restored(&mut inner.store, state_index, decoded));
         let state = installed.map_err(|e| halt(inner, index, e))?;
         inner.base = state_index - index;
         blocking(|| {

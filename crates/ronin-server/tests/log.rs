@@ -294,7 +294,7 @@ async fn a_restore_takes_the_next_index() {
         .unwrap();
     assert_eq!(index, 6);
     let state = log.reader().snapshot();
-    assert!(state.index() > 6, "the missing configurations follow");
+    assert_eq!(state.index(), 6);
     assert_eq!(state.table_index(Table::Evals), 2);
     assert!(state.eval("old").is_some());
     assert!(state.eval("a").is_none(), "the state is the snapshot's");
@@ -310,11 +310,11 @@ async fn a_restore_takes_the_next_index() {
     assert_eq!(log.reader().snapshot().table_index(Table::Jobs), 44);
 }
 
-// req: SNAP-001 (what a snapshot lacks is written after it: the scheduler
-// configuration when missing, the autopilot configuration always; plan
-// Q101, H15 ruling)
+// req: SNAP-001 (what a snapshot lacks comes with its restore, at the same
+// index: the scheduler configuration when missing, the autopilot configuration
+// always; plan Q101, H15 ruling, raft restore Q7)
 #[tokio::test]
-async fn a_restore_writes_the_missing_configurations() {
+async fn a_restore_sets_the_missing_configurations() {
     // No scheduler configuration in the snapshot.
     let mut bare = StateStore::new();
     let mut txn = bare.next_txn();
@@ -329,9 +329,9 @@ async fn a_restore_writes_the_missing_configurations() {
     let sched = state.scheduler_config().unwrap();
     assert_eq!(sched.scheduler_algorithm, "binpack");
     assert!(sched.preemption_config.system_scheduler_enabled);
-    assert!(sched.create_index > index);
+    assert_eq!(sched.create_index, index);
     let auto = state.autopilot_config().unwrap();
-    assert!(auto.create_index > index);
+    assert_eq!(auto.create_index, index);
     assert_eq!(auto.max_trailing_logs, 250);
     // A snapshot with one keeps it; autopilot is written anew all the same.
     let mut full = StateStore::new();
@@ -343,7 +343,7 @@ async fn a_restore_writes_the_missing_configurations() {
         .unwrap();
     let state = log.reader().snapshot();
     assert_eq!(state.scheduler_config().unwrap().create_index, 1);
-    assert_eq!(state.autopilot_config().unwrap().create_index, index + 1);
+    assert_eq!(state.autopilot_config().unwrap().create_index, index);
 }
 
 // req: SNAP-001, FSM-2 (the leader starts over on the restored state: a

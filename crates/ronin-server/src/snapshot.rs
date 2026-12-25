@@ -28,8 +28,8 @@ pub fn save(
     Ok(write_archive(Vec::new(), meta, &bin, mtime)?)
 }
 
-/// Why a restore changed nothing; but after [`RestoreError::MajorityLost`] it
-/// may still be applied.
+/// Why a restore changed nothing; but after [`RestoreError::MajorityLost`] and
+/// [`LogError::Halted`] nobody knows whether it did, or still will.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreError {
     /// The archive, or the state in it, is not valid.
@@ -44,7 +44,8 @@ pub enum RestoreError {
     /// A member runs a ronin that does not know restores.
     #[error(transparent)]
     Stage(#[from] StageError),
-    /// The leader lost its majority after it proposed the restore.
+    /// The leader lost its majority, or its lead, after it proposed the
+    /// restore.
     #[error("the majority was lost after the restore was proposed")]
     MajorityLost,
     /// The log takes no restore (it halted, or takes no snapshots).

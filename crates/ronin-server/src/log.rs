@@ -27,7 +27,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
 use ronin_fsm::Limits;
-use ronin_state::{Decoded, State, StateReader, StateStore};
+use ronin_state::{Decoded, Snapshot, SnapshotError, StateReader, StateStore};
+use ronin_structs::autopilot::AutopilotConfig;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -280,21 +281,21 @@ async fn decode_archive<T: Send + 'static>(
     .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?
 }
 
-/// What a restored `state` lacks (plan Q101): the scheduler configuration
-/// when it has none, and the autopilot configuration, never in a snapshot.
-pub(crate) fn missing_after_restore(state: &State) -> Vec<Write> {
-    let mut missing = Vec::new();
-    if state.scheduler_config().is_none() {
-        missing.push(Write::SchedulerConfig {
-            config: Box::new(ronin_scheduler::select::nomad_defaults()),
-            cas: None,
-        });
-    }
-    missing.push(Write::AutopilotConfig {
-        config: Box::default(),
-        cas: None,
-    });
-    missing
+/// Installs the restored state `decoded` in `store` at `index`, with what a
+/// snapshot lacks at the same index (plan Q101): the scheduler configuration
+/// when it has none, and the autopilot configuration, never in one.
+///
+/// These defaults are part of what a restore's Raft entry means: a build that
+/// changes them applies the same entry to another state than the servers
+/// before it. That needs a new entry kind.
+pub(crate) fn install_restored(
+    store: &mut StateStore,
+    index: u64,
+    mut decoded: Decoded,
+) -> Result<Snapshot, SnapshotError> {
+    let scheduler = ronin_scheduler::select::nomad_defaults();
+    decoded.set_missing_configs(index, scheduler, AutopilotConfig::default());
+    store.install(index, decoded)
 }
 
 impl Log for LocalLog {
@@ -307,12 +308,9 @@ impl Log for LocalLog {
     /// blocking thread, off the store's lock (H16 review minor); that thread
     /// holds the turn even if the caller goes away. Then, under the lock:
     /// installs the state at the index above both the log's and the
-    /// snapshot's (the tables keep the snapshot's indexes), lets the leader
-    /// start over on it, and writes what the snapshot lacks: the scheduler
-    /// configuration when it has none, and the autopilot configuration,
-    /// never in a snapshot (plan Q101). A failure before the state is
-    /// installed changes nothing; once it is, the restore stands even if the
-    /// log halts before those writes.
+    /// snapshot's (the tables keep the snapshot's indexes), with the
+    /// configurations the snapshot lacks (plan Q101), and lets the leader
+    /// start over on it. A failure changes nothing.
     fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
         Box::pin(async move {
             let turn = Arc::clone(&self.restoring).lock_owned().await;
@@ -322,20 +320,13 @@ impl Log for LocalLog {
                 return Err(LogError::Halted(reason).into());
             }
             let index = store.reader().snapshot().index().max(meta_index) + 1;
-            let state = store
-                .install(index, decoded)
+            let state = install_restored(&mut store, index, decoded)
                 .map_err(ronin_fsm::ArchiveStateError::from)?;
             self.handle.with(|leader| {
                 if leader.is_leader() {
                     leader.establish(&state);
                 }
             });
-            // The state is installed: a write the log refuses now (it
-            // halted meanwhile) does not undo the restore.
-            let written = missing_after_restore(&state)
-                .into_iter()
-                .try_for_each(|write| self.commit_locked(&mut store, write).map(drop));
-            drop(written);
             Ok(index)
         })
     }

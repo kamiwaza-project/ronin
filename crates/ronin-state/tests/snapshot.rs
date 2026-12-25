@@ -381,6 +381,45 @@ fn a_decoded_snapshot_installs_at_a_later_index() {
     assert_eq!(s.table_index(Table::Evals), 12);
 }
 
+// req: SNAP-001 (raft restore Q7: a decoded snapshot takes the configurations it
+// lacks, at the index it is installed at; a scheduler configuration of its own
+// stays)
+#[test]
+fn a_decoded_snapshot_takes_the_configurations_it_lacks() {
+    use ronin_state::{StateStore, Table};
+    use ronin_structs::SchedulerConfiguration;
+    use ronin_structs::autopilot::AutopilotConfig;
+    let config = |algorithm: &str| SchedulerConfiguration {
+        scheduler_algorithm: algorithm.into(),
+        ..Default::default()
+    };
+    let autopilot = AutopilotConfig {
+        max_trailing_logs: 7,
+        ..Default::default()
+    };
+    let mut own = StateStore::new();
+    let mut txn = own.txn(4).unwrap();
+    txn.set_scheduler_config(config("spread"));
+    txn.commit();
+    for (source, algorithm) in [(StateStore::new(), "binpack"), (own, "spread")] {
+        let mut bin = Vec::new();
+        source.snapshot().write_snapshot(&mut bin).unwrap();
+        let mut decoded = StateStore::decode_snapshot(&bin).unwrap();
+        decoded.set_missing_configs(9, config("binpack"), autopilot);
+        let s = StateStore::new().install(9, decoded).unwrap();
+        let scheduler = s.scheduler_config().unwrap();
+        assert_eq!(scheduler.scheduler_algorithm, algorithm);
+        // No snapshot has an index record for it.
+        assert_eq!(s.table_index(Table::SchedulerConfig), 9);
+        let own = algorithm == "spread";
+        assert_eq!(scheduler.modify_index, if own { 0 } else { 9 });
+        assert_eq!(scheduler.create_index, scheduler.modify_index);
+        let set = s.autopilot_config().unwrap();
+        assert_eq!((set.create_index, set.modify_index), (9, 9));
+        assert_eq!(set.max_trailing_logs, 7);
+    }
+}
+
 fn submission(job: &str, version: u64) -> ronin_structs::JobSubmission {
     ronin_structs::JobSubmission {
         format: "hcl2".into(),

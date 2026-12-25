@@ -97,7 +97,36 @@ const UNINSTALLED: u64 = u64::MAX;
 /// A snapshot's state, decoded by [`StateStore::decode_snapshot`] and not
 /// yet installed.
 #[derive(Debug, Clone)]
-pub struct Decoded(State);
+pub struct Decoded {
+    data: Data,
+    table_index: Vec<(Table, u64)>,
+}
+
+impl Decoded {
+    /// Gives the state the configurations it lacks, as written at `index`,
+    /// the one it is to be installed at: `scheduler` if it has none, and
+    /// `autopilot`, which no snapshot has.
+    pub fn set_missing_configs(
+        &mut self,
+        index: u64,
+        scheduler: SchedulerConfiguration,
+        autopilot: AutopilotConfig,
+    ) {
+        if self.data.scheduler_config.is_none() {
+            self.data.scheduler_config = Some(Arc::new(SchedulerConfiguration {
+                create_index: index,
+                modify_index: index,
+                ..scheduler
+            }));
+            self.table_index.push((Table::SchedulerConfig, index));
+        }
+        self.data.autopilot_config = Some(Arc::new(AutopilotConfig {
+            create_index: index,
+            modify_index: index,
+            ..autopilot
+        }));
+    }
+}
 
 /// The state store: one writer (the FSM) and any number of [`StateReader`]s.
 ///
@@ -190,7 +219,11 @@ impl StateStore {
                 }
             }
         }
-        Ok(Decoded(txn.state().clone()))
+        let state = txn.state();
+        Ok(Decoded {
+            data: Data::clone(state),
+            table_index: state.table_indexes().collect(),
+        })
     }
 
     /// Replaces the whole state with `decoded` at Raft index `index`, and
@@ -199,13 +232,11 @@ impl StateStore {
     /// # Errors
     /// [`SnapshotError::ZeroIndex`] for index 0; the store is then unchanged.
     pub fn install(&mut self, index: u64, decoded: Decoded) -> Result<Snapshot, SnapshotError> {
-        let state = decoded.0;
-        let table_index = state
-            .table_indexes()
-            .map(|(t, v)| (t, if v == UNINSTALLED { index } else { v }));
+        let table_index = decoded.table_index.into_iter();
+        let table_index = table_index.map(|(t, v)| (t, if v == UNINSTALLED { index } else { v }));
         // kiyome-state's install fails only at index 0.
         self.0
-            .install(index, Data::clone(&state), table_index)
+            .install(index, decoded.data, table_index)
             .map_err(|_| SnapshotError::ZeroIndex)
     }
 

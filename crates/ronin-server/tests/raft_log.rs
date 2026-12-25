@@ -985,7 +985,7 @@ async fn a_restore_is_a_log_entry() {
     assert!(state.eval("before").is_none(), "the archive's state");
     assert_eq!(state.table_index(Table::Jobs), 44);
     let follows = state.autopilot_config().unwrap().create_index;
-    assert_eq!(follows, index + 1);
+    assert_eq!(follows, index);
     assert_eq!(restores(dir.path()), [name_of(&sent)]);
     let file = dir.path().join("server/restores").join(name_of(&sent));
     assert_eq!(std::fs::read(file).unwrap(), sent);
@@ -1008,8 +1008,8 @@ async fn a_restore_is_a_log_entry() {
         })
         .collect();
     let kinds: Vec<_> = entries.iter().map(|e| e.kind).collect();
-    // Deployment writes, the restore, the autopilot configuration.
-    assert_eq!(kinds, [10, RESTORE_KIND, 17]);
+    // Deployment writes, the restore; nothing follows it.
+    assert_eq!(kinds, [10, RESTORE_KIND]);
     assert!(!entries[1].ignore_unknown);
     let id: ArchiveId = kiyome_codec::from_slice(&entries[1].payload).unwrap();
     assert_eq!(id, id_of(&sent));
@@ -1345,8 +1345,7 @@ async fn writes_go_on_while_an_archive_arrives() {
     assert_eq!(l.outbox.await.unwrap(), Ok(()));
 }
 
-// req: SNAP-001, RFT-002 (a caller that goes away stops no restore halfway:
-// the writes that follow it are there)
+// req: SNAP-001, RFT-002 (a caller that goes away stops no restore)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restore_outlives_its_caller() {
     let dir = tempfile::tempdir().unwrap();
@@ -1358,10 +1357,7 @@ async fn a_restore_outlives_its_caller() {
     upload.write_all(&captured()).unwrap();
     drop(upload);
     let reader = s.log.reader();
-    until("the restore and what follows it", || {
-        reader.snapshot().index() == 48
-    })
-    .await;
+    until("the restore", || reader.snapshot().index() == 47).await;
     let state = reader.snapshot();
-    assert_eq!(state.autopilot_config().unwrap().create_index, 48);
+    assert_eq!(state.autopilot_config().unwrap().create_index, 47);
 }

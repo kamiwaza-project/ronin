@@ -26,7 +26,7 @@ use kiyome_raft::openraft::raft::{
 use kiyome_raft::openraft::storage::{RaftLogStorage, RaftStateMachine, Snapshot, SnapshotMeta};
 use kiyome_raft::openraft::{
     BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, OptionalSend, Raft,
-    ServerState, StorageError, StoredMembership, Vote,
+    RaftMetrics, ServerState, StorageError, StoredMembership, Vote,
 };
 use kiyome_rpc::{Reply, Router};
 use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
@@ -396,7 +396,7 @@ async fn a_snapshot_that_cannot_be_stored_leaves_the_old_state() {
 }
 
 // req: SNAP-001, RFT-003 (a restore and its index survive a restart; what
-// the snapshot lacks is written after it)
+// the snapshot lacks comes with it)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restored_state_survives_a_restart() {
     use ronin_state::Table;
@@ -415,7 +415,7 @@ async fn a_restored_state_survives_a_restart() {
         "the state is the snapshot's"
     );
     assert_eq!(state.table_index(Table::Jobs), 44);
-    assert!(state.autopilot_config().unwrap().create_index > index);
+    assert_eq!(state.autopilot_config().unwrap().create_index, index);
     let (bytes, restored) = (s.bytes(), s.index());
 
     s.reopen().await;
@@ -1379,7 +1379,7 @@ async fn a_leader_lost_after_proposing_leaves_all_or_nothing() {
             proposed(servers[i].raft(), last).await;
         }
         servers[l].stop().await;
-        drop(restore.await.unwrap());
+        let answer = restore.await.unwrap();
         for &i in &rest[followers..] {
             servers[i].reopen().await;
         }
@@ -1391,9 +1391,21 @@ async fn a_leader_lost_after_proposing_leaves_all_or_nothing() {
         settle(&servers, &[0, 1, 2]).await;
         assert_identical(&servers, &[0, 1, 2]);
         assert_eq!(restored(&servers[l]), followers > 0, "{followers}");
+        // Once it is proposed the caller learns that it is restored, or that
+        // nobody knows, never that it is not.
+        match answer {
+            Ok(_) => assert!(followers > 0),
+            Err(RestoreError::MajorityLost | RestoreError::Log(LogError::Halted(_))) => {}
+            Err(e) => panic!("{e:?}"),
+        }
         let state = servers[l].log.reader().snapshot();
         assert_eq!(state.eval("before").is_some(), followers == 0);
         assert!(state.eval("after").is_some());
+        for s in servers.iter().filter(|_| followers > 0) {
+            let state = s.log.reader().snapshot();
+            assert!(state.autopilot_config().is_some(), "{followers}");
+            assert!(state.scheduler_config().is_some(), "{followers}");
+        }
     }
 }
 
@@ -1498,12 +1510,106 @@ async fn a_restore_without_a_majority_is_answered() {
         servers[i].reopen().await;
     }
     settle(&servers, &[0, 1, 2]).await;
-    // The next one has its turn once the restore wrote what follows it.
+    // The next one has its turn once the restore has ended.
     let next = restoring(&servers[l].log, b"").await.unwrap();
     assert!(matches!(next, Err(RestoreError::Archive(_))), "{next:?}");
     settle(&servers, &[0, 1, 2]).await;
     assert_identical(&servers, &[0, 1, 2]);
     assert!(restored(&servers[l]));
+}
+
+/// Proposes a restore that stays in the log of the leader of `servers`: the
+/// others take the archive, but their Raft is stopped. The leader, its log as
+/// it was before, and the restore's answer.
+async fn proposed_alone(
+    servers: &[Server],
+) -> (
+    &Server,
+    RaftMetrics<u64, BasicNode>,
+    JoinHandle<Result<u64, RestoreError>>,
+) {
+    let (l, rest) = led(servers).await;
+    for i in rest {
+        servers[i].raft().shutdown().await.unwrap();
+    }
+    let before = servers[l].raft().metrics().borrow().clone();
+    let restore = restoring(&servers[l].log, &captured());
+    proposed(servers[l].raft(), before.last_log_index).await;
+    (&servers[l], before, restore)
+}
+
+/// The answer to `restore`, faster than one for want of a majority.
+async fn answered(restore: JoinHandle<Result<u64, RestoreError>>) -> Result<u64, RestoreError> {
+    let answer = tokio::time::timeout(Duration::from_secs(1), restore).await;
+    answer.expect("the restore is answered").unwrap()
+}
+
+// req: SNAP-001, API-003 (raft restore Q7: a new leader's log replaces the
+// entry here, but another server may still hold it: nobody knows)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_replaced_by_a_new_leader_may_still_come() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (old, before, restore) = proposed_alone(&servers).await;
+    let node = old.node % 3 + 1;
+    let log_id = LogId::new(
+        CommittedLeaderId::new(9, node),
+        before.last_log_index.unwrap() + 1,
+    );
+    let request = AppendEntriesRequest {
+        vote: Vote::new_committed(9, node),
+        prev_log_id: before.last_applied,
+        entries: vec![RaftEntry {
+            log_id,
+            payload: EntryPayload::Blank,
+        }],
+        leader_commit: Some(log_id),
+    };
+    let mut client = dialler((&old.addr, old.node), None).await;
+    let sent = client.append_entries(request, RPCOption::new(WAIT)).await;
+    assert!(
+        matches!(sent, Ok(AppendEntriesResponse::Success)),
+        "{sent:?}"
+    );
+    let answer = answered(restore).await;
+    assert!(
+        matches!(answer, Err(RestoreError::MajorityLost)),
+        "{answer:?}"
+    );
+}
+
+// req: SNAP-001, API-003 (raft restore Q7: a new leader's snapshot covers the
+// entry: the caller must not hear that nothing was restored)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_in_a_new_leaders_snapshot_is_not_denied() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (old, before, restore) = proposed_alone(&servers).await;
+    let own = before.vote.leader_id;
+    let entry = LogId::new(
+        CommittedLeaderId::new(own.term, own.node_id),
+        before.last_log_index.unwrap() + 1,
+    );
+    let request = InstallSnapshotRequest {
+        vote: Vote::new_committed(9, old.node % 3 + 1),
+        meta: SnapshotMeta {
+            last_log_id: Some(entry),
+            last_membership: StoredMembership::clone(&before.membership_config),
+            snapshot_id: "100-9-1".into(),
+        },
+        offset: 0,
+        data: captured(),
+        done: true,
+    };
+    let mut client = dialler((&old.addr, old.node), None).await;
+    let sent = client.install_snapshot(request, RPCOption::new(WAIT)).await;
+    sent.expect("the snapshot is installed");
+    let answer = answered(restore).await;
+    assert!(restored(old));
+    assert!(
+        matches!(answer, Err(RestoreError::MajorityLost)),
+        "{answer:?}"
+    );
 }
 
 // req: SNAP-001, RFT-002 (raft restore Q7: a member that runs a ronin from
@@ -1564,7 +1670,7 @@ async fn the_same_archive_restored_twice() {
 }
 
 // req: SNAP-001, WIRE-004 (raft restore Q7: a caller that goes away once the
-// entry is proposed stops nothing: what the archive lacks is written)
+// entry is proposed stops nothing)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_goes_away_stops_no_restore() {
     let dirs = dirs();
@@ -1593,17 +1699,12 @@ async fn a_client_that_goes_away_stops_no_restore() {
     hold.join().unwrap();
     let applied = servers[l].raft().wait(Some(WAIT));
     applied
-        .applied_index_at_least(last.map(|i| i + 2), "what follows it")
+        .applied_index_at_least(last.map(|i| i + 1), "the restore")
         .await
         .unwrap();
     settle(&servers, &[0, 1, 2]).await;
     assert_identical(&servers, &[0, 1, 2]);
     assert!(restored(&servers[l]));
-    let state = servers[l].log.reader().snapshot();
-    assert_eq!(
-        state.autopilot_config().unwrap().create_index,
-        state.index()
-    );
 }
 
 /// [`ArchiveMethods`] that refuse to take an archive until `willing`.

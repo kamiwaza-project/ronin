@@ -790,8 +790,9 @@ fn restore_at(index: u64, id: &ArchiveId, proposer: Option<Proposal>) -> RaftEnt
     at(index, EntryPayload::Normal(entry))
 }
 
-// req: STS-3, SNAP-001 (raft restore Q4: a restore lands above the log and
-// the archive, and the next entry above it)
+// req: STS-3, SNAP-001 (raft restore Q4, Q7: a restore lands above the log and
+// the archive, and the next entry above it; what the archive lacks is there at
+// the same index)
 #[tokio::test]
 async fn a_restore_lands_above_the_state_and_the_archive() {
     let dir = tempfile::tempdir().unwrap();
@@ -813,6 +814,8 @@ async fn a_restore_lands_above_the_state_and_the_archive() {
     assert_eq!((state_index(&f), f.machine.base()), (3, 0));
     let state = f.machine.reader().snapshot();
     assert!(state.eval("e1").is_none() && state.node("restored").is_some());
+    assert_eq!(state.scheduler_config().unwrap().modify_index, 3);
+    assert_eq!(state.autopilot_config().unwrap().modify_index, 3);
     assert_eq!(f.machine.applied_state().await.unwrap().0, Some(log_id(3)));
     // Above the log: above the archive's index.
     f.machine.apply([restore_at(4, high, None)]).await.unwrap();

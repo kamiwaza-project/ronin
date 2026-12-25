@@ -45,7 +45,8 @@
 //!
 //! Kind [`RESTORE_KIND`], 39, is no [`Write`] either: its payload is the
 //! msgpack [`ArchiveId`] of the snapshot archive that replaces the state
-//! (raft restore plan Q2). A server that does not know it halts.
+//! (raft restore plan Q2), with the default configurations an archive lacks.
+//! A server that does not know it halts.
 
 use kiyome_raft::openraft::{Entry as RaftEntry, EntryPayload};
 pub use ronin_rpc::ArchiveId;
