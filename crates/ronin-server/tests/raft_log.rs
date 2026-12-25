@@ -840,30 +840,37 @@ async fn another_outbox_write_that_is_too_large_halts_the_log() {
 async fn leadership_waits_for_the_committed_entries() {
     use kiyome_raft::log_store::RedbLogStore;
     use kiyome_raft::openraft::storage::RaftLogStorage;
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = single(dir.path()).await;
-    // Enough entries that applying them takes a while.
-    for i in 0..100 {
-        s.log.write(eval_write(&format!("e{i}"))).await.unwrap();
+    for snapshot in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = single(dir.path()).await;
+        if snapshot {
+            // The reopened server starts with an entry of its term applied.
+            s.log.write(eval_write("e")).await.unwrap();
+            take_snapshot(&s).await;
+        }
+        // Enough entries that applying them takes a while.
+        for i in 0..100 {
+            s.log.write(eval_write(&format!("e{i}"))).await.unwrap();
+        }
+        let (index, _) = s.log.write(register()).await.unwrap();
+        s.stop().await;
+        // Without a stored commit, the reopened server applies its log only
+        // once it leads again, in its old term.
+        let path = dir.path().join("server/raft.db");
+        let open = || std::future::ready(RedbLogStore::<TypeConfig>::open(&path));
+        let mut store = once_closed(open).await;
+        store.save_committed(None).await.unwrap();
+        drop(store);
+        s.reopen().await;
+        let reader = s.log.reader();
+        tokio::time::timeout(WAIT, s.leadership.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        let state = reader.snapshot();
+        assert_eq!(state.index(), index, "snapshot: {snapshot}");
+        assert!(state.job("default", "web").is_some());
     }
-    let (index, _) = s.log.write(register()).await.unwrap();
-    s.stop().await;
-    // Without a stored commit, the reopened server applies its log only
-    // once it commits the first entry of its new term.
-    let path = dir.path().join("server/raft.db");
-    let open = || std::future::ready(RedbLogStore::<TypeConfig>::open(&path));
-    let mut store = once_closed(open).await;
-    store.save_committed(None).await.unwrap();
-    drop(store);
-    s.reopen().await;
-    let reader = s.log.reader();
-    tokio::time::timeout(WAIT, s.leadership.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap();
-    let state = reader.snapshot();
-    assert_eq!(state.index(), index);
-    assert!(state.job("default", "web").is_some());
 }
 
 // req: FSM-2 (a halted machine halts the log, and refuses a write before
@@ -929,4 +936,18 @@ async fn a_storage_error_halts_the_log_with_its_cause() {
         reason.starts_with("raft: ") && reason.contains("snapshot"),
         "{reason}"
     );
+}
+
+/// Has `s` take a snapshot of all it applied, and waits until it is stored.
+async fn take_snapshot(s: &Server) {
+    let last = s.raft().metrics().borrow().last_log_index.unwrap();
+    s.raft().trigger().snapshot().await.unwrap();
+    s.raft()
+        .wait(Some(WAIT))
+        .metrics(
+            |m| m.snapshot.is_some_and(|id| id.index >= last),
+            "a snapshot",
+        )
+        .await
+        .unwrap();
 }

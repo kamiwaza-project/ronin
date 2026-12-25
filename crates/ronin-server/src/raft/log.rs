@@ -15,7 +15,9 @@
 //! - **Leadership.** The watch [`RaftLog::open`] returns reads `Some(term)`
 //!   while openraft's metrics show this server leading and having applied
 //!   the first entry of its term, so the leader starts from every earlier
-//!   commit; `None` otherwise.
+//!   commit; `None` otherwise. A server that stopped while it led leads on
+//!   in the same term after its start, so it also waits for all its log had
+//!   then.
 //! - **Majority (raft safety plan Q7).** openraft never gives up a lead, so
 //!   [`RaftLog::confirmed`] says when a majority of the voters last answered
 //!   this leader. It counts on while the metrics stand still, as they do
@@ -83,7 +85,7 @@ use kiyome_raft::network::{StreamNetworkFactory, frame_len};
 use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
 use kiyome_raft::openraft::storage::{RaftLogStorage, RaftStateMachine};
 use kiyome_raft::openraft::{
-    BasicNode, Config, ConfigError, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
+    BasicNode, Config, ConfigError, LogId, Raft, RaftMetrics, RaftSnapshotBuilder, ServerState,
     SnapshotPolicy,
 };
 use ronin_fsm::{ArchiveStateError, Limits};
@@ -396,11 +398,15 @@ impl GroupFile {
 }
 
 /// Whether `store` holds a vote or a log, as openraft's `is_initialized`
-/// asks; the last log ID is also the purged one. A vote alone counts: a
-/// fresh follower can crash between storing its first snapshot and purging.
-async fn initialized(store: &mut RedbLogStore<TypeConfig>) -> Result<bool, StartError<u64>> {
+/// asks, and its last log ID, which is also the purged one. A vote alone
+/// counts: a fresh follower can crash between storing its first snapshot and
+/// purging.
+async fn initialized(
+    store: &mut RedbLogStore<TypeConfig>,
+) -> Result<(bool, Option<LogId<u64>>), StartError<u64>> {
     let voted = store.read_vote().await?.is_some();
-    Ok(voted || store.get_log_state().await?.last_log_id.is_some())
+    let last = store.get_log_state().await?.last_log_id;
+    Ok((voted || last.is_some(), last))
 }
 
 /// One line on stderr.
@@ -492,7 +498,7 @@ impl RaftLog {
             return Err(OpenError::LostLog(db, way_out(&dir, "file")));
         }
         let mut store = RedbLogStore::open(&db)?;
-        let initialized = initialized(&mut store).await.map_err(Box::new)?;
+        let (initialized, last_log) = initialized(&mut store).await.map_err(Box::new)?;
         let groups = if initialized {
             GroupFile::open(&dir)?
         } else {
@@ -561,7 +567,7 @@ impl RaftLog {
         }
         let halt = watch::Sender::new(None);
         let (confirm, confirmed) = watch::channel(None);
-        let follow = follow_leadership(raft.metrics(), lead, confirm, halt.clone());
+        let follow = follow_leadership(raft.metrics(), last_log, lead, confirm, halt.clone());
         tokio::spawn(follow);
         let metrics = raft.metrics();
         let log = Arc::new(Self {
@@ -806,12 +812,14 @@ impl RaftLog {
 
 /// Keeps `lead` at `Some(term)` while the metrics show this server
 /// leading and having applied an entry of its own, the blank one it starts
-/// its term with, so every earlier commit is applied; at `None` otherwise
-/// and once the Raft stops. It changes only when leadership does. Keeps
+/// its term with, so every earlier commit is applied, and `resumed`, the
+/// last entry in its log at the start; at `None` otherwise and once the Raft
+/// stops. It changes only when leadership does. Keeps
 /// `confirm` at what each report says of its majority. A Raft that stops on
 /// an error halts the log with it.
 async fn follow_leadership(
     mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
+    resumed: Option<LogId<u64>>,
     lead: watch::Sender<Leadership>,
     confirm: watch::Sender<Option<Confirmed>>,
     log_halt: watch::Sender<Option<String>>,
@@ -821,7 +829,7 @@ async fn follow_leadership(
             let m = metrics.borrow_and_update();
             let own = m
                 .last_applied
-                .is_some_and(|id| id.leader_id == m.vote.leader_id);
+                .is_some_and(|id| id.leader_id == m.vote.leader_id && Some(id) >= resumed);
             let leading = (m.state == ServerState::Leader && own).then_some(m.current_term);
             (leading, Confirmed::of(&m, Instant::now()))
         };
