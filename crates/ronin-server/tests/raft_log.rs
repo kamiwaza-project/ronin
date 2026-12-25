@@ -191,6 +191,31 @@ async fn the_timers_are_those_of_the_plan() {
     assert_eq!(config.snapshot_max_chunk_size, 512 << 10);
 }
 
+// req: SEC-004 (raft restore Task 6: the variables are in clear in the files of
+// the server's directory, so other users of the host are shut out of it; a
+// directory the operator keeps them out of is left alone)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_users_cannot_read_the_server_directory() {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("server");
+    let mode = || std::fs::metadata(&server).unwrap().permissions().mode() & 0o7777;
+    let mut s = single(dir.path()).await;
+    assert_eq!(mode(), 0o700, "a new directory");
+    for (before, after) in [
+        (0o755, 0o700),
+        (0o751, 0o700),
+        (0o750, 0o750),
+        (0o700, 0o700),
+    ] {
+        s.stop().await;
+        set_permissions(&server, Permissions::from_mode(before)).unwrap();
+        s.reopen().await;
+        assert_eq!(mode(), after, "{before:o}");
+    }
+}
+
 // req: RFT-003 (a log that cannot open says why)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_log_that_cannot_open_says_why() {
@@ -212,6 +237,12 @@ async fn a_log_that_cannot_open_says_why() {
     std::fs::write(&file, b"x").unwrap();
     let file = open(file).await.map(drop);
     assert!(matches!(file, Err(OpenError::Io(_))), "{file:?}");
+    // One that others may read and whose mode cannot be changed: the start
+    // goes on, here to a store that cannot be created.
+    let open_to_others = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/proc/self", open_to_others.path().join("server")).unwrap();
+    let on = open(open_to_others.path().to_path_buf()).await.map(drop);
+    assert!(matches!(on, Err(OpenError::Store(_))), "{on:?}");
     // req: RFT-002 (a group file that holds no ID, or cannot be read)
     let other = tempfile::tempdir().unwrap();
     let s = single(other.path()).await;

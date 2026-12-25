@@ -509,6 +509,37 @@ pub(super) fn stderr(line: &str) {
     let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
+/// The server's directory in `data_dir`, created and closed to other users.
+fn server_dir(data_dir: &Path) -> io::Result<PathBuf> {
+    let dir = data_dir.join("server");
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    if let Some(line) = shut_others_out(&dir) {
+        stderr(&line);
+    }
+    Ok(dir)
+}
+
+/// Shuts other users of the host out of the server's directory `dir`, whose
+/// files hold the variables in clear; one they have no access to stays as the
+/// operator set it. Returns what to tell him if that is refused.
+#[cfg(unix)]
+fn shut_others_out(dir: &Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let shut = std::fs::metadata(dir).and_then(|m| {
+        if m.permissions().mode() & 0o007 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    });
+    let why = shut.err()?;
+    let dir = dir.display();
+    Some(format!(
+        "raft: other users of this host may read the variables in {dir}: \
+         setting its mode to 0700 failed: {why}"
+    ))
+}
+
 /// By whom a leader's lead was last confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Confirmed {
@@ -596,8 +627,7 @@ impl RaftLog {
         cfg: RaftLogConfig,
         deps: LogDeps,
     ) -> Result<(Arc<Self>, watch::Receiver<Leadership>), OpenError> {
-        let dir = cfg.data_dir.join("server");
-        std::fs::create_dir_all(&dir)?;
+        let dir = server_dir(&cfg.data_dir)?;
         let config = cfg.raft()?;
         let db = dir.join("raft.db");
         let group = dir.join("raft-group");
@@ -1327,6 +1357,22 @@ mod tests {
     use kiyome_raft::openraft::{Membership, StoredMembership};
 
     use super::*;
+
+    // req: SEC-004 (raft restore Task 6: a refused change is told and stops
+    // nothing; procfs refuses it even to root)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_that_stays_open_to_others_is_named() {
+        let data = tempfile::tempdir().unwrap();
+        let server = data.path().join("server");
+        std::os::unix::fs::symlink("/proc/self", &server).unwrap();
+        let line = format!(
+            "raft: other users of this host may read the variables in {}: setting its mode to \
+             0700 failed: Operation not permitted (os error 1)",
+            server.display()
+        );
+        assert_eq!(shut_others_out(&server), Some(line));
+    }
 
     // req: RFT-002 (raft liveness Q5: an evaluation whose write is too large is
     // named once, not once a delivery)
