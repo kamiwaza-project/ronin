@@ -446,6 +446,11 @@ pub async fn serve(
     api: Api,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    // As Go's net/http has it: a small chunk of a stream leaves at once. A
+    // socket that refuses the option still works.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |io| {
+        let _ = io.set_nodelay(true);
+    });
     axum::serve(listener, router(api))
         .with_graceful_shutdown(shutdown)
         .await

@@ -11,7 +11,7 @@
 
 **Architecture:** the restore becomes one small, normal log entry that names the archive by its hash. A server takes that entry into its log only once it holds the archive on its disk, so the entry is as durable as if it carried the bytes: a majority has the archive before the entry commits, and so has every server that can be elected. Order, leader change and restart stay Raft's own. No change in kiyome-raft or openraft.
 
-**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.12.1, axum, tokio.
+**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.12.2, axum, tokio.
 
 **Spec:** `docs/spec/04-compatibility.md` SNAP-001 and the migration playbook (step 3), `docs/spec/05-server.md` RFT-002, FSM-2, FSM-3; `docs/protocol/rpc.md`, `http-api.md`, `snapshot.md`; `docs/adr/0017-internal-raft-log.md`.
 
