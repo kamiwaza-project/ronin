@@ -1806,6 +1806,12 @@ async fn agent_self_reports_raft_metrics() {
     };
     let before = metrics();
     let raft = raft_stats(addr).await;
+    // The commit index comes from openraft's state, which its metrics follow.
+    log.raft()
+        .wait(Some(std::time::Duration::from_secs(5)))
+        .log_index_at_least(Some(stat(&raft, "commit_index")), "the metrics follow")
+        .await
+        .unwrap();
     let after = metrics();
     for ((key, low, _), (_, _, high)) in before.into_iter().zip(after) {
         let got = stat(&raft, key);
