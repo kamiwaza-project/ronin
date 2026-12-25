@@ -40,7 +40,7 @@ use crate::{Delivery, Leader, Outbox};
 
 /// Runs `f`, which may block for long. On a runtime of several threads the
 /// other tasks of this one go on meanwhile.
-pub(crate) fn blocking<R>(f: impl FnOnce() -> R) -> R {
+pub fn blocking<R>(f: impl FnOnce() -> R) -> R {
     let runtime = Handle::try_current().map(|h| h.runtime_flavor());
     if matches!(runtime, Ok(RuntimeFlavor::MultiThread)) {
         tokio::task::block_in_place(f)

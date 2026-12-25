@@ -13,7 +13,7 @@ use ronin_structs::{AllocListStub, Allocation};
 use serde::Deserialize;
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, index_key, json_list, list_stubs, uuid_prefix};
 use crate::query::{Query, Resources, go_bool_param};
@@ -68,7 +68,7 @@ pub async fn list(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Allocs], |state| {
+    blocking_list(&api, &b, &l, &[Table::Allocs], |state, l| {
         let index = read_index(state, &[Table::Allocs]);
         let prefix = uuid_prefix(&q.prefix, PREFIX_LEAD)?;
         let mut allocs: Vec<&Allocation> = state
@@ -82,7 +82,7 @@ pub async fn list(
             .into_iter()
             .map(|a| (index_key(a.create_index, &a.id), a, stub(a, q.resources)))
             .collect();
-        let (page, next) = list_stubs(stubs, &l)?;
+        let (page, next) = list_stubs(stubs, l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

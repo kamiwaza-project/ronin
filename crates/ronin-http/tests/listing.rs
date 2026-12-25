@@ -10,11 +10,18 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
-use common::{get, json_of, text};
+use axum::response::Response;
+use common::{get, json_of, send, text};
+use ronin_http::Api;
+use ronin_http::listing::{ERR_FILTER_SLOW, FILTER_WAIT, ListQuery, Listing, list_page};
+use ronin_server::commit::Write;
+use ronin_server::log::{LocalLog, Log as _};
 use ronin_state::StateStore;
 use ronin_structs::{Allocation, Evaluation, Job, Node};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Two jobs, allocations and nodes, and three evaluations, at index 5.
 fn store() -> StateStore {
@@ -204,6 +211,10 @@ fn a_token_that_is_no_header_value_is_an_error() {
     assert_eq!(err.to_string(), ERR_BAD_NEXT_TOKEN);
 }
 
+async fn listing(q: &ListQuery) -> Listing<'_> {
+    Listing::of(q).await.unwrap()
+}
+
 /// An item that counts how often it is serialized.
 struct Counted(std::sync::Arc<std::sync::atomic::AtomicUsize>, u64);
 
@@ -216,9 +227,9 @@ impl serde::Serialize for Counted {
 
 // req: API-006 (only what is answered or filtered is serialized: a page
 // without a filter serializes its own items, a count none)
-#[test]
-fn only_answered_items_are_serialized() {
-    use ronin_http::listing::{ListQuery, count_matching, list_page};
+#[tokio::test]
+async fn only_answered_items_are_serialized() {
+    use ronin_http::listing::count_matching;
     use std::sync::atomic::{AtomicUsize, Ordering};
     const N: &[&str] = &["N"];
     let n = std::sync::Arc::new(AtomicUsize::new(0));
@@ -232,7 +243,7 @@ fn only_answered_items_are_serialized() {
         next_token: Some("k2".into()),
         ..ListQuery::default()
     };
-    let (page, next) = list_page(items(&n), &paged, N).unwrap();
+    let (page, next) = list_page(items(&n), &listing(&paged).await, N).unwrap();
     assert_eq!(
         page,
         vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 3})]
@@ -244,7 +255,7 @@ fn only_answered_items_are_serialized() {
         reverse: true,
         ..paged.clone()
     };
-    let (page, next) = list_page(items(&n), &reversed, N).unwrap();
+    let (page, next) = list_page(items(&n), &listing(&reversed).await, N).unwrap();
     assert_eq!(
         page,
         vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 1})]
@@ -256,7 +267,7 @@ fn only_answered_items_are_serialized() {
         filter: Some("N != 3".into()),
         ..paged
     };
-    let (page, next) = list_page(items(&n), &filtered, N).unwrap();
+    let (page, next) = list_page(items(&n), &listing(&filtered).await, N).unwrap();
     assert_eq!(
         page,
         vec![serde_json::json!({"N": 2}), serde_json::json!({"N": 4})]
@@ -268,8 +279,9 @@ fn only_answered_items_are_serialized() {
         "a filter reads every item once"
     );
 
+    let none = ListQuery::default();
     let all: Vec<Counted> = items(&n).into_iter().map(|(_, c)| c).collect();
-    assert_eq!(count_matching(&all, &ListQuery::default(), N).unwrap(), 5);
+    assert_eq!(count_matching(&all, &listing(&none).await, N).unwrap(), 5);
     assert_eq!(
         n.swap(0, Ordering::SeqCst),
         0,
@@ -279,14 +291,14 @@ fn only_answered_items_are_serialized() {
         filter: Some("N != 2 and N != 4".into()),
         ..ListQuery::default()
     };
-    assert_eq!(count_matching(&all, &odd, N).unwrap(), 3);
+    assert_eq!(count_matching(&all, &listing(&odd).await, N).unwrap(), 3);
     assert_eq!(n.swap(0, Ordering::SeqCst), 5);
     let bad = ListQuery {
         filter: Some("N matches x".into()),
         ..ListQuery::default()
     };
-    assert!(count_matching(&all, &bad, N).is_err());
-    assert!(list_page(items(&n), &bad, N).is_err());
+    assert!(count_matching(&all, &listing(&bad).await, N).is_err());
+    assert!(list_page(items(&n), &listing(&bad).await, N).is_err());
 }
 
 mod paging {
@@ -797,4 +809,146 @@ async fn an_optional_field_left_out_is_no_error() {
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// A writable API whose broker is paused, over `n` evaluations with a long
+/// text, and a filter whose 16 searches fail only after the whole text.
+async fn slow_to_filter(n: usize) -> (Api, Arc<LocalLog>, String) {
+    let (api, log) = common::writable_api();
+    let eval = |n| {
+        Arc::new(Evaluation {
+            id: format!("00000000-0000-0000-0000-{n:012}"),
+            namespace: "default".into(),
+            status_description: "a".repeat(1050),
+            ..Default::default()
+        })
+    };
+    let evals = Write::Evaluations((0..n).map(eval).collect());
+    log.write(evals).await.unwrap();
+    let paused = json!({"SchedulerAlgorithm": "binpack", "PauseEvalBroker": true});
+    let uri = "/v1/operator/scheduler/configuration";
+    let r = send(api.clone(), "PUT", uri, &paused).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let term = |n| format!(r"StatusDescription matches `[ -~][ -~]{{{n}}}[\x01-\x05]`");
+    let filter = (1000..1016).map(term).collect::<Vec<_>>().join(" or ");
+    (api, log, filter)
+}
+
+/// The three ways to filter evaluations with `filter`: a list, a count and a
+/// delete.
+fn filtering(api: &Api, filter: &str) -> [impl Future<Output = Response> + Send + use<>; 3] {
+    let encoded = filter.bytes().map(|b| format!("%{b:02X}"));
+    let query = encoded.collect::<Vec<_>>().concat();
+    let requests = [
+        ("GET", format!("/v1/evaluations?filter={query}"), json!({})),
+        (
+            "GET",
+            format!("/v1/evaluations/count?filter={query}"),
+            json!({}),
+        ),
+        (
+            "DELETE",
+            "/v1/evaluations".into(),
+            json!({"Filter": filter}),
+        ),
+    ];
+    requests.map(|(method, uri, body)| {
+        let api = api.clone();
+        async move { send(api, method, &uri, &body).await }
+    })
+}
+
+// req: API-005, RFT-002 (raft restore, Task 7: a filter that is not done after
+// 10 s is a 400, in a list, a count and a delete, which deletes nothing)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_filter_that_takes_too_long_is_ended() {
+    let (api, log, filter) = slow_to_filter(SLOW_EVALS).await;
+    let started = std::time::Instant::now();
+    for answer in filtering(&api, &filter).map(tokio::spawn) {
+        let r = answer.await.unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(text(r).await, ERR_FILTER_SLOW);
+    }
+    let took = started.elapsed().as_secs();
+    assert!((10..20).contains(&took), "{took}");
+    assert_eq!(log.reader().snapshot().evals().count(), SLOW_EVALS);
+}
+
+const SLOW_EVALS: usize = 100;
+
+/// Takes every turn to evaluate a filter that is free.
+async fn all_turns(q: &ListQuery) -> Vec<Listing<'_>> {
+    let mut held = Vec::new();
+    while let Ok(l) = Listing::of(q).await {
+        held.push(l);
+    }
+    held
+}
+
+/// Cannot be serialized for a filter.
+struct Panics;
+
+impl serde::Serialize for Panics {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        panic!("not serializable")
+    }
+}
+
+// req: API-005, RFT-002 (raft restore, Task 7: half the machine's cores
+// evaluate filters at once; the wait for a turn counts towards the 10 s, a
+// request without a filter does not wait, and a turn comes back from a request
+// that panicked or whose client went away)
+#[tokio::test(start_paused = true)]
+async fn a_filter_waits_for_its_turn() {
+    let (api, log, _) = slow_to_filter(2).await;
+    let filter = r#"StatusDescription != """#;
+    let query = ListQuery {
+        filter: Some(filter.into()),
+        ..ListQuery::default()
+    };
+    let mut held = all_turns(&query).await;
+    let turns = held.len();
+    let cores = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(turns, (cores / 2).max(1));
+    // It took 10 s to find that no more are free.
+    let items = vec![(vec!["k".to_owned()], json!({"StatusDescription": "x"}))];
+    let slow = list_page(items, &held[0], &["StatusDescription"]).unwrap_err();
+    assert_eq!(slow.to_string(), ERR_FILTER_SLOW);
+    for answer in filtering(&api, filter) {
+        let started = tokio::time::Instant::now();
+        let r = answer.await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(text(r).await, ERR_FILTER_SLOW);
+        assert_eq!(started.elapsed(), FILTER_WAIT);
+    }
+    assert_eq!(log.reader().snapshot().evals().count(), 2);
+    let started = tokio::time::Instant::now();
+    for uri in ["/v1/evaluations", "/v1/evaluations/count?filter="] {
+        assert_eq!(get(api.clone(), uri).await.status(), StatusCode::OK);
+    }
+    assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+
+    let [gone, ..] = filtering(&api, filter);
+    let gone = tokio::spawn(gone);
+    tokio::task::yield_now().await;
+    gone.abort();
+    assert!(gone.await.unwrap_err().is_cancelled());
+    drop(held.pop());
+    let panicked = tokio::spawn({
+        let query = query.clone();
+        async move {
+            let items = vec![(vec!["k".to_owned()], Panics)];
+            let l = listing(&query).await;
+            list_page(items, &l, &["StatusDescription"]).map(drop)
+        }
+    });
+    assert!(panicked.await.unwrap_err().is_panic());
+    let started = tokio::time::Instant::now();
+    for answer in filtering(&api, filter) {
+        assert_eq!(answer.await.status(), StatusCode::OK);
+    }
+    assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+    assert_eq!(log.reader().snapshot().evals().count(), 0);
+    drop(held);
+    assert_eq!(all_turns(&query).await.len(), turns);
 }

@@ -1,8 +1,9 @@
 //! Blocking queries (BQ-1…BQ-3, STS-3; public API docs "Blocking
 //! Queries"; jobs HTTP API plan Q36–Q38).
 //!
-//! A state read runs through [`blocking`]. Without an `index` (or with 0)
-//! it answers at once. Otherwise it answers as soon as its index (Q7) is
+//! A state read runs through [`blocking`], a list through [`blocking_list`],
+//! which gives a filter its turn each time it is evaluated ([`Listing`]).
+//! Without an `index` (or with 0) it answers at once. Otherwise it answers as soon as its index (Q7) is
 //! greater than `index`; until then it waits for a change to the tables it
 //! reads ([`ronin_state::WatchSet`]) and reads again, at most until `wait`
 //! (default [`DEFAULT_WAIT`], capped at [`MAX_WAIT`]) plus a jitter below
@@ -24,6 +25,7 @@ use ronin_state::{Snapshot, Table, WatchSet};
 use serde::Deserialize;
 
 use crate::Api;
+use crate::listing::{ListQuery, Listing};
 use crate::reads::read_index;
 use crate::response::{ApiError, HEADER_INDEX};
 
@@ -92,7 +94,33 @@ pub async fn blocking(
     tables: &[Table],
     read: impl Fn(&Snapshot) -> Result<Response, ApiError> + Sync,
 ) -> Result<Response, ApiError> {
-    with_last_contact(api, block(api, q, tables, &read).await)
+    blocking_list(api, q, &ListQuery::default(), tables, |state, _| {
+        read(state)
+    })
+    .await
+}
+
+/// [`blocking`] for the list `l` asks for.
+///
+/// # Errors
+/// As [`blocking`]; [`ApiError::BadRequest`] for a filter that takes too long
+/// ([`ERR_FILTER_SLOW`](crate::listing::ERR_FILTER_SLOW)).
+pub async fn blocking_list(
+    api: &Api,
+    q: &BlockingQuery,
+    l: &ListQuery,
+    tables: &[Table],
+    read: impl Fn(&Snapshot, &Listing<'_>) -> Result<Response, ApiError> + Sync,
+) -> Result<Response, ApiError> {
+    with_last_contact(api, block(api, q, l, tables, &read).await)
+}
+
+/// A read of [`blocking_list`].
+type Read<'a> = dyn Fn(&Snapshot, &Listing<'_>) -> Result<Response, ApiError> + Sync + 'a;
+
+/// The answer of `read` on `state`.
+async fn answer(state: &Snapshot, l: &ListQuery, read: &Read<'_>) -> Result<Response, ApiError> {
+    Listing::of(l).await?.run(|l| read(state, l))
 }
 
 /// [`HEADER_LAST_CONTACT`] of this server: the milliseconds since the
@@ -121,8 +149,9 @@ fn with_last_contact(api: &Api, answer: Result<Response, ApiError>) -> Result<Re
 async fn block(
     api: &Api,
     q: &BlockingQuery,
+    l: &ListQuery,
     tables: &[Table],
-    read: &(dyn Fn(&Snapshot) -> Result<Response, ApiError> + Sync),
+    read: &Read<'_>,
 ) -> Result<Response, ApiError> {
     let seen = parse_index(q.index.as_deref())?;
     let wait = match q.wait.as_deref() {
@@ -133,9 +162,9 @@ async fn block(
     let reader = api.reader();
     let mut state = reader.snapshot();
     if seen == 0 {
-        return read(&state);
+        return answer(&state, l, read).await;
     }
-    if let Some(answer) = answer_after(&state, tables, seen, read) {
+    if let Some(answer) = answer_after(&state, l, tables, seen, read).await {
         return answer;
     }
     let bound = u64::try_from(wait.as_nanos() / 16).unwrap_or(u64::MAX);
@@ -150,10 +179,10 @@ async fn block(
         // reads again.
         tokio::select! {
             () = reader.watch(&set, state.index()) => {}
-            () = &mut deadline => return read(&reader.snapshot()),
+            () = &mut deadline => return answer(&reader.snapshot(), l, read).await,
         }
         state = reader.snapshot();
-        if let Some(answer) = answer_after(&state, tables, seen, read) {
+        if let Some(answer) = answer_after(&state, l, tables, seen, read).await {
             return answer;
         }
     }
@@ -163,17 +192,18 @@ async fn block(
 /// `seen`: its tables moved past it and the answer's own index did too,
 /// or a snapshot restore came after it, which may have taken any table
 /// back to a lower index (final review of H16).
-fn answer_after(
+async fn answer_after(
     state: &Snapshot,
+    l: &ListQuery,
     tables: &[Table],
     seen: u64,
-    read: &(dyn Fn(&Snapshot) -> Result<Response, ApiError> + Sync),
+    read: &Read<'_>,
 ) -> Option<Result<Response, ApiError>> {
     if state.restored_at() > seen {
-        return Some(read(state));
+        return Some(answer(state, l, read).await);
     }
     if read_index(state, tables) > seen {
-        let answer = read(state);
+        let answer = answer(state, l, read).await;
         if answers_after(&answer, seen) {
             return Some(answer);
         }

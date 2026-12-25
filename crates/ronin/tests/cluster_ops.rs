@@ -1430,3 +1430,76 @@ async fn a_save_through_a_follower_has_every_acknowledged_write() {
     assert_eq!(log.reader().snapshot().variables(None, "").count(), 1);
     stop_all(agents).await;
 }
+
+/// A filter that takes seconds over the job of [`slow_job`], for a URL: 256
+/// distinct terms, each a search that fails only after the whole text.
+fn slow_filter() -> String {
+    let term = |n: usize| {
+        let (key, chars) = (n % 16, 1000 + n / 16);
+        format!(r"Meta.k{key} matches `[ -~][ -~]{{{chars}}}[\x01-\x05]`")
+    };
+    let filter = (0..256).map(term).collect::<Vec<_>>().join(" or ");
+    let encoded = filter.bytes().map(|b| format!("%{b:02X}"));
+    encoded.collect::<Vec<_>>().concat()
+}
+
+/// The register request of a job with long texts for half of the keys of
+/// [`slow_filter`], which then takes about 4 s: longer than followers wait for
+/// a leader.
+fn slow_job() -> String {
+    let mut body: serde_json::Value = serde_json::from_str(&register_body("slow")).unwrap();
+    let texts = (0..8).map(|n| (format!("k{n}"), "a".repeat(1050).into()));
+    body["Job"]["Meta"] = serde_json::Value::Object(texts.collect());
+    body.to_string()
+}
+
+// req: API-005, RFT-002 (raft restore, Task 7: clients whose filters take
+// seconds leave a leader of two threads the time to lead and to answer writes)
+#[test]
+fn a_slow_filter_costs_no_election() {
+    let runtime = || {
+        let mut runtime = tokio::runtime::Builder::new_multi_thread();
+        runtime.worker_threads(2).enable_all().build().unwrap()
+    };
+    let servers = [(); 3].map(|()| runtime());
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    runtime().block_on(async {
+        let mut agents: Vec<Agent> = Vec::new();
+        for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
+            let join = agents.first().map(Agent::serf_addr);
+            let args = args(name, dirs[n].path(), join);
+            let agent = async move { Agent::start(&args, own_ports(), rng()).await };
+            agents.push(servers[n].spawn(agent).await.unwrap().unwrap());
+        }
+        let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+        let addr = agents[leader].http_addr;
+        let r = request(addr, "PUT", "/v1/jobs", &slow_job()).await;
+        assert_eq!(status(&r), 200, "{r}");
+        let terms = || {
+            let term = |a: &Agent| a.raft_log().raft().metrics().borrow().current_term;
+            agents.iter().map(term).collect::<Vec<_>>()
+        };
+        let before = terms();
+        let path = format!("/v1/jobs?filter={}", slow_filter());
+        let clients = [(); 8].map(|()| {
+            let path = path.clone();
+            tokio::spawn(async move { request(addr, "GET", &path, "").await })
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let write = register(&agents[leader], "meanwhile");
+        let written = tokio::time::timeout(Duration::from_secs(5), write).await;
+        let meanwhile = clients.iter().any(|c| !c.is_finished());
+        let mut answers = Vec::new();
+        for client in clients {
+            answers.push(client.await.unwrap());
+        }
+        assert_eq!(terms(), before, "no election");
+        for r in answers {
+            // One that waited long for the others is refused.
+            assert!([200, 400].contains(&status(&r)), "{r}");
+        }
+        written.expect("the write is answered");
+        assert!(meanwhile, "the filters took too little");
+        stop_all(agents).await;
+    });
+}

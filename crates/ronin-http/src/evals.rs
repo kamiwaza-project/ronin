@@ -30,6 +30,7 @@ use axum::response::Response;
 use kiyome_http::gojson::{self, Node, check_scalar, fold_eq, string_array, value_unmarshal};
 use ronin_server::commit::{CommitError, Write};
 use ronin_server::log::LogError;
+use ronin_server::runtime;
 use ronin_state::Table;
 use ronin_structs::filter;
 use ronin_structs::filter::fields_of;
@@ -38,10 +39,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::allocs::stub;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{
-    ERR_BAD_FILTER, ListQuery, count_matching, index_key, json_list, list_page, uuid_prefix,
+    ERR_BAD_FILTER, ListQuery, Turn, count_matching, index_key, json_list, list_page, uuid_prefix,
 };
 use crate::query::{Query, Related, go_bool_param};
 use crate::reads::read_index;
@@ -221,13 +222,13 @@ pub async fn list(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Evals], |state| {
+    blocking_list(&api, &b, &l, &[Table::Evals], |state, l| {
         let index = read_index(state, &[Table::Evals]);
         let evals = listed(state, &q)?
             .into_iter()
             .map(|e| (index_key(e.create_index, &e.id), e))
             .collect();
-        let (page, next) = list_page(evals, &l, fields_of::<Evaluation>())?;
+        let (page, next) = list_page(evals, l, fields_of::<Evaluation>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -245,11 +246,11 @@ pub async fn count(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Evals], |state| {
+    blocking_list(&api, &b, &l, &[Table::Evals], |state, l| {
         let index = read_index(state, &[Table::Evals]);
         let evals = listed(state, &q)?;
         let body = EvalCount {
-            count: u64::try_from(count_matching(&evals, &l, fields_of::<Evaluation>())?)
+            count: u64::try_from(count_matching(&evals, l, fields_of::<Evaluation>())?)
                 .unwrap_or(u64::MAX),
             index,
             known_leader: api.known_leader(),
@@ -334,8 +335,12 @@ fn checked_ids(state: &ronin_state::State, ids: Vec<String>) -> Result<Vec<Strin
 }
 
 /// The IDs of the evaluations `source` matches, in every namespace, by
-/// `(CreateIndex, ID)`.
-fn matched_ids(state: &ronin_state::State, source: &str) -> Result<Vec<String>, ApiError> {
+/// `(CreateIndex, ID)`, found in `turn`.
+fn matched_ids(
+    state: &ronin_state::State,
+    source: &str,
+    turn: &Turn,
+) -> Result<Vec<String>, ApiError> {
     let bad = |e: filter::FilterError| ApiError::Refused(format!("{ERR_BAD_FILTER}: {e}"));
     let filter = filter::parse(source).map_err(bad)?;
     let mut evals: Vec<&Evaluation> = state.evals().map(AsRef::as_ref).collect();
@@ -343,7 +348,7 @@ fn matched_ids(state: &ronin_state::State, source: &str) -> Result<Vec<String>, 
     let mut ids = Vec::new();
     for e in evals {
         let value = serde_json::to_value(e).map_err(|_| ApiError::Internal)?;
-        if filter.matches(&value).map_err(bad)? {
+        if turn.matches(&filter, &value, bad)? {
             ids.push(e.id.clone());
         }
     }
@@ -355,9 +360,10 @@ fn matched_ids(state: &ronin_state::State, source: &str) -> Result<Vec<String>, 
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] for a body Go cannot decode or that names
-/// neither or both; [`ApiError::Refused`] while the broker runs, for a
-/// bad or missing ID, for a filter that does not parse, or when the log
-/// refuses the write.
+/// neither or both, or for a filter that takes too long
+/// ([`ERR_FILTER_SLOW`](crate::listing::ERR_FILTER_SLOW));
+/// [`ApiError::Refused`] while the broker runs, for a bad or missing ID, for a
+/// filter that does not parse, or when the log refuses the write.
 pub async fn delete(State(api): State<Api>, body: Bytes) -> Result<Response, ApiError> {
     let request = delete_body(&body).map_err(ApiError::BadRequest)?;
     match (request.ids.is_empty(), request.filter.is_empty()) {
@@ -374,7 +380,10 @@ pub async fn delete(State(api): State<Api>, body: Bytes) -> Result<Response, Api
     }
     let by_filter = !request.filter.is_empty();
     let ids = if by_filter {
-        matched_ids(&state, &request.filter)?
+        let turn = Turn::take().await?;
+        // The state after the wait: what matches is deleted.
+        let state = api.reader().snapshot();
+        runtime::blocking(|| matched_ids(&state, &request.filter, &turn))?
     } else {
         checked_ids(&state, request.ids)?
     };

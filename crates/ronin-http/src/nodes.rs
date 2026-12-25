@@ -19,7 +19,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::listing::{Key, ListQuery, json_list, list_stubs, uuid_prefix};
 use crate::query::{Os, Query, Resources, go_bool_param};
 
@@ -110,7 +110,7 @@ pub async fn list(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Nodes], |state| {
+    blocking_list(&api, &b, &l, &[Table::Nodes], |state, l| {
         let index = read_index(state, &[Table::Nodes]);
         let prefix = uuid_prefix(&q.prefix, PREFIX_LEAD)?;
         let stubs: Vec<(Key, &Node, NodeListStub)> = state
@@ -123,7 +123,7 @@ pub async fn list(
                 )
             })
             .collect();
-        let (page, next) = list_stubs(stubs, &l)?;
+        let (page, next) = list_stubs(stubs, l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

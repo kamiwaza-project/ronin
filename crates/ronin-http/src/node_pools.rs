@@ -23,7 +23,7 @@ use ronin_structs::{Job, Node, NodePool};
 use serde::Deserialize;
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_page, list_stubs};
@@ -51,14 +51,14 @@ pub async fn list(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::NodePools], |state| {
+    blocking_list(&api, &b, &l, &[Table::NodePools], |state, l| {
         let index = read_index(state, &[Table::NodePools]);
         let pools: Vec<(Key, &NodePool)> = state
             .node_pools()
             .filter(|p| p.name.starts_with(&q.prefix))
             .map(|p| (Key::Text(vec![p.name.clone()]), p.as_ref()))
             .collect();
-        let (page, next) = list_page(pools, &l, fields_of::<NodePool>())?;
+        let (page, next) = list_page(pools, l, fields_of::<NodePool>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -99,7 +99,7 @@ pub async fn nodes(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Nodes], |state| {
+    blocking_list(&api, &b, &l, &[Table::Nodes], |state, l| {
         let nodes: Vec<&Node> = if name == POOL_ALL {
             state.nodes().map(AsRef::as_ref).collect()
         } else {
@@ -110,7 +110,7 @@ pub async fn nodes(
             .into_iter()
             .map(|n| (Key::Text(vec![n.id.clone()]), n, node_stub(n, false, false)))
             .collect();
-        let (page, next) = list_stubs(stubs, &l)?;
+        let (page, next) = list_stubs(stubs, l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await
@@ -137,7 +137,7 @@ pub async fn jobs(
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
     let tables = [Table::Jobs, Table::JobSummary];
-    blocking(&api, &b, &tables, |state| {
+    blocking_list(&api, &b, &l, &tables, |state, l| {
         let jobs: Vec<&Job> = state
             .jobs()
             .filter(|j| j.node_pool == name)
@@ -156,7 +156,7 @@ pub async fn jobs(
                 (key, j, job_stub(j, summary.map(AsRef::as_ref), false))
             })
             .collect();
-        let (page, next) = list_stubs(stubs, &l)?;
+        let (page, next) = list_stubs(stubs, l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

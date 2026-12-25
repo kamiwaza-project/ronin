@@ -20,7 +20,7 @@ use ronin_structs::filter::fields_of;
 use serde::Deserialize;
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::jobs::ERR_BAD_BODY;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::node_pools::written;
@@ -48,19 +48,19 @@ pub async fn list(
     Query(q): Query<NamespaceQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Namespaces], |state| {
+    // Only the filter: the reference pages no namespace list.
+    let l = ListQuery {
+        filter: q.filter,
+        ..ListQuery::default()
+    };
+    blocking_list(&api, &b, &l, &[Table::Namespaces], |state, l| {
         let index = read_index(state, &[Table::Namespaces]);
         let items: Vec<(Key, &Namespace)> = state
             .namespaces()
             .filter(|n| n.name.starts_with(&q.prefix))
             .map(|n| (Key::Text(vec![n.name.clone()]), n.as_ref()))
             .collect();
-        // Only the filter: the reference pages no namespace list.
-        let l = ListQuery {
-            filter: q.filter.clone(),
-            ..ListQuery::default()
-        };
-        let (page, _) = list_page(items, &l, fields_of::<Namespace>())?;
+        let (page, _) = list_page(items, l, fields_of::<Namespace>())?;
         json_list(index, api.known_leader(), &page, None)
     })
     .await

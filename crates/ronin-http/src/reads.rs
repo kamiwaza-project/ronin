@@ -21,7 +21,7 @@ use serde::Deserialize;
 
 use crate::Api;
 use crate::allocs::stub;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::jobs::NAMESPACE_ANY;
 use crate::listing::{Key, ListQuery, json_list, list_stubs};
 use crate::query::{Diffs, Meta, Query, go_bool_param};
@@ -287,8 +287,9 @@ pub async fn list(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Jobs, Table::JobSummary], |state| {
-        let index = read_index(state, &[Table::Jobs, Table::JobSummary]);
+    let tables = [Table::Jobs, Table::JobSummary];
+    blocking_list(&api, &b, &l, &tables, |state, l| {
+        let index = read_index(state, &tables);
         let any = q.namespace == NAMESPACE_ANY;
         let jobs: Vec<&Arc<Job>> = if any {
             state
@@ -314,7 +315,7 @@ pub async fn list(
                 )
             })
             .collect();
-        let (page, next) = list_stubs(stubs, &l)?;
+        let (page, next) = list_stubs(stubs, l)?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

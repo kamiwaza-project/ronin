@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Api;
 use crate::allocs::stub;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::job_routes::ERR_NO_LEADER;
 use crate::jobs::ERR_BAD_BODY;
 use crate::jobs::NAMESPACE_ANY;
@@ -66,7 +66,7 @@ pub async fn list(
     Query(l): Query<ListQuery>,
     Query(b): Query<BlockingQuery>,
 ) -> Result<Response, ApiError> {
-    blocking(&api, &b, &[Table::Deployment], |state| {
+    blocking_list(&api, &b, &l, &[Table::Deployment], |state, l| {
         let index = read_index(state, &[Table::Deployment]);
         let prefix = uuid_prefix(&q.prefix, "")?;
         let mut listed: Vec<&Deployment> = state
@@ -79,7 +79,7 @@ pub async fn list(
             .into_iter()
             .map(|d| (index_key(d.create_index, &d.id), d))
             .collect();
-        let (page, next) = list_page(items, &l, fields_of::<Deployment>())?;
+        let (page, next) = list_page(items, l, fields_of::<Deployment>())?;
         json_list(index, api.known_leader(), &page, next.as_deref())
     })
     .await

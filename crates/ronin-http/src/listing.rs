@@ -1,8 +1,11 @@
 //! Filters and pages on the list routes (API-005, API-006; jobs HTTP API
 //! plan Q33–Q35).
 //!
-//! A list route hands [`list_page`] its items in list order, each with its
-//! position [`Key`], as the JSON objects it answers. They are filtered with
+//! A list route answers through
+//! [`blocking_list`](crate::blocking::blocking_list), which gives it the
+//! request as a [`Listing`]. It hands [`list_page`] its items in list order,
+//! each with its position [`Key`], as the JSON objects it answers. They are
+//! filtered with
 //! the request's `filter` ([`ronin_structs::filter`]), reversed with
 //! `reverse`, and paged: a page starts at the first item whose key is at or
 //! past `next_token` in list order (at or before it, reversed), so a token
@@ -23,13 +26,26 @@
 //! `filter-jobs-unknown`, `backlog-client` `allocations-filter-stub-key`;
 //! plan Q132, provisional for the lists other than jobs, evaluations and
 //! allocations).
+//!
+//! A filter can take long: many slow regular expressions over many long texts.
+//! So that clients cannot keep the server from its other work, Raft's heartbeats
+//! first, a request evaluates its filter only in its [`Turn`], off the runtime's
+//! threads, for at most [`FILTER_WAIT`] (raft restore plan, Task 7).
+
+use std::num::NonZero;
+use std::sync::LazyLock;
+use std::thread::available_parallelism;
+use std::time::Duration;
 
 use axum::http::HeaderValue;
 use axum::response::Response;
+use ronin_server::runtime;
 use ronin_structs::filter::{self, Filter};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::{Instant, timeout_at};
 
 use crate::query::{Reverse, go_bool_param};
 use crate::response::{ApiError, json_read};
@@ -37,6 +53,14 @@ use crate::response::{ApiError, json_read};
 /// 400: the filter does not parse or evaluate (provisional text, plan
 /// Q33); the reason follows after `": "`.
 pub const ERR_BAD_FILTER: &str = "invalid filter expression";
+
+/// How long a request may take to evaluate its filter once, the wait for its
+/// [`Turn`] included (provisional, not in the reference).
+pub const FILTER_WAIT: Duration = Duration::from_secs(10);
+
+/// 400: the filter took longer than [`FILTER_WAIT`] (provisional text, not in
+/// the reference).
+pub const ERR_FILTER_SLOW: &str = "filter took longer than 10s";
 
 /// 500: the next page's token cannot be sent as a header (provisional
 /// text).
@@ -150,18 +174,95 @@ pub fn uuid_prefix(prefix: &str, lead: &str) -> Result<String, ApiError> {
     Ok(spelled)
 }
 
-/// The parsed filter of `q`, if it has a non-empty one, over items with
-/// `fields`.
-fn parsed(q: &ListQuery, fields: &'static [&'static str]) -> Result<Option<Filter>, ApiError> {
-    q.filter
-        .as_deref()
-        .filter(|f| !f.is_empty())
-        .map(|f| {
-            filter::parse(f)
-                .map(|f| f.with_fields(fields))
-                .map_err(bad_filter)
-        })
-        .transpose()
+/// One for each filter that is evaluated: half the machine's cores.
+static TURNS: LazyLock<Semaphore> = LazyLock::new(|| {
+    let cores = available_parallelism().map_or(1, NonZero::get);
+    Semaphore::new((cores / 2).max(1))
+});
+
+/// A request's turn to evaluate its filter once; the next request's when it is
+/// dropped.
+#[derive(Debug)]
+pub struct Turn {
+    until: Instant,
+    _permit: SemaphorePermit<'static>,
+}
+
+impl Turn {
+    /// Waits for a turn.
+    ///
+    /// # Errors
+    /// [`ApiError::BadRequest`] ([`ERR_FILTER_SLOW`]) after [`FILTER_WAIT`].
+    pub async fn take() -> Result<Self, ApiError> {
+        let until = Instant::now() + FILTER_WAIT;
+        match timeout_at(until, TURNS.acquire()).await {
+            Ok(Ok(permit)) => Ok(Self {
+                until,
+                _permit: permit,
+            }),
+            _ => Err(too_slow()),
+        }
+    }
+
+    /// Whether `filter` matches `item`; every evaluation of a filter goes
+    /// through here. One search of a regular expression is not interrupted.
+    ///
+    /// # Errors
+    /// `bad` of what [`Filter::matches`] fails with; [`ApiError::BadRequest`]
+    /// ([`ERR_FILTER_SLOW`]) once the turn has lasted [`FILTER_WAIT`].
+    pub(crate) fn matches(
+        &self,
+        filter: &Filter,
+        item: &Value,
+        bad: fn(filter::FilterError) -> ApiError,
+    ) -> Result<bool, ApiError> {
+        let matched = filter.matches_while(item, || Instant::now() < self.until);
+        matched.map_err(bad)?.ok_or_else(too_slow)
+    }
+}
+
+fn too_slow() -> ApiError {
+    ApiError::BadRequest(ERR_FILTER_SLOW.to_owned())
+}
+
+/// A list request while it is answered once.
+#[derive(Debug)]
+pub struct Listing<'a> {
+    query: &'a ListQuery,
+    /// Its filter, if it has a non-empty one.
+    filter: Option<(&'a str, Turn)>,
+}
+
+impl<'a> Listing<'a> {
+    /// `query`, once it has its turn; without a filter at once.
+    ///
+    /// # Errors
+    /// As [`Turn::take`].
+    pub async fn of(query: &'a ListQuery) -> Result<Self, ApiError> {
+        let filter = match query.filter.as_deref() {
+            None | Some("") => None,
+            Some(filter) => Some((filter, Turn::take().await?)),
+        };
+        Ok(Self { query, filter })
+    }
+
+    /// Runs `answer`, with a filter off the runtime's threads.
+    pub(crate) fn run<R>(&self, answer: impl FnOnce(&Self) -> R) -> R {
+        if self.filter.is_some() {
+            runtime::blocking(|| answer(self))
+        } else {
+            answer(self)
+        }
+    }
+
+    /// The parsed filter over items with `fields`, and its turn.
+    fn parsed(&self, fields: &'static [&'static str]) -> Result<Option<(Filter, &Turn)>, ApiError> {
+        let Some((filter, turn)) = &self.filter else {
+            return Ok(None);
+        };
+        let filter = filter::parse(filter).map_err(bad_filter)?;
+        Ok(Some((filter.with_fields(fields), turn)))
+    }
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "used with map_err")]
@@ -177,19 +278,19 @@ fn to_json<T: Serialize>(item: &T) -> Value {
     serde_json::to_value(item).unwrap_or_default()
 }
 
-/// How many of `items` `q`'s filter matches; only a filter reads them.
+/// How many of `items` the filter of `l` matches; only a filter reads them.
 /// The items are of a type with `fields` (module docs).
 ///
 /// # Errors
 /// [`ApiError::BadRequest`] ([`ERR_BAD_FILTER`]) when the filter does not
-/// parse or evaluate; [`ApiError::BadFilterField`] when it names a field
-/// not in `fields`.
+/// parse or evaluate, or takes too long ([`ERR_FILTER_SLOW`]);
+/// [`ApiError::BadFilterField`] when it names a field not in `fields`.
 pub fn count_matching<T: Serialize>(
     items: &[T],
-    q: &ListQuery,
+    l: &Listing<'_>,
     fields: &'static [&'static str],
 ) -> Result<usize, ApiError> {
-    let filter = parsed(q, fields)?;
+    let filter = l.parsed(fields)?;
     let matched = matching(items.len(), filter.as_ref(), &mut |i| {
         items.get(i).map(to_json)
     })?;
@@ -200,22 +301,22 @@ pub fn count_matching<T: Serialize>(
 /// item `filter` matches; `item` gives an item's JSON.
 fn matching(
     n: usize,
-    filter: Option<&Filter>,
+    filter: Option<&(Filter, &Turn)>,
     item: &mut dyn FnMut(usize) -> Option<Value>,
 ) -> Result<Vec<(usize, Option<Value>)>, ApiError> {
-    let Some(filter) = filter else {
+    let Some((filter, turn)) = filter else {
         return Ok((0..n).map(|i| (i, None)).collect());
     };
     let mut kept = Vec::new();
     for (i, value) in (0..n).filter_map(|i| item(i).map(|v| (i, v))) {
-        if filter.matches(&value).map_err(bad_filter)? {
+        if turn.matches(filter, &value, bad_filter)? {
             kept.push((i, Some(value)));
         }
     }
     Ok(kept)
 }
 
-/// The page of `items` (in list order, with their position keys) that `q`
+/// The page of `items` (in list order, with their position keys) that `l`
 /// asks for, as JSON, and the next page's token. Only the page's items are
 /// serialized, unless a filter reads them all. The items list a type with
 /// `fields` (module docs).
@@ -224,15 +325,15 @@ fn matching(
 /// As [`count_matching`].
 pub fn list_page<K: Into<Key>, T: Serialize>(
     items: Vec<(K, T)>,
-    q: &ListQuery,
+    l: &Listing<'_>,
     fields: &'static [&'static str],
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
-    let filter = parsed(q, fields)?;
+    let filter = l.parsed(fields)?;
     let (keys, items): (Vec<Key>, Vec<T>) = items.into_iter().map(|(k, t)| (k.into(), t)).unzip();
     page(
         keys,
         filter.as_ref(),
-        q,
+        l.query,
         &mut |i| items.get(i).map(to_json),
         None,
     )
@@ -248,9 +349,9 @@ pub fn list_page<K: Into<Key>, T: Serialize>(
 /// As [`count_matching`].
 pub fn list_stubs<K: Into<Key>, F: Serialize + DeserializeOwned, T: Serialize>(
     items: Vec<(K, &F, T)>,
-    q: &ListQuery,
+    l: &Listing<'_>,
 ) -> Result<(Vec<Value>, Option<String>), ApiError> {
-    let filter = parsed(q, filter::fields_of::<F>())?;
+    let filter = l.parsed(filter::fields_of::<F>())?;
     let mut keys = Vec::with_capacity(items.len());
     let mut full = Vec::with_capacity(items.len());
     let mut stubs = Vec::with_capacity(items.len());
@@ -262,7 +363,7 @@ pub fn list_stubs<K: Into<Key>, F: Serialize + DeserializeOwned, T: Serialize>(
     page(
         keys,
         filter.as_ref(),
-        q,
+        l.query,
         &mut |i| full.get(i).map(|f| to_json(*f)),
         Some(&mut |i| stubs.get(i).map(to_json)),
     )
@@ -273,7 +374,7 @@ pub fn list_stubs<K: Into<Key>, F: Serialize + DeserializeOwned, T: Serialize>(
 /// JSON the page answers.
 fn page(
     keys: Vec<Key>,
-    filter: Option<&Filter>,
+    filter: Option<&(Filter, &Turn)>,
     q: &ListQuery,
     item: &mut dyn FnMut(usize) -> Option<Value>,
     answer: Option<&mut dyn FnMut(usize) -> Option<Value>>,

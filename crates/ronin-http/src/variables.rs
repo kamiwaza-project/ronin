@@ -40,7 +40,7 @@ use ronin_structs::variable::{Items, Variable, VariableLock};
 use serde::Deserialize;
 
 use crate::Api;
-use crate::blocking::{BlockingQuery, blocking};
+use crate::blocking::{BlockingQuery, blocking, blocking_list};
 use crate::conventions::redirect_to;
 use crate::listing::{Key, ListQuery, json_list, list_page};
 use crate::query::Query;
@@ -105,7 +105,9 @@ pub async fn list(
         .transpose()
         .map_err(|e| ApiError::BadRequest(format!("{ERR_FILTER_PARSE}: {e}")))?;
     let namespace = (scope.namespace != ALL_NAMESPACES).then_some(scope.namespace.as_str());
-    blocking(&api, &b, &[Table::Variables], |state| {
+    // The filter is not evaluated (`unreadable`).
+    let paging = ListQuery { filter: None, ..l };
+    blocking_list(&api, &b, &paging, &[Table::Variables], |state, l| {
         let items: Vec<(Key, _)> = state
             .variables(namespace, &q.prefix)
             .map(|v| {
@@ -115,11 +117,7 @@ pub async fn list(
                 )
             })
             .collect();
-        let paging = ListQuery {
-            filter: None,
-            ..l.clone()
-        };
-        let (page, next) = list_page(items, &paging, &[])?;
+        let (page, next) = list_page(items, l, &[])?;
         if let (Some(f), false) = (&filter, page.is_empty()) {
             return Err(unreadable(first_selector(f.expr())));
         }
