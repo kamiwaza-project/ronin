@@ -603,8 +603,9 @@ impl RaftLog {
         // Nothing changes the machine before `Raft::new` returned.
         let paired = durable::pair(store, machine.clone()).await;
         let (store, durable) = paired.map_err(|e| unpaired(e, &dir))?;
-        // Nothing refuses the start any more, and nothing is proposed yet.
-        if let Some(line) = archives.tidy(initialized.then_some(&named))? {
+        // No check of the log against the snapshots is left to refuse this
+        // start, and nothing is proposed yet.
+        if let Some(line) = archives.tidy(&named, applied.is_some())? {
             stderr(&line);
         }
         let connector = RpcConnector::default()

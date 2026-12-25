@@ -5,9 +5,10 @@
 //! `<data_dir>/server/restores/<sha256 in hex>.snap`. An entry that names it
 //! is in this server's log only after its file is on disk, so nothing is
 //! deleted while the server runs. Opening the log deletes what an
-//! interrupted upload left, and each archive no entry in the log names, once
-//! nothing can refuse the start any more: until a snapshot is stored, an
-//! archive is the only copy of the state it restored.
+//! interrupted upload left, and each archive no entry in the log names, but
+//! only when it starts from a stored snapshot: an entry leaves the log once a
+//! snapshot covers it, so without one such an archive may be the last copy of
+//! a state whose log was lost.
 //!
 //! The state decoded while the archive arrived is kept until the entry is
 //! applied, for one archive at a time. Without it, after a restart for
@@ -56,20 +57,20 @@ impl Archives {
     }
 
     /// Deletes what interrupted uploads left, and the archives that are not
-    /// `named` by the log. Without a log it keeps them all, as a log that was
-    /// lost may have named them, and returns what to tell the operator.
-    pub(crate) fn tidy(&self, named: Option<&[ArchiveId]>) -> io::Result<Option<String>> {
+    /// `named` by the log. Those stay on a server that did not start from a
+    /// `snapshot` (module docs); returns what to tell the operator then.
+    pub(crate) fn tidy(&self, named: &[ArchiveId], snapshot: bool) -> io::Result<Option<String>> {
+        let named: Vec<_> = named.iter().map(|id| self.path(&id.sha256)).collect();
         let mut unnamed = kept(&self.dir)?;
+        unnamed.retain(|path| !named.contains(path));
         let mut line = None;
-        if let Some(named) = named {
-            let named: Vec<_> = named.iter().map(|id| self.path(&id.sha256)).collect();
-            unnamed.retain(|path| !named.contains(path));
-        } else if !unnamed.is_empty() {
+        if !snapshot && !unnamed.is_empty() {
             unnamed.clear();
             line = Some(format!(
-                "raft: this server has no log yet, but {} holds archives of restores: if it lost \
-                 its log, copy them elsewhere now, as the next start deletes those the new log \
-                 does not name",
+                "raft: keeping archives in {} that the log does not name: a restore that failed \
+                 leaves one, but if this server lost its log, one may be the last copy of its \
+                 state: then copy them elsewhere, as the first start with a stored snapshot \
+                 deletes them",
                 self.dir.display()
             ));
         }
@@ -397,12 +398,12 @@ mod tests {
     }
 
     // req: SNAP-001 (raft restore Q3: only files ronin named are deleted,
-    // and without a log no archive, which the operator is told)
+    // and without a snapshot no archive, which the operator is told)
     #[test]
     fn tidying_deletes_only_what_is_ronins_and_unnamed() {
         let dir = tempfile::tempdir().unwrap();
         let archives = Archives::open(dir.path(), LIMITS).unwrap();
-        assert_eq!(archives.tidy(None).unwrap(), None);
+        assert_eq!(archives.tidy(&[], false).unwrap(), None);
         let id = archives
             .hold(Box::new(io::Cursor::new(archive(5))))
             .unwrap();
@@ -421,16 +422,17 @@ mod tests {
         }
         let there = |name: &str| archives.dir.join(name).exists();
 
-        let line = archives.tidy(None).unwrap().unwrap();
+        let line = archives.tidy(&[id], false).unwrap().unwrap();
         assert!(line.contains(archives.dir.to_str().unwrap()), "{line}");
         assert!(!line.contains('\n'), "{line}");
         assert_eq!(ours.map(there), [true, false]);
 
-        assert_eq!(archives.tidy(Some(&[id])).unwrap(), None);
+        assert_eq!(archives.tidy(&[id], true).unwrap(), None);
         assert!(!there(ours[0]));
         assert!(archives.has(&id));
+        assert_eq!(archives.tidy(&[id], false).unwrap(), None);
         assert!(others.iter().all(|name| there(name)));
-        archives.tidy(Some(&[])).unwrap();
+        archives.tidy(&[], true).unwrap();
         assert!(!archives.has(&id));
     }
 

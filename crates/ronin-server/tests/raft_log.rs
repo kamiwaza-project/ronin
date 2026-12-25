@@ -1064,7 +1064,7 @@ async fn a_restore_not_applied_yet_is_applied_after_a_restart() {
 }
 
 // req: SNAP-001 (raft restore Q3: what no entry names goes when the log
-// opens, and only then)
+// opens, and only then; an archive only once a snapshot is stored)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_the_log_deletes_unnamed_archives() {
     let dir = tempfile::tempdir().unwrap();
@@ -1080,7 +1080,9 @@ async fn opening_the_log_deletes_unnamed_archives() {
     let bytes = s.bytes();
     s.reopen().await;
     let [snap, tmp] = operators;
-    assert_eq!(restores(dir.path()), [&kept, snap, tmp]);
+    let mut archives = [&kept, &strays[0], snap, tmp];
+    archives.sort_unstable();
+    assert_eq!(restores(dir.path()), archives);
     s.raft()
         .wait(Some(WAIT))
         .state(ServerState::Leader, "it leads again")
@@ -1088,7 +1090,7 @@ async fn opening_the_log_deletes_unnamed_archives() {
         .unwrap();
 
     purge(&s).await;
-    assert_eq!(restores(dir.path()), [&kept, snap, tmp]);
+    assert_eq!(restores(dir.path()), archives);
     s.reopen().await;
     assert_eq!(restores(dir.path()), operators);
     assert_eq!(s.bytes(), bytes);
@@ -1153,7 +1155,8 @@ async fn a_lost_log_does_not_cost_the_archive() {
 }
 
 // req: RFT-002, SNAP-001 (raft restore Q3: a log that was never initialized
-// may be one that was lost; only what an upload left goes)
+// may be one that was lost; only what an upload left goes, also at the starts
+// after it, until a snapshot is stored)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_log_never_initialized_keeps_its_archives() {
     for empty in [false, true] {
@@ -1173,15 +1176,17 @@ async fn a_log_never_initialized_keeps_its_archives() {
         }
         let left = dir.path().join("server/restores");
         std::fs::write(left.join(format!("{:032x}.tmp", 7)), b"x").unwrap();
-        s.reopen().await;
-        assert!(
-            s.log
-                .reader()
-                .snapshot()
-                .job("default", "capture")
-                .is_none()
-        );
-        assert_eq!(restores(dir.path()), [name_of(&captured())], "{empty}");
+        for _ in 0..2 {
+            s.reopen().await;
+            assert!(
+                s.log
+                    .reader()
+                    .snapshot()
+                    .job("default", "capture")
+                    .is_none()
+            );
+            assert_eq!(restores(dir.path()), [name_of(&captured())], "{empty}");
+        }
     }
 }
 
