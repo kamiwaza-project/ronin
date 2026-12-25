@@ -7,6 +7,7 @@
 use ronin_fsm::ArchiveStateError;
 
 use crate::log::LogError;
+use crate::raft::log::StageError;
 use ronin_fsm::archive::{SnapshotMeta, write_archive};
 use ronin_state::Snapshot;
 use ronin_state::StateExt;
@@ -27,7 +28,8 @@ pub fn save(
     Ok(write_archive(Vec::new(), meta, &bin, mtime)?)
 }
 
-/// Why a restore changed nothing.
+/// Why a restore changed nothing; but after [`RestoreError::MajorityLost`] it
+/// may still be applied.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreError {
     /// The archive, or the state in it, is not valid.
@@ -36,6 +38,15 @@ pub enum RestoreError {
     /// The archive's index leaves the servers no room to count on.
     #[error("snapshot archive: its index {0} is out of range")]
     Index(u64),
+    /// Too few servers took the archive in time.
+    #[error("no majority of the servers took the archive")]
+    NoMajority,
+    /// A member runs a ronin that does not know restores.
+    #[error(transparent)]
+    Stage(#[from] StageError),
+    /// The leader lost its majority after it proposed the restore.
+    #[error("the majority was lost after the restore was proposed")]
+    MajorityLost,
     /// The log takes no restore (it halted, or takes no snapshots).
     #[error(transparent)]
     Log(#[from] LogError),

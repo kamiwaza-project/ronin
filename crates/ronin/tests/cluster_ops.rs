@@ -429,13 +429,15 @@ async fn alone(name: &str, dir: &std::path::Path, join: Option<&Agent>) -> Agent
         .unwrap()
 }
 
-/// Restores the 2.0.7 capture snapshot, whose job is `capture`, on `agent`.
+/// The 2.0.7 capture snapshot, whose job is `capture`.
+const CAPTURED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+);
+
+/// Restores [`CAPTURED`] on `agent`.
 async fn restore(agent: &Agent) {
-    let snap = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
-    );
-    let archive = std::fs::File::open(snap).unwrap();
+    let archive = std::fs::File::open(CAPTURED).unwrap();
     agent.raft_log().restore(Box::new(archive)).await.unwrap();
 }
 
@@ -1218,4 +1220,60 @@ async fn a_new_group_at_the_leaders_address_takes_no_forwarded_write() {
     assert_eq!(taken, serde_json::json!([]));
     stop_all(agents).await;
     alone.stop().await.unwrap();
+}
+
+/// The answer of `agent` to `PUT /v1/operator/snapshot` with [`CAPTURED`].
+async fn put_snapshot(agent: &Agent) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let archive = std::fs::read(CAPTURED).unwrap();
+    let mut s = tokio::net::TcpStream::connect(agent.http_addr)
+        .await
+        .unwrap();
+    let head = format!(
+        "PUT /v1/operator/snapshot HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n",
+        archive.len()
+    );
+    s.write_all(&[head.into_bytes(), archive].concat())
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+// req: SNAP-001, RFT-002, API-009 (raft restore Q7: a restore through the
+// leader of three servers answers like that of one, and all have the restored
+// jobs at the same index, without an election)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_reaches_every_server() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    voters(&agents[leader], 3).await;
+    register(&agents[leader], "before").await;
+    let term = |a: &Agent| a.raft_log().raft().metrics().borrow().current_term;
+    let before: Vec<_> = agents.iter().map(term).collect();
+
+    let r = put_snapshot(&agents[leader]).await;
+    assert_eq!((status(&r), body(&r)), (200, ""), "{r}");
+    register(&agents[leader], "after").await;
+    let index = |a: &Agent| a.raft_log().reader().snapshot().index();
+    for agent in &agents {
+        for id in ["capture", "after"] {
+            has_job(agent, id, 5).await;
+        }
+        let r = request(agent.http_addr, "GET", "/v1/job/before?stale", "").await;
+        assert_eq!(status(&r), 404, "{r}");
+        // The job is there before the leader's later entries are.
+        let same = async {
+            while index(agent) != index(&agents[leader]) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let same = tokio::time::timeout(Duration::from_secs(5), same).await;
+        same.expect("the server ends at the leader's index");
+        assert_eq!(archives(agent), 1);
+    }
+    assert_eq!(agents.iter().map(term).collect::<Vec<_>>(), before);
+    stop_all(agents).await;
 }

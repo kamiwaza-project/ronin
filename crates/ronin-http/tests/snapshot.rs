@@ -11,11 +11,17 @@
 mod common;
 
 use std::io::Read as _;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine as _;
 use ronin_fsm::archive::read_archive;
+use ronin_server::commit::{Applied, Write};
+use ronin_server::log::{Log, LogError};
+use ronin_server::raft::log::StageError;
+use ronin_server::snapshot::RestoreError;
+use ronin_server::worker::BoxFuture;
 use serde_json::{Value, json};
 use sha2::Digest as _;
 use tower::ServiceExt as _;
@@ -591,4 +597,56 @@ async fn restores_are_serialised() {
     // The second restore came last: its pools stand.
     let pools = common::json_of(common::get(api, "/v1/node/pools").await).await;
     assert_eq!(pools.as_array().unwrap().len(), 3);
+}
+
+/// A log whose restores fail for what it holds.
+#[derive(Debug)]
+struct Fails(std::sync::Mutex<Option<RestoreError>>);
+
+impl Log for Fails {
+    fn write(&self, _: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
+        unreachable!()
+    }
+
+    fn reader(&self) -> ronin_state::StateReader {
+        ronin_state::StateStore::new().reader()
+    }
+
+    fn restore(
+        &self,
+        _: Box<dyn std::io::Read + Send>,
+    ) -> BoxFuture<'_, Result<u64, RestoreError>> {
+        Box::pin(async { Err(self.0.lock().unwrap().take().unwrap()) })
+    }
+}
+
+// req: SNAP-001, API-003 (raft restore Q7: before the restore is proposed a
+// failure says why, behind the recorded lead; after that it answers as a write)
+#[tokio::test]
+async fn a_restore_the_group_does_not_take_says_why() {
+    let old = StageError::UnknownMethod("10.0.0.2:4647".into());
+    for (e, want) in [
+        (
+            RestoreError::NoMajority,
+            "failed to restore from snapshot: no majority of the servers took the archive",
+        ),
+        (
+            old.into(),
+            "failed to restore from snapshot: server 10.0.0.2:4647 cannot take part in a restore",
+        ),
+        (
+            RestoreError::MajorityLost,
+            "leadership lost while committing log",
+        ),
+        (
+            LogError::NotLeader("10.0.0.2:4647".into()).into(),
+            "No cluster leader",
+        ),
+    ] {
+        let mut api = common::api(&ronin_state::StateStore::new());
+        api.log = Arc::new(Fails(Some(e).into()));
+        let r = common::send_raw(api, "PUT", SNAPSHOT, b"x").await;
+        assert_eq!(r.status(), 500);
+        assert_eq!(common::text(r).await, want);
+    }
 }

@@ -49,6 +49,9 @@ use tokio_util::sync::CancellationToken;
 /// How long a test waits for the group to get somewhere.
 pub const WAIT: Duration = Duration::from_secs(20);
 
+/// How long a restore waits for a majority to take its archive.
+pub const SPREAD: Duration = Duration::from_secs(5);
+
 /// The RPC listener serving a server's Raft and the token that stops it;
 /// `None` while the server is down.
 pub type Serving = Mutex<Option<(CancellationToken, JoinHandle<()>)>>;
@@ -78,7 +81,7 @@ pub fn serve(listener: TcpListener, log: &RaftLog) -> Serving {
 /// The methods with which servers hand each other archives, as ronin's agent
 /// serves them.
 #[derive(Clone)]
-struct ArchiveMethods(Arc<RaftLog>);
+pub struct ArchiveMethods(pub Arc<RaftLog>);
 
 impl Router for ArchiveMethods {
     async fn call(&self, method: String, body: Vec<u8>, _: std::net::SocketAddr) -> Reply {
@@ -139,14 +142,20 @@ impl Server {
     /// Without it no other server can pull an archive from this one.
     #[allow(dead_code)] // not used by every binary that takes this module
     pub async fn serve_archives(&self) {
+        self.serve_with(ArchiveMethods(Arc::clone(&self.log))).await;
+    }
+
+    /// Serves the methods of `router` too from now on, until it is opened
+    /// again.
+    #[allow(dead_code)] // not used by every binary that takes this module
+    pub async fn serve_with(&self, router: impl Router) {
         let serving = self.serving.lock().unwrap().take();
         let (stop, task) = serving.unwrap();
         stop.cancel();
         task.await.unwrap();
         let listener = bind_again(&self.addr).await;
         let stop = CancellationToken::new();
-        let methods = ArchiveMethods(Arc::clone(&self.log));
-        let task = serve_rpc(listener, &self.log, methods, stop.clone());
+        let task = serve_rpc(listener, &self.log, router, stop.clone());
         *self.serving.lock().unwrap() = Some((stop, task));
     }
 
@@ -241,6 +250,7 @@ pub async fn try_open_log(
         trailing_logs,
         // Slow enough that a loaded machine does not start elections.
         election_timeout_ms: (1000, 2000),
+        spread_wait: SPREAD,
         ..RaftLogConfig::default()
     };
     let (log, leadership) = RaftLog::open(cfg, deps).await?;

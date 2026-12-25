@@ -57,8 +57,16 @@
 //!   refused changes nothing. Then one small entry that names it is proposed,
 //!   and every server that applies it installs the same state at the same
 //!   index. What the archive lacks is written after it, before the next batch
-//!   of the leader's outbox. All of it goes on without its caller. Only
-//!   without any other member, a learner too, for now.
+//!   of the leader's outbox. All of it goes on without its caller.
+//! - **Restore in a group (raft restore plan Q7).** Between the two the other
+//!   members take the archive, each asked with [`RaftLog::stage`], a learner
+//!   and one added meanwhile too. The entry is proposed once a majority of the
+//!   voters holds it, so writes do not wait for it to cross; the gate has the
+//!   others follow. Without such a majority after [`SPREAD_WAIT`], or with a
+//!   member that runs a ronin from before restore entries, which one would
+//!   halt, nothing is proposed. Once it is, the caller is answered as a
+//!   writer is: at the latest when the majority is lost, while the restore
+//!   goes on and may still be applied.
 //! - **Archives (raft restore plan Q5, Q6).** No server takes a restore's
 //!   entry into its log before it holds the archive: the RPC listener keeps
 //!   the entry back and has the archive pulled from the leader. A server that
@@ -103,8 +111,9 @@ use ronin_rpc::{
     group_hex, group_id, pool_config, unknown_method,
 };
 use ronin_state::{StateReader, StateStore};
+use tokio::sync::OwnedMutexGuard;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -124,10 +133,6 @@ use crate::log::{
 use crate::snapshot::RestoreError;
 use crate::worker::BoxFuture;
 use crate::{Leader, LeaderHandle, Leadership, node_pools};
-
-/// Why a restore is refused with more than one voter (plan Q5,
-/// provisional).
-pub const MULTI_SERVER_RESTORE: &str = "restoring a snapshot in a multi-server cluster comes later";
 
 /// What a writer waiting on a log that shuts down is answered.
 pub const SHUT_DOWN: &str = "the log shut down";
@@ -155,7 +160,18 @@ const MAX_FRAME: u32 = (16 << 20) + (1 << 10);
 /// decoding included (provisional).
 const STAGE_TIMEOUT: Duration = Duration::from_mins(11);
 
-/// How often [`RaftLog::majority_lost`] looks.
+/// How long a restore waits for a majority of the voters to hold its archive
+/// (raft restore plan Q7, provisional).
+pub const SPREAD_WAIT: Duration = Duration::from_mins(10);
+
+/// How much longer it waits for the other members' first answers: one that
+/// must refuse the restore answers at once, but maybe after that majority.
+const ANSWER_WAIT: Duration = Duration::from_secs(1);
+
+/// How long after a member failed to take the archive it is asked again.
+const STAGE_PAUSE: Duration = Duration::from_secs(1);
+
+/// How often [`RaftLog::majority_lost`] looks, and a restore at the members.
 const LOST_POLL: Duration = Duration::from_millis(50);
 
 /// Where a server keeps its log and how it snapshots.
@@ -186,6 +202,8 @@ pub struct RaftLogConfig {
     /// The most bytes of a snapshot sent in one request. Only an arriving
     /// chunk keeps a voter from calling an election during a transfer.
     pub snapshot_chunk: u64,
+    /// How long a restore waits for a majority to hold its archive.
+    pub spread_wait: Duration,
     /// Where each peer's last Raft response is recorded (raft operations
     /// plan Q10).
     pub contacts: Contacts,
@@ -207,6 +225,7 @@ impl Default for RaftLogConfig {
             append_timeout_ms: 300,
             election_timeout_ms: (500, 1000),
             snapshot_chunk: 512 << 10,
+            spread_wait: SPREAD_WAIT,
             contacts: Contacts::default(),
         }
     }
@@ -548,9 +567,11 @@ pub struct RaftLog {
     pulls: Pulls,
     /// For [`RaftLog::stage`].
     stages: Pool<TokioNet>,
+    /// [`RaftLogConfig::spread_wait`].
+    spread_wait: Duration,
     /// Held by the restore that runs; a later one waits before it reads its
     /// archive.
-    one_restore: tokio::sync::Mutex<()>,
+    one_restore: Arc<tokio::sync::Mutex<()>>,
     /// Held by a restore from its proposal until what follows it is written,
     /// and by an outbox batch.
     restoring: tokio::sync::Mutex<()>,
@@ -661,7 +682,6 @@ impl RaftLog {
         let (confirm, confirmed) = watch::channel(None);
         let follow = follow_leadership(raft.metrics(), last_log, lead, confirm, halt.clone());
         tokio::spawn(follow);
-        let metrics = raft.metrics();
         let log = Arc::new_cyclic(|this| Self {
             raft,
             machine,
@@ -677,11 +697,12 @@ impl RaftLog {
             this: this.clone(),
             addr: cfg.addr,
             stages: Pool::new(TokioNet, pool_config(STAGE_TIMEOUT)),
-            one_restore: tokio::sync::Mutex::default(),
+            spread_wait: cfg.spread_wait,
+            one_restore: Arc::default(),
             restoring: tokio::sync::Mutex::default(),
         });
         let every = Duration::from_millis(cfg.heartbeat_ms);
-        tokio::spawn(heartbeats(Arc::downgrade(&log), metrics, every));
+        tokio::spawn(heartbeats(Arc::downgrade(&log), log.raft.metrics(), every));
         Ok((log, leadership))
     }
 
@@ -991,21 +1012,10 @@ impl RaftLog {
 
     /// The restore of `archive` (module docs); its state index.
     async fn restore_through_log(
-        &self,
+        self: Arc<Self>,
         archive: Box<dyn Read + Send>,
     ) -> Result<u64, RestoreError> {
-        let _one = self.one_restore.lock().await;
-        let others = self
-            .raft
-            .metrics()
-            .borrow()
-            .membership_config
-            .membership()
-            .nodes()
-            .any(|(id, _)| *id != self.node);
-        if others {
-            return Err(LogError::from(CommitError::Refused(MULTI_SERVER_RESTORE)).into());
-        }
+        let one = self.one_restore().await?;
         // Before it takes a whole upload; proposing checks it again.
         if let Some(reason) = self.refusal() {
             return Err(LogError::Halted(reason).into());
@@ -1013,16 +1023,116 @@ impl RaftLog {
         let archives = self.pulls.archives.clone();
         let held = tokio::task::spawn_blocking(move || archives.hold(archive)).await;
         let id = held.map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;
-        let _turn = self.restoring.lock().await;
-        let restored = self.propose_restore(&id).await;
-        // Applied, it is taken already; otherwise it only takes memory.
-        drop(self.pulls.archives.unstage());
-        let (index, _) = restored?;
-        for write in missing_after_restore(&self.machine.reader().snapshot()) {
-            // The restore stands without them.
-            drop(self.write(write).await);
+        self.commit_one(id, one).await
+    }
+
+    /// The turn of a restore. The one before may wait for its commit without
+    /// end: whoever waits behind it is answered once the majority is lost, too.
+    async fn one_restore(&self) -> Result<OwnedMutexGuard<()>, RestoreError> {
+        tokio::select! {
+            biased;
+            one = Arc::clone(&self.one_restore).lock_owned() => Ok(one),
+            () = self.majority_lost() => Err(RestoreError::MajorityLost),
         }
-        Ok(index)
+    }
+
+    /// Restores the archive `id`, which this server holds, on the group it
+    /// leads (module docs); its state index. From the proposal on it goes on
+    /// without its caller.
+    ///
+    /// # Errors
+    /// [`RestoreError`]; the restore may still be applied after
+    /// [`RestoreError::MajorityLost`], and only then.
+    pub async fn commit_restore(self: Arc<Self>, id: ArchiveId) -> Result<u64, RestoreError> {
+        let one = self.one_restore().await?;
+        self.commit_one(id, one).await
+    }
+
+    /// [`RaftLog::commit_restore`] as the `one` restore that runs.
+    async fn commit_one(
+        self: Arc<Self>,
+        id: ArchiveId,
+        one: OwnedMutexGuard<()>,
+    ) -> Result<u64, RestoreError> {
+        if let Err(e) = self.spread(id).await {
+            drop(self.pulls.archives.unstage());
+            return Err(e);
+        }
+        let log = Arc::clone(&self);
+        let restore = tokio::spawn(async move {
+            let _one = one;
+            let _turn = log.restoring.lock().await;
+            let restored = log.propose_restore(&id).await;
+            // Applied, it is taken already; otherwise it only takes memory.
+            drop(log.pulls.archives.unstage());
+            let (index, _) = restored?;
+            for write in missing_after_restore(&log.machine.reader().snapshot()) {
+                // The restore stands without them.
+                drop(log.write(write).await);
+            }
+            Ok(index)
+        });
+        tokio::select! {
+            biased;
+            restored = restore => restored.map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?,
+            () = self.majority_lost() => Err(RestoreError::MajorityLost),
+        }
+    }
+
+    /// Has the other members take the archive `id`, again and again, until a
+    /// majority of the voters holds it and each member answered once or had
+    /// [`ANSWER_WAIT`] for it. The members are those of each moment: one added
+    /// after the last look is left to the gate, like one that is still at it.
+    async fn spread(self: &Arc<Self>, id: ArchiveId) -> Result<(), RestoreError> {
+        let until = Instant::now() + self.spread_wait;
+        let mut enough = None;
+        let mut holding = BTreeSet::from([self.node]);
+        let mut answered = holding.clone();
+        // By address: a member that came back at another one is asked there.
+        let mut asking = BTreeSet::new();
+        let mut asked = JoinSet::new();
+        loop {
+            let m = self.raft.metrics().borrow().clone();
+            if m.state != ServerState::Leader {
+                return Err(LogError::NotLeader(String::new()).into());
+            }
+            let members = m.membership_config.membership();
+            for (&node, BasicNode { addr }) in members.nodes() {
+                if holding.contains(&node) || !asking.insert((node, addr.clone())) {
+                    continue;
+                }
+                let (log, addr) = (Arc::clone(self), addr.clone());
+                let again = answered.contains(&node);
+                asked.spawn(async move {
+                    if again {
+                        tokio::time::sleep(STAGE_PAUSE).await;
+                    }
+                    let staged = log.stage(id, node, &addr).await;
+                    ((node, addr), staged)
+                });
+            }
+            let majority = |set: &BTreeSet<u64>| 2 * set.intersection(&holding).count() > set.len();
+            if members.get_joint_config().iter().all(majority) {
+                let since: Instant = *enough.get_or_insert_with(Instant::now);
+                let all = members.nodes().all(|(node, _)| answered.contains(node));
+                if all || since.elapsed() >= ANSWER_WAIT {
+                    return Ok(());
+                }
+            } else if Instant::now() >= until {
+                return Err(RestoreError::NoMajority);
+            }
+            let answer = tokio::time::timeout(LOST_POLL, asked.join_next()).await;
+            if let Ok(Some(Ok((from, staged)))) = answer {
+                asking.remove(&from);
+                answered.insert(from.0);
+                match staged {
+                    Ok(()) => drop(holding.insert(from.0)),
+                    // The server says why itself.
+                    Err(StageError::Failed { .. }) => {}
+                    Err(old @ StageError::UnknownMethod(_)) => return Err(old.into()),
+                }
+            }
+        }
     }
 
     /// Proposes the entry that restores the archive `id`.

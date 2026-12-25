@@ -26,11 +26,14 @@ use base64::Engine as _;
 use futures_util::StreamExt as _;
 use ronin_fsm::ArchiveStateError;
 use ronin_fsm::archive::{ArchiveError, Configuration, Server, SnapshotMeta};
+use ronin_server::log::LogError;
 use ronin_server::snapshot::RestoreError;
 use sha2::Digest as _;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use crate::Api;
+use crate::bounded::ERR_LEADERSHIP_LOST;
+use crate::job_routes::ERR_NO_LEADER;
 use crate::response::ApiError;
 
 /// The content type of a snapshot (recorded `save`).
@@ -101,6 +104,9 @@ fn restore_error(e: &RestoreError, empty: bool) -> String {
     const READ: &str = "failed to read snapshot file";
     const INTEGRITY: &str = "failed checking integrity of snapshot";
     let reason = match e {
+        // As for a write (raft restore plan Q7).
+        RestoreError::MajorityLost => return ERR_LEADERSHIP_LOST.to_owned(),
+        RestoreError::Log(LogError::NotLeader(_)) => return ERR_NO_LEADER.to_owned(),
         RestoreError::Archive(ArchiveStateError::Archive(a)) => match a {
             ArchiveError::Gzip(_) if empty => format!("{DECOMPRESS}: EOF"),
             ArchiveError::Gzip(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {

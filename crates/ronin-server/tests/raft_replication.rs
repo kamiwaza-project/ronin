@@ -9,9 +9,11 @@
 )] // test-only
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kiyome_core::{Clock, Env, Sleep};
 use kiyome_raft::durable;
 use kiyome_raft::log_store::RedbLogStore;
 use kiyome_raft::network::{
@@ -21,15 +23,16 @@ use kiyome_raft::openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory}
 use kiyome_raft::openraft::raft::{
     AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, VoteRequest,
 };
-use kiyome_raft::openraft::storage::{RaftStateMachine, Snapshot, SnapshotMeta};
+use kiyome_raft::openraft::storage::{RaftLogStorage, RaftStateMachine, Snapshot, SnapshotMeta};
 use kiyome_raft::openraft::{
     BasicNode, CommittedLeaderId, Entry as RaftEntry, EntryPayload, LogId, OptionalSend, Raft,
     ServerState, StorageError, StoredMembership, Vote,
 };
-use kiyome_testkit::FakeClock;
+use kiyome_rpc::{Reply, Router};
+use kiyome_testkit::{FakeClock, SeededRng, SeqIdGen};
 use ronin_fsm::archive::ArchiveError;
 use ronin_fsm::{ArchiveStateError, Limits};
-use ronin_rpc::{GROUP_LEN, RpcConnector};
+use ronin_rpc::{GROUP_LEN, METHOD_STAGE, RpcConnector};
 use ronin_server::commit::{Applied, CommitError, VarOp, Write};
 use ronin_server::deployments::DeploymentWrites;
 use ronin_server::log::{Log, LogError};
@@ -38,19 +41,22 @@ use ronin_server::raft::{
     ArchiveBuf, Entry, Machine, RaftLog, RaftLogConfig, TypeConfig, Waiters, encode,
 };
 use ronin_server::snapshot::RestoreError;
+use ronin_server::{Leader, LeaderConfig};
 use ronin_state::{StateReader, StateStore};
 use ronin_structs::variable::Items;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod support;
 
 use support::{
-    Server, Serving, WAIT, ask, assert_identical, bind_again, captured, default_policy, deps,
-    dialler, dirs, eval, eval_write, first_entry, group, id_of, install_as, leader, log_id,
-    name_of, once_closed, put_archive, restore_entry, restores, serve, settle, single, write_of,
+    ArchiveMethods, SPREAD, Server, Serving, WAIT, ask, assert_identical, bind_again, captured,
+    default_policy, deps, dialler, dirs, eval, eval_write, first_entry, group, id_of, install_as,
+    leader, log_id, name_of, once_closed, put_archive, restore_entry, restores, serve, settle,
+    single, write_of,
 };
 
 fn refused_variable() -> Write {
@@ -447,35 +453,6 @@ async fn a_restore_that_cannot_be_kept_fails() {
         "{failed:?}"
     );
     assert_eq!(s.index(), index);
-}
-
-// req: SNAP-001 (Q5: a restore needs this server alone for now, a learner
-// counts)
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn restore_is_refused_with_another_member() {
-    let dirs = dirs();
-    let first = single(dirs[0].path()).await;
-    let learner = Server::start(2, dirs[1].path(), default_policy()).await;
-    first
-        .raft()
-        .add_learner(2, BasicNode::new(&learner.addr), true)
-        .await
-        .unwrap();
-    let index = first.index();
-    let refused = first
-        .log
-        .restore(Box::new(std::io::Cursor::new(captured())))
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(RestoreError::Log(LogError::Commit(CommitError::Refused(
-                "restoring a snapshot in a multi-server cluster comes later"
-            ))))
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(first.index(), index);
 }
 
 // --- Servers that lack a restore's archive (raft restore plan Q5) ---
@@ -1291,4 +1268,541 @@ async fn an_idle_leader_sends_its_heartbeats() {
     let sent = lengths.lock().unwrap().len();
     assert!(sent >= 15, "{sent}");
     assert_eq!(two.log.contacts().since(&one.addr), None);
+}
+
+// --- Restores on a running group (raft restore plan Q7) ---
+
+/// [`group`] whose servers hand each other archives.
+async fn archive_group(dirs: &[tempfile::TempDir; 3]) -> Vec<Server> {
+    let servers = group(dirs, default_policy()).await;
+    for s in &servers {
+        s.serve_archives().await;
+    }
+    settle(&servers, &[0, 1, 2]).await;
+    servers
+}
+
+/// The leader among all three `servers`, and the other two.
+async fn led(servers: &[Server]) -> (usize, [usize; 2]) {
+    let l = leader(servers, &[0, 1, 2]).await;
+    (l, [(l + 1) % 3, (l + 2) % 3])
+}
+
+/// Restores `archive` through `log` in a task of its own.
+fn restoring(log: &Arc<RaftLog>, archive: &[u8]) -> JoinHandle<Result<u64, RestoreError>> {
+    let (log, archive) = (Arc::clone(log), archive.to_vec());
+    tokio::spawn(async move { log.restore(Box::new(std::io::Cursor::new(archive))).await })
+}
+
+fn last_index(s: &Server) -> Option<u64> {
+    s.raft().metrics().borrow().last_log_index
+}
+
+fn terms(servers: &[Server]) -> Vec<u64> {
+    let term = |s: &Server| s.raft().metrics().borrow().current_term;
+    servers.iter().map(term).collect()
+}
+
+/// Whether `s` has the job of [`captured`].
+fn restored(s: &Server) -> bool {
+    s.log
+        .reader()
+        .snapshot()
+        .job("default", "capture")
+        .is_some()
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q7: while servers write, a restore
+// replaces the state on all of them at the same index; a write acknowledged
+// after it is on all of them)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_around_a_restore_agree_everywhere() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, _) = led(&servers).await;
+    let log = &servers[l].log;
+    log.write(eval_write("before")).await.unwrap();
+    let before = terms(&servers);
+    let done = Arc::new(AtomicBool::new(false));
+    let writers: Vec<_> = (0..8)
+        .map(|w| {
+            let (log, done) = (Arc::clone(log), Arc::clone(&done));
+            tokio::spawn(async move {
+                let mut acknowledged = Vec::new();
+                let mut later = 0;
+                while later < 5 {
+                    later += usize::from(done.load(Ordering::SeqCst));
+                    let id = format!("w{w}-{}", acknowledged.len());
+                    let (index, _) = log.write(eval_write(&id)).await.unwrap();
+                    acknowledged.push((index, id));
+                }
+                acknowledged
+            })
+        })
+        .collect();
+    let index = restoring(log, &captured()).await.unwrap().unwrap();
+    done.store(true, Ordering::SeqCst);
+    let mut acknowledged = Vec::new();
+    for w in writers {
+        acknowledged.extend(w.await.unwrap());
+    }
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert_eq!(terms(&servers), before);
+    let state = servers[l].log.reader().snapshot();
+    assert!(restored(&servers[l]) && state.eval("before").is_none());
+    for (at, id) in &acknowledged {
+        assert_eq!(state.eval(id).is_some(), *at > index, "{id} at {at}");
+    }
+    let after = acknowledged.iter().filter(|(at, _)| *at > index).count();
+    assert!(after >= 40, "{after}");
+}
+
+// req: SNAP-001, RFT-002 (raft restore, Review Focus: the leader dies with the
+// restore's entry on no follower, on one, on two: all servers are restored, or
+// none is)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_lost_after_proposing_leaves_all_or_nothing() {
+    for followers in 0..=2 {
+        let dirs = dirs();
+        let mut servers = archive_group(&dirs).await;
+        let (l, rest) = led(&servers).await;
+        servers[l].log.write(eval_write("before")).await.unwrap();
+        settle(&servers, &[0, 1, 2]).await;
+        // One whose Raft stopped still takes the archive.
+        for &i in &rest[followers..] {
+            servers[i].raft().shutdown().await.unwrap();
+        }
+        let last = last_index(&servers[l]);
+        let restore = restoring(&servers[l].log, &captured());
+        for &i in [l].iter().chain(&rest[..followers]) {
+            proposed(servers[i].raft(), last).await;
+        }
+        servers[l].stop().await;
+        drop(restore.await.unwrap());
+        for &i in &rest[followers..] {
+            servers[i].reopen().await;
+        }
+        let new = leader(&servers, &rest).await;
+        assert!(followers != 1 || new == rest[0], "the one with the entry");
+        servers[new].serve_archives().await;
+        servers[l].reopen().await;
+        servers[new].log.write(eval_write("after")).await.unwrap();
+        settle(&servers, &[0, 1, 2]).await;
+        assert_identical(&servers, &[0, 1, 2]);
+        assert_eq!(restored(&servers[l]), followers > 0, "{followers}");
+        let state = servers[l].log.reader().snapshot();
+        assert_eq!(state.eval("before").is_some(), followers == 0);
+        assert!(state.eval("after").is_some());
+    }
+}
+
+// req: SNAP-001, RFT-003, FSM-3 (raft restore Q3, Q4: a server that stops once
+// it holds the archive, once its log has the entry, once it applied that, or
+// once a snapshot covers it, is restored like the others after its start)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_survives_a_crash_at_every_step() {
+    for step in ["hold", "append", "apply", "snapshot"] {
+        let dirs = dirs();
+        let mut servers = archive_group(&dirs).await;
+        let (l, [victim, _]) = led(&servers).await;
+        let archive = captured();
+        if step == "hold" {
+            put_archive(dirs[l].path(), &archive);
+            let addr = servers[l].addr.clone();
+            servers[victim]
+                .log
+                .pull(id_of(&archive), &addr)
+                .await
+                .unwrap();
+            servers[victim].stop().await;
+        }
+        let index = restoring(&servers[l].log, &archive).await.unwrap().unwrap();
+        if step != "hold" {
+            settle(&servers, &[0, 1, 2]).await;
+            assert!(restored(&servers[victim]));
+        }
+        if step == "snapshot" {
+            let raft = servers[victim].raft();
+            raft.trigger().snapshot().await.unwrap();
+            raft.wait(Some(WAIT))
+                .metrics(|m| m.snapshot == m.last_applied, "a snapshot")
+                .await
+                .unwrap();
+        }
+        servers[victim].stop().await;
+        if step == "append" {
+            // It does not know that the entry is committed.
+            let db = dirs[victim].path().join("server/raft.db");
+            let open = || std::future::ready(RedbLogStore::<TypeConfig>::open(&db));
+            let mut store = once_closed(open).await;
+            store.save_committed(None).await.unwrap();
+        }
+        servers[l].log.write(eval_write("meanwhile")).await.unwrap();
+        servers[victim].reopen().await;
+        settle(&servers, &[0, 1, 2]).await;
+        assert_identical(&servers, &[0, 1, 2]);
+        assert!(restored(&servers[victim]), "{step}");
+        assert!(servers[victim].index() > index, "{step}");
+        assert_eq!(restores(dirs[victim].path()), [name_of(&archive)]);
+    }
+}
+
+// req: SNAP-001, API-003 (raft restore Q7: without a majority that takes the
+// archive nothing is proposed; once it is proposed the caller is answered like
+// a writer, one that waits behind it too, and the restore may still come)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_without_a_majority_is_answered() {
+    let dirs = dirs();
+    let mut servers = archive_group(&dirs).await;
+    let (l, rest) = led(&servers).await;
+    let before = (last_index(&servers[l]), servers[l].index());
+    for i in rest {
+        servers[i].stop().await;
+    }
+    let archive = captured();
+    let started = Instant::now();
+    let refused = restoring(&servers[l].log, &archive).await.unwrap();
+    assert!(
+        matches!(refused, Err(RestoreError::NoMajority)),
+        "{refused:?}"
+    );
+    assert!(started.elapsed() >= SPREAD, "{:?}", started.elapsed());
+    assert_eq!((last_index(&servers[l]), servers[l].index()), before);
+
+    // They take the archive now, but no entry.
+    for i in rest {
+        servers[i].reopen().await;
+        servers[i].serve_archives().await;
+    }
+    settle(&servers, &[0, 1, 2]).await;
+    let (l, rest) = led(&servers).await;
+    for i in rest {
+        servers[i].raft().shutdown().await.unwrap();
+    }
+    let last = last_index(&servers[l]);
+    let first = restoring(&servers[l].log, &archive);
+    proposed(servers[l].raft(), last).await;
+    let second = restoring(&servers[l].log, &archive);
+    let within = Duration::from_secs(3);
+    for restore in [first, second] {
+        let answer = tokio::time::timeout(within, restore).await;
+        let answer = answer.expect("answered").unwrap();
+        assert!(
+            matches!(answer, Err(RestoreError::MajorityLost)),
+            "{answer:?}"
+        );
+    }
+    assert!(!restored(&servers[l]));
+    for i in rest {
+        servers[i].reopen().await;
+    }
+    settle(&servers, &[0, 1, 2]).await;
+    // The next one has its turn once the restore wrote what follows it.
+    let next = restoring(&servers[l].log, b"").await.unwrap();
+    assert!(matches!(next, Err(RestoreError::Archive(_))), "{next:?}");
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(restored(&servers[l]));
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q7: a member that runs a ronin from
+// before restores, a learner too, would halt on the entry: none is proposed)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_server_refuses_the_restore() {
+    let dirs = dirs();
+    let first = single(dirs[0].path()).await;
+    first.serve_archives().await;
+    let mut servers = vec![first];
+    for node in [2, 3] {
+        // One that does not call `serve_archives` knows no method.
+        let s = Server::start(node, dirs[servers.len()].path(), default_policy()).await;
+        join(&servers[0], &s).await;
+        servers.push(s);
+    }
+    let voters = servers[0].raft().change_membership([1, 2], true);
+    voters.await.unwrap();
+    servers[1].serve_archives().await;
+    settle(&servers, &[0, 1, 2]).await;
+    let before = last_index(&servers[0]);
+    let refused = restoring(&servers[0].log, &captured()).await.unwrap();
+    let want = format!("server {} cannot take part in a restore", servers[2].addr);
+    assert_eq!(refused.unwrap_err().to_string(), want);
+    assert_eq!(last_index(&servers[0]), before);
+
+    // A learner that can is staged, and counts for no majority.
+    servers[2].serve_archives().await;
+    servers[1].stop().await;
+    let refused = restoring(&servers[0].log, &captured()).await.unwrap();
+    assert!(
+        matches!(refused, Err(RestoreError::NoMajority)),
+        "{refused:?}"
+    );
+    assert_eq!(restores(dirs[2].path()), [name_of(&captured())]);
+    assert_eq!(last_index(&servers[0]), before);
+}
+
+// req: SNAP-001 (raft restore, Review Focus: the same archive restored twice in
+// a row; the second one replaces what was written in between)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_archive_restored_twice() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, _) = led(&servers).await;
+    let archive = captured();
+    let mut last = 0;
+    for id in ["first", "second"] {
+        let index = restoring(&servers[l].log, &archive).await.unwrap().unwrap();
+        assert!(index > last, "{index}");
+        settle(&servers, &[0, 1, 2]).await;
+        assert_identical(&servers, &[0, 1, 2]);
+        assert!(servers[l].log.reader().snapshot().eval("first").is_none());
+        (last, _) = servers[l].log.write(eval_write(id)).await.unwrap();
+    }
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q7: a caller that goes away once the
+// entry is proposed stops nothing: what the archive lacks is written)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_goes_away_stops_no_restore() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, _) = led(&servers).await;
+    let archive = captured();
+    put_archive(dirs[l].path(), &archive);
+    // The leader's machine applies the entry only once this is let go.
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let handle = servers[l].handle.clone();
+    let (ready, taken) = tokio::sync::oneshot::channel();
+    let hold = std::thread::spawn(move || {
+        handle.with(|_| {
+            ready.send(()).unwrap();
+            gone.recv().unwrap();
+        });
+    });
+    taken.await.unwrap();
+    let last = last_index(&servers[l]);
+    let restore = Arc::clone(&servers[l].log).commit_restore(id_of(&archive));
+    let restore = tokio::spawn(restore);
+    proposed(servers[l].raft(), last).await;
+    restore.abort();
+    assert!(restore.await.unwrap_err().is_cancelled());
+    go.send(()).unwrap();
+    hold.join().unwrap();
+    let applied = servers[l].raft().wait(Some(WAIT));
+    applied
+        .applied_index_at_least(last.map(|i| i + 2), "what follows it")
+        .await
+        .unwrap();
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(restored(&servers[l]));
+    let state = servers[l].log.reader().snapshot();
+    assert_eq!(
+        state.autopilot_config().unwrap().create_index,
+        state.index()
+    );
+}
+
+/// [`ArchiveMethods`] that refuse to take an archive until `willing`.
+#[derive(Clone)]
+struct Unwilling(ArchiveMethods, Arc<AtomicBool>);
+
+impl Router for Unwilling {
+    async fn call(&self, method: String, body: Vec<u8>, peer: std::net::SocketAddr) -> Reply {
+        if method == METHOD_STAGE && !self.1.load(Ordering::SeqCst) {
+            return Err("not yet".into());
+        }
+        self.0.call(method, body, peer).await
+    }
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q5, Q7: a server added while the
+// archive spreads is asked to take it as well; one that fails is asked again)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_added_while_the_archive_spreads_takes_it() {
+    let dirs = dirs();
+    let one = single(dirs[0].path()).await;
+    one.serve_archives().await;
+    let two = Server::start(2, dirs[1].path(), default_policy()).await;
+    let willing = Arc::new(AtomicBool::new(false));
+    let methods = ArchiveMethods(Arc::clone(&two.log));
+    two.serve_with(Unwilling(methods, Arc::clone(&willing)))
+        .await;
+    join(&one, &two).await;
+    let voters = one.raft().change_membership([1, 2], false);
+    voters.await.unwrap();
+    let before = last_index(&one);
+
+    let restore = restoring(&one.log, &captured());
+    let held = [name_of(&captured())];
+    let wait = |dir: std::path::PathBuf| {
+        let held = held.clone();
+        async move {
+            let there = async {
+                while restores(&dir) != held {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(WAIT, there)
+                .await
+                .expect("it holds the archive");
+        }
+    };
+    wait(dirs[0].path().to_path_buf()).await;
+    let three = Server::start(3, dirs[2].path(), default_policy()).await;
+    three.serve_archives().await;
+    join(&one, &three).await;
+    wait(dirs[2].path().to_path_buf()).await;
+    assert_eq!(
+        last_index(&one),
+        before.map(|i| i + 1),
+        "only the new member"
+    );
+    assert!(!restore.is_finished());
+    willing.store(true, Ordering::SeqCst);
+    restore.await.unwrap().unwrap();
+    let servers = [one, two, three];
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(restored(&servers[2]));
+}
+
+/// [`ArchiveMethods`] that never answer whether they took an archive, and
+/// count how often they were asked to.
+#[derive(Clone)]
+struct Silent(ArchiveMethods, Arc<AtomicUsize>);
+
+impl Router for Silent {
+    async fn call(&self, method: String, body: Vec<u8>, peer: std::net::SocketAddr) -> Reply {
+        if method == METHOD_STAGE {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
+        self.0.call(method, body, peer).await
+    }
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q7: once a majority holds the archive, a
+// member that does not answer holds the restore up for a second only, in which
+// one that must refuse it could; it is not asked again meanwhile)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_does_not_answer_stops_no_restore() {
+    let dirs = dirs();
+    let first = single(dirs[0].path()).await;
+    first.serve_archives().await;
+    let mut servers = vec![first];
+    let asked = Arc::new(AtomicUsize::new(0));
+    for node in [2, 3] {
+        let s = Server::start(node, dirs[servers.len()].path(), default_policy()).await;
+        let methods = ArchiveMethods(Arc::clone(&s.log));
+        match node {
+            2 => s.serve_with(methods).await,
+            _ => s.serve_with(Silent(methods, Arc::clone(&asked))).await,
+        }
+        join(&servers[0], &s).await;
+        servers.push(s);
+    }
+    let voters = servers[0].raft().change_membership([1, 2, 3], false);
+    voters.await.unwrap();
+    let started = Instant::now();
+    let restore = restoring(&servers[0].log, &captured());
+    let restore = tokio::time::timeout(SPREAD, restore).await;
+    restore.expect("restored").unwrap().unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    settle(&servers, &[0, 1, 2]).await;
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(restored(&servers[2]));
+}
+
+// req: SNAP-001, RFT-002 (raft restore Q7: only the leader has the archive
+// spread and proposes the restore)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_restores_nothing() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, [f, _]) = led(&servers).await;
+    let before = last_index(&servers[l]);
+    put_archive(dirs[f].path(), &captured());
+    let restore = Arc::clone(&servers[f].log).commit_restore(id_of(&captured()));
+    let refused = restore.await;
+    assert!(
+        matches!(refused, Err(RestoreError::Log(LogError::NotLeader(_)))),
+        "{refused:?}"
+    );
+    assert_eq!(last_index(&servers[l]), before);
+    assert_eq!(restores(dirs[l].path()), [""; 0]);
+}
+
+/// The clock of a leader that has much to start with: once armed, the next
+/// look at it, which starting to lead takes, lasts that long.
+#[derive(Debug)]
+struct LongStart {
+    clock: Arc<FakeClock>,
+    armed: Mutex<Option<Duration>>,
+    starts: Notify,
+}
+
+impl Clock for LongStart {
+    fn now(&self) -> jiff::Timestamp {
+        self.clock.now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        let armed = self.armed.lock().unwrap().take();
+        if let Some(long) = armed {
+            self.starts.notify_one();
+            std::thread::sleep(long);
+        }
+        self.clock.monotonic()
+    }
+
+    fn sleep(&self, duration: Duration) -> Sleep {
+        self.clock.sleep(duration)
+    }
+}
+
+// req: RFT-002, SNAP-001 (raft restore Q4: a leader that starts over on a large
+// restored state for longer than any wait before an election goes on sending
+// its heartbeats, on one runtime thread and with writers and workers waiting)
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_long_start_on_a_restored_state_costs_no_election() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, _) = led(&servers).await;
+    let clock = Arc::new(LongStart {
+        clock: Arc::clone(&servers[l].clock),
+        armed: Mutex::default(),
+        starts: Notify::new(),
+    });
+    let ids = Arc::new(SeqIdGen::default());
+    let env = Env::new(clock.clone(), Arc::new(SeededRng::new(9)), ids);
+    let state = servers[l].log.reader().snapshot();
+    servers[l].handle.with(|leader| {
+        *leader = Leader::new(LeaderConfig::default(), &env);
+        leader.establish(&state);
+    });
+    let rafts: Vec<_> = servers.iter().map(Server::raft).collect();
+    let before = seen(&rafts);
+
+    let duration = longest_wait(rafts[l]) + Duration::from_secs(1);
+    *clock.armed.lock().unwrap() = Some(duration);
+    let restore = restoring(&servers[l].log, &captured());
+    let starts = tokio::time::timeout(WAIT, clock.starts.notified());
+    starts.await.expect("the leader starts over");
+    let mut waiting = JoinSet::new();
+    for i in 0..100 {
+        let (log, handle) = (Arc::clone(&servers[l].log), servers[l].handle.clone());
+        waiting.spawn(async move { drop(log.write(eval_write(&format!("e{i}"))).await.unwrap()) });
+        waiting.spawn(async move { assert!(handle.read(Leader::is_leader)) });
+    }
+    restore.await.unwrap().unwrap();
+    waiting.join_all().await;
+    settle(&servers, &[0, 1, 2]).await;
+    assert_eq!(seen(&rafts), before);
+    assert_identical(&servers, &[0, 1, 2]);
+    assert!(restored(&servers[l]));
 }

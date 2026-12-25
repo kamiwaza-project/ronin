@@ -13,7 +13,9 @@
 //!
 //! The state decoded while the archive arrived is kept until the entry is
 //! applied, for one archive at a time. Without it, after a restart for
-//! example, the file is decoded again.
+//! example, the file is decoded again. One taken before any entry named it
+//! ([`Pulls::pull`]) is kept for [`UNNAMED_FOR`] at most: its restore may never
+//! be proposed, or its entry never be applied here.
 //!
 //! A server that lacks an archive takes it in parts from one that has it
 //! ([`Pulls`]). It counts only once its size and its hash are those it was
@@ -43,7 +45,7 @@ use uuid::Uuid;
 
 use super::entry::ArchiveId;
 use super::listener::REPLY_WRITE_DEADLINE;
-use super::log::stderr;
+use super::log::{SPREAD_WAIT, stderr};
 use super::machine::{largest_archive, lock};
 use crate::log::RESTORE_PANICKED;
 use crate::snapshot::RestoreError;
@@ -56,6 +58,7 @@ pub(crate) struct Staged {
     entry: Option<u64>,
     index: u64,
     state: Decoded,
+    since: Instant,
 }
 
 /// The state decoded last, until it is applied.
@@ -235,6 +238,7 @@ impl Archives {
                 entry,
                 index,
                 state,
+                since: Instant::now(),
             });
         }
         Ok(id)
@@ -292,6 +296,15 @@ impl Archives {
         lock(&self.staging).held.take()
     }
 
+    /// Drops, [`UNNAMED_FOR`] from now, a state that is staged for no entry and
+    /// was before; applying its restore after that decodes the file again.
+    async fn expire(self) {
+        tokio::time::sleep(UNNAMED_FOR).await;
+        let old = |s: &mut Staged| s.entry.is_none() && s.since.elapsed() >= UNNAMED_FOR;
+        let expired = lock(&self.staging).held.take_if(old);
+        drop(expired);
+    }
+
     /// Notes that the log is applied up to its entry `index`, and takes a
     /// state staged for an entry up to there away, for the caller to drop: a
     /// snapshot covered it, or another leader's entry took its place.
@@ -316,6 +329,10 @@ pub(crate) fn hex(sha256: &[u8; 32]) -> String {
 
 /// The most bytes of an archive one [`METHOD_ARCHIVE`] answer carries.
 pub(super) const PART: usize = 4 << 20;
+
+/// How long a decoded state is kept for an entry that may never come
+/// (provisional): longer than a restore waits before it proposes one.
+const UNNAMED_FOR: Duration = SPREAD_WAIT.saturating_add(Duration::from_mins(1));
 
 /// How long a pull that failed is not begun again from the same server
 /// (provisional): a full disk must not keep the link busy.
@@ -396,6 +413,9 @@ impl Pulls {
                 return Ok(());
             }
             let pulled = this.fetch(id, entry, from.clone()).await;
+            if entry.is_none() {
+                tokio::spawn(this.archives.expire());
+            }
             if let Some(line) = note(&mut failed, id, from, pulled.clone().err()) {
                 stderr(&line);
             }
@@ -576,13 +596,15 @@ impl<R: Read, W: Write> Read for Tee<R, W> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)] // test-only
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test-only
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use kiyome_rpc::{Reply, Router, SessionConfig, serve_session};
     use ronin_fsm::archive::{Configuration, SnapshotMeta, write_archive};
     use ronin_state::StateExt as _;
 
+    use super::body as body_of;
     use super::*;
 
     const LIMITS: Limits = Limits {
@@ -720,6 +742,68 @@ mod tests {
         // One that no entry names yet.
         fetch(None);
         assert!(archives.applied(8).is_none());
+        assert!(staged());
+    }
+
+    /// Serves [`METHOD_ARCHIVE`] with all of one archive.
+    #[derive(Clone)]
+    struct Source(Arc<Vec<u8>>);
+
+    impl Router for Source {
+        fn call(
+            &self,
+            _: String,
+            body: Vec<u8>,
+            _: std::net::SocketAddr,
+        ) -> impl Future<Output = Reply> + Send {
+            let req: ArchiveRequest = body_of(&body).unwrap();
+            let from = usize::try_from(req.offset).unwrap();
+            let part = encode(&ArchivePart(self.0[from..].to_vec())).unwrap();
+            std::future::ready(Ok(part))
+        }
+    }
+
+    // req: SNAP-001 (raft restore Q4: a state taken for a restore that is never
+    // proposed, or whose entry is never applied here, does not stay in memory;
+    // the restore, should it still come, reads the file)
+    #[tokio::test]
+    async fn a_state_without_an_entry_is_dropped_after_a_while() {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
+        let sent = archive(5);
+        let id = ArchiveId {
+            sha256: Sha256::digest(&sent).into(),
+            size: u64::try_from(sent.len()).unwrap(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let source = Source(Arc::new(sent.clone()));
+        tokio::spawn(async move {
+            let (mut io, peer) = listener.accept().await.unwrap();
+            tokio::io::AsyncReadExt::read_u8(&mut io).await.unwrap();
+            serve_session(Box::new(io), peer, source, SessionConfig::default()).await
+        });
+        let pulls = Pulls::new(archives.clone(), Group::default());
+        pulls.pull(id, &addr).await.unwrap();
+        let staged = || lock(&archives.staging).held.is_some();
+        assert!(staged());
+
+        tokio::time::pause();
+        tokio::time::sleep(SPREAD_WAIT).await;
+        assert!(staged(), "its restore may still be proposed");
+        tokio::time::sleep(UNNAMED_FOR).await;
+        assert!(!staged());
+        assert_eq!(archives.take(&id).unwrap().0, 5);
+
+        // One that came later, or for an entry, is not what expired.
+        archives.fetch(&id, None, sent.as_slice()).unwrap();
+        let first = tokio::spawn(archives.clone().expire());
+        tokio::time::sleep(SPREAD_WAIT).await;
+        archives.fetch(&id, None, sent.as_slice()).unwrap();
+        first.await.unwrap();
+        assert!(staged());
+        archives.fetch(&id, Some(7), sent.as_slice()).unwrap();
+        archives.clone().expire().await;
         assert!(staged());
     }
 

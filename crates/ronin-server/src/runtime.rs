@@ -17,13 +17,17 @@
 //!
 //! The leader sits behind a plain mutex that is never held across an
 //! `.await`. Every change through [`LeaderHandle::with`] wakes the tasks
-//! that wait on the leader, which then look again.
+//! that wait on the leader, which then look again. Starting to lead holds the
+//! mutex for long when many evaluations are pending (0.9 to 1.3 s for a
+//! million). So a task that finds it taken gives its runtime thread away while
+//! it waits ([`blocking`]): Raft needs one to send its heartbeats.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kiyome_core::{Clock, Sleep, Supervisor};
 use ronin_state::StateReader;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -33,6 +37,17 @@ use crate::eval_writes::EvalWrites;
 use crate::leader::Refused;
 use crate::plan_request::PlanRequest;
 use crate::{Delivery, Leader, Outbox};
+
+/// Runs `f`, which may block for long. On a runtime of several threads the
+/// other tasks of this one go on meanwhile.
+pub(crate) fn blocking<R>(f: impl FnOnce() -> R) -> R {
+    let runtime = Handle::try_current().map(|h| h.runtime_flavor());
+    if matches!(runtime, Ok(RuntimeFlavor::MultiThread)) {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
+}
 
 /// A shared [`Leader`]. Cheap to clone. See the module docs.
 #[derive(Debug, Clone)]
@@ -73,10 +88,11 @@ impl LeaderHandle {
     }
 
     fn lock(&self) -> MutexGuard<'_, Leader> {
-        self.inner
-            .leader
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let leader = &self.inner.leader;
+        if let Ok(leader) = leader.try_lock() {
+            return leader;
+        }
+        blocking(|| leader.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Waits up to `timeout` for an evaluation of one of the `schedulers`
@@ -258,7 +274,7 @@ pub async fn run(
                 end_term(&handle, t).await;
             }
             if let Some(number) = want {
-                handle.with(|l| l.establish(&reader.snapshot()));
+                blocking(|| handle.with(|l| l.establish(&reader.snapshot())));
                 let token = stop.child_token();
                 let timers =
                     supervisor.spawn(|_| handle.clone().run_timers(reader.clone(), token.clone()));

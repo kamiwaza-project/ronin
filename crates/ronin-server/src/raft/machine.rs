@@ -75,6 +75,7 @@ use super::restores::Archives;
 use crate::commit::{self, Applied};
 use crate::events::{self, EventBroker};
 use crate::log::{LogError, RESTORE_PANICKED};
+use crate::runtime::blocking;
 use crate::{LeaderHandle, Leadership};
 
 kiyome_raft::openraft::declare_raft_types!(
@@ -418,7 +419,9 @@ impl Machine {
     /// Why the machine halted, if it did.
     #[must_use]
     pub fn halted(&self) -> Option<String> {
-        lock(&self.inner).halt.clone()
+        // Not from under the machine's lock, which a restore holds for as long
+        // as the leader starts over: every writer asks.
+        self.halts.borrow().clone()
     }
 
     /// Follows why the machine halted: `None` while it runs.
@@ -486,10 +489,12 @@ impl Machine {
         let installed = inner.store.install(state_index, decoded);
         let state = installed.map_err(|e| halt(inner, index, e))?;
         inner.base = state_index - index;
-        self.leader.with(|leader| {
-            if leader.is_leader() {
-                leader.establish(&state);
-            }
+        blocking(|| {
+            self.leader.with(|leader| {
+                if leader.is_leader() {
+                    leader.establish(&state);
+                }
+            });
         });
         Ok((state_index, Applied::default()))
     }
