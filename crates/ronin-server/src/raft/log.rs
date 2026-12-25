@@ -1101,10 +1101,11 @@ impl RaftLog {
         let committed = confirmed.unwrap_or_else(|_| Err(LogError::NotLeader(String::new())))?;
         let raft = self.raft.wait(None);
         tokio::select! {
-            reason = self.halted() => return Err(LogError::Halted(reason)),
+            biased;
             applied = raft.applied_index_at_least(committed, "the index") => {
                 applied.map_err(|_| LogError::Halted(SHUT_DOWN.into()))?;
             }
+            reason = self.halted() => return Err(LogError::Halted(reason)),
         }
         // A halted machine skips entries, and openraft counts them as applied.
         if let Some(reason) = self.refusal() {
