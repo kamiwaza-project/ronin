@@ -920,6 +920,12 @@ async fn a_save_waits_for_the_followers_state() {
     assert_eq!(r.status(), 500);
     assert_eq!(text(r).await, ERR_BEHIND);
     assert_eq!(took, CATCH_UP_WAIT);
+    // One whose leader is silent: nobody knows how far behind it is.
+    *f.index.lock().unwrap() = None;
+    let (r, took) = timed_get(api.clone(), SNAPSHOT).await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(text(r).await, ERR_TIMED_OUT);
+    assert_eq!(took, CATCH_UP_WAIT);
     // One whose leader does not confirm its lead.
     *f.index.lock().unwrap() = Some(Err("No cluster leader".into()));
     let r = get(api, SNAPSHOT).await;

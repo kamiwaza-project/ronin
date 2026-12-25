@@ -1078,14 +1078,27 @@ impl RaftLog {
 
     /// The state's index, once a majority of the voters confirmed that this
     /// server leads: the state then has every write acknowledged before the
-    /// call, through whichever server (raft restore plan Q6).
+    /// call, through whichever server (raft restore plan Q6). The majority is
+    /// asked again for up to [`LEADER_WAIT`] while this server leads: each time
+    /// it has 300 ms, which a slow disk or link can exceed.
     ///
     /// # Errors
     /// [`LogError::NotLeader`] when this server does not lead, or no majority
-    /// says so.
+    /// says so; [`LogError::Halted`].
     pub async fn confirmed_index(&self) -> Result<u64, LogError> {
-        let confirmed = self.raft.ensure_linearizable().await;
-        confirmed.map_err(|_| LogError::NotLeader(String::new()))?;
+        let confirmed = async {
+            while self.raft.ensure_linearizable().await.is_err() {
+                self.leading()?;
+                tokio::time::sleep(LOST_POLL).await;
+            }
+            Ok(())
+        };
+        let confirmed = tokio::time::timeout(LEADER_WAIT, confirmed).await;
+        confirmed.unwrap_or_else(|_| Err(LogError::NotLeader(String::new())))?;
+        // A halted machine skips entries, and openraft counts them as applied.
+        if let Some(reason) = self.refusal() {
+            return Err(LogError::Halted(reason));
+        }
         Ok(self.reader().snapshot().index())
     }
 
@@ -1210,9 +1223,6 @@ impl RaftLog {
 
     /// Proposes the entry that restores the archive `id`.
     async fn propose_restore(&self, id: &ArchiveId) -> Result<u64, RestoreError> {
-        if let Some(reason) = self.refusal() {
-            return Err(LogError::Halted(reason).into());
-        }
         self.leading()?;
         let payload = kiyome_codec::to_vec(id)
             .map_err(|e| LogError::from(CommitError::Failed(e.to_string())))?;
@@ -1232,8 +1242,12 @@ impl RaftLog {
         }
     }
 
-    /// Fails unless this server leads: nothing it was to do has begun.
+    /// Fails unless this server leads and its log runs: nothing it was to do
+    /// has begun.
     fn leading(&self) -> Result<(), LogError> {
+        if let Some(reason) = self.refusal() {
+            return Err(LogError::Halted(reason));
+        }
         if self.raft.metrics().borrow().state == ServerState::Leader {
             Ok(())
         } else {

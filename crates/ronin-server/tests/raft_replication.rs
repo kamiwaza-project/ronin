@@ -1967,8 +1967,8 @@ async fn an_archive_the_leader_has_is_decoded_before_the_proposal() {
 }
 
 // req: SNAP-002, RFT-002 (raft restore Q6: the leader's index has every write
-// it acknowledged; without a majority, though it goes on leading, and on a
-// follower there is none)
+// it acknowledged; without a majority for 5 s, though it goes on leading, and
+// at once on a follower there is none)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_index_needs_a_majority() {
     let dirs = dirs();
@@ -1984,14 +1984,58 @@ async fn an_index_needs_a_majority() {
     servers[others[0]].stop().await;
     assert_eq!(servers[l].log.confirmed_index().await.unwrap(), written);
     servers[others[1]].stop().await;
+    let started = Instant::now();
     let refused = servers[l].log.confirmed_index().await;
     assert!(
         matches!(refused, Err(LogError::NotLeader(_))),
         "{refused:?}"
     );
-    // At once, not once the majority counts as lost.
+    let took = started.elapsed();
+    assert!(took >= LEADER_WAIT && took < 2 * LEADER_WAIT, "{took:?}");
     let metrics = servers[l].raft().metrics();
     assert_eq!(metrics.borrow().state, ServerState::Leader);
+}
+
+// req: SNAP-002, RFT-002 (raft restore Q6: a majority that is slow to confirm
+// the lead is asked again, while the server leads)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_waits_for_a_majority() {
+    let dirs = dirs();
+    let mut servers = archive_group(&dirs).await;
+    let (l, others) = led(&servers).await;
+    let (written, _) = servers[l].log.write(eval_write("one")).await.unwrap();
+    for i in others {
+        servers[i].stop().await;
+    }
+    let log = Arc::clone(&servers[l].log);
+    let index = tokio::spawn(async move { log.confirmed_index().await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!index.is_finished(), "{:?}", index.await);
+    servers[others[0]].reopen().await;
+    assert_eq!(index.await.unwrap().unwrap(), written);
+}
+
+// req: SNAP-001, SNAP-002, FSM-2 (a leader whose log halted, which goes on
+// counting entries it does not apply, says no index, and takes no archive for a
+// restore it would refuse)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halted_leader_gives_no_index_and_takes_no_archive() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, [f, _]) = led(&servers).await;
+    put_archive(dirs[f].path(), &captured());
+    servers[l].log.halt("the disk is full");
+    let halted = |e: &LogError| matches!(e, LogError::Halted(why) if why == "the disk is full");
+    let index = servers[l].log.confirmed_index().await;
+    assert!(index.as_ref().is_err_and(halted), "{index:?}");
+    let log = Arc::clone(&servers[l].log);
+    let refused = log.commit_restore(id_of(&captured()), &servers[f].addr);
+    let refused = refused.await.unwrap_err();
+    assert!(
+        matches!(&refused, RestoreError::Log(e) if halted(e)),
+        "{refused:?}"
+    );
+    assert_eq!(restores(dirs[l].path()), [""; 0]);
 }
 
 /// The clock of a leader that has much to start with: once armed, the next

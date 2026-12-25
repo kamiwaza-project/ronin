@@ -17,7 +17,7 @@ use kiyome_rpc::{Body, CallError, ChargedReply, ErrorReply, Pool, Reply, Router,
 use ronin_http::Forwarder;
 use ronin_http::blocking::has_index;
 use ronin_http::bounded::ERR_LEADERSHIP_LOST;
-use ronin_http::forward::{LEADER_WAIT, Local};
+use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_http::snapshot::restore_error;
 use ronin_rpc::{
@@ -26,6 +26,7 @@ use ronin_rpc::{
     METHOD_RESTORE, METHOD_STAGE, RestoreRequest, StageRequest, decode, encode, forward_error,
     pool_config, unknown_method,
 };
+use ronin_server::log::LogError;
 use ronin_server::raft::{RaftLog, StageError};
 use ronin_server::snapshot::RestoreError;
 use ronin_server::worker::BoxFuture;
@@ -179,8 +180,7 @@ impl Router for Methods {
                 if !is_for(req.node, req.group, log) {
                     return Err(ERR_NO_LEADER.into());
                 }
-                let index = log.confirmed_index().await.map_err(|_| ERR_NO_LEADER)?;
-                Ok(Body::new(encode(&index)?))
+                Ok(Body::new(encode(&confirmed_index(log).await?)?))
             }
             _ => Err(unknown_method(&method)),
         }
@@ -226,6 +226,14 @@ fn same_group(group: Option<[u8; GROUP_LEN]>, log: &RaftLog) -> bool {
     groups.is_none_or(|(theirs, ours)| theirs == ours)
 }
 
+/// [`RaftLog::confirmed_index`] of `log`, its error as the client is told.
+async fn confirmed_index(log: &RaftLog) -> Result<u64, String> {
+    log.confirmed_index().await.map_err(|e| match e {
+        LogError::NotLeader(_) => ERR_NO_LEADER.to_owned(),
+        e => e.to_string(),
+    })
+}
+
 /// Whether `req` may wait for a change: a `GET` carrying `index`.
 fn long_poll(req: &HttpRequest) -> bool {
     req.method == "GET" && has_index(&req.path_and_query)
@@ -239,6 +247,8 @@ pub(crate) struct PoolForwarder {
     pub(crate) pool: Arc<Pool<TokioNet>>,
     /// For long-polls.
     pub(crate) blocking_pool: Pool<TokioNet>,
+    /// [`LEADER_WAIT`](ronin_http::forward::LEADER_WAIT), shorter in a test.
+    pub(crate) leader_wait: Duration,
 }
 
 impl PoolForwarder {
@@ -252,14 +262,17 @@ impl PoolForwarder {
         Some((leader, node.addr.clone()))
     }
 
-    /// Ends once this server has not followed `leader` for [`LEADER_WAIT`]:
+    /// Ends once this server has not followed `leader` for `leader_wait`:
     /// nobody may answer any more what was asked of it.
     async fn given_up(&self, leader: u64) {
         let mut metrics = self.log.raft().metrics();
         let follows = |m: &RaftMetrics<_, _>| m.current_leader == Some(leader);
         while metrics.wait_for(|m| !follows(m)).await.is_ok() {
             let back = metrics.wait_for(follows);
-            if !matches!(tokio::time::timeout(LEADER_WAIT, back).await, Ok(Ok(_))) {
+            if !matches!(
+                tokio::time::timeout(self.leader_wait, back).await,
+                Ok(Ok(_))
+            ) {
                 return;
             }
         }
@@ -329,8 +342,7 @@ impl Forwarder for PoolForwarder {
     fn index(&self) -> BoxFuture<'_, Result<u64, String>> {
         Box::pin(async move {
             let Some((node, addr)) = self.target() else {
-                let index = self.log.confirmed_index().await;
-                return index.map_err(|_| ERR_NO_LEADER.to_owned());
+                return confirmed_index(&self.log).await;
             };
             let group = self.log.group().get();
             let request = encode(&IndexRequest { node, group })?;
@@ -356,6 +368,7 @@ mod tests {
     use kiyome_raft::openraft::raft::AppendEntriesRequest;
     use kiyome_raft::openraft::{BasicNode, Vote};
     use kiyome_rpc::{PoolConfig, SessionConfig, serve_session};
+    use ronin_http::forward::LEADER_WAIT;
     use ronin_http::{AgentInfo, Api};
     use ronin_rpc::SESSION_BYTE;
     use ronin_server::log::Log;
@@ -818,6 +831,7 @@ mod tests {
             log: Arc::clone(follower),
             pool: Arc::new(one()),
             blocking_pool: one(),
+            leader_wait: LEADER_WAIT,
         });
         tokio::time::timeout(WAIT, async {
             while forwarder.leader().as_ref() != Some(leads_at) {
@@ -874,6 +888,7 @@ mod tests {
             log: Arc::clone(follower),
             pool: Arc::new(forward_pool()),
             blocking_pool: blocking_pool(),
+            leader_wait: LEADER_WAIT,
         };
         tokio::time::timeout(WAIT, async {
             while follower.group().get().is_none() {
@@ -910,6 +925,7 @@ mod tests {
             log: Arc::clone(&log),
             pool: Arc::new(forward_pool()),
             blocking_pool: blocking_pool(),
+            leader_wait: LEADER_WAIT,
         };
         assert_eq!(forwarder.leader(), None, "it leads");
         let refused = forwarder.forward(HttpRequest::default()).await.unwrap_err();
@@ -1000,6 +1016,15 @@ mod tests {
         let answer = methods.call(METHOD_INDEX.into(), body.unwrap(), PEER).await;
         assert_eq!(decode(&answer.unwrap()), Ok(index()));
         assert_eq!(forwarder.index().await, Ok(index()));
+        log.halt("the disk is full");
+        let body = encode(&IndexRequest {
+            node: NODE,
+            group: ours,
+        });
+        let refused = methods.call(METHOD_INDEX.into(), body.unwrap(), PEER).await;
+        let halted = "the log halted: the disk is full";
+        assert_eq!(refused.unwrap_err().text, halted);
+        assert_eq!(forwarder.index().await, Err(halted.to_owned()));
         log.shutdown().await;
 
         let alone = (NODE + 1, "127.0.0.1:1".to_owned(), false);
@@ -1027,6 +1052,7 @@ mod tests {
             log: Arc::clone(log),
             pool: Arc::new(forward_pool()),
             blocking_pool: blocking_pool(),
+            leader_wait: LEADER_WAIT,
         }
     }
 
@@ -1176,8 +1202,8 @@ mod tests {
     }
 
     // req: WIRE-004, SNAP-001 (raft restore Q8: a leader that is silent is
-    // waited for while this server follows it, and 5 s after; then the restore
-    // is open)
+    // waited for while this server follows it, and `leader_wait` after; then the
+    // restore is open)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_restore_does_not_wait_for_a_leader_that_is_gone() {
         let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -1185,7 +1211,10 @@ mod tests {
         let addr = listener.local_addr().unwrap().to_string();
         let (asks, mut asked) = unbounded_channel();
         tokio::spawn(fake(listener, Fake(None, asks)));
-        let forwarder = Arc::new(followed(&dirs, addr).await);
+        let wait = Duration::from_secs(1);
+        let mut forwarder = followed(&dirs, addr).await;
+        forwarder.leader_wait = wait;
+        let forwarder = Arc::new(forwarder);
         let restoring = || {
             let forwarder = Arc::clone(&forwarder);
             tokio::spawn(async move { forwarder.restore(ARCHIVE).await })
@@ -1193,15 +1222,15 @@ mod tests {
         let restore = restoring();
         assert_eq!(asked.recv().await.unwrap(), METHOD_RESTORE);
         follow(&forwarder, 9, NODE + 2).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(wait / 10).await;
         follow(&forwarder, 10, NODE).await;
-        tokio::time::sleep(LEADER_WAIT).await;
+        tokio::time::sleep(wait).await;
         assert!(!restore.is_finished(), "its leader came back");
         follow(&forwarder, 11, NODE + 2).await;
         let gone = Instant::now();
         let answer = tokio::time::timeout(WAIT, restore).await.expect("answered");
         assert_eq!(answer.unwrap(), Err(ERR_LEADERSHIP_LOST.to_owned()));
-        assert!(gone.elapsed() >= LEADER_WAIT, "{:?}", gone.elapsed());
+        assert!(gone.elapsed() >= wait, "{:?}", gone.elapsed());
 
         // This server's Raft stops: it follows nobody any more.
         follow(&forwarder, 12, NODE).await;

@@ -42,7 +42,7 @@ use kiyome_core::{Clock, Env, IdGen, RandomIdGen, Rng, Supervisor, SystemClock, 
 use ronin_gossip::{
     GossipConfig, SERF_PORT, ServerPool, ServerTags, parse_key, raft_id, status_name,
 };
-use ronin_http::forward::Local;
+use ronin_http::forward::{LEADER_WAIT, Local};
 use ronin_http::raft::RaftCluster;
 use ronin_http::{
     AgentInfo, Api, ClusterControl, Forwarder, GossipMember, Membership, SchedulerSettings,
@@ -594,6 +594,7 @@ impl Agent {
                     log: Arc::clone(&log),
                     pool: Arc::clone(&rpc_pool),
                     blocking_pool: blocking_pool(),
+                    leader_wait: LEADER_WAIT,
                 }) as Arc<dyn Forwarder>
             }),
             control: server.then(|| {
