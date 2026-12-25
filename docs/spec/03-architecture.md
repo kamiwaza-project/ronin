@@ -110,7 +110,7 @@ Protocol-neutral code lives in the public repository [kiyome-crates](https://git
 |---|---|---|
 | Raft log + vote + membership | `redb` 4.x | Implements openraft `RaftLogStorage`. Fsync policy configurable. |
 | Raft snapshots | files under `data_dir/server/snapshots` | Internal format = Nomad-compatible snapshot (D-04), so `operator snapshot save` is a copy plus metadata. |
-| Restored archives | files under `data_dir/server/restores` | As they were sent, named by their SHA-256. The Raft log names them; one it no longer names is deleted at the next start. |
+| Restored archives | files under `data_dir/server/restores` | As they were sent, named by their SHA-256. The Raft log names them; one it no longer names is deleted at the next start that is not refused and finds a log. |
 | Client state (allocs, task handles, driver state) | `redb` 4.x | Schema-versioned with migrations. Restoring after an agent restart re-attaches to running tasks. |
 | Keyring | files, encrypted (AES-256-GCM via `aws-lc-rs`) | Same on-disk/KMS options as Nomad OSS where documented. |
 

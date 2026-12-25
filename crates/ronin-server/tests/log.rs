@@ -375,6 +375,15 @@ async fn the_leader_starts_over_after_a_restore() {
     assert_eq!(next.eval.id, "restored");
 }
 
+/// An upload whose reader panics.
+struct Panics;
+
+impl std::io::Read for Panics {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        panic!("a test's upload")
+    }
+}
+
 // req: SNAP-001 (a restore that fails changes nothing; plan Q101)
 #[tokio::test]
 async fn a_failed_restore_changes_nothing() {
@@ -397,6 +406,12 @@ async fn a_failed_restore_changes_nothing() {
         log.restore(Box::new(std::io::Cursor::new(bad_state)))
             .await
             .is_err()
+    );
+    // A reader that panics.
+    let panics = log.restore(Box::new(Panics)).await.unwrap_err();
+    assert_eq!(
+        panics.to_string(),
+        "the log halted: the snapshot decoding panicked"
     );
     let after = log.reader().snapshot();
     assert_eq!(after.index(), before.index());

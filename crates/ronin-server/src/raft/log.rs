@@ -104,7 +104,7 @@ use super::listener::Heard;
 use super::machine::{
     Machine, MachineError, Outcome, TypeConfig, Waiters, pairs, unread, write_atomic,
 };
-use super::restores::Archives;
+use super::restores::{self, Archives};
 use crate::applier::Ticket;
 use crate::commit::{self, Applied, CommitError, Write};
 use crate::events::EventBroker;
@@ -273,8 +273,9 @@ pub enum OpenError {
 }
 
 /// What to do about a server whose directory `server` has `lost` something
-/// it cannot start without. Its snapshots may be the group's last copy of
-/// the state, so keeping them comes first.
+/// it cannot start without. Its snapshots, or the archive of a restore no
+/// snapshot covers yet, may be the group's last copy of the state, so keeping
+/// them comes first.
 #[must_use]
 pub fn way_out(server: &Path, lost: &str) -> String {
     let snapshots = server.join("snapshots");
@@ -288,6 +289,17 @@ pub fn way_out(server: &Path, lost: &str) -> String {
     } else {
         String::new()
     };
+    let restores = server.join("restores");
+    let archives = if restores::kept(&restores).is_ok_and(|a| !a.is_empty()) {
+        format!(
+            "If this was the only server of its group, first copy {} elsewhere: the newest \
+             `.snap` file in it (keep the file times) is the archive of the last restore, which loads the same way \
+             (`PUT /v1/operator/snapshot`) and may be newer than any other copy of the state. ",
+            restores.display()
+        )
+    } else {
+        String::new()
+    };
     let rename = if unread(&snapshots).is_ok_and(|n| !n.is_empty()) {
         "A snapshot that did not read has its `<n>.json` renamed to `<n>.json.unreadable`: rename \
          it back once its `<n>.snap` is put back, or for a ronin version that reads it. "
@@ -295,7 +307,7 @@ pub fn way_out(server: &Path, lost: &str) -> String {
         ""
     };
     format!(
-        "{keep}{rename}Put the lost {lost} back, or delete the whole server directory to start as a new \
+        "{keep}{archives}{rename}Put the lost {lost} back, or delete the whole server directory to start as a new \
          server"
     )
 }
@@ -399,6 +411,16 @@ impl GroupFile {
         if let Ok(id) = <[u8; GROUP_LEN]>::try_from(payload) {
             self.join(id, stderr);
         }
+    }
+}
+
+/// Why the log and the snapshots in `server` do not go together.
+fn unpaired(e: StartError<u64>, server: &Path) -> OpenError {
+    match e {
+        StartError::Purged { .. } => {
+            OpenError::LostSnapshot(Box::new(e), way_out(server, "snapshot"))
+        }
+        e => Box::new(e).into(),
     }
 }
 
@@ -571,7 +593,7 @@ impl RaftLog {
             }
         }
         let named = named_archives(&mut store).await.map_err(Box::new)?;
-        let archives = Archives::open(&dir, deps.limits, &named)?;
+        let archives = Archives::open(&dir, deps.limits)?;
         machine.archives = Some(archives.clone());
         // `raft.db`, `snapshots`, `restores` and `server` itself are there for good
         // before anything relies on them, and the group file is gone.
@@ -580,12 +602,11 @@ impl RaftLog {
         }
         // Nothing changes the machine before `Raft::new` returned.
         let paired = durable::pair(store, machine.clone()).await;
-        let (store, durable) = paired.map_err(|e| match e {
-            StartError::Purged { .. } => {
-                OpenError::LostSnapshot(Box::new(e), way_out(&dir, "snapshot"))
-            }
-            e => Box::new(e).into(),
-        })?;
+        let (store, durable) = paired.map_err(|e| unpaired(e, &dir))?;
+        // Nothing refuses the start any more, and nothing is proposed yet.
+        if let Some(line) = archives.tidy(initialized.then_some(&named))? {
+            stderr(&line);
+        }
         let connector = RpcConnector::default()
             .with_contacts(cfg.contacts.clone())
             .with_group(groups.group().clone());
@@ -887,6 +908,10 @@ impl RaftLog {
             .any(|(id, _)| *id != self.node);
         if others {
             return Err(LogError::from(CommitError::Refused(MULTI_SERVER_RESTORE)).into());
+        }
+        // Before it takes a whole upload; proposing checks it again.
+        if let Some(reason) = self.refusal() {
+            return Err(LogError::Halted(reason).into());
         }
         let archives = self.archives.clone();
         let held = tokio::task::spawn_blocking(move || archives.hold(archive)).await;

@@ -4,8 +4,10 @@
 //! An archive is kept as it was sent, in
 //! `<data_dir>/server/restores/<sha256 in hex>.snap`. An entry that names it
 //! is in this server's log only after its file is on disk, so nothing is
-//! deleted while the server runs: only opening the log deletes what an
-//! interrupted upload left, and each archive no entry in the log names.
+//! deleted while the server runs. Opening the log deletes what an
+//! interrupted upload left, and each archive no entry in the log names, once
+//! nothing can refuse the start any more: until a snapshot is stored, an
+//! archive is the only copy of the state it restored.
 //!
 //! The state decoded while the archive arrived is kept until the entry is
 //! applied, for one archive at a time. Without it, after a restart for
@@ -42,24 +44,39 @@ pub(crate) struct Archives {
 }
 
 impl Archives {
-    /// The archives in `server_dir`, of which only the `named` ones stay;
-    /// later ones are held within `limits`.
-    pub(crate) fn open(server_dir: &Path, limits: Limits, named: &[ArchiveId]) -> io::Result<Self> {
-        let archives = Self {
-            dir: server_dir.join("restores"),
+    /// The archives in `server_dir`; later ones are held within `limits`.
+    pub(crate) fn open(server_dir: &Path, limits: Limits) -> io::Result<Self> {
+        let dir = server_dir.join("restores");
+        fs::create_dir_all(&dir)?;
+        Ok(Self {
+            dir,
             limits,
             staged: Arc::default(),
-        };
-        fs::create_dir_all(&archives.dir)?;
-        let named: Vec<_> = named.iter().map(|id| archives.path(&id.sha256)).collect();
-        for entry in fs::read_dir(&archives.dir)? {
-            let path = entry?.path();
-            let ours = path.extension().is_some_and(|e| e == "snap" || e == "tmp");
-            if ours && !named.contains(&path) {
-                fs::remove_file(path)?;
-            }
+        })
+    }
+
+    /// Deletes what interrupted uploads left, and the archives that are not
+    /// `named` by the log. Without a log it keeps them all, as a log that was
+    /// lost may have named them, and returns what to tell the operator.
+    pub(crate) fn tidy(&self, named: Option<&[ArchiveId]>) -> io::Result<Option<String>> {
+        let mut unnamed = kept(&self.dir)?;
+        let mut line = None;
+        if let Some(named) = named {
+            let named: Vec<_> = named.iter().map(|id| self.path(&id.sha256)).collect();
+            unnamed.retain(|path| !named.contains(path));
+        } else if !unnamed.is_empty() {
+            unnamed.clear();
+            line = Some(format!(
+                "raft: this server has no log yet, but {} holds archives of restores: if it lost \
+                 its log, copy them elsewhere now, as the next start deletes those the new log \
+                 does not name",
+                self.dir.display()
+            ));
         }
-        Ok(archives)
+        for path in unnamed.into_iter().chain(files(&self.dir, 32, "tmp")?) {
+            fs::remove_file(path)?;
+        }
+        Ok(line)
     }
 
     /// Where the archive `sha256` is kept.
@@ -73,8 +90,10 @@ impl Archives {
     }
 
     /// Reads, checks and decodes `archive`, and keeps it, on disk for good;
-    /// its state is staged. One that is refused leaves nothing behind.
-    /// Blocks for as long as the archive takes to arrive and to decode.
+    /// its state is staged. One that is refused leaves nothing behind; only
+    /// when the last sync fails its file stays, as an earlier entry may name
+    /// it too. Blocks for as long as the archive takes to arrive and to
+    /// decode.
     ///
     /// # Errors
     /// [`RestoreError`] for an archive that is not valid or over the limits,
@@ -100,8 +119,7 @@ impl Archives {
         // An index this high would halt every server that applies the entry,
         // or the next one.
         if index > u64::MAX / 2 {
-            let why = format!("its index {index} is out of range");
-            return Err(failed(io::Error::new(io::ErrorKind::InvalidData, why)));
+            return Err(RestoreError::Index(index));
         }
         let state = decode(&archive)?;
         file.sync_all().map_err(failed)?;
@@ -163,6 +181,28 @@ impl Archives {
     fn staged(&self) -> MutexGuard<'_, Option<Staged>> {
         self.staged.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The archives in `dir`, a server's `restores`.
+pub(crate) fn kept(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    files(dir, 64, "snap")
+}
+
+/// The files in `dir` that ronin named: `digits` hex digits and `extension`.
+/// Others are the operator's.
+fn files(dir: &Path, digits: usize, extension: &str) -> io::Result<Vec<PathBuf>> {
+    let ours = |path: &PathBuf| {
+        let stem = path.file_stem().unwrap_or_default().as_encoded_bytes();
+        path.extension().is_some_and(|e| e == extension)
+            && stem.len() == digits
+            && stem.iter().all(u8::is_ascii_hexdigit)
+    };
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        files.push(entry?.path());
+    }
+    files.retain(ours);
+    Ok(files)
 }
 
 fn refused(e: ArchiveError) -> RestoreError {
@@ -277,7 +317,7 @@ mod tests {
         }
     }
 
-    fn files(archives: &Archives) -> usize {
+    fn count(archives: &Archives) -> usize {
         fs::read_dir(&archives.dir).unwrap().count()
     }
 
@@ -286,12 +326,12 @@ mod tests {
     #[test]
     fn a_held_archive_is_there_in_parts() {
         let dir = tempfile::tempdir().unwrap();
-        let archives = Archives::open(dir.path(), LIMITS, &[]).unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
         let sent = [archive(5), vec![7; 100]].concat();
         let hold = || archives.hold(Box::new(io::Cursor::new(sent.clone())));
         let id = hold().unwrap();
         assert_eq!(hold().unwrap(), id);
-        assert_eq!(files(&archives), 1);
+        assert_eq!(count(&archives), 1);
         assert!(archives.has(&id));
         let size = id.size + 1;
         assert!(!archives.has(&ArchiveId { size, ..id }));
@@ -310,7 +350,7 @@ mod tests {
     #[test]
     fn a_staged_state_is_taken_once() {
         let dir = tempfile::tempdir().unwrap();
-        let archives = Archives::open(dir.path(), LIMITS, &[]).unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
         let hold = |index| archives.hold(Box::new(io::Cursor::new(archive(index))));
         let (one, two) = (hold(1).unwrap(), hold(2).unwrap());
         // Only the last one is staged: the first is read from its file.
@@ -334,7 +374,7 @@ mod tests {
     #[test]
     fn an_upload_over_the_limits_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let archives = Archives::open(dir.path(), LIMITS, &[]).unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
         let cap = largest_archive(LIMITS);
         let good = archive(5);
         let padded = |len: u64| {
@@ -353,7 +393,45 @@ mod tests {
             refused.unwrap_err().to_string(),
             "snapshot state.bin is larger than the limit of 4096 bytes"
         );
-        assert_eq!(files(&archives), 1, "the first one");
+        assert_eq!(count(&archives), 1, "the first one");
+    }
+
+    // req: SNAP-001 (raft restore Q3: only files ronin named are deleted,
+    // and without a log no archive, which the operator is told)
+    #[test]
+    fn tidying_deletes_only_what_is_ronins_and_unnamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
+        assert_eq!(archives.tidy(None).unwrap(), None);
+        let id = archives
+            .hold(Box::new(io::Cursor::new(archive(5))))
+            .unwrap();
+        let hex = "0123456789abcdef".repeat(4);
+        let others = [
+            "backup.snap",
+            &format!("{hex}0.snap"),
+            &format!("{}g.snap", &hex[1..]),
+            &format!("{hex}.tmp"),
+            &format!("{}.snap", &hex[32..]),
+            &hex,
+        ];
+        let ours: [&str; 2] = [&format!("{hex}.snap"), &format!("{}.tmp", &hex[32..])];
+        for name in others.iter().chain(&ours) {
+            fs::write(archives.dir.join(name), b"x").unwrap();
+        }
+        let there = |name: &str| archives.dir.join(name).exists();
+
+        let line = archives.tidy(None).unwrap().unwrap();
+        assert!(line.contains(archives.dir.to_str().unwrap()), "{line}");
+        assert!(!line.contains('\n'), "{line}");
+        assert_eq!(ours.map(there), [true, false]);
+
+        assert_eq!(archives.tidy(Some(&[id])).unwrap(), None);
+        assert!(!there(ours[0]));
+        assert!(archives.has(&id));
+        assert!(others.iter().all(|name| there(name)));
+        archives.tidy(Some(&[])).unwrap();
+        assert!(!archives.has(&id));
     }
 
     // req: SNAP-001, FSM-2 (an archive no server could apply is refused
@@ -362,7 +440,7 @@ mod tests {
     #[test]
     fn an_archive_that_cannot_be_applied_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let archives = Archives::open(dir.path(), LIMITS, &[]).unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
         let highest = u64::MAX / 2;
         let refused = archives.hold(Box::new(io::Cursor::new(archive(highest + 1))));
         assert_eq!(
@@ -381,8 +459,8 @@ mod tests {
         // ronin-http words this kind as the reference does.
         let why = format!("{:?}", refused.unwrap_err());
         assert!(why.contains("Gzip(Kind(UnexpectedEof))"), "{why}");
-        assert_eq!(files(&archives), 0);
+        assert_eq!(count(&archives), 0);
         let held = archives.hold(Box::new(io::Cursor::new(archive(highest))));
-        assert_eq!(files(&archives), 1, "{held:?}");
+        assert_eq!(count(&archives), 1, "{held:?}");
     }
 }

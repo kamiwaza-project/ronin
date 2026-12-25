@@ -758,7 +758,7 @@ fn restoring(dir: &Path, archives: &[&[u8]]) -> (Fixture, Vec<ArchiveId>) {
         std::fs::write(file_of(dir, id), archive).unwrap();
     }
     let mut f = open(&dir.join("snapshots"));
-    f.machine = f.machine.with_archives(dir, &ids).unwrap();
+    f.machine = f.machine.with_archives(dir).unwrap();
     (f, ids)
 }
 

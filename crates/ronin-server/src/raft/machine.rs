@@ -399,13 +399,13 @@ impl Machine {
         self
     }
 
-    /// The machine, restoring the archives in `server_dir`, of which only
-    /// the `named` ones stay (raft restore plan Q3). A log opens them itself.
+    /// The machine, restoring the archives in `server_dir`. A log opens them
+    /// itself.
     ///
     /// # Errors
-    /// When their directory cannot be read or tidied.
-    pub fn with_archives(mut self, server_dir: &Path, named: &[ArchiveId]) -> io::Result<Self> {
-        self.archives = Some(Archives::open(server_dir, self.limits, named)?);
+    /// When their directory cannot be created.
+    pub fn with_archives(mut self, server_dir: &Path) -> io::Result<Self> {
+        self.archives = Some(Archives::open(server_dir, self.limits)?);
         Ok(self)
     }
 

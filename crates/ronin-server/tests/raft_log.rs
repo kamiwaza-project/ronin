@@ -1068,8 +1068,36 @@ async fn a_restore_not_applied_yet_is_applied_after_a_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_the_log_deletes_unnamed_archives() {
     let dir = tempfile::tempdir().unwrap();
-    // No entry stays in the log once a snapshot covers it.
-    let mut s = Server::start(1, dir.path(), (1000, 0)).await;
+    let mut s = restored_without_trailing_logs(dir.path()).await;
+    let kept = name_of(&captured());
+    let server = dir.path().join("server/restores");
+    let strays = [name_of(b"other"), format!("{:032x}.tmp", 7)];
+    // Names ronin gives no file here.
+    let operators = ["backup.snap", "backup.tmp"];
+    for name in strays.iter().map(String::as_str).chain(operators) {
+        std::fs::write(server.join(name), b"x").unwrap();
+    }
+    let bytes = s.bytes();
+    s.reopen().await;
+    let [snap, tmp] = operators;
+    assert_eq!(restores(dir.path()), [&kept, snap, tmp]);
+    s.raft()
+        .wait(Some(WAIT))
+        .state(ServerState::Leader, "it leads again")
+        .await
+        .unwrap();
+
+    purge(&s).await;
+    assert_eq!(restores(dir.path()), [&kept, snap, tmp]);
+    s.reopen().await;
+    assert_eq!(restores(dir.path()), operators);
+    assert_eq!(s.bytes(), bytes);
+}
+
+/// A leading single server that restored [`captured`] and keeps no entry in
+/// its log once a snapshot covers it.
+async fn restored_without_trailing_logs(dir: &Path) -> Server {
+    let s = Server::start(1, dir, (1000, 0)).await;
     s.raft()
         .wait(Some(WAIT))
         .state(ServerState::Leader, "the single server leads")
@@ -1079,33 +1107,149 @@ async fn opening_the_log_deletes_unnamed_archives() {
         .restore(Box::new(Cursor::new(captured())))
         .await
         .unwrap();
-    let kept = name_of(&captured());
-    let server = dir.path().join("server/restores");
-    let strays = [name_of(b"other"), "x.tmp".to_owned()];
-    for stray in &strays {
-        std::fs::write(server.join(stray), b"x").unwrap();
-    }
-    std::fs::write(server.join("operator.txt"), b"x").unwrap();
-    let bytes = s.bytes();
-    s.reopen().await;
-    assert_eq!(restores(dir.path()), [&kept, "operator.txt"]);
-    s.raft()
-        .wait(Some(WAIT))
-        .state(ServerState::Leader, "it leads again")
-        .await
-        .unwrap();
+    s
+}
 
+/// Has `s` take a snapshot, and waits until the log it covers is purged.
+async fn purge(s: &Server) {
     let last = s.raft().metrics().borrow().last_log_index.unwrap();
-    take_snapshot(&s).await;
+    take_snapshot(s).await;
     s.raft()
         .wait(Some(WAIT))
         .metrics(|m| m.purged.is_some_and(|p| p.index >= last), "a purge")
         .await
         .unwrap();
-    assert_eq!(restores(dir.path()), [&kept, "operator.txt"]);
-    s.reopen().await;
-    assert_eq!(restores(dir.path()), ["operator.txt"]);
+}
+
+/// What a refused start of the server over `dir` says about its archives.
+fn keep_archives(dir: &Path) -> String {
+    format!(
+        "If this was the only server of its group, first copy {} elsewhere: ",
+        dir.join("server/restores").display()
+    )
+}
+
+// req: RFT-002, SNAP-001 (raft restore Q3: until the next snapshot a restored
+// state is only in its archive, so a server that lost its log says to keep it)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_log_does_not_cost_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    s.log
+        .restore(Box::new(Cursor::new(captured())))
+        .await
+        .unwrap();
+    s.stop().await;
+    std::fs::remove_file(dir.path().join("server/raft.db")).unwrap();
+    for _ in 0..2 {
+        let why = s.refused().await;
+        assert!(matches!(why, OpenError::LostLog(..)), "{why:?}");
+        assert_eq!(restores(dir.path()), [name_of(&captured())]);
+        let why = why.to_string();
+        let (keep, delete) = (why.find(&keep_archives(dir.path())), why.find("delete"));
+        assert!(keep.is_some() && keep < delete, "{why}");
+        assert!(!why.contains("server/snapshots"), "{why}");
+    }
+}
+
+// req: RFT-002, SNAP-001 (raft restore Q3: a log that was never initialized
+// may be one that was lost; only what an upload left goes)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_log_never_initialized_keeps_its_archives() {
+    for empty in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = single(dir.path()).await;
+        s.log
+            .restore(Box::new(Cursor::new(captured())))
+            .await
+            .unwrap();
+        s.stop().await;
+        let db = dir.path().join("server/raft.db");
+        std::fs::remove_file(&db).unwrap();
+        if empty {
+            drop(RedbLogStore::<TypeConfig>::open(&db).unwrap());
+        } else {
+            std::fs::remove_file(group_file(dir.path())).unwrap();
+        }
+        let left = dir.path().join("server/restores");
+        std::fs::write(left.join(format!("{:032x}.tmp", 7)), b"x").unwrap();
+        s.reopen().await;
+        assert!(
+            s.log
+                .reader()
+                .snapshot()
+                .job("default", "capture")
+                .is_none()
+        );
+        assert_eq!(restores(dir.path()), [name_of(&captured())], "{empty}");
+    }
+}
+
+// req: RFT-003, SNAP-001 (raft restore Q3: a start that is refused deletes
+// nothing, not even an archive no entry names any more)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_snapshot_does_not_cost_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = restored_without_trailing_logs(dir.path()).await;
+    purge(&s).await;
+    s.stop().await;
+    std::fs::remove_dir_all(dir.path().join("server/snapshots")).unwrap();
+    for _ in 0..2 {
+        let why = s.refused().await;
+        assert!(matches!(why, OpenError::LostSnapshot(..)), "{why:?}");
+        assert_eq!(restores(dir.path()), [name_of(&captured())]);
+        let why = why.to_string();
+        assert!(why.contains(&keep_archives(dir.path())), "{why}");
+    }
+}
+
+// req: FSM-2, SNAP-001 (a log that halts while an archive arrives does not
+// restore it; once halted it does not wait for an upload it refuses)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_halted_log_restores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let bytes = s.bytes();
+    let (mut upload, archive) = UnixStream::pair().unwrap();
+    let arriving = tokio::spawn({
+        let log = Arc::clone(&s.log);
+        async move { log.restore(Box::new(archive)).await }
+    });
+    until("the archive arrives", || !restores(dir.path()).is_empty()).await;
+    s.log.halt("stop");
+    upload.write_all(&captured()).unwrap();
+    drop(upload);
+    let halted = "the log halted: stop";
+    assert_eq!(arriving.await.unwrap().unwrap_err().to_string(), halted);
     assert_eq!(s.bytes(), bytes);
+
+    let (_upload, archive) = UnixStream::pair().unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(2), s.log.restore(Box::new(archive)));
+    let refused = refused.await.expect("no wait").unwrap_err();
+    assert_eq!(refused.to_string(), halted);
+}
+
+/// An upload whose reader panics.
+struct Panics;
+
+impl std::io::Read for Panics {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        panic!("a test's upload")
+    }
+}
+
+// req: SNAP-001 (a decoding that panics fails its restore, and no other)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_that_panics_fails_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = single(dir.path()).await;
+    let failed = s.log.restore(Box::new(Panics)).await.unwrap_err();
+    assert_eq!(
+        failed.to_string(),
+        "the log halted: the snapshot decoding panicked"
+    );
+    let next = s.log.restore(Box::new(Cursor::new(captured()))).await;
+    assert_eq!(next.unwrap(), 47);
 }
 
 // req: SNAP-001 (the recorded `restore-*` errors of `snapshot.toml`, whose

@@ -33,6 +33,9 @@ pub enum RestoreError {
     /// The archive, or the state in it, is not valid.
     #[error(transparent)]
     Archive(#[from] ArchiveStateError),
+    /// The archive's index leaves the servers no room to count on.
+    #[error("snapshot archive: its index {0} is out of range")]
+    Index(u64),
     /// The log takes no restore (it halted, or takes no snapshots).
     #[error(transparent)]
     Log(#[from] LogError),
