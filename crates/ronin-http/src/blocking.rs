@@ -21,7 +21,7 @@ use axum::extract::Query;
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use kiyome_core::rng::below;
-use ronin_state::{Snapshot, Table, WatchSet};
+use ronin_state::{Snapshot, StateReader, Table, WatchSet};
 use serde::Deserialize;
 
 use crate::Api;
@@ -118,9 +118,15 @@ pub async fn blocking_list(
 /// A read of [`blocking_list`].
 type Read<'a> = dyn Fn(&Snapshot, &Listing<'_>) -> Result<Response, ApiError> + Sync + 'a;
 
-/// The answer of `read` on `state`.
-async fn answer(state: &Snapshot, l: &ListQuery, read: &Read<'_>) -> Result<Response, ApiError> {
-    Listing::of(l).await?.run(|l| read(state, l))
+/// The answer of `read` on the state once `l` has its turn: no request holds a
+/// state while it waits for one.
+async fn answer(
+    reader: &StateReader,
+    l: &ListQuery,
+    read: &Read<'_>,
+) -> Result<Response, ApiError> {
+    let l = Listing::of(l).await?;
+    l.run(|l| read(&reader.snapshot(), l))
 }
 
 /// [`HEADER_LAST_CONTACT`] of this server: the milliseconds since the
@@ -160,11 +166,12 @@ async fn block(
     }
     .min(MAX_WAIT);
     let reader = api.reader();
-    let mut state = reader.snapshot();
     if seen == 0 {
-        return answer(&state, l, read).await;
+        return answer(&reader, l, read).await;
     }
-    if let Some(answer) = answer_after(&state, l, tables, seen, read).await {
+    let state = reader.snapshot();
+    let mut index = state.index();
+    if let Some(answer) = answer_after(state, &reader, l, tables, seen, read).await {
         return answer;
     }
     let bound = u64::try_from(wait.as_nanos() / 16).unwrap_or(u64::MAX);
@@ -178,37 +185,37 @@ async fn block(
         // Wake on a change after this snapshot: a spurious wakeup only
         // reads again.
         tokio::select! {
-            () = reader.watch(&set, state.index()) => {}
-            () = &mut deadline => return answer(&reader.snapshot(), l, read).await,
+            () = reader.watch(&set, index) => {}
+            () = &mut deadline => return answer(&reader, l, read).await,
         }
-        state = reader.snapshot();
-        if let Some(answer) = answer_after(&state, l, tables, seen, read).await {
+        let state = reader.snapshot();
+        index = state.index();
+        if let Some(answer) = answer_after(state, &reader, l, tables, seen, read).await {
             return answer;
         }
     }
 }
 
-/// The answer of `read` on `state` if it is news to a reader that saw
-/// `seen`: its tables moved past it and the answer's own index did too,
-/// or a snapshot restore came after it, which may have taken any table
-/// back to a lower index (final review of H16).
+/// The answer of `read` if `state` is news to a reader that saw `seen`: its
+/// tables moved past it and the answer's own index did too, or a snapshot
+/// restore came after it, which may have taken any table back to a lower index
+/// (final review of H16).
 async fn answer_after(
-    state: &Snapshot,
+    state: Snapshot,
+    reader: &StateReader,
     l: &ListQuery,
     tables: &[Table],
     seen: u64,
     read: &Read<'_>,
 ) -> Option<Result<Response, ApiError>> {
-    if state.restored_at() > seen {
-        return Some(answer(state, l, read).await);
+    let restored = state.restored_at() > seen;
+    let moved = read_index(&state, tables) > seen;
+    drop(state);
+    if !restored && !moved {
+        return None;
     }
-    if read_index(state, tables) > seen {
-        let answer = answer(state, l, read).await;
-        if answers_after(&answer, seen) {
-            return Some(answer);
-        }
-    }
-    None
+    let answer = answer(reader, l, read).await;
+    (restored || answers_after(&answer, seen)).then_some(answer)
 }
 
 /// Whether `answer` carries an index above `seen`: a read that answers at

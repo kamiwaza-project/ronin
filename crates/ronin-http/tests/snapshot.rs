@@ -371,10 +371,11 @@ async fn the_capture_snapshot_restores_as_recorded() {
 
 // req: SNAP-002, BQ-1 (final review of H16: a blocking read waiting above
 // what an older snapshot holds answers when the restore commits, at the
-// restored table's index; plan Review Focus "Restoring an older snapshot")
+// restored table's index; plan Review Focus "Restoring an older snapshot"; one
+// that saw the restore's own index waits)
 #[tokio::test]
 async fn restoring_an_older_snapshot_wakes_blocking_reads() {
-    let (api, _log) = common::writable_api_with_pools();
+    let (api, log) = common::writable_api_with_pools();
     // The pools at index 1, saved.
     let older = common::bytes(common::get(api.clone(), SNAPSHOT).await).await;
     // A pool written at 2; a read waits above it.
@@ -391,7 +392,7 @@ async fn restoring_an_older_snapshot_wakes_blocking_reads() {
         async move { common::get(api, "/v1/node/pools?index=2&wait=30s").await }
     });
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let r = common::send_raw(api, "PUT", SNAPSHOT, &older).await;
+    let r = common::send_raw(api.clone(), "PUT", SNAPSHOT, &older).await;
     assert_eq!(r.status(), 200);
     let r = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
         .await
@@ -400,6 +401,11 @@ async fn restoring_an_older_snapshot_wakes_blocking_reads() {
     assert_eq!(r.headers()["x-nomad-index"], "1");
     let pools = common::json_of(r).await;
     assert_eq!(pools.as_array().unwrap().len(), 2, "the restored pools");
+    let restored = log.reader().snapshot().index();
+    let uri = format!("/v1/node/pools?index={restored}&wait=30s");
+    let answer = common::get(api, &uri);
+    let answer = tokio::time::timeout(std::time::Duration::from_millis(100), answer).await;
+    assert!(answer.is_err(), "{answer:?}");
 }
 
 // req: SNAP-001 (a log that takes no snapshots refuses a restore, behind

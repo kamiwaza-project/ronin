@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use common::{get, json_of, send, text};
 use ronin_http::Api;
+use ronin_http::evals::ERR_BROKER_ENABLED;
 use ronin_http::listing::{ERR_FILTER_SLOW, FILTER_WAIT, ListQuery, Listing, list_page};
 use ronin_server::commit::Write;
 use ronin_server::log::{LocalLog, Log as _};
@@ -876,7 +877,8 @@ async fn a_filter_that_takes_too_long_is_ended() {
 
 const SLOW_EVALS: usize = 100;
 
-/// Takes every turn to evaluate a filter that is free.
+/// Takes every turn to evaluate a filter that is free. The turns are the
+/// process's: a test that takes them needs one of its own, as nextest gives.
 async fn all_turns(q: &ListQuery) -> Vec<Listing<'_>> {
     let mut held = Vec::new();
     while let Ok(l) = Listing::of(q).await {
@@ -951,4 +953,48 @@ async fn a_filter_waits_for_its_turn() {
     assert_eq!(log.reader().snapshot().evals().count(), 0);
     drop(held);
     assert_eq!(all_turns(&query).await.len(), turns);
+}
+
+// req: API-003, API-005 (raft restore, Task 7: a request that waited for its
+// turn answers from the state after the wait, and a filtered delete whose
+// broker was resumed meanwhile deletes nothing)
+#[tokio::test(start_paused = true)]
+async fn a_filter_that_waited_sees_the_latest_state() {
+    let (api, log, _) = slow_to_filter(2).await;
+    let filter = r#"StatusDescription != """#;
+    let query = ListQuery {
+        filter: Some(filter.into()),
+        ..ListQuery::default()
+    };
+    let add = async |id: &str| {
+        let eval = Evaluation {
+            id: id.into(),
+            namespace: "default".into(),
+            status_description: "late".into(),
+            ..Default::default()
+        };
+        let write = Write::Evaluations(vec![Arc::new(eval)]);
+        log.write(write).await.unwrap();
+    };
+    // News to a reader that saw index 1.
+    add("00000000-0000-0000-0000-00000000000a").await;
+    let held = all_turns(&query).await;
+    let [list, _, delete] = filtering(&api, filter).map(tokio::spawn);
+    let blocks = "/v1/evaluations?index=1&filter=StatusDescription+is+not+empty";
+    let blocks = tokio::spawn(get(api.clone(), blocks));
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    add("00000000-0000-0000-0000-00000000000b").await;
+    let resumed = json!({"SchedulerAlgorithm": "binpack", "PauseEvalBroker": false});
+    let uri = "/v1/operator/scheduler/configuration";
+    let r = send(api.clone(), "PUT", uri, &resumed).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(!list.is_finished() && !blocks.is_finished() && !delete.is_finished());
+    drop(held);
+    for list in [list, blocks] {
+        let list = json_of(list.await.unwrap()).await;
+        assert_eq!(list.as_array().unwrap().len(), 4);
+    }
+    let r = delete.await.unwrap();
+    assert_eq!(text(r).await, ERR_BROKER_ENABLED);
+    assert_eq!(log.reader().snapshot().evals().count(), 4);
 }

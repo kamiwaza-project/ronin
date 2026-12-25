@@ -20,7 +20,8 @@
 //! by filter takes an index of its own but moves no table index (observed
 //! on the 2.0.7 reference, 2026-12-19 — `docs/protocol/http-api.md`
 //! (`DELETE /v1/evaluations`)). The broker check runs here only, not again
-//! in the write.
+//! in the write; for a filter also once its matches are found, which can take
+//! [`FILTER_WAIT`](crate::listing::FILTER_WAIT).
 
 use std::collections::BTreeSet;
 
@@ -355,6 +356,18 @@ fn matched_ids(
     Ok(ids)
 }
 
+/// Fails unless the broker is paused in `state`.
+fn broker_paused(state: &ronin_state::State) -> Result<(), ApiError> {
+    if state
+        .scheduler_config()
+        .is_some_and(|c| c.pause_eval_broker)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::Refused(ERR_BROKER_ENABLED.to_owned()))
+    }
+}
+
 /// `DELETE /v1/evaluations`: deletes evaluations by ID or by filter
 /// (module docs).
 ///
@@ -372,18 +385,17 @@ pub async fn delete(State(api): State<Api>, body: Bytes) -> Result<Response, Api
         _ => {}
     }
     let state = api.reader().snapshot();
-    if !state
-        .scheduler_config()
-        .is_some_and(|c| c.pause_eval_broker)
-    {
-        return Err(ApiError::Refused(ERR_BROKER_ENABLED.to_owned()));
-    }
+    broker_paused(&state)?;
     let by_filter = !request.filter.is_empty();
     let ids = if by_filter {
+        // Not held during the wait; what matches after it is deleted.
+        drop(state);
         let turn = Turn::take().await?;
-        // The state after the wait: what matches is deleted.
         let state = api.reader().snapshot();
-        runtime::blocking(|| matched_ids(&state, &request.filter, &turn))?
+        let ids = runtime::blocking(|| matched_ids(&state, &request.filter, &turn))?;
+        // The broker may have been resumed meanwhile.
+        broker_paused(&api.reader().snapshot())?;
+        ids
     } else {
         checked_ids(&state, request.ids)?
     };

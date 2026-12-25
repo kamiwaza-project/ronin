@@ -556,6 +556,25 @@ async fn an_index_ahead_waits_past_changes() {
     assert_eq!(index_of(&done(r).await), written);
 }
 
+// req: BQ-1, API-005 (a filter is not evaluated, so not refused either, before
+// there is a change to show)
+#[tokio::test]
+async fn a_bad_filter_waits_for_a_change_too() {
+    let (api, log, _clock) = setup().await;
+    let seen = current(&api, "/v1/jobs").await;
+    let r = get(&api, &with_index("/v1/jobs?filter=(", seen));
+    settle().await;
+    assert!(!r.is_finished());
+    log.write(Write::Register {
+        job: Box::new(job("web", 80)),
+        eval_id: None,
+        submission: ronin_server::commit::Submission::Carried,
+    })
+    .await
+    .unwrap();
+    assert_eq!(done(r).await.status(), StatusCode::BAD_REQUEST);
+}
+
 /// Single reads answer at their object's own `ModifyIndex`, a 404 at the
 /// table's (recorded `backlog` `da-deployment-read`, `da-summary`,
 /// `backlog-client` `pa-allocation`, `node`; plan Q130). A blocking read
