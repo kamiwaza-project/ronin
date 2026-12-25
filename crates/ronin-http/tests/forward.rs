@@ -10,17 +10,24 @@
 
 mod common;
 
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
 use common::{bytes, get, text};
+use ronin_fsm::ArchiveStateError;
+use ronin_fsm::archive::{ArchiveError, read_archive};
 use ronin_http::forward::{ERR_NOT_FORWARDED, Forwarded, LEADER_WAIT, Local};
+use ronin_http::snapshot::{CATCH_UP_WAIT, ERR_BEHIND};
 use ronin_http::{Api, ClusterStatus, Forwarder, RaftServer, router};
-use ronin_rpc::{ERR_TIMED_OUT, ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE};
+use ronin_rpc::{ArchiveId, ERR_TIMED_OUT, ERR_TOO_LARGE, HttpRequest, HttpResponse, MAX_VALUE};
+use ronin_server::commit::{Applied, Write};
+use ronin_server::log::{Log, LogError};
+use ronin_server::snapshot::RestoreError;
 use ronin_server::worker::BoxFuture;
-use ronin_state::StateStore;
+use ronin_state::{StateReader, StateStore};
 use tower::ServiceExt as _;
 
 /// A [`Forwarder`] that records what it forwards and answers `answer`.
@@ -39,6 +46,14 @@ impl Forwarder for Counting {
     fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         self.seen.lock().unwrap().push(req);
         Box::pin(std::future::ready(self.answer.clone()))
+    }
+
+    fn restore(&self, _: ArchiveId) -> BoxFuture<'_, Result<u64, String>> {
+        unreachable!()
+    }
+
+    fn index(&self) -> BoxFuture<'_, Result<u64, String>> {
+        Box::pin(std::future::ready(Ok(0)))
     }
 }
 
@@ -206,6 +221,10 @@ async fn stale_keeps_only_reads_local() {
 struct Follower {
     leader: Mutex<Option<String>>,
     seen: Mutex<Vec<HttpRequest>>,
+    /// The archives it was asked to have restored.
+    restored: Mutex<Vec<ArchiveId>>,
+    /// What the leader answers to a restore, or for its index.
+    index: Mutex<Option<Result<u64, String>>>,
 }
 
 impl ClusterStatus for Follower {
@@ -234,6 +253,21 @@ impl Forwarder for Follower {
     fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         self.seen.lock().unwrap().push(req);
         Box::pin(std::future::ready(Ok(ok(b"forwarded"))))
+    }
+
+    fn restore(&self, archive: ArchiveId) -> BoxFuture<'_, Result<u64, String>> {
+        self.restored.lock().unwrap().push(archive);
+        self.index()
+    }
+
+    fn index(&self) -> BoxFuture<'_, Result<u64, String>> {
+        let answer = self.index.lock().unwrap().clone();
+        Box::pin(async {
+            match answer {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        })
     }
 }
 
@@ -685,4 +719,210 @@ async fn the_leaders_answer_over_16_mib_is_refused() {
         .await;
     assert_eq!(answer.status, 500);
     assert_eq!(answer.body, ERR_TOO_LARGE.as_bytes());
+}
+
+// --- Snapshots through a server that does not lead (raft restore plan Q8, Q9) ---
+
+const SNAPSHOT: &str = "/v1/operator/snapshot";
+
+/// A log that takes any archive but an empty one, as the archive [`HELD`], and
+/// applies nothing by itself.
+#[derive(Debug)]
+struct Holds(StateStore);
+
+const HELD: ArchiveId = ArchiveId {
+    sha256: [7; 32],
+    size: 7,
+};
+
+impl Log for Holds {
+    fn write(&self, _: Write) -> BoxFuture<'_, Result<(u64, Applied), LogError>> {
+        unreachable!()
+    }
+
+    fn reader(&self) -> StateReader {
+        self.0.reader()
+    }
+
+    fn restore(&self, _: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+        Box::pin(async { Err(RestoreError::NoMajority) })
+    }
+
+    fn hold(
+        &self,
+        mut archive: Box<dyn Read + Send>,
+    ) -> BoxFuture<'_, Result<ArchiveId, RestoreError>> {
+        Box::pin(async move {
+            let read = move || {
+                let mut all = Vec::new();
+                archive.read_to_end(&mut all).unwrap();
+                all
+            };
+            let empty = tokio::task::spawn_blocking(read).await.unwrap().is_empty();
+            let eof = std::io::ErrorKind::UnexpectedEof.into();
+            let eof = ArchiveStateError::from(ArchiveError::Gzip(eof));
+            if empty { Err(eof.into()) } else { Ok(HELD) }
+        })
+    }
+}
+
+/// A follower whose leader answers `index`, and an API on it over [`Holds`].
+fn following(index: Option<Result<u64, String>>) -> (Arc<Follower>, Api) {
+    let (f, mut api) = leaderless();
+    *f.leader.lock().unwrap() = Some("10.0.0.1:4647".into());
+    *f.index.lock().unwrap() = index;
+    api.log = Arc::new(Holds(StateStore::new()));
+    (f, api)
+}
+
+async fn put_archive(api: Api, uri: &str, archive: &'static [u8]) -> axum::response::Response {
+    let put = Request::put(uri).body(Body::from(archive)).unwrap();
+    router(api).oneshot(put).await.unwrap()
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q8: a follower takes the upload itself
+// and has its leader restore it, whose answer is the client's; an archive it
+// refuses never gets there; the leader takes its uploads as before)
+#[tokio::test]
+async fn a_follower_has_its_leader_restore_the_archive() {
+    for (answer, status, text_of) in [
+        (Ok(9), 200, ""),
+        (
+            Err("the leader's text".to_owned()),
+            500,
+            "the leader's text",
+        ),
+    ] {
+        let (f, api) = following(Some(answer));
+        // `stale` means nothing here (recorded `follower-restore-stale`).
+        for uri in [SNAPSHOT, "/v1/operator/snapshot?stale"] {
+            let r = put_archive(api.clone(), uri, b"archive").await;
+            assert_eq!(r.status(), status, "{uri}");
+            assert_eq!(text(r).await, text_of, "{uri}");
+        }
+        assert_eq!(*f.restored.lock().unwrap(), [HELD, HELD]);
+        let r = put_archive(api, SNAPSHOT, b"").await;
+        assert_eq!(r.status(), 500);
+        let want = "failed to restore from snapshot: failed to decompress snapshot: EOF";
+        assert_eq!(text(r).await, want);
+        assert_eq!(
+            f.restored.lock().unwrap().len(),
+            2,
+            "the leader is not asked"
+        );
+        assert!(f.seen.lock().unwrap().is_empty());
+    }
+    let (f, api) = following(Some(Ok(9)));
+    *f.leader.lock().unwrap() = None;
+    let leads = Api {
+        cluster: Arc::new(ronin_http::StaticCluster {
+            leader: "10.0.0.1:4647".into(),
+            ..ronin_http::StaticCluster::default()
+        }),
+        ..api
+    };
+    let r = put_archive(leads, SNAPSHOT, b"archive").await;
+    let want = "failed to restore from snapshot: no majority of the servers took the archive";
+    assert_eq!(text(r).await, want, "its own log's answer");
+    assert!(f.restored.lock().unwrap().is_empty());
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q8: a client that goes away once its
+// upload is complete does not keep the follower from asking its leader)
+#[tokio::test]
+async fn a_restore_through_a_follower_outlives_its_client() {
+    let (f, api) = following(None);
+    let put = tokio::spawn(put_archive(api, SNAPSHOT, b"archive"));
+    // The archive is being read.
+    tokio::task::yield_now().await;
+    put.abort();
+    assert!(put.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.restored.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the leader is asked");
+}
+
+// req: SNAP-001, API-003 (raft restore Q8, Q9: without a leader a restore,
+// whatever its archive, and a save are the 500 `No cluster leader` after 5 s;
+// recorded `noleader-*`)
+#[tokio::test(start_paused = true)]
+async fn a_restore_through_a_follower_without_a_leader() {
+    for uri in [SNAPSHOT, "/v1/operator/snapshot?stale"] {
+        for archive in [b"archive".as_slice(), b""] {
+            let (f, mut api) = leaderless();
+            api.log = Arc::new(Holds(StateStore::new()));
+            let started = tokio::time::Instant::now();
+            let r = put_archive(api, uri, archive).await;
+            no_leader(r, started.elapsed()).await;
+            assert!(f.restored.lock().unwrap().is_empty());
+        }
+    }
+    let (_f, api) = leaderless();
+    let (r, took) = timed_get(api, SNAPSHOT).await;
+    no_leader(r, took).await;
+}
+
+/// The jobs and the index of the archive `r`.
+async fn saved(r: axum::response::Response) -> (u64, usize) {
+    assert_eq!(r.status(), 200);
+    let archive = read_archive(bytes(r).await.as_slice()).unwrap();
+    let mut store = StateStore::new();
+    store.restore(100, &archive.state_bin).unwrap();
+    let pools = store.reader().snapshot().node_pools().count();
+    (archive.meta.index, pools)
+}
+
+// req: SNAP-002, WIRE-004 (raft restore Q9: a save through a follower waits
+// until its own state has all that the leader's had; with `stale` it does not,
+// nor needs it a leader; recorded `follower-save*`, `noleader-save-stale`)
+#[tokio::test(start_paused = true)]
+async fn a_save_waits_for_the_followers_state() {
+    let stale = "/v1/operator/snapshot?stale";
+    let (f, base) = leaderless();
+    let (writable, log) = common::writable_api_with_pools();
+    let api = Api {
+        log: writable.log,
+        ..base
+    };
+    let index = log.reader().snapshot().index();
+    let (r, took) = timed_get(api.clone(), stale).await;
+    assert_eq!(saved(r).await.0, index);
+    assert_eq!(took, Duration::ZERO, "without a leader");
+
+    // Two writes that this follower has not applied yet.
+    *f.leader.lock().unwrap() = Some("10.0.0.1:4647".into());
+    *f.index.lock().unwrap() = Some(Ok(index + 2));
+    let save = tokio::spawn(timed_get(api.clone(), SNAPSHOT));
+    let pool = |name: &str| {
+        let pool = ronin_structs::NodePool {
+            name: name.into(),
+            ..ronin_structs::NodePool::default()
+        };
+        log.write(Write::UpsertNodePool(Box::new(pool)))
+    };
+    pool("one").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!save.is_finished());
+    let (r, took) = timed_get(api.clone(), stale).await;
+    assert_eq!(saved(r).await.0, index + 1);
+    assert_eq!(took, Duration::ZERO);
+    pool("two").await.unwrap();
+    let (r, _) = save.await.unwrap();
+    assert_eq!(saved(r).await, (index + 2, 4));
+
+    // One that stays behind.
+    *f.index.lock().unwrap() = Some(Ok(index + 3));
+    let (r, took) = timed_get(api.clone(), SNAPSHOT).await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(text(r).await, ERR_BEHIND);
+    assert_eq!(took, CATCH_UP_WAIT);
+    // One whose leader does not confirm its lead.
+    *f.index.lock().unwrap() = Some(Err("No cluster leader".into()));
+    let r = get(api, SNAPSHOT).await;
+    assert_eq!(r.status(), 500);
+    assert_eq!(text(r).await, "No cluster leader");
 }

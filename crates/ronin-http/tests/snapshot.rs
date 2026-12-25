@@ -403,16 +403,22 @@ async fn restoring_an_older_snapshot_wakes_blocking_reads() {
 }
 
 // req: SNAP-001 (a log that takes no snapshots refuses a restore, behind
-// the recorded lead; plan Q101)
+// the recorded lead, and one for another server; plan Q101)
 #[tokio::test]
 async fn a_log_without_snapshots_refuses_a_restore() {
     let mut store = ronin_state::StateStore::new();
     ronin_server::node_pools::bootstrap(&mut store);
-    let r = common::send_raw(common::api(&store), "PUT", SNAPSHOT, b"x").await;
+    let api = common::api(&store);
+    let held = api.log.hold(Box::new(&b"x"[..])).await.unwrap_err();
+    assert_eq!(
+        held.to_string(),
+        "the log halted: this log takes no snapshots"
+    );
+    let r = common::send_raw(api, "PUT", SNAPSHOT, b"x").await;
     assert_eq!(r.status(), 500);
     assert_eq!(
         common::text(r).await,
-        "failed to restore from snapshot: the log halted: this log takes no snapshots"
+        format!("failed to restore from snapshot: {held}")
     );
 }
 

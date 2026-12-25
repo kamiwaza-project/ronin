@@ -1747,8 +1747,9 @@ async fn a_client_that_goes_away_stops_no_restore() {
     });
     taken.await.unwrap();
     let last = last_index(&servers[l]);
-    let restore = Arc::clone(&servers[l].log).commit_restore(id_of(&archive));
-    let restore = tokio::spawn(restore);
+    let (log, id) = (Arc::clone(&servers[l].log), id_of(&archive));
+    // Port 1 is closed: it is not asked for what is here.
+    let restore = tokio::spawn(async move { log.commit_restore(id, "127.0.0.1:1").await });
     proposed(servers[l].raft(), last).await;
     restore.abort();
     assert!(restore.await.unwrap_err().is_cancelled());
@@ -1882,17 +1883,115 @@ async fn a_member_that_does_not_answer_stops_no_restore() {
 async fn a_follower_restores_nothing() {
     let dirs = dirs();
     let servers = archive_group(&dirs).await;
-    let (l, [f, _]) = led(&servers).await;
+    let (l, [f, o]) = led(&servers).await;
     let before = last_index(&servers[l]);
     put_archive(dirs[f].path(), &captured());
-    let restore = Arc::clone(&servers[f].log).commit_restore(id_of(&captured()));
-    let refused = restore.await;
+    for (s, from) in [(f, &servers[f].addr), (o, &servers[f].addr)] {
+        let log = Arc::clone(&servers[s].log);
+        let refused = log.commit_restore(id_of(&captured()), from).await;
+        assert!(
+            matches!(refused, Err(RestoreError::Log(LogError::NotLeader(_)))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(last_index(&servers[l]), before);
+    for s in [l, o] {
+        assert_eq!(restores(dirs[s].path()), [""; 0]);
+    }
+}
+
+// req: SNAP-001, WIRE-004 (raft restore Q8: the leader takes an archive that
+// another server holds, then restores it, also if it has it already; with
+// nobody to take it from it says so and nothing has changed)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_restores_what_a_follower_took() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, [f, _]) = led(&servers).await;
+    let id = id_of(&captured());
+    let before = last_index(&servers[l]);
+    let restore = |from: &str| {
+        let (log, from) = (Arc::clone(&servers[l].log), from.to_owned());
+        async move { log.commit_restore(id, &from).await }
+    };
+    let why = restore("127.0.0.1:1").await.unwrap_err().to_string();
+    let lacks = format!(
+        "server {} does not hold the archive {}: ",
+        servers[l].addr,
+        name_of(&captured()).trim_end_matches(".snap")
+    );
+    assert!(why.starts_with(&lacks) && why.contains("refused"), "{why}");
+    assert_eq!(last_index(&servers[l]), before);
+
+    let upload = Box::new(std::io::Cursor::new(captured()));
+    assert_eq!(servers[f].log.hold(upload).await.unwrap(), id);
+    let mut last = 0;
+    for name in ["first", "second"] {
+        let index = restore(&servers[f].addr).await.unwrap();
+        assert!(index > last, "{index}");
+        settle(&servers, &[0, 1, 2]).await;
+        assert_identical(&servers, &[0, 1, 2]);
+        assert!(restored(&servers[l]));
+        assert!(servers[l].log.reader().snapshot().eval("first").is_none());
+        (last, _) = servers[l].log.write(eval_write(name)).await.unwrap();
+    }
+}
+
+// req: SNAP-001, FSM-2 (raft restore Q4, Q8: a leader that has the archive
+// decodes it before it proposes the restore, not while it applies it and
+// writes wait: so one that is damaged meanwhile is refused, and halts nobody)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_the_leader_has_is_decoded_before_the_proposal() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, [f, _]) = led(&servers).await;
+    for dir in &dirs {
+        put_archive(dir.path(), &captured());
+    }
+    let name = name_of(&captured());
+    let mut damaged = captured();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(dirs[l].path().join("server/restores").join(&name), damaged).unwrap();
+    let before = last_index(&servers[l]);
+    let log = Arc::clone(&servers[l].log);
+    let refused = log.commit_restore(id_of(&captured()), &servers[f].addr);
+    let why = refused.await.unwrap_err().to_string();
+    let lacks = format!(
+        "server {} does not hold the archive {}: ",
+        servers[l].addr,
+        name.trim_end_matches(".snap")
+    );
+    assert!(why.starts_with(&lacks), "{why}");
+    assert_eq!(last_index(&servers[l]), before);
+    servers[l].log.write(eval_write("after")).await.unwrap();
+}
+
+// req: SNAP-002, RFT-002 (raft restore Q6: the leader's index has every write
+// it acknowledged; without a majority, though it goes on leading, and on a
+// follower there is none)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_needs_a_majority() {
+    let dirs = dirs();
+    let servers = archive_group(&dirs).await;
+    let (l, others) = led(&servers).await;
+    let (written, _) = servers[l].log.write(eval_write("one")).await.unwrap();
+    assert_eq!(servers[l].log.confirmed_index().await.unwrap(), written);
+    let refused = servers[others[0]].log.confirmed_index().await;
     assert!(
-        matches!(refused, Err(RestoreError::Log(LogError::NotLeader(_)))),
+        matches!(refused, Err(LogError::NotLeader(_))),
         "{refused:?}"
     );
-    assert_eq!(last_index(&servers[l]), before);
-    assert_eq!(restores(dirs[l].path()), [""; 0]);
+    servers[others[0]].stop().await;
+    assert_eq!(servers[l].log.confirmed_index().await.unwrap(), written);
+    servers[others[1]].stop().await;
+    let refused = servers[l].log.confirmed_index().await;
+    assert!(
+        matches!(refused, Err(LogError::NotLeader(_))),
+        "{refused:?}"
+    );
+    // At once, not once the majority counts as lost.
+    let metrics = servers[l].raft().metrics();
+    assert_eq!(metrics.borrow().state, ServerState::Leader);
 }
 
 /// The clock of a leader that has much to start with: once armed, the next

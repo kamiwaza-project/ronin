@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kiyome_core::{Clock, IdGen};
 use ronin_fsm::Limits;
+use ronin_rpc::ArchiveId;
 use ronin_state::{Decoded, Snapshot, SnapshotError, StateReader, StateStore};
 use ronin_structs::autopilot::AutopilotConfig;
 use tokio::sync::watch;
@@ -67,6 +68,17 @@ pub trait Log: Send + Sync + Debug {
     /// blocking reader; returns the restore's index (plan Q101). A log that
     /// takes no snapshots refuses.
     fn restore(&self, archive: Box<dyn Read + Send>) -> BoxFuture<'_, Result<u64, RestoreError>> {
+        drop(archive);
+        Box::pin(async { Err(LogError::Halted(NO_SNAPSHOTS.into()).into()) })
+    }
+
+    /// Reads, checks and keeps the snapshot archive `archive` reads, a blocking
+    /// reader, for a restore that another server commits. Changes nothing in
+    /// the state. A log that takes no snapshots refuses.
+    fn hold(
+        &self,
+        archive: Box<dyn Read + Send>,
+    ) -> BoxFuture<'_, Result<ArchiveId, RestoreError>> {
         drop(archive);
         Box::pin(async { Err(LogError::Halted(NO_SNAPSHOTS.into()).into()) })
     }

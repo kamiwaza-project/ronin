@@ -1,0 +1,671 @@
+{
+  "exchanges": [
+    {
+      "name": "leader-save",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/snapshot"
+      },
+      "status": 200,
+      "elapsed_ms": 21,
+      "headers": {
+        "Content-Type": "application/x-gzip",
+        "Digest": "sha-256=/kb4gVL03stIBuj/PMnsW6gIwGP6o00FfbPxQuOQIyw=",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding"
+      },
+      "body": {
+        "files": [
+          "meta.json",
+          "state.bin",
+          "SHA256SUMS"
+        ],
+        "Index": 16,
+        "Term": 3,
+        "ID": "3-16-1798219801211",
+        "jobs": [
+          "before"
+        ]
+      },
+      "digest_ok": true
+    },
+    {
+      "name": "leader-save-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/snapshot?stale"
+      },
+      "status": 200,
+      "elapsed_ms": 15,
+      "headers": {
+        "Content-Type": "application/x-gzip",
+        "Digest": "sha-256=B1+WtRwLcGpyt78gfDfZzWLz9Q98I9rHwuwKpeUtOzg=",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding"
+      },
+      "body": {
+        "files": [
+          "meta.json",
+          "state.bin",
+          "SHA256SUMS"
+        ],
+        "Index": 16,
+        "Term": 3,
+        "ID": "3-16-1798219801232",
+        "jobs": [
+          "before"
+        ]
+      },
+      "digest_ok": true
+    },
+    {
+      "name": "leader-restore",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "leader-save"
+      },
+      "status": 200,
+      "elapsed_ms": 106,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 200,
+      "elapsed_ms": 7,
+      "headers": {
+        "Content-Length": "19",
+        "Content-Type": "application/json",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "10.89.240.13:4647"
+    },
+    {
+      "name": "follower-save",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/snapshot"
+      },
+      "status": 200,
+      "elapsed_ms": 26,
+      "headers": {
+        "Content-Type": "application/x-gzip",
+        "Digest": "sha-256=+K0buDS6pPlfn+ugElPdrr5Y2vobY+zvSrLhd2SRgCU=",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding"
+      },
+      "body": {
+        "files": [
+          "meta.json",
+          "state.bin",
+          "SHA256SUMS"
+        ],
+        "Index": 24,
+        "Term": 4,
+        "ID": "4-24-1798219803626",
+        "jobs": [
+          "before"
+        ]
+      },
+      "digest_ok": true
+    },
+    {
+      "name": "follower-save-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/snapshot?stale"
+      },
+      "status": 200,
+      "elapsed_ms": 19,
+      "headers": {
+        "Content-Type": "application/x-gzip",
+        "Digest": "sha-256=JFBkTwxIDEXEhx7HNe1dX7n8h6vPwUfGrTvjVcmvMzg=",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding"
+      },
+      "body": {
+        "files": [
+          "meta.json",
+          "state.bin",
+          "SHA256SUMS"
+        ],
+        "Index": 24,
+        "Term": 4,
+        "ID": "4-24-1798219803650",
+        "jobs": [
+          "before"
+        ]
+      },
+      "digest_ok": true
+    },
+    {
+      "name": "follower-jobs-before-restore",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 200,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "1162",
+        "Content-Type": "application/json",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "25",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "after",
+        "before"
+      ]
+    },
+    {
+      "name": "follower-agent-before",
+      "request": {
+        "method": "GET",
+        "path": "/v1/agent/self"
+      },
+      "status": 200,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Type": "application/json",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": {
+        "raft": {
+          "state": "Follower",
+          "applied_index": "25",
+          "last_contact": "362.961µs",
+          "term": "4"
+        }
+      }
+    },
+    {
+      "name": "follower-restore",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "follower-save"
+      },
+      "status": 200,
+      "elapsed_ms": 36,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-jobs-stale-after-restore",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "583",
+        "Content-Type": "application/json",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "24",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "3",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "before"
+      ]
+    },
+    {
+      "name": "follower-jobs-after-restore",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 200,
+      "elapsed_ms": 1,
+      "headers": {
+        "Content-Length": "583",
+        "Content-Type": "application/json",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "24",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "before"
+      ]
+    },
+    {
+      "name": "follower-restore-post",
+      "request": {
+        "method": "POST",
+        "path": "/v1/operator/snapshot",
+        "archive": "follower-save"
+      },
+      "status": 200,
+      "elapsed_ms": 89,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-restore-stale",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot?stale",
+        "archive": "follower-save"
+      },
+      "status": 200,
+      "elapsed_ms": 84,
+      "headers": {
+        "Content-Length": "0",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": ""
+    },
+    {
+      "name": "follower-jobs-after-restore-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 200,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "583",
+        "Content-Type": "application/json",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "24",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "before"
+      ]
+    },
+    {
+      "name": "follower-restore-empty",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "empty"
+      },
+      "status": 500,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "67",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "failed to restore from snapshot: failed to decompress snapshot: EOF"
+    },
+    {
+      "name": "follower-restore-garbage",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "garbage"
+      },
+      "status": 500,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "78",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "failed to restore from snapshot: failed to decompress snapshot: unexpected EOF"
+    },
+    {
+      "name": "follower-restore-long-text",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "long-text"
+      },
+      "status": 500,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "84",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "failed to restore from snapshot: failed to decompress snapshot: gzip: invalid header"
+    },
+    {
+      "name": "follower-restore-not-tar",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "not-tar"
+      },
+      "status": 500,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "102",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "failed to restore from snapshot: failed to read snapshot file: failed reading snapshot: unexpected EOF"
+    },
+    {
+      "name": "follower-restore-bad-sum",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "bad-sum"
+      },
+      "status": 500,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "135",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "failed to restore from snapshot: failed to read snapshot file: failed checking integrity of snapshot: hash check failed for \"state.bin\""
+    },
+    {
+      "name": "follower-restore-no-sums",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "no-sums"
+      },
+      "status": 500,
+      "elapsed_ms": 3,
+      "headers": {
+        "Content-Length": "130",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "failed to restore from snapshot: failed to read snapshot file: failed checking integrity of snapshot: file missing for \"state.bin\""
+    },
+    {
+      "name": "follower-jobs-after-bad-archives",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs"
+      },
+      "status": 200,
+      "elapsed_ms": 2,
+      "headers": {
+        "Content-Length": "1165",
+        "Content-Type": "application/json",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "39",
+        "X-Nomad-Knownleader": "true",
+        "X-Nomad-Lastcontact": "0",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": [
+        "before",
+        "kept-2"
+      ]
+    },
+    {
+      "name": "noleader-status-leader",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 500,
+      "elapsed_ms": 5087,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-save",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/snapshot"
+      },
+      "status": 500,
+      "elapsed_ms": 5079,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-save-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/operator/snapshot?stale"
+      },
+      "status": 200,
+      "elapsed_ms": 65,
+      "headers": {
+        "Content-Type": "application/x-gzip",
+        "Digest": "sha-256=1tcMjjtgh/OD+y9kbKcZIVdS4jTki2VNuOFMYEHz4Rg=",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding"
+      },
+      "body": {
+        "files": [
+          "meta.json",
+          "state.bin",
+          "SHA256SUMS"
+        ],
+        "Index": 334,
+        "Term": 4,
+        "ID": "4-334-1798219833858",
+        "jobs": 41
+      },
+      "digest_ok": true
+    },
+    {
+      "name": "noleader-restore",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "follower-save"
+      },
+      "status": 500,
+      "elapsed_ms": 5012,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-restore-stale",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot?stale",
+        "archive": "follower-save"
+      },
+      "status": 500,
+      "elapsed_ms": 5099,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-restore-empty",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "empty"
+      },
+      "status": 500,
+      "elapsed_ms": 5105,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-restore-garbage",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "garbage"
+      },
+      "status": 500,
+      "elapsed_ms": 5206,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-restore-bad-sum",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/operator/snapshot",
+        "archive": "bad-sum"
+      },
+      "status": 500,
+      "elapsed_ms": 5040,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    },
+    {
+      "name": "noleader-jobs-stale",
+      "request": {
+        "method": "GET",
+        "path": "/v1/jobs?stale"
+      },
+      "status": 200,
+      "elapsed_ms": 6,
+      "headers": {
+        "Content-Type": "application/json",
+        "Transfer-Encoding": "chunked",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Index": "334",
+        "X-Nomad-Knownleader": "false",
+        "X-Nomad-Lastcontact": "51867",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": 41
+    },
+    {
+      "name": "noleader-save-delete",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/operator/snapshot"
+      },
+      "status": 405,
+      "elapsed_ms": 5,
+      "headers": {
+        "Content-Length": "14",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "Invalid method"
+    },
+    {
+      "name": "noleader-status-leader-again",
+      "request": {
+        "method": "GET",
+        "path": "/v1/status/leader"
+      },
+      "status": 500,
+      "elapsed_ms": 5168,
+      "headers": {
+        "Content-Length": "17",
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept-Encoding",
+        "X-Nomad-Protocol": "HTTP/1.1"
+      },
+      "body": "No cluster leader"
+    }
+  ],
+  "restores": [
+    {"restore_ms": 33, "stale_reads_with_the_old_state": 0, "gone_after_ms": 1},
+    {"restore_ms": 99, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 100, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 108, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 85, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 88, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5},
+    {"restore_ms": 95, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 97, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5},
+    {"restore_ms": 88, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5},
+    {"restore_ms": 87, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5},
+    {"restore_ms": 83, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 129, "stale_reads_with_the_old_state": 0, "gone_after_ms": 4},
+    {"restore_ms": 87, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5},
+    {"restore_ms": 124, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 89, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 128, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 80, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5},
+    {"restore_ms": 78, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 80, "stale_reads_with_the_old_state": 0, "gone_after_ms": 2},
+    {"restore_ms": 86, "stale_reads_with_the_old_state": 2, "gone_after_ms": 5}
+  ],
+  "saves_after_a_write": [
+    {"default": {"has_it": true, "job_index": 175, "archive_index": 175, "ms": 12}, "stale": {"has_it": false, "job_index": 179, "archive_index": 178, "ms": 14}},
+    {"default": {"has_it": true, "job_index": 183, "archive_index": 183, "ms": 10}, "stale": {"has_it": false, "job_index": 184, "archive_index": 183, "ms": 16}},
+    {"default": {"has_it": true, "job_index": 191, "archive_index": 191, "ms": 12}, "stale": {"has_it": false, "job_index": 195, "archive_index": 194, "ms": 9}},
+    {"default": {"has_it": true, "job_index": 196, "archive_index": 196, "ms": 17}, "stale": {"has_it": false, "job_index": 203, "archive_index": 202, "ms": 13}},
+    {"default": {"has_it": true, "job_index": 207, "archive_index": 207, "ms": 11}, "stale": {"has_it": false, "job_index": 208, "archive_index": 207, "ms": 18}},
+    {"default": {"has_it": true, "job_index": 215, "archive_index": 215, "ms": 14}, "stale": {"has_it": false, "job_index": 219, "archive_index": 218, "ms": 11}},
+    {"default": {"has_it": true, "job_index": 220, "archive_index": 220, "ms": 14}, "stale": {"has_it": false, "job_index": 224, "archive_index": 223, "ms": 17}},
+    {"default": {"has_it": true, "job_index": 231, "archive_index": 231, "ms": 13}, "stale": {"has_it": false, "job_index": 232, "archive_index": 231, "ms": 15}},
+    {"default": {"has_it": true, "job_index": 237, "archive_index": 237, "ms": 16}, "stale": {"has_it": false, "job_index": 243, "archive_index": 242, "ms": 13}},
+    {"default": {"has_it": true, "job_index": 244, "archive_index": 244, "ms": 15}, "stale": {"has_it": false, "job_index": 249, "archive_index": 248, "ms": 17}},
+    {"default": {"has_it": true, "job_index": 255, "archive_index": 255, "ms": 14}, "stale": {"has_it": false, "job_index": 256, "archive_index": 255, "ms": 16}},
+    {"default": {"has_it": true, "job_index": 263, "archive_index": 263, "ms": 16}, "stale": {"has_it": false, "job_index": 267, "archive_index": 266, "ms": 14}},
+    {"default": {"has_it": true, "job_index": 268, "archive_index": 268, "ms": 14}, "stale": {"has_it": true, "job_index": 271, "archive_index": 271, "ms": 14}},
+    {"default": {"has_it": true, "job_index": 277, "archive_index": 277, "ms": 13}, "stale": {"has_it": false, "job_index": 280, "archive_index": 279, "ms": 15}},
+    {"default": {"has_it": true, "job_index": 285, "archive_index": 286, "ms": 14}, "stale": {"has_it": false, "job_index": 289, "archive_index": 288, "ms": 14}},
+    {"default": {"has_it": true, "job_index": 293, "archive_index": 294, "ms": 15}, "stale": {"has_it": false, "job_index": 298, "archive_index": 297, "ms": 13}},
+    {"default": {"has_it": true, "job_index": 300, "archive_index": 300, "ms": 16}, "stale": {"has_it": false, "job_index": 304, "archive_index": 303, "ms": 14}},
+    {"default": {"has_it": true, "job_index": 309, "archive_index": 310, "ms": 17}, "stale": {"has_it": false, "job_index": 314, "archive_index": 312, "ms": 18}},
+    {"default": {"has_it": true, "job_index": 319, "archive_index": 319, "ms": 17}, "stale": {"has_it": false, "job_index": 320, "archive_index": 319, "ms": 23}},
+    {"default": {"has_it": true, "job_index": 327, "archive_index": 327, "ms": 16}, "stale": {"has_it": false, "job_index": 328, "archive_index": 327, "ms": 16}}
+  ]
+}

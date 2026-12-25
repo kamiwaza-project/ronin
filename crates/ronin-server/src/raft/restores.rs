@@ -291,6 +291,27 @@ impl Archives {
         Ok((archive.meta.index, decode(&archive)?))
     }
 
+    /// Has the state of the archive `id`, which this server holds, staged for a
+    /// restore that is about to be proposed: applying it then decodes nothing.
+    /// Blocks for as long as decoding the file takes, if it is not staged.
+    ///
+    /// # Errors
+    /// Those of [`Archives::take`].
+    pub(crate) fn stage(&self, id: &ArchiveId) -> Result<(), RestoreError> {
+        // At most one state beside the one in use.
+        let other = lock(&self.staging).held.take_if(|s| s.id != *id);
+        drop(other);
+        let (index, state) = self.take(id)?;
+        lock(&self.staging).held = Some(Staged {
+            id: *id,
+            entry: None,
+            index,
+            state,
+            since: Instant::now(),
+        });
+        Ok(())
+    }
+
     /// Takes the staged state away, for the caller to drop; its file stays.
     pub(crate) fn unstage(&self) -> Option<Staged> {
         lock(&self.staging).held.take()
@@ -298,7 +319,7 @@ impl Archives {
 
     /// Drops, [`UNNAMED_FOR`] from now, a state that is staged for no entry and
     /// was before; applying its restore after that decodes the file again.
-    async fn expire(self) {
+    pub(crate) async fn expire(self) {
         tokio::time::sleep(UNNAMED_FOR).await;
         let old = |s: &mut Staged| s.entry.is_none() && s.since.elapsed() >= UNNAMED_FOR;
         let expired = lock(&self.staging).held.take_if(old);
@@ -743,6 +764,27 @@ mod tests {
         fetch(None);
         assert!(archives.applied(8).is_none());
         assert!(staged());
+    }
+
+    // req: SNAP-001 (raft restore Q4, Q6: an archive that is here is decoded
+    // before its restore is proposed, once; one that cannot be is refused)
+    #[test]
+    fn an_archive_that_is_here_is_staged_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = Archives::open(dir.path(), LIMITS).unwrap();
+        let hold = |n| {
+            archives
+                .hold(Box::new(io::Cursor::new(archive(n))))
+                .unwrap()
+        };
+        let [one, two] = [1, 2].map(hold);
+        archives.stage(&one).unwrap();
+        for id in [one, two] {
+            fs::remove_file(archives.path(&id.sha256)).unwrap();
+        }
+        archives.stage(&one).unwrap();
+        assert_eq!(archives.take(&one).unwrap().0, 1, "without its file");
+        assert!(archives.stage(&two).is_err());
     }
 
     /// Serves [`METHOD_ARCHIVE`] with all of one archive.

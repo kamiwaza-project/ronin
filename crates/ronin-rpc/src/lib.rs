@@ -3,8 +3,9 @@
 //!
 //! ronin routes [`RAFT_BYTE`], its own, and [`SESSION_BYTE`], the observed
 //! multiplexed session, on which it serves ronin-internal methods
-//! ([`METHOD_HTTP`], [`METHOD_ELECT`], [`METHOD_ARCHIVE`], [`METHOD_STAGE`];
-//! WIRE-004, ADR-0017); every other byte is refused.
+//! ([`METHOD_HTTP`], [`METHOD_ELECT`], [`METHOD_ARCHIVE`], [`METHOD_STAGE`],
+//! [`METHOD_RESTORE`], [`METHOD_INDEX`]; WIRE-004, ADR-0017); every other byte
+//! is refused.
 
 use std::collections::HashMap;
 use std::io;
@@ -49,6 +50,14 @@ pub const METHOD_ARCHIVE: &str = "Ronin.Archive";
 /// Has a server take a restore's archive from another one: [`StageRequest`]
 /// → `()` once it holds it (ronin-internal).
 pub const METHOD_STAGE: &str = "Ronin.Stage";
+
+/// Has the leader restore an archive that the asking server took:
+/// [`RestoreRequest`] → the restore's state index, `u64` (ronin-internal).
+pub const METHOD_RESTORE: &str = "Ronin.Restore";
+
+/// Asks the leader how far its state is: [`IndexRequest`] → the state's index,
+/// `u64`, once a majority confirmed its lead (ronin-internal).
+pub const METHOD_INDEX: &str = "Ronin.Index";
 
 /// A forwarded request or its answer over [`MAX_VALUE`] (provisional).
 pub const ERR_TOO_LARGE: &str = "forwarded request exceeds 16 MiB";
@@ -159,6 +168,28 @@ pub struct StageRequest {
     pub archive: ArchiveId,
     /// The RPC address of a server that holds it.
     pub from: String,
+}
+
+/// Asks the leader to restore an archive ([`METHOD_RESTORE`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreRequest {
+    /// The Raft node ID of the leader it is for.
+    pub node: u64,
+    /// The sender's Raft group ID; `None` while it knows none.
+    pub group: Option<[u8; GROUP_LEN]>,
+    /// The archive to restore.
+    pub archive: ArchiveId,
+    /// The RPC address of the sender, which holds it.
+    pub from: String,
+}
+
+/// Asks the leader for its state's index ([`METHOD_INDEX`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexRequest {
+    /// The Raft node ID of the leader it is for.
+    pub node: u64,
+    /// The sender's Raft group ID; `None` while it knows none.
+    pub group: Option<[u8; GROUP_LEN]>,
 }
 
 /// Bytes as one value of the format, not a list of integers. In msgpack a raw

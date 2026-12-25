@@ -17,8 +17,9 @@ use kiyome_raft::openraft::ChangeMembers;
 use kiyome_rpc::{CallError, Pool, PoolConfig, Preamble, TokioNet};
 use ronin::agent::{Agent, Ports};
 use ronin_cli::AgentArgs;
+use ronin_fsm::archive::{Configuration, SnapshotMeta, read_archive};
 use ronin_gossip::{ServerPool, raft_id};
-use ronin_rpc::{HttpRequest, HttpResponse, METHOD_HTTP, SESSION_BYTE};
+use ronin_rpc::{HttpRequest, HttpResponse, MAX_VALUE, METHOD_HTTP, SESSION_BYTE};
 use ronin_server::log::Log as _;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -433,9 +434,13 @@ const CAPTURED: &str = concat!(
     "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
 );
 
+fn captured() -> Vec<u8> {
+    std::fs::read(CAPTURED).unwrap()
+}
+
 /// Restores [`CAPTURED`] on `agent`.
 async fn restore(agent: &Agent) {
-    let archive = std::fs::File::open(CAPTURED).unwrap();
+    let archive = std::io::Cursor::new(captured());
     agent.raft_log().restore(Box::new(archive)).await.unwrap();
 }
 
@@ -1220,24 +1225,63 @@ async fn a_new_group_at_the_leaders_address_takes_no_forwarded_write() {
     alone.stop().await.unwrap();
 }
 
-/// The answer of `agent` to `PUT /v1/operator/snapshot` with [`CAPTURED`].
-async fn put_snapshot(agent: &Agent) -> String {
+/// The answer of `agent` to `method /v1/operator/snapshot<query>` with `body`:
+/// its head and its body.
+async fn snapshot(agent: &Agent, method: &str, query: &str, body: &[u8]) -> (String, Vec<u8>) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let archive = std::fs::read(CAPTURED).unwrap();
     let mut s = tokio::net::TcpStream::connect(agent.http_addr)
         .await
         .unwrap();
     let head = format!(
-        "PUT /v1/operator/snapshot HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+        "{method} /v1/operator/snapshot{query} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
          Content-Length: {}\r\n\r\n",
-        archive.len()
+        body.len()
     );
-    s.write_all(&[head.into_bytes(), archive].concat())
+    s.write_all(&[head.as_bytes(), body].concat())
         .await
         .unwrap();
-    let mut answer = String::new();
-    s.read_to_string(&mut answer).await.unwrap();
-    answer
+    let mut answer = Vec::new();
+    s.read_to_end(&mut answer).await.unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let body = answer.split_off(end);
+    (String::from_utf8(answer).unwrap(), body)
+}
+
+/// The status and the text `agent` answers a restore of `archive` with.
+async fn put_snapshot(agent: &Agent, archive: &[u8]) -> (u16, String) {
+    let (head, body) = snapshot(agent, "PUT", "", archive).await;
+    (status(&head), String::from_utf8(body).unwrap())
+}
+
+/// The `state.bin` of what `agent` saves for `query`.
+async fn saved(agent: &Agent, query: &str) -> Vec<u8> {
+    let (head, body) = snapshot(agent, "GET", query, b"").await;
+    assert_eq!(status(&head), 200, "{head}");
+    read_archive(body.as_slice()).unwrap().state_bin
+}
+
+fn contains(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// Waits until every server has the state of the leader, then compares them.
+async fn same_state(agents: &[Agent], leader: usize) {
+    let state = |a: &Agent| {
+        let state = a.raft_log().reader().snapshot();
+        let autopilot = state.autopilot_config().map(|c| **c);
+        let meta = SnapshotMeta::new(1, state.index(), 0, Configuration::default(), 1);
+        let bin = ronin_server::snapshot::save(&state, &meta, 0).unwrap();
+        (state.index(), autopilot, bin)
+    };
+    for agent in agents {
+        let same = async {
+            while state(agent) != state(&agents[leader]) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let same = tokio::time::timeout(Duration::from_secs(10), same).await;
+        same.expect("the server ends at the leader's state");
+    }
 }
 
 // req: SNAP-001, RFT-002, API-009 (raft restore Q7: a restore through the
@@ -1252,26 +1296,137 @@ async fn a_restore_reaches_every_server() {
     let term = |a: &Agent| a.raft_log().raft().metrics().borrow().current_term;
     let before: Vec<_> = agents.iter().map(term).collect();
 
-    let r = put_snapshot(&agents[leader]).await;
-    assert_eq!((status(&r), body(&r)), (200, ""), "{r}");
+    let r = put_snapshot(&agents[leader], &captured()).await;
+    assert_eq!(r, (200, String::new()));
     register(&agents[leader], "after").await;
-    let index = |a: &Agent| a.raft_log().reader().snapshot().index();
     for agent in &agents {
         for id in ["capture", "after"] {
             has_job(agent, id, 5).await;
         }
         let r = request(agent.http_addr, "GET", "/v1/job/before?stale", "").await;
         assert_eq!(status(&r), 404, "{r}");
-        // The job is there before the leader's later entries are.
-        let same = async {
-            while index(agent) != index(&agents[leader]) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
-        let same = tokio::time::timeout(Duration::from_secs(5), same).await;
-        same.expect("the server ends at the leader's index");
         assert_eq!(archives(agent), 1);
     }
+    same_state(&agents, leader).await;
     assert_eq!(agents.iter().map(term).collect::<Vec<_>>(), before);
+    stop_all(agents).await;
+}
+
+// req: SNAP-001, WIRE-004, RFT-002 (raft restore Q8: a restore through a
+// follower answers like one through the leader, also for an archive that no
+// forwarded request could carry, and all servers have it, without an election)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_through_a_follower_reaches_every_server() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    voters(&agents[leader], 3).await;
+    register(&agents[leader], "before").await;
+    let term = |a: &Agent| a.raft_log().raft().metrics().borrow().current_term;
+    let before: Vec<_> = agents.iter().map(term).collect();
+
+    // What follows the gzip stream belongs to the file, and its hash.
+    let mut large = captured();
+    let more = (0..=MAX_VALUE).map(|i| u8::try_from((i >> 12) & 0xff).unwrap());
+    large.extend(more);
+    // The second time the leader has the archive already.
+    for id in ["first", "second"] {
+        let r = put_snapshot(&agents[follower(leader)], &large).await;
+        assert_eq!(r, (200, String::new()));
+        for gone in ["before", "first"] {
+            let path = format!("/v1/job/{gone}");
+            let r = request(agents[follower(leader)].http_addr, "GET", &path, "").await;
+            assert_eq!(status(&r), 404, "{r}");
+        }
+        register(&agents[leader], id).await;
+        for agent in &agents {
+            for id in ["capture", id] {
+                has_job(agent, id, 5).await;
+            }
+            assert_eq!(archives(agent), 1);
+        }
+        same_state(&agents, leader).await;
+    }
+    assert_eq!(agents.iter().map(term).collect::<Vec<_>>(), before);
+    stop_all(agents).await;
+}
+
+/// The exchanges of the probe `snapshot-followers`.
+fn probed() -> Vec<serde_json::Value> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/api/probes/snapshot-followers.json"
+    );
+    let probe: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    probe["exchanges"].as_array().unwrap().clone()
+}
+
+// req: SNAP-001, API-003 (raft restore Q8: a follower refuses a bad archive
+// itself, with the recorded texts: no server's log or directory gets anything)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bad_archive_through_a_follower_keeps_its_text() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    voters(&agents[leader], 3).await;
+    let files = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/api/files/");
+    let last = || {
+        agents[leader]
+            .raft_log()
+            .raft()
+            .metrics()
+            .borrow()
+            .last_log_index
+    };
+    let before = last();
+    let exchanges = probed();
+    let mut refused = 0;
+    for step in &exchanges {
+        let name = step["name"].as_str().unwrap();
+        if !name.starts_with("follower-restore") || step["status"] != 500 {
+            continue;
+        }
+        let archive = match step["request"]["archive"].as_str().unwrap() {
+            "empty" => Vec::new(),
+            "garbage" => b"garbage".to_vec(),
+            "long-text" => b"this is not a snapshot archive, only text".to_vec(),
+            "not-tar" => std::fs::read(format!("{files}not-tar.gz")).unwrap(),
+            file => std::fs::read(format!("{files}{file}.snap")).unwrap(),
+        };
+        let (code, text) = put_snapshot(&agents[follower(leader)], &archive).await;
+        let mut want = step["body"].as_str().unwrap().to_owned();
+        if name == "follower-restore-no-sums" {
+            // 2.0.7 names either file; `snapshot.toml` recorded this one.
+            want = want.replace("\"state.bin\"", "\"meta.json\"");
+        }
+        assert_eq!((code, text), (500, want), "{name}");
+        refused += 1;
+    }
+    assert_eq!(refused, 6);
+    assert_eq!(last(), before);
+    assert_eq!(agents.iter().map(archives).sum::<usize>(), 0);
+    stop_all(agents).await;
+}
+
+// req: SNAP-001, SNAP-002, WIRE-004 (raft restore Q9: a save through a
+// follower has each write acknowledged before it, though the follower learns of
+// a commit only with the leader's next request; and never what only a Raft
+// snapshot keeps)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_through_a_follower_has_every_acknowledged_write() {
+    let (_dirs, agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    voters(&agents[leader], 3).await;
+    let variable = r#"{"Items": {"x": "in the clear"}}"#;
+    let r = request(agents[leader].http_addr, "PUT", "/v1/var/a", variable).await;
+    assert_eq!(status(&r), 200, "{r}");
+    for n in 0..20 {
+        let id = format!("written-{n}");
+        register(&agents[leader], &id).await;
+        let state = saved(&agents[follower(leader)], "").await;
+        assert!(contains(&state, &id), "{id}");
+        assert!(!contains(&state, "in the clear"));
+    }
+    let log = agents[follower(leader)].raft_log();
+    assert_eq!(log.reader().snapshot().variables(None, "").count(), 1);
     stop_all(agents).await;
 }

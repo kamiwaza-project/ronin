@@ -60,7 +60,7 @@ use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use kiyome_core::{Clock, IdGen, Rng};
-use ronin_rpc::{HttpRequest, HttpResponse};
+use ronin_rpc::{ArchiveId, HttpRequest, HttpResponse};
 use ronin_server::LeaderHandle;
 use ronin_server::log::Log;
 use ronin_server::worker::BoxFuture;
@@ -363,6 +363,13 @@ pub trait Forwarder: Send + Sync + Debug {
     /// `req`, answered by the leader, which it names in `req`; the error is
     /// the text of the 500.
     fn forward(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>>;
+    /// Has the leader restore `archive`, which this server holds
+    /// ([`Log::hold`]); the restore's index. The error is the text of the 500.
+    fn restore(&self, archive: ArchiveId) -> BoxFuture<'_, Result<u64, String>>;
+    /// The index the leader's state has reached, once a majority confirmed its
+    /// lead: a state with it has every write acknowledged before the call. Also
+    /// on the leader itself. The error is the text of the 500.
+    fn index(&self) -> BoxFuture<'_, Result<u64, String>>;
 }
 
 /// The changes of the Raft configuration the operator routes make

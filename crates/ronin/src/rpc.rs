@@ -1,21 +1,33 @@
 //! The RPC session's methods and the pools a server forwards and asks for
 //! elections through (WIRE-004; raft operations plan Q2–Q4, Q7).
+//!
+//! A restore through a follower (raft restore plan Q8) is sent once. Whatever
+//! ends the call after that, but the leader's own answer, leaves open whether
+//! the leader restores the archive: the caller is told `leadership lost while
+//! committing log`, as a writer is. `No cluster leader` means that nothing was
+//! restored.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use kiyome_rpc::{Body, ChargedReply, ErrorReply, Pool, Reply, Router, TokioNet};
+use kiyome_raft::openraft::RaftMetrics;
+use kiyome_rpc::{Body, CallError, ChargedReply, ErrorReply, Pool, Reply, Router, TokioNet};
 use ronin_http::Forwarder;
 use ronin_http::blocking::has_index;
-use ronin_http::forward::Local;
+use ronin_http::bounded::ERR_LEADERSHIP_LOST;
+use ronin_http::forward::{LEADER_WAIT, Local};
 use ronin_http::job_routes::ERR_NO_LEADER;
+use ronin_http::snapshot::restore_error;
 use ronin_rpc::{
-    ArchivePart, ArchiveRequest, ERR_TOO_LARGE, GROUP_LEN, HttpRequest, HttpResponse, MAX_VALUE,
-    METHOD_ARCHIVE, METHOD_ELECT, METHOD_HTTP, METHOD_STAGE, StageRequest, decode, encode,
-    forward_error, pool_config, unknown_method,
+    ArchiveId, ArchivePart, ArchiveRequest, ERR_TOO_LARGE, GROUP_LEN, HttpRequest, HttpResponse,
+    IndexRequest, MAX_VALUE, METHOD_ARCHIVE, METHOD_ELECT, METHOD_HTTP, METHOD_INDEX,
+    METHOD_RESTORE, METHOD_STAGE, RestoreRequest, StageRequest, decode, encode, forward_error,
+    pool_config, unknown_method,
 };
-use ronin_server::raft::RaftLog;
+use ronin_server::raft::{RaftLog, StageError};
+use ronin_server::snapshot::RestoreError;
 use ronin_server::worker::BoxFuture;
 use tokio::sync::Semaphore;
 
@@ -37,11 +49,18 @@ pub(crate) const RPC_REPLY_BUDGET: usize = 256 << 20;
 /// (provisional): 30 s for its body, the commit, 30 s for its answer.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// How long a restore through the leader may take (provisional): it waits for
+/// the one before it, then [`SPREAD_WAIT`](ronin_server::raft::log::SPREAD_WAIT)
+/// for a majority to hold the archive. A leader that is gone is noticed long
+/// before ([`PoolForwarder::given_up`]).
+const RESTORE_TIMEOUT: Duration = Duration::from_hours(1);
+
 /// The RPC session's methods (WIRE-004): [`METHOD_HTTP`], answered by this
 /// server's routes once they are built, [`METHOD_ELECT`], which starts an
-/// election on this server's Raft `log`, and [`METHOD_ARCHIVE`] and
+/// election on this server's Raft `log`, [`METHOD_ARCHIVE`] and
 /// [`METHOD_STAGE`], with which servers hand each other the archives of
-/// restores (raft restore plan Q6).
+/// restores, and [`METHOD_RESTORE`] and [`METHOD_INDEX`], what a follower
+/// needs of its leader for a restore and a save (raft restore plan Q6, Q8).
 #[derive(Debug, Clone)]
 pub(crate) struct Methods {
     pub(crate) http: Arc<OnceLock<Local>>,
@@ -141,6 +160,28 @@ impl Router for Methods {
                 log.pull(req.archive, &req.from).await?;
                 Ok(Body::new(encode(&())?))
             }
+            METHOD_RESTORE => {
+                let req: RestoreRequest = decode(&body).map_err(ErrorReply::from)?;
+                let log = Arc::clone(self.log.as_ref().ok_or(ERR_NOT_SERVING)?);
+                if !is_for(req.node, req.group, &log) {
+                    return Err(ERR_NO_LEADER.into());
+                }
+                // It goes on when its caller goes away, as after an upload.
+                let restore = async move { log.commit_restore(req.archive, &req.from).await };
+                let panicked = Err(RestoreError::MajorityLost);
+                let restored = tokio::spawn(restore).await.unwrap_or(panicked);
+                let index = restored.map_err(|e| restore_error(&e, false))?;
+                Ok(Body::new(encode(&index)?))
+            }
+            METHOD_INDEX => {
+                let req: IndexRequest = decode(&body).map_err(ErrorReply::from)?;
+                let log = self.log.as_ref().ok_or(ERR_NOT_SERVING)?;
+                if !is_for(req.node, req.group, log) {
+                    return Err(ERR_NO_LEADER.into());
+                }
+                let index = log.confirmed_index().await.map_err(|_| ERR_NO_LEADER)?;
+                Ok(Body::new(encode(&index)?))
+            }
             _ => Err(unknown_method(&method)),
         }
     }
@@ -158,6 +199,17 @@ pub(crate) fn forward_pool() -> Pool<TokioNet> {
 pub(crate) fn blocking_pool() -> Pool<TokioNet> {
     let longest = ronin_http::blocking::MAX_WAIT + ronin_http::blocking::MAX_WAIT / 16;
     Pool::new(TokioNet, pool_config(longest + Duration::from_secs(30)))
+}
+
+/// The pool of one restore. A session of its own is dialled for it, so none
+/// that ended meanwhile leaves open whether the leader got the request.
+fn restore_pool() -> Pool<TokioNet> {
+    Pool::new(TokioNet, pool_config(RESTORE_TIMEOUT))
+}
+
+/// Whether the server that answered `e` runs a ronin without `method`.
+fn older(e: &CallError, method: &str) -> bool {
+    matches!(e, CallError::Remote(why) if *why == unknown_method(method).text)
 }
 
 /// Whether a request for server `node` of a sender in `group` is for the
@@ -199,6 +251,19 @@ impl PoolForwarder {
         let node = m.membership_config.membership().get_node(&leader)?;
         Some((leader, node.addr.clone()))
     }
+
+    /// Ends once this server has not followed `leader` for [`LEADER_WAIT`]:
+    /// nobody may answer any more what was asked of it.
+    async fn given_up(&self, leader: u64) {
+        let mut metrics = self.log.raft().metrics();
+        let follows = |m: &RaftMetrics<_, _>| m.current_leader == Some(leader);
+        while metrics.wait_for(|m| !follows(m)).await.is_ok() {
+            let back = metrics.wait_for(follows);
+            if !matches!(tokio::time::timeout(LEADER_WAIT, back).await, Ok(Ok(_))) {
+                return;
+            }
+        }
+    }
 }
 
 impl Forwarder for PoolForwarder {
@@ -223,6 +288,62 @@ impl Forwarder for PoolForwarder {
             decode(&reply.map_err(forward_error)?)
         })
     }
+
+    fn restore(&self, archive: ArchiveId) -> BoxFuture<'_, Result<u64, String>> {
+        Box::pin(async move {
+            let from = self.log.addr();
+            let Some((node, addr)) = self.target() else {
+                // It leads by now, or nobody does.
+                let restored = Arc::clone(&self.log).commit_restore(archive, from).await;
+                return restored.map_err(|e| restore_error(&e, false));
+            };
+            let request = encode(&RestoreRequest {
+                node,
+                group: self.log.group().get(),
+                archive,
+                from: from.to_owned(),
+            })?;
+            let pool = restore_pool();
+            let answer = tokio::select! {
+                biased;
+                answer = pool.call(&addr, METHOD_RESTORE, &request) => answer,
+                () = self.given_up(node) => return Err(ERR_LEADERSHIP_LOST.into()),
+            };
+            // See the module docs.
+            match answer {
+                Ok(index) => decode(&index),
+                Err(e) if older(&e, METHOD_RESTORE) => Err(restore_error(
+                    &StageError::UnknownMethod(addr).into(),
+                    false,
+                )),
+                Err(CallError::Remote(why)) => Err(why),
+                // Only a dial ends so: nothing was sent.
+                Err(CallError::Io(e)) if e.kind() == ErrorKind::ConnectionRefused => {
+                    Err(ERR_NO_LEADER.into())
+                }
+                Err(_) => Err(ERR_LEADERSHIP_LOST.into()),
+            }
+        })
+    }
+
+    fn index(&self) -> BoxFuture<'_, Result<u64, String>> {
+        Box::pin(async move {
+            let Some((node, addr)) = self.target() else {
+                let index = self.log.confirmed_index().await;
+                return index.map_err(|_| ERR_NO_LEADER.to_owned());
+            };
+            let group = self.log.group().get();
+            let request = encode(&IndexRequest { node, group })?;
+            match self.pool.call(&addr, METHOD_INDEX, &request).await {
+                Ok(index) => decode(&index),
+                Err(e) if older(&e, METHOD_INDEX) => Err(format!(
+                    "the leader {addr} runs an older ronin, which cannot say how far its state \
+                     is; save through that server, or this server's own state with ?stale"
+                )),
+                Err(e) => Err(forward_error(e)),
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -232,14 +353,18 @@ mod tests {
     use super::*;
     use crate::agent::{NODE, lone_log, test_log};
     use kiyome_core::{RandomIdGen, SystemClock};
-    use kiyome_raft::openraft::BasicNode;
-    use kiyome_rpc::PoolConfig;
+    use kiyome_raft::openraft::raft::AppendEntriesRequest;
+    use kiyome_raft::openraft::{BasicNode, Vote};
+    use kiyome_rpc::{PoolConfig, SessionConfig, serve_session};
     use ronin_http::{AgentInfo, Api};
-    use ronin_rpc::{ArchiveId, SESSION_BYTE};
+    use ronin_rpc::SESSION_BYTE;
     use ronin_server::log::Log;
     use ronin_server::raft::{RpcLimits, serve_rpc, serve_rpc_with};
-    use tokio::io::AsyncWriteExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio_util::sync::CancellationToken;
 
     const PEER: SocketAddr =
@@ -285,12 +410,16 @@ mod tests {
     }
 
     // req: WIRE-004 (a forwarded long-poll outlasts the longest blocking
-    // query, its jitter and 30 s, every other forward ends after 90 s; both
-    // read answers up to 16 MiB on the session byte)
+    // query, its jitter and 30 s, a restore has an hour, every other forward ends
+    // after 90 s; all read answers up to 16 MiB on the session byte)
     #[test]
     fn only_the_blocking_pool_outlasts_a_blocking_query() {
         // 10 min, 10 min / 16 of jitter, 30 s.
-        for (pool, timeout) in [(forward_pool(), "90s"), (blocking_pool(), "667.5s")] {
+        for (pool, timeout) in [
+            (forward_pool(), "90s"),
+            (blocking_pool(), "667.5s"),
+            (restore_pool(), "3600s"),
+        ] {
             let cfg = format!("{pool:?}");
             assert!(cfg.contains(&format!("call_timeout: {timeout}")), "{cfg}");
             assert!(cfg.contains("max_value: 16777216"), "{cfg}");
@@ -786,5 +915,370 @@ mod tests {
         let refused = forwarder.forward(HttpRequest::default()).await.unwrap_err();
         assert_eq!(refused, ERR_NO_LEADER);
         log.shutdown().await;
+    }
+
+    /// Takes the 2.0.7 capture snapshot on `log`.
+    async fn held(log: &RaftLog) -> ArchiveId {
+        let archive = std::fs::File::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/wire/rpc/nomad-2.0.7/snapshot.snap"
+        ));
+        log.hold(Box::new(archive.unwrap())).await.unwrap()
+    }
+
+    // req: WIRE-004, SNAP-001 (raft restore Q8, Q9: only the leader that is
+    // named restores or says how far its state is; a server that restores for
+    // itself needs no other)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restore_and_an_index_are_for_a_leader() {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let log = lone_log(dirs[0].path()).await;
+        let archive = held(&log).await;
+        let methods = Methods {
+            log: Some(Arc::clone(&log)),
+            ..Methods::default()
+        };
+        let last = || log.raft().metrics().borrow().last_log_index;
+        let ours = log.group().get();
+        let restore = |node, group, archive| RestoreRequest {
+            node,
+            group,
+            archive,
+            // Closed: it is not asked for what is here.
+            from: "127.0.0.1:1".into(),
+        };
+        let before = last();
+        for (node, group) in [(NODE + 1, ours), (NODE, Some([9; GROUP_LEN]))] {
+            for (method, body) in [
+                (METHOD_RESTORE, encode(&restore(node, group, archive))),
+                (METHOD_INDEX, encode(&IndexRequest { node, group })),
+            ] {
+                let refused = methods.call(method.into(), body.unwrap(), PEER).await;
+                assert_eq!(refused.unwrap_err().text, ERR_NO_LEADER, "{method} {node}");
+            }
+        }
+        for (method, body) in [
+            (METHOD_RESTORE, encode(&restore(NODE, ours, archive))),
+            (
+                METHOD_INDEX,
+                encode(&IndexRequest {
+                    node: NODE,
+                    group: ours,
+                }),
+            ),
+        ] {
+            let early = Methods::default();
+            let early = early.call(method.into(), body.unwrap(), PEER).await;
+            assert_eq!(early.unwrap_err().text, ERR_NOT_SERVING);
+            let bad = methods.call(method.into(), vec![0xc0], PEER).await;
+            assert_ne!(bad.unwrap_err().text, unknown_method(method).text);
+        }
+        // One that nobody hands out.
+        let lacking = ArchiveId {
+            sha256: [7; 32],
+            ..archive
+        };
+        let body = encode(&restore(NODE, ours, lacking)).unwrap();
+        let refused = methods.call(METHOD_RESTORE.into(), body, PEER).await;
+        let refused = refused.unwrap_err().text;
+        let lead = "failed to restore from snapshot: server 127.0.0.1:1 does not hold the archive";
+        assert!(refused.starts_with(lead), "{refused}");
+        assert_eq!(last(), before);
+
+        let index = || log.reader().snapshot().index();
+        let forwarder = forwarder(&log);
+        let body = encode(&restore(NODE, ours, archive)).unwrap();
+        let restored = methods.call(METHOD_RESTORE.into(), body, PEER).await;
+        assert_eq!(decode(&restored.unwrap()), Ok(index()));
+        let restored = forwarder.restore(archive).await;
+        assert_eq!(restored, Ok(index()), "it leads");
+        assert_eq!(last(), before.map(|i| i + 2));
+        let body = encode(&IndexRequest {
+            node: NODE,
+            group: None,
+        });
+        let answer = methods.call(METHOD_INDEX.into(), body.unwrap(), PEER).await;
+        assert_eq!(decode(&answer.unwrap()), Ok(index()));
+        assert_eq!(forwarder.index().await, Ok(index()));
+        log.shutdown().await;
+
+        let alone = (NODE + 1, "127.0.0.1:1".to_owned(), false);
+        let alone = test_log(dirs[1].path(), alone).await;
+        let archive = held(&alone).await;
+        let forwarder = self::forwarder(&alone);
+        let none = Err(ERR_NO_LEADER.to_owned());
+        assert_eq!(forwarder.restore(archive).await, none);
+        assert_eq!(forwarder.index().await, none);
+        let body = encode(&IndexRequest {
+            node: NODE + 1,
+            group: None,
+        });
+        let methods = Methods {
+            log: Some(Arc::clone(&alone)),
+            ..Methods::default()
+        };
+        let refused = methods.call(METHOD_INDEX.into(), body.unwrap(), PEER).await;
+        assert_eq!(refused.unwrap_err().text, ERR_NO_LEADER);
+        alone.shutdown().await;
+    }
+
+    fn forwarder(log: &Arc<RaftLog>) -> PoolForwarder {
+        PoolForwarder {
+            log: Arc::clone(log),
+            pool: Arc::new(forward_pool()),
+            blocking_pool: blocking_pool(),
+        }
+    }
+
+    /// The forwarder of a follower whose leader's address is `leads_at`, where
+    /// a test answers for it. The leader itself is shut down.
+    async fn followed(dirs: &[tempfile::TempDir; 2], leads_at: String) -> PoolForwarder {
+        let leader = test_log(dirs[0].path(), (NODE, leads_at.clone(), true)).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let log = test_log(dirs[1].path(), (NODE + 1, addr.clone(), false)).await;
+        // Ends with the test's runtime.
+        drop(serve_rpc(
+            listener,
+            &log,
+            Methods::default(),
+            CancellationToken::new(),
+        ));
+        let learner = BasicNode::new(addr);
+        let added = leader.raft().add_learner(NODE + 1, learner, true).await;
+        added.unwrap();
+        let forwarder = forwarder(&log);
+        tokio::time::timeout(WAIT, async {
+            while forwarder.leader().as_ref() != Some(&leads_at) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the follower knows its leader");
+        leader.shutdown().await;
+        forwarder
+    }
+
+    /// Has the server of `forwarder` follow `node`, elected in `term`.
+    async fn follow(forwarder: &PoolForwarder, term: u64, node: u64) {
+        let heartbeat = AppendEntriesRequest {
+            vote: Vote::new_committed(term, node),
+            prev_log_id: None,
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        let raft = forwarder.log.raft();
+        raft.append_entries(heartbeat).await.unwrap();
+        let mut metrics = raft.metrics();
+        let follows = metrics.wait_for(|m| m.current_leader == Some(node));
+        follows.await.unwrap();
+    }
+
+    /// Answers every request with this error, or never; tells the methods.
+    #[derive(Clone)]
+    struct Fake(Option<fn(&str) -> ErrorReply>, UnboundedSender<String>);
+
+    impl Router for Fake {
+        async fn call(&self, method: String, _: Vec<u8>, _: SocketAddr) -> Reply {
+            self.1.send(method.clone()).unwrap();
+            match self.0 {
+                Some(error) => Err(error(&method)),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Serves `router` on `listener`.
+    async fn fake(listener: TcpListener, router: Fake) {
+        loop {
+            let (mut io, peer) = listener.accept().await.unwrap();
+            assert_eq!(io.read_u8().await.unwrap(), SESSION_BYTE);
+            let config = SessionConfig::default();
+            tokio::spawn(serve_session(Box::new(io), peer, router.clone(), config));
+        }
+    }
+
+    const ARCHIVE: ArchiveId = ArchiveId {
+        sha256: [7; 32],
+        size: 3,
+    };
+
+    // req: WIRE-004, SNAP-001 (raft restore Q6, Q8: what the leader answers is
+    // the answer; one that runs an older ronin is named, and nothing was
+    // restored)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_leader_that_refuses_a_restore_is_heard() {
+        let own: fn(&str) -> ErrorReply = |_| "its own words".into();
+        let at = |addr: &str| {
+            [
+                format!(
+                    "failed to restore from snapshot: server {addr} cannot take part in a restore"
+                ),
+                format!(
+                    "the leader {addr} runs an older ronin, which cannot say how far its state \
+                     is; save through that server, or this server's own state with ?stale"
+                ),
+            ]
+        };
+        for (answer, older) in [(own, false), (unknown_method as fn(&str) -> _, true)] {
+            let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let (asks, mut asked) = unbounded_channel();
+            tokio::spawn(fake(listener, Fake(Some(answer), asks)));
+            let forwarder = followed(&dirs, addr.clone()).await;
+            let restored = forwarder.restore(ARCHIVE).await.unwrap_err();
+            let index = forwarder.index().await.unwrap_err();
+            let want = if older {
+                at(&addr)
+            } else {
+                [(); 2].map(|()| "its own words".to_owned())
+            };
+            assert_eq!([restored, index], want);
+            for method in [METHOD_RESTORE, METHOD_INDEX] {
+                assert_eq!(asked.try_recv().unwrap(), method);
+            }
+            assert!(asked.is_empty(), "each once");
+            forwarder.log.shutdown().await;
+        }
+    }
+
+    // req: WIRE-004, SNAP-001 (raft restore Q7, Q8: a restore that was sent may
+    // be applied, whatever became of its connection, and is not sent twice; one
+    // that never was is not)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_connection_leaves_a_restore_open() {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&sent);
+        let cut = tokio::spawn(async move {
+            loop {
+                let (mut io, _) = listener.accept().await.unwrap();
+                let mut got = Vec::new();
+                let method = METHOD_RESTORE.as_bytes();
+                while !got.windows(method.len()).any(|w| w == method) {
+                    assert_ne!(io.read_buf(&mut got).await.unwrap(), 0);
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let forwarder = followed(&dirs, addr).await;
+        let lost = forwarder.restore(ARCHIVE).await.unwrap_err();
+        assert_eq!(lost, ERR_LEADERSHIP_LOST);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        cut.abort();
+        assert!(cut.await.unwrap_err().is_cancelled());
+        let refused = forwarder.restore(ARCHIVE).await.unwrap_err();
+        assert_eq!(refused, ERR_NO_LEADER, "nobody listens there");
+        forwarder.log.shutdown().await;
+    }
+
+    // req: WIRE-004, SNAP-001 (raft restore Q8: a leader that is silent is
+    // waited for while this server follows it, and 5 s after; then the restore
+    // is open)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restore_does_not_wait_for_a_leader_that_is_gone() {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (asks, mut asked) = unbounded_channel();
+        tokio::spawn(fake(listener, Fake(None, asks)));
+        let forwarder = Arc::new(followed(&dirs, addr).await);
+        let restoring = || {
+            let forwarder = Arc::clone(&forwarder);
+            tokio::spawn(async move { forwarder.restore(ARCHIVE).await })
+        };
+        let restore = restoring();
+        assert_eq!(asked.recv().await.unwrap(), METHOD_RESTORE);
+        follow(&forwarder, 9, NODE + 2).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        follow(&forwarder, 10, NODE).await;
+        tokio::time::sleep(LEADER_WAIT).await;
+        assert!(!restore.is_finished(), "its leader came back");
+        follow(&forwarder, 11, NODE + 2).await;
+        let gone = Instant::now();
+        let answer = tokio::time::timeout(WAIT, restore).await.expect("answered");
+        assert_eq!(answer.unwrap(), Err(ERR_LEADERSHIP_LOST.to_owned()));
+        assert!(gone.elapsed() >= LEADER_WAIT, "{:?}", gone.elapsed());
+
+        // This server's Raft stops: it follows nobody any more.
+        follow(&forwarder, 12, NODE).await;
+        let restore = restoring();
+        assert_eq!(asked.recv().await.unwrap(), METHOD_RESTORE);
+        forwarder.log.shutdown().await;
+        let answer = tokio::time::timeout(WAIT, restore).await.expect("answered");
+        assert_eq!(answer.unwrap(), Err(ERR_LEADERSHIP_LOST.to_owned()));
+    }
+
+    /// Hands out archives once `open`.
+    #[derive(Clone)]
+    struct Held {
+        methods: Methods,
+        asked: Arc<tokio::sync::Notify>,
+        open: Arc<tokio::sync::Notify>,
+    }
+
+    impl Router for Held {
+        async fn call(&self, method: String, body: Vec<u8>, peer: SocketAddr) -> Reply {
+            self.asked.notify_one();
+            self.open.notified().await;
+            self.open.notify_one();
+            self.methods.call(method, body, peer).await
+        }
+    }
+
+    // req: WIRE-004, SNAP-001 (raft restore Q8: the leader goes on with a
+    // restore when the server that asked for it goes away)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restore_outlives_the_server_that_asked() {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let log = lone_log(dirs[0].path()).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let from = listener.local_addr().unwrap().to_string();
+        let holder = test_log(dirs[1].path(), (NODE + 1, from.clone(), false)).await;
+        let archive = held(&holder).await;
+        let source = Held {
+            methods: Methods {
+                log: Some(Arc::clone(&holder)),
+                ..Methods::default()
+            },
+            asked: Arc::default(),
+            open: Arc::default(),
+        };
+        drop(serve_rpc(
+            listener,
+            &holder,
+            source.clone(),
+            CancellationToken::new(),
+        ));
+        let methods = Methods {
+            log: Some(Arc::clone(&log)),
+            ..Methods::default()
+        };
+        let request = encode(&RestoreRequest {
+            node: NODE,
+            group: None,
+            archive,
+            from,
+        });
+        let request = request.unwrap();
+        let before = log.reader().snapshot().index();
+        let call = methods.call(METHOD_RESTORE.into(), request, PEER);
+        tokio::select! {
+            _ = call => panic!("the archive is held back"),
+            () = source.asked.notified() => {}
+        }
+        source.open.notify_one();
+        tokio::time::timeout(WAIT, async {
+            while log.reader().snapshot().index() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("it is restored");
+        log.shutdown().await;
+        holder.shutdown().await;
     }
 }

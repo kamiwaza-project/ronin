@@ -22,7 +22,9 @@
 //! `/v1/status/leader` and `/v1/status/peers`, wait up to [`LEADER_WAIT`]
 //! for a leader when none is known; without one they are the 500 `No cluster
 //! leader` with none of the read headers (recorded:
-//! `fixtures/api/probes/no-leader.json`). A leader that lost its majority is
+//! `fixtures/api/probes/no-leader.json`). So do a restore and a save that is
+//! not stale (`snapshot-followers.json`); what this server then needs of its
+//! leader, [`snapshot`](crate::snapshot) asks for. A leader that lost its majority is
 //! none (`lost-quorum.json`; raft safety plan Q7). A server without a
 //! forwarder (the dev agent, its own leader) never waits.
 //!
@@ -57,21 +59,25 @@ pub use ronin_server::raft::log::LEADER_WAIT;
 /// A forwarded request to a path each server answers itself (provisional).
 pub const ERR_NOT_FORWARDED: &str = "this path is answered by each server, not forwarded";
 
+/// Saves and restores (module docs).
+const SNAPSHOT_PATH: &str = "/v1/operator/snapshot";
+
 /// The paths this server answers itself.
 const LOCAL: [&str; 4] = [
     "/v1/event/stream",
-    "/v1/operator/snapshot",
+    SNAPSHOT_PATH,
     "/v1/metrics",
     "/v1/regions",
 ];
 /// The prefixes of the paths this server answers itself.
 const LOCAL_PREFIXES: [&str; 2] = ["/v1/agent/", "/v1/status/"];
 
-/// How often a request waiting for a leader looks for one.
-const LEADER_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// How often a request waiting for a leader looks for one, and one waiting for
+/// this server's state at that.
+pub(crate) const LEADER_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The paths this server answers itself that still wait for a leader
-/// (recorded `noleader-status`).
+/// The paths this server answers itself that still wait for a leader, `stale`
+/// or not (recorded `noleader-status`).
 const LEADER_PATHS: [&str; 2] = ["/v1/status/leader", "/v1/status/peers"];
 
 /// Whether each server answers `path` itself: it is outside `/v1/` or one
@@ -82,13 +88,11 @@ pub(crate) fn local_only(path: &str) -> bool {
         || LOCAL_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
-/// Whether only a leader answers `request` (module docs).
-fn needs_leader(request: &Request) -> bool {
-    let read = matches!(*request.method(), Method::GET | Method::HEAD);
-    let stale = read
-        && query_value(request.uri().query(), "stale")
-            .is_some_and(|v| v.is_empty() || !matches!(go_bool("stale", v), Ok(false)));
-    !local_only(request.uri().path()) && !stale
+/// Whether a request of `method` with `query` is a stale read (module docs).
+pub(crate) fn stale_read(method: &Method, query: Option<&str>) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+        && query_value(query, "stale")
+            .is_some_and(|v| v.is_empty() || !matches!(go_bool("stale", v), Ok(false)))
 }
 
 /// Whether a leader is known, waiting up to [`LEADER_WAIT`] for one. No
@@ -109,8 +113,11 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
     let Some(forwarder) = &api.forwarder else {
         return next.run(request).await;
     };
-    let needs_leader = needs_leader(&request);
-    if !needs_leader && !LEADER_PATHS.contains(&request.uri().path()) {
+    let path = request.uri().path();
+    let stale = stale_read(request.method(), request.uri().query());
+    let needs_leader = !local_only(path) && !stale;
+    let waits = LEADER_PATHS.contains(&path) || path == SNAPSHOT_PATH && !stale;
+    if !needs_leader && !waits {
         return next.run(request).await;
     }
     if !leader_known(&api).await {
@@ -133,8 +140,6 @@ pub async fn forward(State(api): State<Api>, request: Request, next: Next) -> Re
 
 /// `request` as it is forwarded; `None` when its body is over
 /// [`MAX_VALUE`] (or the client went away while it was read).
-// shortcut: forwarding is bounded by one RPC value, stream large bodies when snapshots forward
-// (R2e)
 async fn outgoing(request: Request) -> Option<HttpRequest> {
     let (parts, body) = request.into_parts();
     let body = to_bytes(body, MAX_VALUE).await.ok()?;

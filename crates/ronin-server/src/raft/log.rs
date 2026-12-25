@@ -68,6 +68,12 @@
 //!   writer is: at the latest when the majority is lost, while the restore
 //!   goes on and may still be applied. A lead that is lost says no more: the
 //!   next leader's log may have the entry, or its snapshot what it did.
+//! - **Restore through another server (raft restore plan Q8).** That one
+//!   takes the upload ([`Log::hold`]) and refuses a bad archive itself, then
+//!   asks the leader for [`RaftLog::commit_restore`], which has the leader pull
+//!   the archive from it and goes on as above. No entry names the archive
+//!   before that: if the other server restarts first the archive may be gone,
+//!   and the leader, unless it has it already, proposes nothing.
 //! - **Archives (raft restore plan Q5, Q6).** No server takes a restore's
 //!   entry into its log before it holds the archive: the RPC listener keeps
 //!   the entry back and has the archive pulled from the leader. A server that
@@ -1045,14 +1051,19 @@ impl RaftLog {
         archive: Box<dyn Read + Send>,
     ) -> Result<u64, RestoreError> {
         let one = self.one_restore().await?;
-        // Before it takes a whole upload; proposing checks it again.
+        let id = self.take_upload(archive).await?;
+        self.commit_one(id, one).await
+    }
+
+    /// Takes the upload `archive`; only in the turn of a restore.
+    async fn take_upload(&self, archive: Box<dyn Read + Send>) -> Result<ArchiveId, RestoreError> {
+        // Before it takes all of it; proposing checks it again.
         if let Some(reason) = self.refusal() {
             return Err(LogError::Halted(reason).into());
         }
         let archives = self.pulls.archives.clone();
-        let held = tokio::task::spawn_blocking(move || archives.hold(archive)).await;
-        let id = held.map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))??;
-        self.commit_one(id, one).await
+        let held = task::spawn_blocking(move || archives.hold(archive)).await;
+        held.map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?
     }
 
     /// The turn of a restore. The one before may wait for its commit without
@@ -1065,16 +1076,53 @@ impl RaftLog {
         }
     }
 
-    /// Restores the archive `id`, which this server holds, on the group it
-    /// leads (module docs); its state index. From the proposal on it goes on
-    /// without its caller.
+    /// The state's index, once a majority of the voters confirmed that this
+    /// server leads: the state then has every write acknowledged before the
+    /// call, through whichever server (raft restore plan Q6).
+    ///
+    /// # Errors
+    /// [`LogError::NotLeader`] when this server does not lead, or no majority
+    /// says so.
+    pub async fn confirmed_index(&self) -> Result<u64, LogError> {
+        let confirmed = self.raft.ensure_linearizable().await;
+        confirmed.map_err(|_| LogError::NotLeader(String::new()))?;
+        Ok(self.reader().snapshot().index())
+    }
+
+    /// The address other servers reach this one at.
+    #[must_use]
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    /// Restores the archive `id`, which this server holds or takes from the
+    /// one at `from`, on the group it leads (module docs); its state index.
+    /// From the proposal on it goes on without its caller.
     ///
     /// # Errors
     /// [`RestoreError`]; the restore may still be applied, or is already,
     /// after [`RestoreError::MajorityLost`] and [`LogError::Halted`], and only
     /// then.
-    pub async fn commit_restore(self: Arc<Self>, id: ArchiveId) -> Result<u64, RestoreError> {
+    pub async fn commit_restore(
+        self: Arc<Self>,
+        id: ArchiveId,
+        from: &str,
+    ) -> Result<u64, RestoreError> {
         let one = self.one_restore().await?;
+        // Before it takes a whole archive.
+        self.leading()?;
+        let lacks = |why| StageError::Failed {
+            addr: self.addr.clone(),
+            archive: hex(&id.sha256),
+            why,
+        };
+        self.pull(id, from).await.map_err(lacks)?;
+        // One that was here is not decoded yet: at the apply, writes would wait.
+        let archives = self.pulls.archives.clone();
+        let stage = move || archives.stage(&id).map_err(|e| e.to_string());
+        let panicked = Err(RESTORE_PANICKED.into());
+        let staged = task::spawn_blocking(stage).await;
+        staged.unwrap_or(panicked).map_err(lacks)?;
         self.commit_one(id, one).await
     }
 
@@ -1342,6 +1390,18 @@ impl Log for RaftLog {
             tokio::spawn(async move { log.restore_through_log(archive).await })
                 .await
                 .map_err(|_| LogError::Halted(RESTORE_PANICKED.into()))?
+        })
+    }
+
+    fn hold(
+        &self,
+        archive: Box<dyn Read + Send>,
+    ) -> BoxFuture<'_, Result<ArchiveId, RestoreError>> {
+        Box::pin(async move {
+            let _one = self.one_restore().await?;
+            let id = self.take_upload(archive).await?;
+            tokio::spawn(self.pulls.archives.clone().expire());
+            Ok(id)
         })
     }
 
