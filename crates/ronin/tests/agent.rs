@@ -307,9 +307,14 @@ async fn a_second_signal_forces_the_exit() {
 // req: ARC-1 (stopping ends the agent)
 #[tokio::test]
 async fn stop_ends_the_agent() {
-    let agent = Agent::start(&dev(), Ports::ephemeral(), rng())
-        .await
-        .unwrap();
+    // Leaving gossip takes a second after the port is free: at one that the
+    // system hands out, another test may listen by then.
+    let http = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap();
+    let ports = Ports {
+        http,
+        ..Ports::ephemeral()
+    };
+    let agent = Agent::start(&dev(), ports, rng()).await.unwrap();
     let addr = agent.http_addr;
     agent.stop().await.unwrap();
     // stop returns once the server is gone: its port is free at once.
