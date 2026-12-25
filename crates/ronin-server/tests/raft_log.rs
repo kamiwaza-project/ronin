@@ -786,6 +786,8 @@ async fn launches_over_the_limit_together_are_all_written() {
     };
     until("every job is launched", || {
         assert!(!l.outbox.is_finished(), "the log halted");
+        // The timer may have begun its sleep only after the clock moved.
+        l.s.clock.advance(Duration::from_secs(1));
         children(&state()).len() == ids.len()
     })
     .await;
