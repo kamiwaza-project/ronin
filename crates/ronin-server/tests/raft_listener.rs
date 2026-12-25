@@ -1224,16 +1224,20 @@ async fn a_server_is_asked_to_take_an_archive() {
     let dirs = dirs();
     let one = single(dirs[0].path()).await;
     let two = Server::start(2, dirs[1].path(), default_policy()).await;
+    // Before the first call: one on a session whose listener is being replaced
+    // may fail with it, and `stage` does not ask again.
+    one.serve_archives().await;
+    two.serve_archives().await;
+    let older = Server::start(3, dirs[2].path(), default_policy()).await;
     let archive = captured();
     let id = id_of(&archive);
     put_archive(dirs[0].path(), &archive);
-    let old = one.log.stage(id, 2, &two.addr).await.unwrap_err();
+    let old = one.log.stage(id, 3, &older.addr).await.unwrap_err();
     assert!(matches!(old, StageError::UnknownMethod(_)), "{old:?}");
-    let want = format!("server {} cannot take part in a restore", two.addr);
+    let want = format!("server {} cannot take part in a restore", older.addr);
     assert_eq!(old.to_string(), want);
 
-    two.serve_archives().await;
-    let failed = one.log.stage(id, 2, &two.addr).await.unwrap_err();
+    let failed = older.log.stage(id, 2, &two.addr).await.unwrap_err();
     assert!(matches!(failed, StageError::Failed { .. }), "{failed:?}");
     let name = name_of(&archive);
     let want = format!(
@@ -1245,7 +1249,6 @@ async fn a_server_is_asked_to_take_an_archive() {
     assert!(failed.starts_with(&want), "{failed}");
     assert!(failed.contains("unknown method Ronin.Archive"), "{failed}");
 
-    one.serve_archives().await;
     one.log.stage(id, 2, &two.addr).await.unwrap();
     assert_eq!(restores(dirs[1].path()), [name]);
 }
