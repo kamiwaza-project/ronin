@@ -176,10 +176,24 @@ const ANSWER_WAIT: Duration = Duration::from_secs(1);
 /// How long after a member failed to take the archive it is asked again.
 const STAGE_PAUSE: Duration = Duration::from_secs(1);
 
-/// How long a server that let one bootstrap refuses all others (provisional):
-/// longer than that one asks, so of two that count a server in common only one
-/// starts a group.
+/// How long a server that let one bootstrap refuses all others (provisional).
+/// A bound on time, not a proof: a founder that is paused between its last look
+/// at the clock ([`in_time`]) and the moment openraft stored the membership, or
+/// cut off right after, can outlive it (`docs/protocol/gossip.md`, Agreement).
 const BOOTSTRAP_HOLD: Duration = Duration::from_secs(5);
+
+/// How long before the end of [`BOOTSTRAP_HOLD`] a founder gives up
+/// (provisional). What is left for that time is to store the membership, be
+/// elected and send the first entries, after which the others refuse by
+/// themselves: normally milliseconds.
+const BOOTSTRAP_MARGIN: Duration = Duration::from_secs(1);
+
+/// The longest call to a server asked to agree to a bootstrap (provisional).
+/// Its pool ends a session that stays silent for that long.
+const ASK_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Why a server agrees to no bootstrap for good.
+const IN_A_GROUP: &str = "it is in a Raft group already";
 
 /// How often [`RaftLog::majority_lost`] looks, and a restore at the members.
 const LOST_POLL: Duration = Duration::from_millis(50);
@@ -422,18 +436,31 @@ impl GroupFile {
         }
     }
 
-    /// The group, created if none is known: stored first, so a bootstrapper
-    /// that cannot store one starts no group.
-    fn found(&self) -> io::Result<[u8; GROUP_LEN]> {
+    /// Creates the group's ID if none is known: stored first, so a
+    /// bootstrapper that cannot store one starts no group. An ID counts only
+    /// if it is still `in_time` once stored; else none is known or stored, and
+    /// this server may join another group.
+    fn found(&self, in_time: impl Fn() -> bool) -> io::Result<()> {
         let _unstored = self.lock();
-        if let Some(id) = self.group.get() {
-            return Ok(id);
+        let in_time = || {
+            let late = "the other servers' agreement is about to end";
+            let late = || io::Error::new(io::ErrorKind::TimedOut, late);
+            in_time().then_some(()).ok_or_else(late)
+        };
+        if self.group.get().is_some() {
+            return in_time();
         }
         let id = Uuid::new_v4().into_bytes();
-        self.write(&id)?;
+        if let Err(e) = self.write(&id).and_then(|()| in_time()) {
+            // One that stays is overwritten by the next ID, or deleted at the
+            // next start.
+            let _ = std::fs::remove_file(self.dir.join("raft-group"))
+                .and_then(|()| std::fs::File::open(&self.dir)?.sync_all());
+            return Err(e);
+        }
         // Unknown, under the lock every setter holds.
         let _ = self.group.set(id);
-        Ok(id)
+        Ok(())
     }
 
     fn lock(&self) -> MutexGuard<'_, bool> {
@@ -496,20 +523,84 @@ async fn note_named(
     Ok(())
 }
 
-/// The server that may bootstrap a group with this one, and since when.
+/// Who may bootstrap a group with this server.
 #[derive(Debug, Default)]
-struct MayBootstrap(Option<(u64, Instant)>);
+struct MayBootstrap {
+    /// It founds one itself: nobody else, for as long as that takes.
+    founding: bool,
+    /// The last other server it let, and when.
+    agreed: Option<(u64, Instant)>,
+}
 
 impl MayBootstrap {
-    /// Lets server `node` at `now`, unless it let another one within
-    /// [`BOOTSTRAP_HOLD`].
-    fn allow(&mut self, node: u64, now: Instant) -> bool {
-        let taken = |(by, at): (u64, Instant)| by != node && now - at < BOOTSTRAP_HOLD;
-        let free = !self.0.is_some_and(taken);
+    /// Lets server `node`, or this one itself (`None`), at `now`, unless this
+    /// one founds a group or let another server within [`BOOTSTRAP_HOLD`].
+    fn allow(&mut self, node: Option<u64>, now: Instant) -> bool {
+        let taken = |(by, at): (u64, Instant)| node != Some(by) && now - at < BOOTSTRAP_HOLD;
+        let free = !self.founding && !self.agreed.is_some_and(taken);
         if free {
-            self.0 = Some((node, now));
+            match node {
+                Some(node) => self.agreed = Some((node, now)),
+                None => self.founding = true,
+            }
         }
         free
+    }
+}
+
+/// Whether a founder may still start its group, `passed` after it began to ask.
+fn in_time(passed: Duration) -> bool {
+    passed + BOOTSTRAP_MARGIN < BOOTSTRAP_HOLD
+}
+
+/// A bootstrap by this server ([`RaftLog::found`]). Until it is dropped, this
+/// server agrees to no other one.
+#[derive(Debug)]
+pub struct Founding<'a> {
+    log: &'a RaftLog,
+    /// Before any server was asked, so none agreed earlier.
+    since: Instant,
+}
+
+impl Founding<'_> {
+    /// Asks server `node` at `addr` to let this one bootstrap a group with it
+    /// ([`RaftLog::allow_bootstrap`]).
+    ///
+    /// # Errors
+    /// Why it does not.
+    pub async fn ask(&self, node: u64, addr: &str) -> Result<(), String> {
+        let from = self.log.node;
+        let request = ronin_rpc::encode(&BootstrapRequest { node, from })?;
+        let answer = self.log.asks.call(addr, METHOD_BOOTSTRAP, &request).await;
+        answer.map(drop).map_err(|e| match e {
+            CallError::Timeout => format!("server {addr}: no answer within {ASK_TIMEOUT:?}"),
+            e => format!("server {addr}: {e}"),
+        })
+    }
+
+    /// Creates and stores the group's ID, which every request carries, and
+    /// starts the group with `members`, all of which agreed.
+    ///
+    /// # Errors
+    /// Why it did not: it is in a group by now, the ID cannot be stored, or
+    /// the others' agreement is about to end ([`BOOTSTRAP_MARGIN`]).
+    pub async fn initialize(self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
+        let raft = &self.log.raft;
+        // A leader may have added this server while it asked.
+        if raft.is_initialized().await.map_err(|e| e.to_string())? {
+            return Err(IN_A_GROUP.into());
+        }
+        let in_time = || in_time(self.since.elapsed());
+        let founded = self.log.groups.found(in_time);
+        founded.map_err(|e| format!("creating the Raft group: {e}"))?;
+        let started = raft.initialize(members).await;
+        started.map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Founding<'_> {
+    fn drop(&mut self) {
+        self.log.may_bootstrap().founding = false;
     }
 }
 
@@ -623,8 +714,10 @@ pub struct RaftLog {
     addr: String,
     /// The archives of restores.
     pulls: Pulls,
-    /// For [`RaftLog::stage`] and [`RaftLog::ask_to_bootstrap`].
+    /// For [`RaftLog::stage`].
     stages: Pool<TokioNet>,
+    /// For [`Founding::ask`].
+    asks: Pool<TokioNet>,
     may_bootstrap: Mutex<MayBootstrap>,
     /// [`RaftLogConfig::spread_wait`].
     spread_wait: Duration,
@@ -687,11 +780,8 @@ impl RaftLog {
         )?
         .with_limits(deps.limits)
         .with_group(groups.clone());
-        let (applied, _) = machine
-            .applied_state()
-            .await
-            .map_err(StartError::from)
-            .map_err(Box::new)?;
+        let applied = machine.applied_state().await.map_err(StartError::from);
+        let (applied, _) = applied.map_err(Box::new)?;
         if !initialized {
             if applied.is_some() {
                 return Err(OpenError::LostLog(db, way_out(&dir, "file")));
@@ -732,7 +822,7 @@ impl RaftLog {
         .await
         .map_err(Box::new)?;
         if cfg.bootstrap && !raft.is_initialized().await.map_err(Box::new)? {
-            groups.found()?;
+            groups.found(|| true)?;
             let members = BTreeMap::from([(cfg.node, BasicNode::new(&cfg.addr))]);
             raft.initialize(members).await.map_err(Box::new)?;
         }
@@ -755,6 +845,7 @@ impl RaftLog {
             this: this.clone(),
             addr: cfg.addr,
             stages: Pool::new(TokioNet, pool_config(STAGE_TIMEOUT)),
+            asks: Pool::new(TokioNet, pool_config(ASK_TIMEOUT)),
             may_bootstrap: Mutex::default(),
             spread_wait: cfg.spread_wait,
             one_restore: Arc::default(),
@@ -820,15 +911,6 @@ impl RaftLog {
     /// The group ID and its file, for the RPC listener.
     pub(crate) fn groups(&self) -> &GroupFile {
         &self.groups
-    }
-
-    /// The group ID, created and stored first if none is known: the
-    /// bootstrapper's, before it initializes the group.
-    ///
-    /// # Errors
-    /// When the file cannot be written.
-    pub fn found_group(&self) -> io::Result<[u8; GROUP_LEN]> {
-        self.groups.found()
     }
 
     /// Takes `id` if no group is known, and stores it; true if it took it.
@@ -905,39 +987,47 @@ impl RaftLog {
         }
     }
 
-    /// Lets server `node`, or this one itself, bootstrap a group with this
-    /// server, and for [`BOOTSTRAP_HOLD`] no other.
+    /// Lets server `node` bootstrap a group with this one, and for
+    /// [`BOOTSTRAP_HOLD`] no other.
     ///
     /// # Errors
-    /// Why it may not: this server is in a group, or let another one.
+    /// Why it may not: this server is in a group, founds one, or let another
+    /// server.
     pub fn allow_bootstrap(&self, node: u64) -> Result<(), String> {
+        self.agree(Some(node), Instant::now())
+    }
+
+    /// Begins to bootstrap a group from this server.
+    ///
+    /// # Errors
+    /// As [`RaftLog::allow_bootstrap`].
+    pub fn found(&self) -> Result<Founding<'_>, String> {
+        let since = Instant::now();
+        self.agree(None, since)?;
+        Ok(Founding { log: self, since })
+    }
+
+    /// Lets server `node`, or this one itself (`None`), bootstrap a group.
+    fn agree(&self, node: Option<u64>, now: Instant) -> Result<(), String> {
+        // Held over both checks: a founder that is done has its group.
+        let mut may = self.may_bootstrap();
         let metrics = self.raft.metrics();
         let member = metrics.borrow().membership_config.nodes().next().is_some();
         // Its own ID alone is that of a bootstrap that failed: it tries again.
-        if member || (node != self.node && self.group().get().is_some()) {
-            return Err("it is in a Raft group already".into());
+        if member || (node.is_some() && self.group().get().is_some()) {
+            return Err(IN_A_GROUP.into());
         }
-        let mut may = self
-            .may_bootstrap
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if may.allow(node, Instant::now()) {
+        if may.allow(node, now) {
             Ok(())
         } else {
             Err("another server is about to bootstrap a group with it".into())
         }
     }
 
-    /// Asks server `node` at `addr` to let this one bootstrap a group with it
-    /// ([`RaftLog::allow_bootstrap`]).
-    ///
-    /// # Errors
-    /// Why it does not.
-    pub async fn ask_to_bootstrap(&self, node: u64, addr: &str) -> Result<(), String> {
-        let from = self.node;
-        let request = ronin_rpc::encode(&BootstrapRequest { node, from })?;
-        let answer = self.stages.call(addr, METHOD_BOOTSTRAP, &request).await;
-        answer.map(drop).map_err(|e| format!("server {addr}: {e}"))
+    fn may_bootstrap(&self) -> MutexGuard<'_, MayBootstrap> {
+        self.may_bootstrap
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// This server's Raft node ID.
@@ -1520,18 +1610,32 @@ mod tests {
     }
 
     // req: RFT-004 (a server that agreed to one bootstrap refuses every other
-    // server for 5 s, from the last time it agreed)
+    // server, itself too, for 5 s from the last time it agreed; one that founds
+    // a group refuses for as long as that takes)
     #[test]
     fn an_agreement_to_a_bootstrap_ends() {
         let start = Instant::now();
         let after = |ms| start + Duration::from_millis(ms);
         let mut may = MayBootstrap::default();
-        assert!(may.allow(1, start));
-        assert!(!may.allow(2, after(4_999)));
-        assert!(may.allow(1, after(4_999)));
-        assert!(!may.allow(2, after(9_998)));
-        assert!(may.allow(2, after(9_999)));
-        assert!(!may.allow(1, after(9_999)));
+        assert!(may.allow(Some(1), start));
+        assert!(!may.allow(Some(2), after(4_999)));
+        assert!(may.allow(Some(1), after(4_999)));
+        assert!(!may.allow(Some(2), after(9_998)));
+        assert!(!may.allow(None, after(9_998)));
+        assert!(may.allow(Some(2), after(9_999)));
+        assert!(!may.allow(Some(1), after(9_999)));
+        assert!(may.allow(None, after(14_999)));
+        for other in [Some(1), Some(2), None] {
+            assert!(!may.allow(other, after(3_600_000)), "{other:?}");
+        }
+    }
+
+    // req: RFT-004 (a founder gives up 1 s before the first agreement it got
+    // can end)
+    #[test]
+    fn a_founder_gives_up_in_time() {
+        assert!(in_time(Duration::from_millis(3_999)));
+        assert!(!in_time(Duration::from_secs(4)));
     }
 
     // req: RFT-002 (raft liveness Q5: an evaluation whose write is too large is

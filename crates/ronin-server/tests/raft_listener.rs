@@ -810,7 +810,11 @@ async fn a_leader_takes_its_group_from_the_log() {
     assert!(alone.log.join_group([5; GROUP_LEN]));
     assert!(!alone.log.join_group([6; GROUP_LEN]));
     assert_eq!(alone.log.group().get(), Some([5; GROUP_LEN]));
-    assert_eq!(alone.log.found_group().unwrap(), [5; GROUP_LEN]);
+    // Nor does a bootstrap replace it.
+    let members = BTreeMap::from([(2, BasicNode::new(&alone.addr))]);
+    let founding = alone.log.found().unwrap();
+    founding.initialize(members).await.unwrap();
+    assert_eq!(alone.log.group().get(), Some([5; GROUP_LEN]));
     stored(fresh.path(), &[5; GROUP_LEN]).await;
 
     let dirs = dirs();
@@ -895,12 +899,60 @@ async fn a_group_that_cannot_be_stored_is_not_founded() {
     let dir = tempfile::tempdir().unwrap();
     let s = Server::start(2, dir.path(), default_policy()).await;
     std::fs::create_dir(group_file(dir.path())).unwrap();
-    s.log.found_group().unwrap_err();
+    let alone = || BTreeMap::from([(2, BasicNode::new(&s.addr))]);
+    let founding = s.log.found().unwrap();
+    founding.initialize(alone()).await.unwrap_err();
+    assert!(!s.raft().is_initialized().await.unwrap());
     assert_eq!(s.log.group().get(), None);
     std::fs::remove_dir(group_file(dir.path())).unwrap();
-    let id = s.log.found_group().unwrap();
-    assert_eq!(s.log.group().get(), Some(id));
+    let founding = s.log.found().unwrap();
+    founding.initialize(alone()).await.unwrap();
+    let id = s.log.group().get().unwrap();
     stored(dir.path(), &id).await;
+}
+
+// req: RFT-004 (a server that founds a group agrees to no other one, for
+// however long that takes; once the others' agreement can end it starts none
+// and keeps no ID, and a later try founds the group)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_founder_starts_no_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    let alone = || BTreeMap::from([(2, BasicNode::new(&s.addr))]);
+    let slow = s.log.found().unwrap();
+    // As long as the others stay with it.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let taken = "another server is about to bootstrap a group with it";
+    assert_eq!(s.log.allow_bootstrap(9), Err(taken.into()));
+    let late = slow.initialize(alone()).await.unwrap_err();
+    let want = "creating the Raft group: the other servers' agreement is about to end";
+    assert_eq!(late, want);
+    assert!(!s.raft().is_initialized().await.unwrap());
+    assert_eq!(s.log.group().get(), None);
+    assert!(!group_file(dir.path()).exists());
+
+    let again = s.log.found().unwrap();
+    again.initialize(alone()).await.unwrap();
+    assert!(s.raft().is_initialized().await.unwrap());
+    stored(dir.path(), &s.log.group().get().unwrap()).await;
+}
+
+// req: RFT-004 (a founder that gives up, or that another group takes in while
+// it asks, leaves nothing behind)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_founder_that_gives_up_is_free_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(2, dir.path(), default_policy()).await;
+    drop(s.log.found().unwrap());
+    let founding = s.log.found().unwrap();
+    let voted = vote_as((&s.addr, 2), None, Vote::new(1, 9)).await.unwrap();
+    assert!(voted.vote_granted, "{voted:?}");
+    let alone = BTreeMap::from([(2, BasicNode::new(&s.addr))]);
+    let late = founding.initialize(alone).await.unwrap_err();
+    assert_eq!(late, "it is in a Raft group already");
+    assert_eq!(s.log.group().get(), None);
+    assert!(!group_file(dir.path()).exists());
+    s.log.allow_bootstrap(9).unwrap();
 }
 
 // --- Archives of restores (raft restore plan Q5, Q6) ---

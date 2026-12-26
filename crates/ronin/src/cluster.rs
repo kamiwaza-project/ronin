@@ -10,7 +10,7 @@
 //! - **Bootstrap.** While this server's Raft is not initialized and it
 //!   expects peers (`-bootstrap-expect` above 0), the lowest of at least
 //!   that many candidates initializes the group with all of them
-//!   ([`bootstrapper`]), if each of them agrees ([`agreed`]): gossip can
+//!   ([`bootstrapper`]), if each of them agrees ([`bootstrap`]): gossip can
 //!   still show a group's servers as they were before it formed. A restart
 //!   with existing state never bootstraps.
 //!   The bootstrapper creates the group's ID first. Once its Raft knows a
@@ -103,10 +103,6 @@ pub(crate) const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a tick waits for a server to take the archives of restores before
 /// it is added; the next one asks again.
 const STAGE_WAIT: Duration = TICK;
-
-/// How long a server that is to bootstrap waits for the others to agree; the
-/// next tick asks again.
-const AGREE_WAIT: Duration = TICK;
 
 /// What handing a server those archives is called in a line.
 const STAGING: &str = "handing the archives of restores to";
@@ -449,37 +445,24 @@ async fn tend(
             let cands = candidates(&servers, region, group.as_deref());
             let formed = formed_group(&servers, region, group.as_deref());
             if let Some(members) = bootstrapper(&cands, me, expect, formed) {
-                // The group's ID comes first: every request carries it.
-                let done = async {
-                    agreed(log, &members).await?;
-                    log.found_group()?;
-                    log.raft().initialize(members).await?;
-                    anyhow::Ok(())
-                };
-                reported.report(me, "bootstrapping with", done.await);
+                let done = bootstrap(log, members).await.map_err(anyhow::Error::msg);
+                reported.report(me, "bootstrapping with", done);
             }
         }
     }
 }
 
-/// Asks each of `members` whether the server of `log` may bootstrap a group
-/// with it. A server that is in a group refuses, one that does not answer may
-/// be in one, and each agrees with one server at a time: else a server that
-/// comes a moment after a group formed would start a second one, and stay
-/// alone in it.
-async fn agreed(log: &RaftLog, members: &BTreeMap<u64, BasicNode>) -> anyhow::Result<()> {
-    log.allow_bootstrap(log.node())
-        .map_err(anyhow::Error::msg)?;
-    let until = tokio::time::Instant::now() + AGREE_WAIT;
+/// Starts a group of `members` from the server of `log`, if each of them
+/// agrees. A server that is in a group refuses, one that does not answer may be
+/// in one, and each agrees with one server at a time: else a server that comes
+/// a moment after a group formed would start a second one. Asked one after the
+/// other by ID, so that two that ask the same servers do not block each other.
+async fn bootstrap(log: &RaftLog, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
+    let founding = log.found()?;
     for (id, node) in members.iter().filter(|(id, _)| **id != log.node()) {
-        let asked = tokio::time::timeout_at(until, log.ask_to_bootstrap(*id, &node.addr));
-        let answer = asked.await.unwrap_or_else(|_| {
-            let addr = &node.addr;
-            Err(format!("server {addr}: no answer within {AGREE_WAIT:?}"))
-        });
-        answer.map_err(anyhow::Error::msg)?;
+        founding.ask(*id, &node.addr).await?;
     }
-    Ok(())
+    founding.initialize(members).await
 }
 
 /// The tags `own` gossips next, if they change: once it is a `member`, its
@@ -889,28 +872,32 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_bootstrap_needs_every_servers_answer() {
         const ME: u64 = 2;
-        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-        let fresh = |i: usize| test_log(dirs[i].path(), (ME, "127.0.0.1:1".into(), false));
-        let log = fresh(0).await;
-        let mut members = BTreeMap::from([(ME, BasicNode::new("127.0.0.1:1"))]);
-        agreed(&log, &members).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let log = test_log(dir.path(), (ME, "127.0.0.1:1".into(), false)).await;
         // Its port is closed.
-        members.insert(3, BasicNode::new("127.0.0.1:1"));
-        let closed = agreed(&log, &members).await.unwrap_err().to_string();
+        let both = [ME, 3].map(|id| (id, BasicNode::new("127.0.0.1:1")));
+        let mut members = BTreeMap::from(both);
+        let closed = bootstrap(&log, members.clone()).await.unwrap_err();
         assert!(closed.starts_with("server 127.0.0.1:1: "), "{closed}");
         // It takes the connection and never answers.
         let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = mute.local_addr().unwrap();
+        let mut held = Vec::new();
         members.insert(3, BasicNode::new(addr));
-        let silent = agreed(&log, &members).await.unwrap_err().to_string();
+        let silent = bootstrap(&log, members.clone()).await.unwrap_err();
         assert_eq!(silent, format!("server {addr}: no answer within 1s"));
-        log.shutdown().await;
-        // It agreed with another server itself.
-        let taken = fresh(1).await;
-        taken.allow_bootstrap(3).unwrap();
+        // The next call dials again: the server may be back.
+        bootstrap(&log, members.clone()).await.unwrap_err();
+        for _ in 0..2 {
+            let dialled = tokio::time::timeout(Duration::from_secs(1), mute.accept()).await;
+            held.push(dialled.expect("a connection of its own").unwrap());
+        }
+        assert_eq!(log.group().get(), None);
         members.remove(&3);
-        assert!(agreed(&taken, &members).await.is_err());
-        taken.shutdown().await;
+        bootstrap(&log, members.clone()).await.unwrap();
+        assert!(log.raft().is_initialized().await.unwrap());
+        bootstrap(&log, members).await.unwrap_err();
+        log.shutdown().await;
     }
 
     // req: RFT-004, SNAP-001 (raft restore Q5: a server that takes long is no

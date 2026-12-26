@@ -391,7 +391,11 @@ async fn a_group_file_without_its_log_is_ignored() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut s = Server::start(2, dir.path(), default_policy()).await;
-    s.log.found_group().unwrap();
+    std::fs::write(
+        group_file(dir.path()),
+        format!("{}\n", ronin_rpc::group_hex(&old)),
+    )
+    .unwrap();
     s.reopen().await;
     assert_eq!(s.log.group().get(), None);
     let voted = vote_as((&s.addr, 2), None, Vote::new(1, 9)).await.unwrap();

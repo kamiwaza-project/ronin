@@ -675,20 +675,23 @@ mod tests {
             assert_eq!(ask(Some(&fresh), 2, 1).await, Ok(()));
         }
         assert_eq!(ask(Some(&fresh), 2, 4).await, taken);
-        assert_eq!(fresh.allow_bootstrap(2), taken);
+        assert_eq!(fresh.found().map(drop), taken);
 
-        // One that asks others itself, and has its ID by then.
-        let founding = alone(1).await;
-        founding.allow_bootstrap(2).unwrap();
-        assert_eq!(ask(Some(&founding), 2, 1).await, taken);
-        founding.found_group().unwrap();
-        assert_eq!(ask(Some(&founding), 2, 1).await, member);
-        assert_eq!(founding.allow_bootstrap(2), Ok(()));
+        // One that asks others itself.
+        let founder = alone(1).await;
+        let founding = founder.found().unwrap();
+        // A caller that names the server itself is another one all the same.
+        for from in [1, 2] {
+            assert_eq!(ask(Some(&founder), 2, from).await, taken);
+        }
+        let two = [1, 2].map(|id| (id, BasicNode::new("127.0.0.1:1")));
+        founding.initialize(two.into()).await.unwrap();
+        assert_eq!(ask(Some(&founder), 2, 1).await, member);
 
         let grouped = lone_log(dirs[2].path()).await;
         assert_eq!(ask(Some(&grouped), NODE, 2).await, member);
-        assert_eq!(grouped.allow_bootstrap(NODE), member);
-        for log in [fresh, founding, grouped] {
+        assert_eq!(grouped.found().map(drop), member);
+        for log in [fresh, founder, grouped] {
             log.shutdown().await;
         }
     }
