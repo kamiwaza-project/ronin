@@ -925,7 +925,12 @@ async fn a_filter_waits_for_its_turn() {
     }
     assert_eq!(log.reader().snapshot().evals().count(), 2);
     let started = tokio::time::Instant::now();
-    for uri in ["/v1/evaluations", "/v1/evaluations/count?filter="] {
+    for uri in [
+        "/v1/evaluations",
+        "/v1/evaluations/count?filter=",
+        // Parsed, not evaluated.
+        "/v1/vars?filter=Path+is+empty",
+    ] {
         assert_eq!(get(api.clone(), uri).await.status(), StatusCode::OK);
     }
     assert_eq!(started.elapsed(), std::time::Duration::ZERO);
