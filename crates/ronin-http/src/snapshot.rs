@@ -37,6 +37,7 @@ use futures_util::StreamExt as _;
 use ronin_fsm::ArchiveStateError;
 use ronin_fsm::archive::{ArchiveError, Configuration, Server, SnapshotMeta};
 use ronin_server::log::LogError;
+use ronin_server::runtime::blocking;
 use ronin_server::snapshot::RestoreError;
 use sha2::Digest as _;
 use tokio_util::io::{StreamReader, SyncIoBridge};
@@ -103,12 +104,15 @@ pub async fn save(State(api): State<Api>, RawQuery(query): RawQuery) -> Result<R
         configuration,
         CONFIGURATION_INDEX,
     );
-    let archive =
-        ronin_server::snapshot::save(&state, &meta, seconds).map_err(|_| ApiError::Internal)?;
-    let digest = format!(
-        "sha-256={}",
-        base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&archive))
-    );
+    // Raft needs a thread to send its heartbeats meanwhile.
+    let (archive, digest) = blocking(|| {
+        let archive = ronin_server::snapshot::save(&state, &meta, seconds)?;
+        let digest = sha2::Sha256::digest(&archive);
+        Ok::<_, ArchiveStateError>((archive, digest))
+    })
+    .map_err(|_| ApiError::Internal)?;
+    let digest = base64::engine::general_purpose::STANDARD.encode(digest);
+    let digest = format!("sha-256={digest}");
     let mut response = Response::new(Body::from(archive));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();

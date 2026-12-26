@@ -9,6 +9,8 @@
 )] // test-only
 
 mod common;
+#[path = "../../ronin-server/tests/support/one_thread.rs"]
+mod one_thread;
 
 use std::io::Read as _;
 use std::sync::Arc;
@@ -55,6 +57,25 @@ fn summary(bytes: &[u8], digest: Option<&str>) -> Value {
         "sums_ok": read_archive(bytes).is_ok(),
         "digest_ok": digest == Some(want_digest.as_str()),
     }})
+}
+
+// req: SNAP-002, RFT-002 (raft restore, final review: a save of a large state
+// keeps no runtime thread from Raft's heartbeats)
+#[test]
+fn a_large_save_leaves_the_runtime_its_thread() {
+    let mut store = ronin_state::StateStore::new();
+    let mut txn = store.txn(1).unwrap();
+    for n in 0..50_000 {
+        txn.upsert_eval(ronin_structs::Evaluation {
+            id: format!("e{n}"),
+            ..Default::default()
+        });
+    }
+    let _ = txn.commit();
+    let api = common::api(&store);
+    one_thread::assert_leaves_the_thread(async move {
+        assert_eq!(common::get(api, SNAPSHOT).await.status(), 200);
+    });
 }
 
 // req: SNAP-002, API-009 (a save answers the archive with its type and

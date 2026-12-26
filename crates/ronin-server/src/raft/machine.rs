@@ -834,9 +834,12 @@ impl RaftSnapshotBuilder<TypeConfig> for Machine {
         let index = state.index();
         let term = meta.last_log_id.map_or(0, |id| id.leader_id.term);
         let archive_meta = ArchiveMeta::new(term, index, 0, Configuration::default(), 0);
-        let data = crate::snapshot::save_raft(&state, &archive_meta)
-            .map_err(|e| write_error(&e.into()))?;
-        self.persist(n, &meta, &data).map_err(|e| write_error(&e))?;
+        // Raft needs a thread to send its heartbeats meanwhile.
+        let data = blocking(|| {
+            let data = crate::snapshot::save_raft(&state, &archive_meta)?;
+            self.persist(n, &meta, &data).map(|()| data)
+        });
+        let data = data.map_err(|e| write_error(&e))?;
         Ok(Snapshot {
             meta,
             snapshot: Box::new(ArchiveBuf::from(data)),
@@ -898,13 +901,13 @@ impl RaftStateMachine<TypeConfig> for Machine {
         snapshot: Box<ArchiveBuf>,
     ) -> Result<(), StorageError<u64>> {
         let data = snapshot.into_inner();
-        let n = self
-            .install(meta, &data, self.limits)
-            .map_err(|e| read_error(&e))?;
+        // As in `build_snapshot`: each may take long.
+        let installed = blocking(|| self.install(meta, &data, self.limits));
+        let n = installed.map_err(|e| read_error(&e))?;
         // Entries this server proposed may be in the snapshot or gone: their
         // writers learn no outcome here.
         self.waiters.fail_all(&LogError::NotLeader(String::new()));
-        self.persist(n, meta, &data).map_err(|e| write_error(&e))
+        blocking(|| self.persist(n, meta, &data)).map_err(|e| write_error(&e))
     }
 
     async fn get_current_snapshot(

@@ -40,11 +40,14 @@ use sha2::Digest as _;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 
+#[path = "support/one_thread.rs"]
+mod one_thread;
 #[path = "support/own_process.rs"]
 mod own_process;
 #[path = "support/whole.rs"]
 mod whole;
 
+use one_thread::assert_leaves_the_thread;
 use own_process::stderr_of;
 use whole::{Whole, autopilot_write, variable_write, whole};
 
@@ -573,6 +576,33 @@ fn sent_snapshot(
         snapshot_id: id.into(),
     };
     (meta, Box::new(ArchiveBuf::from(archive(meta_index))))
+}
+
+// req: RFT-002, RFT-003 (raft restore, final review: neither building a large
+// snapshot nor installing one keeps a runtime thread from Raft's heartbeats)
+#[test]
+fn a_large_snapshot_leaves_the_runtime_its_thread() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [mut from, mut to] = [0, 1].map(|n: usize| open(dirs[n].path()).machine);
+    let evals = (0..50_000).map(|n| Arc::new(eval(&format!("e{n}"))));
+    let write = Write::Deployments(DeploymentWrites {
+        evals: evals.collect(),
+        ..Default::default()
+    });
+    let entry = write_at(1, &write, 0, None);
+    let (built, snapshot) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(from.apply([entry])).unwrap();
+    assert_leaves_the_thread(async move {
+        built.send(from.build_snapshot().await.unwrap()).unwrap();
+    });
+    let snapshot = snapshot.recv().unwrap();
+    let reader = to.reader();
+    assert_leaves_the_thread(async move {
+        let installed = to.install_snapshot(&snapshot.meta, snapshot.snapshot);
+        installed.await.unwrap();
+    });
+    assert_eq!(reader.snapshot().evals().count(), 50_000);
 }
 
 // req: SNAP-001 (a snapshot from the leader is buffered within the
