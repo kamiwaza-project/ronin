@@ -142,13 +142,9 @@ async fn a_write_on_a_follower_reaches_the_leader() {
     .await;
     assert_eq!(status(&r), 200, "{r}");
     let index: u64 = header(&r, "x-nomad-index").parse().unwrap();
-    let leaders = agents[leader]
-        .raft_log()
-        .raft()
-        .metrics()
-        .borrow()
-        .last_applied;
-    assert!(index > 0 && index <= leaders.unwrap().index, "{r}");
+    // Not openraft's metrics: they follow the state a moment later.
+    let leaders = agents[leader].log().reader().snapshot().index();
+    assert!(index > 0 && index <= leaders, "{r}");
     for agent in &agents {
         has_job(agent, "forwarded", 5).await;
     }
