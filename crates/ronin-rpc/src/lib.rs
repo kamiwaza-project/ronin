@@ -40,7 +40,8 @@ pub const MAX_VALUE: usize = 16 << 20;
 /// [`HttpResponse`] (ronin-internal).
 pub const METHOD_HTTP: &str = "Ronin.Http";
 
-/// Asks a server to start an election: `()` → `()` (ronin-internal).
+/// Asks a server to start an election: [`ElectRequest`] → `()`
+/// (ronin-internal).
 pub const METHOD_ELECT: &str = "Ronin.Elect";
 
 /// Reads a part of a restore's archive: [`ArchiveRequest`] → [`ArchivePart`]
@@ -133,6 +134,16 @@ pub struct HttpResponse {
     /// The body.
     #[serde(with = "raw")]
     pub body: Vec<u8>,
+}
+
+/// Asks a server to start an election ([`METHOD_ELECT`]). The empty body of a
+/// ronin from before 2026-12-26 does not decode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElectRequest {
+    /// The Raft node ID of the server it is for.
+    pub node: u64,
+    /// The sender's Raft group ID; `None` while it knows none.
+    pub group: Option<[u8; GROUP_LEN]>,
 }
 
 /// A snapshot archive by its content: the bytes as they were sent.
@@ -597,7 +608,7 @@ mod tests {
     // req: WIRE-004 (raft restore Q6: a part of an archive crosses a session
     // as one raw value; the requests name the archive and the server)
     #[test]
-    fn archive_requests_round_trip() {
+    fn requests_round_trip() {
         let (sha256, group) = ([0xab; 32], Some([7; GROUP_LEN]));
         let archive = ArchiveRequest {
             group,
@@ -614,6 +625,12 @@ mod tests {
         };
         let bytes = encode(&stage).unwrap();
         assert_eq!(decode::<StageRequest>(&bytes).unwrap(), stage);
+        let elect = ElectRequest {
+            node: u64::MAX,
+            group,
+        };
+        let bytes = encode(&elect).unwrap();
+        assert_eq!(decode::<ElectRequest>(&bytes).unwrap(), elect);
         let bootstrap = BootstrapRequest {
             node: u64::MAX,
             from: 1,

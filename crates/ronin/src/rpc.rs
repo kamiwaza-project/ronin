@@ -21,10 +21,10 @@ use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_http::snapshot::restore_error;
 use ronin_rpc::{
-    ArchiveId, ArchivePart, ArchiveRequest, BootstrapRequest, ERR_TOO_LARGE, GROUP_LEN,
-    HttpRequest, HttpResponse, IndexRequest, MAX_VALUE, METHOD_ARCHIVE, METHOD_BOOTSTRAP,
-    METHOD_ELECT, METHOD_HTTP, METHOD_INDEX, METHOD_RESTORE, METHOD_STAGE, RestoreRequest,
-    StageRequest, decode, encode, forward_error, pool_config, unknown_method,
+    ArchiveId, ArchivePart, ArchiveRequest, BootstrapRequest, ERR_TOO_LARGE, ElectRequest,
+    GROUP_LEN, HttpRequest, HttpResponse, IndexRequest, MAX_VALUE, METHOD_ARCHIVE,
+    METHOD_BOOTSTRAP, METHOD_ELECT, METHOD_HTTP, METHOD_INDEX, METHOD_RESTORE, METHOD_STAGE,
+    RestoreRequest, StageRequest, decode, encode, forward_error, pool_config, unknown_method,
 };
 use ronin_server::log::LogError;
 use ronin_server::raft::{RaftLog, StageError};
@@ -135,8 +135,11 @@ impl Router for Methods {
                 self.charged(answer?, read)
             }
             METHOD_ELECT => {
-                let () = decode(&body).map_err(ErrorReply::from)?;
+                let req: ElectRequest = decode(&body).map_err(ErrorReply::from)?;
                 let log = self.log.as_ref().ok_or(ERR_NOT_SERVING)?;
+                if !is_for(req.node, req.group, log) {
+                    return Err(ERR_NOT_OURS.into());
+                }
                 // A leader or a learner ignores it (openraft's trigger).
                 let elected = log.raft().trigger().elect().await;
                 elected.map_err(|e| ErrorReply::from(e.to_string()))?;
@@ -409,27 +412,62 @@ mod tests {
         assert_eq!(refused.text, ERR_NOT_SERVING);
     }
 
-    // req: RFT-004 (`Ronin.Elect` takes `()` and needs this server's Raft:
-    // before it, with another body or once it stopped, it is refused)
+    // req: RFT-004 (`Ronin.Elect` needs this server's Raft: before it, with
+    // another body or once it stopped, it is refused)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_election_needs_a_running_raft() {
-        let peer = SocketAddr::from(([127, 0, 0, 1], 1));
-        let unit = encode(&()).unwrap();
         let elect = |methods: Methods, body: Vec<u8>| async move {
-            methods.call(METHOD_ELECT.into(), body, peer).await
+            methods.call(METHOD_ELECT.into(), body, PEER).await
         };
-        let refused = elect(Methods::default(), unit.clone()).await.unwrap_err();
-        assert_eq!(refused.text, ERR_NOT_SERVING);
+        let request = encode(&ElectRequest {
+            node: NODE,
+            group: None,
+        });
+        let request = request.unwrap();
+        let refused = elect(Methods::default(), request.clone()).await;
+        assert_eq!(refused.unwrap_err().text, ERR_NOT_SERVING);
         let dir = tempfile::tempdir().unwrap();
         let methods = Methods {
             log: Some(lone_log(dir.path()).await),
             ..Methods::default()
         };
         // A leader ignores it.
-        assert_eq!(elect(methods.clone(), unit.clone()).await.unwrap(), unit);
-        assert!(elect(methods.clone(), encode(&1).unwrap()).await.is_err());
+        let elected = elect(methods.clone(), request.clone()).await.unwrap();
+        assert_eq!(decode(&elected), Ok(()));
         methods.log.as_ref().unwrap().shutdown().await;
-        assert!(elect(methods, unit).await.is_err());
+        assert!(elect(methods, request).await.is_err());
+    }
+
+    // req: RFT-004, WIRE-005 (raft restore Task 5: another server may serve at
+    // the address of the one that is to lead: it starts no election, nor does
+    // a server of another group; the empty body of an older ronin is refused)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_election_for_another_server_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = lone_log(dir.path()).await;
+        let methods = Methods {
+            log: Some(Arc::clone(&log)),
+            ..Methods::default()
+        };
+        let elect = async |body: Vec<u8>| {
+            let answer = methods.call(METHOD_ELECT.into(), body, PEER).await;
+            answer.map(|a| decode(&a).unwrap()).map_err(|e| e.text)
+        };
+        let of = |node, group| encode(&ElectRequest { node, group }).unwrap();
+        let ours = log.group().get();
+        for other in [
+            of(NODE + 1, ours),
+            of(NODE + 1, None),
+            of(NODE, Some([9; GROUP_LEN])),
+        ] {
+            assert_eq!(elect(other).await, Err(ERR_NOT_OURS.into()));
+        }
+        let older = elect(encode(&()).unwrap()).await.unwrap_err();
+        assert!(older.contains("ElectRequest"), "{older}");
+        for request in [of(NODE, ours), of(NODE, None)] {
+            assert_eq!(elect(request).await, Ok(()));
+        }
+        log.shutdown().await;
     }
 
     // req: WIRE-004 (a forwarded long-poll outlasts the longest blocking

@@ -74,7 +74,7 @@ use kiyome_rpc::{Pool, TokioNet};
 use ronin_gossip::{MemberStatus, SerfMember, ServerPool, ServerTags};
 use ronin_http::ClusterControl;
 use ronin_http::raft::RaftCluster;
-use ronin_rpc::{METHOD_ELECT, encode};
+use ronin_rpc::{ElectRequest, METHOD_ELECT, encode};
 use ronin_server::Leadership;
 use ronin_server::log::Log as _;
 use ronin_server::raft::{RaftLog, TypeConfig};
@@ -779,7 +779,9 @@ impl ClusterControl for RaftControl {
                 .get_node(&raft_id)
                 .map(|n| n.addr.clone());
             let addr = addr.ok_or(ERR_NOT_A_MEMBER)?;
-            let body = encode(&())?;
+            let group = self.log.group().get();
+            let node = raft_id;
+            let body = encode(&ElectRequest { node, group })?;
             loop {
                 let asked = self.pool.call(&addr, METHOD_ELECT, &body).await;
                 asked.map_err(text)?;
