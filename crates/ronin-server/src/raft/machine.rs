@@ -489,7 +489,10 @@ impl Machine {
         let taken = tokio::task::spawn_blocking(move || archives.take(&id)).await;
         let why = match taken {
             Ok(Ok(state)) => return Ok(state),
-            Ok(Err(e)) => e.to_string(),
+            Ok(Err(e)) => format!(
+                "{e}; in a group, copy this file from another server, or delete this server's \
+                 data and let it join again"
+            ),
             Err(_) => RESTORE_PANICKED.into(),
         };
         Err(format!("restoring {}: {why}", path.display()))

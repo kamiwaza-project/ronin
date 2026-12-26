@@ -1197,6 +1197,9 @@ async fn a_lost_log_does_not_cost_the_archive() {
         let why = why.to_string();
         let (keep, delete) = (why.find(&keep_archives(dir.path())), why.find("delete"));
         assert!(keep.is_some() && keep < delete, "{why}");
+        // Such a file stays, too.
+        let which = "the archive of the last restore, or of one that failed, which";
+        assert!(why.contains(which), "{why}");
         assert!(!why.contains("server/snapshots"), "{why}");
     }
 }

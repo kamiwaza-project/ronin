@@ -982,7 +982,12 @@ async fn a_missing_archive_halts_the_machine() {
     let file = file_of(dir.path(), &id);
     let want = format!("log entry 2: restoring {}: ", file.display());
     assert!(reason.starts_with(&want), "{reason}");
-    assert!(reason.contains("No such file"), "{reason}");
+    let way_out = "; in a group, copy this file from another server, or delete this server's \
+                   data and let it join again";
+    assert!(
+        reason.contains("No such file") && reason.ends_with(way_out),
+        "{reason}"
+    );
     // A machine that keeps no archives has none either.
     let mut bare = open(&dir.path().join("other"));
     let reason = halts_at_the_restore(&mut bare, &id).await;

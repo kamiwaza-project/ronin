@@ -347,8 +347,9 @@ pub fn way_out(server: &Path, lost: &str) -> String {
     let archives = if restores::kept(&restores).is_ok_and(|a| !a.is_empty()) {
         format!(
             "If this was the only server of its group, first copy {} elsewhere: the newest \
-             `.snap` file in it (keep the file times) is the archive of the last restore, which loads the same way \
-             (`PUT /v1/operator/snapshot`) and may be newer than any other copy of the state. ",
+             `.snap` file in it (keep the file times) is the archive of the last restore, or of \
+             one that failed, which loads the same way (`PUT /v1/operator/snapshot`) and may be \
+             newer than any other copy of the state. ",
             restores.display()
         )
     } else {

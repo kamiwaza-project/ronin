@@ -519,6 +519,55 @@ async fn a_server_that_takes_no_archive_is_not_added() {
     stop_all(vec![b, a]).await;
 }
 
+// req: FSM-2, SNAP-001 (raft restore, final review: a server that lacks an
+// archive its log needs halts at its start and names both ways out: the file of
+// another server, or a start without its data)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_without_its_archive_has_two_ways_out() {
+    let (dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    let r = put_snapshot(&agents[leader], &captured()).await;
+    assert_eq!(r, (200, String::new()));
+    // The restore replaced it.
+    configure(&agents[leader], &quick(true, 0)).await;
+    for agent in &agents {
+        has_job(agent, "capture", 5).await;
+    }
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    let kept = agents[leader].data_dir().join("server/restores");
+    let kept = kept.read_dir().unwrap().next().unwrap().unwrap();
+    let lost = dirs[f]
+        .path()
+        .join("server/restores")
+        .join(kept.file_name());
+
+    std::fs::remove_file(&lost).unwrap();
+    let halted = back(&dirs, f, ports, &agents[leader]).await;
+    let why = tokio::time::timeout(Duration::from_secs(10), halted.halted()).await;
+    let why = why.expect("it halts");
+    assert!(
+        why.contains(&format!("restoring {}: ", lost.display())),
+        "{why}"
+    );
+    let way_out = "; in a group, copy this file from another server, or delete this server's \
+                   data and let it join again";
+    assert!(why.ends_with(way_out), "{why}");
+    halted.crash().await;
+
+    std::fs::copy(kept.path(), &lost).unwrap();
+    let repaired = back(&dirs, f, ports, &agents[leader]).await;
+    has_job(&repaired, "capture", 15).await;
+    repaired.crash().await;
+
+    std::fs::remove_dir_all(dirs[f].path().join("server")).unwrap();
+    let new = back(&dirs, f, ports, &agents[leader]).await;
+    has_job(&new, "capture", 15).await;
+    assert_eq!(archives(&new), 1);
+    agents.push(new);
+    formed(&agents.iter().collect::<Vec<_>>(), 30).await;
+    stop_all(agents).await;
+}
+
 /// Waits up to 10 s until every one of `agents` names `leader`'s RPC
 /// address as the leader.
 async fn all_follow(agents: &[Agent], leader: SocketAddr) {
