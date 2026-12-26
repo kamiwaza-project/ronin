@@ -4,6 +4,17 @@
 
 **Status:** done 2026-12-26. It follows R2d (`2026-12-24-raft-liveness.md`). Three tasks were added while it ran: Task 6 (a Raft snapshot keeps the autopilot configuration), Task 7 (kiyome-crates v0.14.0, and a filter costs no leader its lead) and Task 8 (tests that failed now and then). They ran before Task 5, the last one. R2f, a later plan, takes what R2d listed for R2e and this plan does not, and what this plan leaves open. Each point was checked against the code on 2026-12-26.
 
+Can stop a server (final review):
+- a damaged archive counts as held, since only its name and size are looked at: rename away a file that fails when it is staged or applied, so that it is pulled again;
+- an upload or a pull can fill the disk that `raft.db` is on, a pull again every 5 s: compare the free space first; a full disk has no test;
+- a panic of the Raft core does not halt the log: the agent goes on without Raft.
+
+Restores and bootstrap (final review):
+- a founder whose start openraft refuses, since a leader reached it in that moment, keeps the ID of a group that does not exist (`gossip.md`, Agreement);
+- a member that vanishes during `Ronin.Stage` is not asked again for up to 11 minutes (`STAGE_TIMEOUT`), longer than the restore waits for its majority (`SPREAD_WAIT`);
+- a restore that waits for the `restoring` turn, already answered as an unknown outcome, can still be proposed much later, once the majority is back;
+- the texts of `LEFT_OUT` (`crates/ronin/src/warnings.rs`) are those of openraft 0.9.26: check them at each update of openraft.
+
 Large entries and transfers:
 - one entry that the link does not carry within 300 ms never arrives: 16 MiB need about 500 Mbit/s (a backlog of small entries does arrive since v0.13.0, which sends less at once after a timeout);
 - an entry over 64 MiB in a log from before R2d's limit never reaches another server, and a group of several can stop; 17 to 64 MiB are not tried;
@@ -34,7 +45,6 @@ Scheduler and leader work:
 
 Answers and messages:
 - from R1: a write whose entry a snapshot install covers is answered like one without a leader, although it may be applied; and the number of a writer that goes away stays in memory until its entry is applied or such an install clears it;
-- the reason of a halt by an entry that does not decode can quote a string of that entry, which can be a variable's value; a snapshot's error does not since Task 5;
 - openraft's line about a voter that lost its log (`follower log is reverted`) does not name the voter;
 - an empty body is refused only after the 5 s wait without a leader; 2.0.7 refuses it first;
 - to record first: `POST /v1/var/:path` (405 here, 400 in 2.0.7), `GET /v1/var/a//b` without a leader, 2.0.7's limit for a request body (2 MB here, axum's default), and more of Go's JSON syntax errors.
@@ -44,6 +54,7 @@ Next kiyome-crates release (v0.15.0, once it is tagged):
 - `gojson::decode_limited` is there since v0.14.0 and not used.
 
 Tests:
+- two restores at once through two servers; a restore while a Raft snapshot is built;
 - the replication tests of `ronin-server` still free a port and bind it again (the agent's own tests do not since Task 8);
 - a blocking query with exactly the index of a restore; the factor of the cap of `?pretty`; a request that panics, through the whole course of a restore; a nextest group for the two tests with a slow filter.
 
