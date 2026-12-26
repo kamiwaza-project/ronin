@@ -598,6 +598,42 @@ async fn a_server_gone_from_gossip_shows_its_raft_id() {
     log.shutdown().await;
 }
 
+// req: FSM-2, SEC-004 (raft restore, final review: an entry that does not
+// decode halts the log, and neither the reason nor an answer quotes it)
+#[tokio::test]
+async fn a_halt_quotes_no_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = node_log(dir.path(), 1).await;
+    let write = ronin_server::commit::Write::SetVariable {
+        namespace: "default".into(),
+        path: "p".into(),
+        items: std::collections::BTreeMap::from([("k".to_owned(), "hunter2".to_owned())]).into(),
+        cas: None,
+        op: ronin_server::variables::VarOp::Set { lock: None },
+    };
+    let mut entry = ronin_server::raft::encode(&write, 0, None).unwrap();
+    // The value where its map belongs: without that map's head and its key.
+    let map = entry.payload.windows(3).position(|w| w == b"\x81\xa1k");
+    let map = map.expect("the items");
+    entry.payload.drain(map..map + 3);
+    log.raft().client_write(entry).await.unwrap();
+    let halted = log.halted();
+    let reason = tokio::time::timeout(Duration::from_secs(5), halted).await;
+    let api = ronin_http::Api {
+        log: log.clone(),
+        ..api()
+    };
+    let r = common::send_raw(api, "PUT", "/v1/namespace/n", br#"{"Name":"n"}"#).await;
+    assert_eq!(r.status(), 500);
+    let answer = text(r).await;
+    assert_eq!(answer, format!("the log halted: {}", reason.unwrap()));
+    assert!(
+        answer.ends_with(": invalid type: string, expected a map"),
+        "{answer}"
+    );
+    log.shutdown().await;
+}
+
 /// What a [`Control`] answers a transfer with.
 #[derive(Debug, Clone)]
 enum Outcome {

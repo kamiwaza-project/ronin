@@ -257,7 +257,7 @@ fn malformed_input_fails_and_leaves_the_store_unchanged() {
         rec(&mut bin, 0, &value);
         assert_eq!(
             store.restore(9, &bin).unwrap_err().to_string(),
-            "snapshot record 0 (type 0) at byte 1: invalid type: a string, expected struct Node"
+            "snapshot record 0 (type 0) at byte 1: invalid type: string, expected struct Node"
         );
     }
 
@@ -278,6 +278,45 @@ fn malformed_input_fails_and_leaves_the_store_unchanged() {
     let s = store.snapshot();
     assert_eq!(s.index(), 5);
     assert!(s.node("keep").is_some());
+}
+
+// req: SEC-004 (raft restore, final review: an error that is reported quotes
+// nothing of what it could not decode, and still names our own fields)
+#[test]
+fn an_error_without_content_quotes_no_input() {
+    for (text, want) in [
+        (
+            "invalid type: integer `4711`, expected a string",
+            "invalid type: integer, expected a string",
+        ),
+        (
+            "invalid value: character `\"`, expected a map",
+            "invalid value: character, expected a map",
+        ),
+        (
+            "unknown variant `hunter2`, expected `Set` or `Delete`",
+            "unknown variant, expected `Set` or `Delete`",
+        ),
+        (
+            "unknown field `a`, expected hunter2`, expected one of `ID`, `TTL`",
+            "unknown field, expected one of `ID`, `TTL`",
+        ),
+        (
+            r#"invalid duration "a, expected hunter2""#,
+            "invalid duration",
+        ),
+        ("missing field `ID`", "missing field `ID`"),
+        ("duplicate field `ID`", "duplicate field `ID`"),
+        (
+            "invalid length 3, expected 2 elements",
+            "invalid length 3, expected 2 elements",
+        ),
+    ] {
+        let e = ronin_state::without_content(kiyome_codec::Error::Message(text.into()));
+        assert_eq!(e.to_string(), want);
+    }
+    let e = ronin_state::without_content(kiyome_codec::Error::Truncated);
+    assert!(matches!(e, kiyome_codec::Error::Truncated));
 }
 
 // req: SNAP-001

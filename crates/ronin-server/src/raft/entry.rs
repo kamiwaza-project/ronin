@@ -111,9 +111,9 @@ pub enum DecodeError {
     /// A kind this server does not know, without `ignore_unknown`.
     #[error("unknown log entry kind {0}")]
     UnknownKind(u8),
-    /// A payload that is no write.
+    /// A payload that is no write; the text quotes none of it.
     #[error("decoding a log entry: {0}")]
-    Codec(#[from] kiyome_codec::Error),
+    Codec(#[source] kiyome_codec::Error),
     /// A payload of another kind than the entry names.
     #[error("log entry of kind {entry} holds a write of kind {payload}")]
     KindMismatch {
@@ -122,6 +122,12 @@ pub enum DecodeError {
         /// The payload's kind.
         payload: u8,
     },
+}
+
+impl From<kiyome_codec::Error> for DecodeError {
+    fn from(e: kiyome_codec::Error) -> Self {
+        Self::Codec(ronin_state::without_content(e))
+    }
 }
 
 /// Defines [`Write::kind`] and `KINDS` from one table, so the two

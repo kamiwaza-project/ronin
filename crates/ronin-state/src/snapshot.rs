@@ -248,7 +248,7 @@ impl Iterator for Records<'_> {
                     record: self.record,
                     kind,
                     offset: self.offset,
-                    source: without_string(source),
+                    source: without_content(source),
                 });
                 // Stop after the first error.
                 self.offset = self.input.len();
@@ -260,16 +260,28 @@ impl Iterator for Records<'_> {
     }
 }
 
-/// `e` without the string that serde found where it expected something else, and
-/// quotes: it may be a variable's value, and the text is reported.
-fn without_string(e: kiyome_codec::Error) -> kiyome_codec::Error {
-    if let kiyome_codec::Error::Message(text) = &e
-        && let Some((what, found)) = text.split_once("string \"")
-    {
-        let expected = found.rsplit_once("\", ").map_or("", |(_, e)| e);
-        return kiyome_codec::Error::Message(format!("{what}a string, {expected}"));
+/// `e` without what it quotes of the input, by serde or by a field's own check:
+/// it may be a variable's value, and the text is reported.
+#[must_use]
+pub fn without_content(e: kiyome_codec::Error) -> kiyome_codec::Error {
+    let kiyome_codec::Error::Message(text) = &e else {
+        return e;
+    };
+    // These quote the name of a field of ours.
+    let ours = ["missing field ", "duplicate field "];
+    if ours.iter().any(|lead| text.starts_with(lead)) {
+        return e;
     }
-    e
+    let Some((what, found)) = text.split_once(['"', '`']) else {
+        return e;
+    };
+    // What serde expected is ours too. A check of our own says nothing after
+    // its quote.
+    let expected = found
+        .rsplit_once(", expected ")
+        .filter(|_| !found.ends_with('"'))
+        .map_or(String::new(), |(_, e)| format!(", expected {e}"));
+    kiyome_codec::Error::Message(format!("{}{expected}", what.trim_end()))
 }
 
 /// [`SnapshotError::Budget`] for a budget error, else `other(e)`.
