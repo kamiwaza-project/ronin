@@ -40,9 +40,12 @@ use sha2::Digest as _;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 
+#[path = "support/own_process.rs"]
+mod own_process;
 #[path = "support/whole.rs"]
 mod whole;
 
+use own_process::stderr_of;
 use whole::{Whole, autopilot_write, variable_write, whole};
 
 /// This server's Raft node ID.
@@ -1186,9 +1189,21 @@ fn dir_files(dir: &Path) -> Vec<String> {
     files
 }
 
-// req: RFT-003 (an unreadable newest pair falls back to the older one)
+// req: RFT-003 (an unreadable newest pair falls back to the older one, and
+// stderr says so, also when the pair stays one)
 #[tokio::test]
 async fn open_falls_back_to_the_older_pair() {
+    if let Some(shown) = stderr_of("open_falls_back_to_the_older_pair") {
+        let lines: Vec<&str> = shown.lines().filter(|l| l.contains("raft: ")).collect();
+        assert_eq!(lines.len(), 2, "{shown}");
+        let why = "snapshot directory: Is a directory (os error 21)";
+        let want = format!(
+            "raft: snapshot {:020}.snap does not read: {why}; using {:020}.snap",
+            2, 1
+        );
+        assert_eq!(lines[1], want);
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(dir.path());
     f.machine
@@ -1243,10 +1258,21 @@ async fn open_falls_back_to_the_older_pair() {
 }
 
 // req: RFT-003 (a newer pair that does not read is kept, its `.json` renamed
-// to `.json.unreadable`: it may be the last copy of what it holds. openraft is
-// served the older pair, and no later snapshot takes its number)
+// to `.json.unreadable`: it may be the last copy of what it holds. stderr says
+// so once, not at the next opens. openraft is served the older pair, and no
+// later snapshot takes its number)
 #[tokio::test]
 async fn an_unreadable_newer_pair_is_kept() {
+    if let Some(shown) = stderr_of("an_unreadable_newer_pair_is_kept") {
+        let lines: Vec<&str> = shown.lines().filter(|l| l.contains("raft: ")).collect();
+        let why = "snapshot archive: gzip: unexpected end of file";
+        let want = format!(
+            "raft: snapshot {:020}.snap does not read: {why}; using {:020}.snap",
+            2, 1
+        );
+        assert_eq!(lines, [want], "{shown}");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(dir.path());
     let mut metas = Vec::new();

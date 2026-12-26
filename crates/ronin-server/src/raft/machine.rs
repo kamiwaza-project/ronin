@@ -46,7 +46,8 @@
 //!   removes leftovers of an interrupted write, and loads the newest pair
 //!   that reads, falling back to the older one. A newer pair that does not
 //!   read is no pair any more, but stays until the operator deletes it: its
-//!   `.json` becomes `<n>.json.unreadable`.
+//!   `.json` becomes `<n>.json.unreadable`. stderr names each pair that was
+//!   passed over.
 
 // openraft's storage traits are async; the state store is synchronous.
 #![allow(clippy::unused_async_trait_impl)]
@@ -75,7 +76,7 @@ use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 use tokio::sync::{oneshot, watch};
 
 use super::entry::{ArchiveId, DecodeError, Entry, GROUP_KIND, RESTORE_KIND, decode};
-use super::log::GroupFile;
+use super::log::{GroupFile, stderr};
 use super::restores::Archives;
 use crate::commit::{self, Applied};
 use crate::events::{self, EventBroker};
@@ -367,6 +368,7 @@ impl Machine {
             archives: None,
         };
         let mut loaded = Ok(());
+        let mut used = 0;
         let mut unread = Vec::new();
         for &n in pairs.iter().rev() {
             let pair = read_pair(&lock(&machine.files), n);
@@ -375,17 +377,25 @@ impl Machine {
             loaded = pair
                 .and_then(|(meta, data)| machine.install(&meta, &data, Limits::DEFAULT).map(drop));
             match &loaded {
-                Ok(()) => break,
-                // A failing read may pass: that pair stays.
-                Err(MachineError::Io(_)) => {}
-                Err(_) => unread.push(n),
+                Ok(()) => {
+                    used = n;
+                    break;
+                }
+                Err(e) => unread.push((n, e.to_string(), matches!(e, MachineError::Io(_)))),
             }
         }
         loaded?;
         // The newer pairs that do not read are renamed, so openraft is served
         // the loaded one. One that keeps its name is tried again at the next
         // open.
-        for n in unread {
+        for (n, why, may_pass) in unread {
+            stderr(&format!(
+                "raft: snapshot {n:020}.snap does not read: {why}; using {used:020}.snap"
+            ));
+            // A failing read may pass: that pair stays.
+            if may_pass {
+                continue;
+            }
             let dir = lock(&machine.files);
             let _ = fs::rename(path(&dir, n, "json"), path(&dir, n, UNREADABLE));
         }

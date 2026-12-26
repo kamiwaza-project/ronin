@@ -248,7 +248,7 @@ impl Iterator for Records<'_> {
                     record: self.record,
                     kind,
                     offset: self.offset,
-                    source,
+                    source: without_string(source),
                 });
                 // Stop after the first error.
                 self.offset = self.input.len();
@@ -258,6 +258,18 @@ impl Iterator for Records<'_> {
         self.record += 1;
         Some(item)
     }
+}
+
+/// `e` without the string that serde found where it expected something else, and
+/// quotes: it may be a variable's value, and the text is reported.
+fn without_string(e: kiyome_codec::Error) -> kiyome_codec::Error {
+    if let kiyome_codec::Error::Message(text) = &e
+        && let Some((what, found)) = text.split_once("string \"")
+    {
+        let expected = found.rsplit_once("\", ").map_or("", |(_, e)| e);
+        return kiyome_codec::Error::Message(format!("{what}a string, {expected}"));
+    }
+    e
 }
 
 /// [`SnapshotError::Budget`] for a budget error, else `other(e)`.

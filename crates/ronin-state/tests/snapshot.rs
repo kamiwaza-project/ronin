@@ -251,6 +251,15 @@ fn malformed_input_fails_and_leaves_the_store_unchanged() {
         } => assert_eq!((record, kind, offset), (1, 0, bad_at)),
         e => panic!("{e}"),
     }
+    // The text is reported: it may not hold what may be a variable's value.
+    for value in ["hunter2", "a\", expected hunter2"] {
+        let mut bin = vec![0x80];
+        rec(&mut bin, 0, &value);
+        assert_eq!(
+            store.restore(9, &bin).unwrap_err().to_string(),
+            "snapshot record 0 (type 0) at byte 1: invalid type: a string, expected struct Node"
+        );
+    }
 
     // A truncated record of an unmodelled type.
     let mut bin = vec![0x80];

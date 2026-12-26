@@ -26,6 +26,8 @@ use uuid::Uuid;
 
 #[path = "support/cluster.rs"]
 mod agents;
+#[path = "../../ronin-server/tests/support/own_process.rs"]
+mod own_process;
 #[path = "support/pool.rs"]
 mod pool;
 mod support;
@@ -35,6 +37,7 @@ use agents::{
     gossip_status, has_job, header, json_at, peer_rows, polled, quick, register, register_body,
     remove_peer, request, request_with, status, stop_all, three, uuid_of, uuids, view, voters,
 };
+use own_process::stderr_of;
 use pool::{env, raw_pool, rng, tags};
 use support::{once_closed, own_ports};
 
@@ -1501,23 +1504,6 @@ fn a_slow_filter_costs_no_election() {
 }
 
 // --- The warnings of the Raft library ---
-
-/// What `test` writes to stderr in a process of its own, where only its agents
-/// show warnings; `None` in that process, which is to run the test.
-fn stderr_of(test: &str) -> Option<String> {
-    let own = "RONIN_TEST_IN_ITS_OWN_PROCESS";
-    if std::env::var_os(own).is_some() {
-        return None;
-    }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([test, "--exact", "--nocapture"])
-        .env(own, "1")
-        .output()
-        .unwrap();
-    let shown = String::from_utf8(out.stderr).unwrap();
-    assert!(out.status.success(), "{shown}");
-    Some(shown)
-}
 
 /// Between the lines of the agents on stderr: from here on they stop.
 const STOPPING: &str = "the test stops the servers";
