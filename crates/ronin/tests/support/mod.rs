@@ -13,14 +13,25 @@ use ronin::agent::Ports;
 /// Free ports for an agent that may come back at them. They lie below those
 /// that the system hands out: while the agent is down, another test's socket
 /// would get one of these and could keep it for longer than a restart tries.
+/// No other test gets them before this process ends: its agent, of the same
+/// name as one that crashed there, would answer for that one in gossip.
 #[allow(dead_code)] // not used by every binary that takes this module
 pub fn own_ports() -> Ports {
     loop {
         let at = RandomState::new().hash_one(()) % 5_000;
-        let rpc = 10_000 + 2 * u16::try_from(at).unwrap_or_default();
+        let pair = u16::try_from(at).unwrap_or_default();
+        let bind = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+        // Nothing dials this one: who holds it has the pair.
+        let Ok(held) = bind(20_000 + pair) else {
+            continue;
+        };
+        let rpc = 10_000 + 2 * pair;
         let serf = rpc + 1;
-        let free = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
-        if free(rpc) && free(serf) && UdpSocket::bind((Ipv4Addr::LOCALHOST, serf)).is_ok() {
+        if bind(rpc).is_ok()
+            && bind(serf).is_ok()
+            && UdpSocket::bind((Ipv4Addr::LOCALHOST, serf)).is_ok()
+        {
+            std::mem::forget(held);
             return Ports { http: 0, rpc, serf };
         }
     }
