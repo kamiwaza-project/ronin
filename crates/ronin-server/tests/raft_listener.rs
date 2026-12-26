@@ -955,6 +955,28 @@ async fn a_founder_that_gives_up_is_free_again() {
     s.log.allow_bootstrap(9).unwrap();
 }
 
+// req: RFT-004 (a bootstrap that openraft refuses is tried again with the same
+// ID; until then the server agrees to no other. One that stops starts none)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_bootstrap_is_tried_again() {
+    let dirs = dirs();
+    let s = Server::start(2, dirs[0].path(), default_policy()).await;
+    let of = |node| BTreeMap::from([(node, BasicNode::new(&s.addr))]);
+    let without_it = s.log.found().unwrap().initialize(of(9)).await;
+    without_it.unwrap_err();
+    assert!(!s.raft().is_initialized().await.unwrap());
+    let id = s.log.group().get().expect("its ID stays");
+    s.log.allow_bootstrap(9).unwrap_err();
+    s.log.found().unwrap().initialize(of(2)).await.unwrap();
+    assert_eq!(s.log.group().get(), Some(id));
+
+    let stopped = Server::start(2, dirs[1].path(), default_policy()).await;
+    stopped.stop().await;
+    let founding = stopped.log.found().unwrap();
+    founding.initialize(of(2)).await.unwrap_err();
+    assert_eq!(stopped.log.group().get(), None);
+}
+
 // --- Archives of restores (raft restore plan Q5, Q6) ---
 
 /// The position of each server's Raft: its term, the leader it knows and its
