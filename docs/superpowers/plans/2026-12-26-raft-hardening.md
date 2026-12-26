@@ -1,0 +1,121 @@
+# Raft hardening (R2f) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Status:** planned 2026-12-26. It follows R2e (`2026-12-25-raft-restore.md`).
+
+**Goal:** no failure left open by R2e's final review stops a server without a word, fills the disk of its Raft log, or keeps a restore or a bootstrap hanging.
+
+**Architecture:** no new mechanism. Five defects are fixed where they are: the watcher of Raft's metrics, the archive store, the restore's course on the leader, and the founder's group ID. What is left of the R2d and R2e lists stays there, documented; it blocks nothing in Phase 1.
+
+**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.14.0, rustix 1.1 (`fs`, new direct dependency, already in `Cargo.lock`).
+
+**Spec:** `docs/spec/05-server.md` RFT-002, RFT-004, FSM-2; `docs/spec/04-compatibility.md` SNAP-001; `docs/spec/08-testing.md` §6 (disk-full); `docs/protocol/rpc.md`, `gossip.md`, `http-api.md`.
+
+## Global Constraints
+
+The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for word: clean room, production network, no mixed Raft groups, RFT-001, cancel-safety, privacy, gates before each commit, traceability, commits, disk. Read that section first. Added since:
+- every commit is signed off (`git commit -s`), without attribution lines;
+- a new meaning of a log entry is a new kind (`raft/entry.rs`); this plan adds none;
+- the wire messages of `Ronin.*` do not change.
+
+## Scope
+
+**In:** the first two groups of R2e's list ("Can stop a server", "Restores and bootstrap"), start errors without a way out, reads of archive files on a runtime thread, and the tests for two restores at once and a restore during a Raft snapshot.
+
+**Out, and why:**
+- *v0.15.0 of kiyome-crates:* adopted in an own commit once unsu tagged it.
+- *Everything else on R2e's list:* known limits, each documented. None loses an acknowledged write or stops a server that runs within its limits. Phase 5 (chaos, performance) takes them up, or an earlier need does.
+- *After this plan:* the HCL2 jobspec (JS-001, JS-002, JS-005), the largest part of Phase 1's scope still missing.
+
+## Decisions (provisional)
+
+- **Q1. A Raft that ends with a panic.** openraft sets `running_state` to an error before it ends, for a shutdown and for a failure. After a panic it does not: the metrics channel closes while `running_state` is still `Ok`. So `Ok` at the end of the channel means a panic, and the log halts with `raft: panicked`. The agent then stops as it does for every halt.
+- **Q2. A damaged archive.** `has` keeps looking at name and size only: it runs for every `AppendEntries` that carries a restore entry, and hashing an archive takes seconds. Instead, whoever reads a file and finds that it is not its archive renames it to `<hash>.damaged`. From then on `has` says no, and the gate, `Ronin.Stage` and `commit_restore` pull it again. The machine still halts at the apply (FSM-2), and its message says what to do.
+  - Only a wrong hash, a wrong size or an archive that does not decode counts as damage. An I/O error does not: the file may be good.
+  - A start deletes `.damaged` files under the same rule as unnamed archives, never earlier.
+- **Q3. The disk.** While an archive arrives, by upload or by pull, the store looks at the free space of `restores/` before the first byte and after every 16 MiB, and stops once less than `DISK_RESERVE = 512 MiB` is free (provisional). A pull knows its size and is refused before the first byte if it cannot fit.
+  - The text of the error: `not enough disk space in <dir>: <n> MiB free, 512 MiB must stay free`.
+  - A failed look at the free space refuses nothing: the write itself then says what is wrong.
+- **Q4. A member that vanishes while it is staged.** `Ronin.Stage` keeps its message, but the member answers after at most `STAGE_TURN = 10 s` (`still taking the archive`), and the leader waits at most 20 s (`STAGE_TIMEOUT`, before: 11 min). The pull goes on without its caller, so the leader's next request joins it. `spread` and the reconcile ask again already.
+- **Q5. A restore that was answered.** Once `commit_one` has answered `leadership lost while committing log`, a restore still waiting for the `restoring` turn is not proposed any more. The answer stays the unknown outcome, since the proposal may be on its way in that moment.
+- **Q6. A founder whose start openraft refuses** (`InitializeError::NotAllowed`) forgets the group ID it made: from memory and from `raft-group`. `Group` gets `clear` for it. Any other error keeps the ID, since the membership may be stored.
+
+## Review Focus
+
+- A graceful stop must not be taken for a panic: no halt line at `SIGTERM`, also while a write waits. (Task 1)
+- An archive that is damaged on the leader itself, which no other server can send it: the restore must fail with a clear error, not wait 10 minutes. (Task 2)
+- A disk that fills up during an upload leaves no temporary file, and the server goes on serving writes. (Task 2)
+- A slow member that needs several turns of `Ronin.Stage` must not be pulled from twice at once, and its decoded state must not be thrown away between two turns. (Task 3)
+- Another server's group must be able to take in the founder that was refused, without a restart. (Task 4)
+
+---
+
+### Task 1: A Raft that ends stops the agent
+
+**Files:**
+- Modify: `crates/ronin-server/src/raft/log.rs` (`follow_leadership`), `crates/ronin-server/src/raft/machine.rs` (`build_snapshot`, `get_current_snapshot`)
+- Test: the unit tests of both files
+
+**Interfaces:**
+- Produces: `RaftLog::halted` completes with `raft: panicked` after a panic of the Raft core.
+
+- [ ] **Step 1: Failing test** `a_raft_that_panics_halts_the_log` in `log.rs`: call `follow_leadership` with a `watch::Receiver<RaftMetrics<_, _>>` whose sender is dropped while `running_state` is `Ok(())`; assert `*log_halt.borrow() == Some("raft: panicked".into())` and that `lead` is `None`. Beside it `a_raft_that_was_shut_down_halts_nothing`: `running_state` is `Err(Fatal::Stopped)`, then `log_halt` stays `None`.
+- [ ] **Step 2:** Run both, the first fails. Implement Q1. Run them again.
+- [ ] **Step 3: Check the claim of Q1** against openraft 0.9.26 (`core/raft_core.rs`, `main`), and that `RaftLog::shutdown` never drops the core another way. Say in the report what you read.
+- [ ] **Step 4:** Read the files in `get_current_snapshot`, and in `build_snapshot` on a halted machine, inside `blocking(…)`, as `persist` is. Test: the existing tests of both paths stay green on a runtime of several threads.
+- [ ] **Step 5:** `docs/protocol/rpc.md` or `http-api.md`, wherever halts are described: a panic is one too. Gates, 5 runs of the Raft tests, commit.
+
+### Task 2: Damaged archives and a full disk
+
+**Files:**
+- Modify: `crates/ronin-server/src/raft/restores.rs`, `crates/ronin-server/src/raft/machine.rs` (`restored`), `crates/ronin-server/src/raft/log.rs` (`commit_restore`, `way_out`), `Cargo.toml` and `crates/ronin-server/Cargo.toml` (rustix with `fs`), `docs/spec/09-dependencies.md`
+- Test: `restores.rs`, `crates/ronin-server/tests/raft_replication.rs`
+
+**Interfaces:**
+- Produces: `const DISK_RESERVE: u64 = 512 << 20`; `RestoreError::NoSpace { dir: PathBuf, free: u64 }`. The free space comes from a function the tests can replace, held by `Archives`.
+
+- [ ] **Step 1: Failing tests** in `restores.rs`: `a_damaged_archive_is_set_aside` (hold an archive, change one byte in its file, drop the staged state, `take` fails, `has` is false, `<hash>.damaged` exists, `fetch` of the same archive succeeds and `has` is true again); `an_unreadable_file_is_not_damaged` (an I/O error leaves the name); `damaged_files_go_with_unnamed_archives` (`tidy(false)` keeps them, `tidy(true)` deletes them).
+- [ ] **Step 2: Failing tests** `an_upload_stops_before_the_disk_is_full` (free space falls below the reserve after the first look: `NoSpace`, no file is left) and `a_pull_that_cannot_fit_reads_nothing`.
+- [ ] **Step 3:** Implement Q2 and Q3; run the tests.
+- [ ] **Step 4: Group test** in `raft_replication.rs`, `a_damaged_archive_is_pulled_again`: three servers, damage the file of a follower that holds the archive but not the entry, restore again with the same archive, and compare the three states.
+- [ ] **Step 5: Review Focus, damaged on the leader:** the upload path always writes the file anew; `commit_restore` with `from` = a follower pulls it from there. With `from` = the leader's own address, it must fail at once. Test it.
+- [ ] **Step 6:** An error answer for `NoSpace` in `http-api.md` (500, text of Q3, marked as ronin's own) and in `rpc.md` §1. Gates including `deny` and `machete`, commit.
+
+### Task 3: A restore ends in time
+
+**Files:**
+- Modify: `crates/ronin-server/src/raft/log.rs` (`STAGE_TIMEOUT`, `commit_one`), `crates/ronin/src/rpc.rs` (`METHOD_STAGE`)
+- Test: `log.rs`, `crates/ronin-server/tests/raft_replication.rs`, `crates/ronin/tests/cluster_ops.rs`
+
+**Interfaces:**
+- Consumes: `Pulls::pull`, which goes on without its caller.
+- Produces: `RaftLog::pull_turn(&self, id: ArchiveId, from: &str) -> Result<(), String>`, which answers `still taking the archive` after `pub const STAGE_TURN: Duration = Duration::from_secs(10)`; `STAGE_TIMEOUT = 20 s`.
+
+- [ ] **Step 1: Failing test** `a_stage_answers_within_its_turn`: with a server that sends an archive's parts slower than `STAGE_TURN` (paused tokio time or a stub listener), the first call answers `still taking the archive`, a later one `Ok`, and the sender saw each offset once.
+- [ ] **Step 2: Failing test** `a_member_that_vanishes_is_asked_again`: a member whose listener accepts and never answers, then comes back at the same address; `spread` gets its answer within 25 s, not 11 min (paused time).
+- [ ] **Step 3: Failing test** `a_restore_that_was_answered_is_not_proposed`: hold the `restoring` turn, begin a restore, take the majority away until it answers `MajorityLost`, bring the majority back, free the turn: the state's index stays, and no entry of kind 39 is in the log.
+- [ ] **Step 4:** Implement Q4 and Q5; run the tests.
+- [ ] **Step 5: Tests for what R2e left untested:** `two_restores_through_two_servers` (different archives, at once: both answer, the three states are equal and are one of the two archives) and `a_restore_while_a_raft_snapshot_is_built` (`snapshot_threshold` small, writes running: the states are equal, also after a restart of each server).
+- [ ] **Step 6:** `rpc.md` §1 (`Ronin.Stage`: turns and times). Gates, 5 runs of the Raft and cluster tests, commit.
+
+### Task 4: A founder that was refused, and starts that say what to do
+
+**Files:**
+- Modify: `crates/ronin-rpc/src/lib.rs` (`Group`), `crates/ronin-server/src/raft/log.rs` (`GroupFile`, `Founding::initialize`, `unpaired`, `OpenError`), `docs/protocol/gossip.md` (Agreement; Lost Raft state)
+- Test: `log.rs`, `crates/ronin-rpc/src/lib.rs`, `crates/ronin/tests/cluster_groups.rs`
+
+**Interfaces:**
+- Produces: `Group::clear(&self)`, called only by `GroupFile::forget(&self) -> io::Result<()>`, under the lock every setter holds.
+
+- [ ] **Step 1: Failing test** `a_refused_founder_forgets_its_group`: name the group, store a vote of another server in the Raft, `initialize` fails; `group().get()` is `None`, `raft-group` is gone, and `join` takes another ID.
+- [ ] **Step 2:** Implement Q6. A `raft-group` that cannot be deleted is told on stderr with its path. The other errors of `initialize` keep the ID: test one.
+- [ ] **Step 3: Group test** in `cluster_groups.rs`, `a_refused_founder_joins_the_group_that_reached_it`: no restart, no deletion by hand.
+- [ ] **Step 4: Failing test** `a_start_without_a_covering_snapshot_says_what_to_do`: `StartError::NoSnapshot` carries `way_out(server, "snapshot")`, as `Purged` does. For a store that cannot be read (`StoreError`), the message names `raft.db` and the same way out.
+- [ ] **Step 5:** `gossip.md`: the third point of "What this does not cover" goes; the list of refused starts gets the two new ones. Gates, 5 runs of the gossip and cluster tests, commit.
+
+## Done when
+
+- The four tasks are reviewed, and the final review is clean.
+- `docs/superpowers/plans/2026-12-25-raft-restore.md` names in its Status line what this plan took off its list, and the reads on a runtime thread.
+- The exit criteria of Phase 1 (`docs/spec/11-roadmap.md`) are checked one by one with their evidence, and this plan's Status line says which ones hold and what is missing.
