@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
-use tracing::{Event, Level, Metadata, Subscriber, span};
+use tracing::{Event, Metadata, Subscriber, span};
 
 /// How long a line is not shown again (provisional): openraft repeats those
 /// about a server that is down twice a second.
@@ -77,11 +77,10 @@ impl Warnings {
 impl Subscriber for Warnings {
     fn enabled(&self, of: &Metadata<'_>) -> bool {
         let raft = ["openraft", "kiyome_raft"];
-        of.is_event()
-            && *of.level() <= Level::WARN
-            && raft.iter().any(|lib| of.target().starts_with(lib))
+        raft.iter().any(|lib| of.target().starts_with(lib))
     }
 
+    // Nothing below this level gets as far as `enabled`.
     fn max_level_hint(&self) -> Option<LevelFilter> {
         Some(LevelFilter::WARN)
     }
@@ -96,7 +95,7 @@ impl Subscriber for Warnings {
         }
     }
 
-    // No span is enabled.
+    // A span shows nothing.
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)
     }
@@ -120,7 +119,9 @@ impl Visit for Line {
 
 #[cfg(test)]
 mod tests {
-    use tracing::{event_enabled, span_enabled};
+    use std::sync::Arc;
+
+    use tracing::{Level, event, event_enabled, field, warn_span};
 
     use super::*;
 
@@ -133,8 +134,22 @@ mod tests {
             assert!(event_enabled!(target: "kiyome_raft::network", Level::WARN));
             assert!(!event_enabled!(target: "openraft::core", Level::INFO));
             assert!(!event_enabled!(target: "h2::proto", Level::ERROR));
-            assert!(!span_enabled!(target: "openraft::core", Level::ERROR));
         });
+    }
+
+    // req: RFT-002 (raft restore Task 5: a warning within a span of the Raft
+    // library is shown on one line, the span is not)
+    #[test]
+    fn only_the_warning_in_a_span_is_shown() {
+        let warnings = Arc::new(Warnings::default());
+        tracing::subscriber::with_default(warnings.clone(), || {
+            let span = warn_span!(target: "openraft::core", "span", id = field::Empty);
+            span.record("id", 1);
+            span.follows_from(&span);
+            span.in_scope(|| event!(target: "openraft::core", Level::WARN, node = 2, "a\nb"));
+        });
+        let shown = warnings.shown.lock().unwrap();
+        assert_eq!(shown.keys().collect::<Vec<_>>(), ["raft: a b node=2"]);
     }
 
     // req: RFT-002 (raft restore Task 5: a line is shown at once, and again a

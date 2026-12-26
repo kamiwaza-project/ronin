@@ -602,9 +602,8 @@ impl Founding<'_> {
     /// enough ([`BOOTSTRAP_MARGIN`]), and no other server's Raft reached this
     /// one.
     fn may(&self) -> Result<(), &'static str> {
-        let metrics = self.log.raft.metrics();
-        let m = metrics.borrow();
-        if m.vote != Vote::default() || m.last_log_index.is_some() {
+        // Every request of another server's Raft leaves its vote here.
+        if self.log.raft.metrics().borrow().vote != Vote::default() {
             Err("another Raft group reached this server meanwhile")
         } else if !in_time(self.since.elapsed()) {
             Err("the other servers' agreement is about to end")
