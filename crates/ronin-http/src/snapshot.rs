@@ -36,7 +36,6 @@ use base64::Engine as _;
 use futures_util::StreamExt as _;
 use ronin_fsm::ArchiveStateError;
 use ronin_fsm::archive::{ArchiveError, Configuration, Server, SnapshotMeta};
-use ronin_rpc::ERR_TIMED_OUT;
 use ronin_server::log::LogError;
 use ronin_server::snapshot::RestoreError;
 use sha2::Digest as _;
@@ -66,7 +65,7 @@ pub async fn save(State(api): State<Api>, RawQuery(query): RawQuery) -> Result<R
     {
         let index = tokio::time::timeout(CATCH_UP_WAIT, forwarder.index()).await;
         let index = index
-            .unwrap_or_else(|_| Err(ERR_TIMED_OUT.to_owned()))
+            .unwrap_or_else(|_| Err(ERR_UNCONFIRMED.to_owned()))
             .map_err(ApiError::Refused)?;
         let caught_up = async {
             while api.log.reader().snapshot().index() < index {
@@ -126,6 +125,10 @@ pub async fn save(State(api): State<Api>, RawQuery(query): RawQuery) -> Result<R
 /// state is there (raft restore plan Q9, provisional): longer than a server
 /// takes to install a large restored state.
 pub const CATCH_UP_WAIT: Duration = Duration::from_secs(30);
+
+/// 500: no index within [`CATCH_UP_WAIT`] (provisional). The leader, maybe this
+/// server, is silent or still applies a large restore.
+pub const ERR_UNCONFIRMED: &str = "the leader did not confirm its state within 30 s";
 
 /// 500: this server's state did not get there in time (provisional).
 pub const ERR_BEHIND: &str = "this server is too far behind its leader; save through another \

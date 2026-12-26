@@ -109,7 +109,7 @@ use kiyome_raft::network::{StreamNetworkFactory, frame_len};
 use kiyome_raft::openraft::error::{ClientWriteError, Fatal, InitializeError, RaftError};
 use kiyome_raft::openraft::storage::{RaftLogReader, RaftLogStorage, RaftStateMachine};
 use kiyome_raft::openraft::{
-    BasicNode, Config, ConfigError, LogId, Raft, RaftMetrics, ServerState, SnapshotPolicy,
+    BasicNode, Config, ConfigError, LogId, Raft, RaftMetrics, ServerState, SnapshotPolicy, Vote,
 };
 use kiyome_rpc::{CallError, Pool, TokioNet};
 use ronin_fsm::Limits;
@@ -438,22 +438,19 @@ impl GroupFile {
 
     /// Creates the group's ID if none is known: stored first, so a
     /// bootstrapper that cannot store one starts no group. An ID counts only
-    /// if it is still `in_time` once stored; else none is known or stored, and
-    /// this server may join another group.
-    fn found(&self, in_time: impl Fn() -> bool) -> io::Result<()> {
+    /// if the server still `may` start one once it is stored; else none is
+    /// known or stored, and this server may join another group.
+    fn found(&self, may: impl Fn() -> Result<(), &'static str>) -> io::Result<()> {
         let _unstored = self.lock();
-        let in_time = || {
-            let late = "the other servers' agreement is about to end";
-            let late = || io::Error::new(io::ErrorKind::TimedOut, late);
-            in_time().then_some(()).ok_or_else(late)
-        };
+        let may = || may().map_err(io::Error::other);
         if self.group.get().is_some() {
-            return in_time();
+            return may();
         }
         let id = Uuid::new_v4().into_bytes();
-        if let Err(e) = self.write(&id).and_then(|()| in_time()) {
+        if let Err(e) = self.write(&id).and_then(|()| may()) {
             // One that stays is overwritten by the next ID, or deleted at the
-            // next start.
+            // next start. But if a vote is stored before that start, it reads
+            // as this server's group.
             let _ = std::fs::remove_file(self.dir.join("raft-group"))
                 .and_then(|()| std::fs::File::open(&self.dir)?.sync_all());
             return Err(e);
@@ -583,18 +580,37 @@ impl Founding<'_> {
     ///
     /// # Errors
     /// Why it did not: it is in a group by now, the ID cannot be stored, or
-    /// the others' agreement is about to end ([`BOOTSTRAP_MARGIN`]).
+    /// it [`may`](Self::may) not any more.
     pub async fn initialize(self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
         let raft = &self.log.raft;
         // A leader may have added this server while it asked.
         if raft.is_initialized().await.map_err(|e| e.to_string())? {
             return Err(IN_A_GROUP.into());
         }
-        let in_time = || in_time(self.since.elapsed());
-        let founded = self.log.groups.found(in_time);
-        founded.map_err(|e| format!("creating the Raft group: {e}"))?;
+        self.name_group()?;
         let started = raft.initialize(members).await;
         started.map_err(|e| e.to_string())
+    }
+
+    /// Creates and stores the group's ID, if it still [`may`](Self::may).
+    fn name_group(&self) -> Result<(), String> {
+        let founded = self.log.groups.found(|| self.may());
+        founded.map_err(|e| format!("creating the Raft group: {e}"))
+    }
+
+    /// Whether it may still start its group: the others stay with it for long
+    /// enough ([`BOOTSTRAP_MARGIN`]), and no other server's Raft reached this
+    /// one.
+    fn may(&self) -> Result<(), &'static str> {
+        let metrics = self.log.raft.metrics();
+        let m = metrics.borrow();
+        if m.vote != Vote::default() || m.last_log_index.is_some() {
+            Err("another Raft group reached this server meanwhile")
+        } else if !in_time(self.since.elapsed()) {
+            Err("the other servers' agreement is about to end")
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -822,7 +838,7 @@ impl RaftLog {
         .await
         .map_err(Box::new)?;
         if cfg.bootstrap && !raft.is_initialized().await.map_err(Box::new)? {
-            groups.found(|| true)?;
+            groups.found(|| Ok(()))?;
             let members = BTreeMap::from([(cfg.node, BasicNode::new(&cfg.addr))]);
             raft.initialize(members).await.map_err(Box::new)?;
         }
@@ -1589,9 +1605,13 @@ impl Log for RaftLog {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test-only
 
+    use kiyome_core::{Env, RandomIdGen, SystemClock};
+    use kiyome_raft::openraft::raft::VoteRequest;
     use kiyome_raft::openraft::{Membership, StoredMembership};
+    use kiyome_testkit::SeededRng;
 
     use super::*;
+    use crate::LeaderConfig;
 
     // req: SEC-004 (raft restore Task 6: a refused change is told and stops
     // nothing; procfs refuses it even to root)
@@ -1636,6 +1656,42 @@ mod tests {
     fn a_founder_gives_up_in_time() {
         assert!(in_time(Duration::from_millis(3_999)));
         assert!(!in_time(Duration::from_secs(4)));
+    }
+
+    // req: RFT-004 (another server's Raft can reach a founder between its look
+    // at Raft and the moment its group's ID is stored: it keeps no ID)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_founder_that_another_group_reached_keeps_no_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(SystemClock::new());
+        let env = Env::new(
+            clock.clone(),
+            Arc::new(SeededRng::new(1)),
+            Arc::new(RandomIdGen),
+        );
+        let deps = LogDeps {
+            leader: LeaderHandle::new(Leader::new(LeaderConfig::default(), &env), clock.clone()),
+            clock,
+            ids: Arc::new(RandomIdGen),
+            events: Arc::new(EventBroker::new(1)),
+            limits: Limits::DEFAULT,
+        };
+        let config = RaftLogConfig {
+            data_dir: dir.path().to_path_buf(),
+            node: 2,
+            ..RaftLogConfig::default()
+        };
+        let (log, _leadership) = RaftLog::open(config, deps).await.unwrap();
+        let founding = log.found().unwrap();
+        let vote = Vote::new(1, 9);
+        log.raft.vote(VoteRequest::new(vote, None)).await.unwrap();
+        let published = log.raft.wait(Some(Duration::from_secs(20)));
+        published.metrics(|m| m.vote == vote, "").await.unwrap();
+        let want = "creating the Raft group: another Raft group reached this server meanwhile";
+        assert_eq!(founding.name_group(), Err(want.into()));
+        assert_eq!(log.group().get(), None);
+        assert!(!dir.path().join("server/raft-group").exists());
+        log.shutdown().await;
     }
 
     // req: RFT-002 (raft liveness Q5: an evaluation whose write is too large is
