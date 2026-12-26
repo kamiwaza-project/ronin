@@ -1192,6 +1192,7 @@ impl RaftLog {
     /// Proposes `entry` as this server's own, and waits for its outcome.
     async fn propose(&self, mut entry: Entry) -> Outcome {
         let (seq, mut outcome) = self.waiters.register();
+        let mut halts = self.machine.halts();
         entry.proposer = Some(Proposal {
             node: self.node,
             seq,
@@ -1206,6 +1207,13 @@ impl RaftLog {
             Err(e) = self.raft.client_write(entry) => {
                 self.waiters.take(seq);
                 Err(unwritten(&e))
+            }
+            // A machine that panicked in its apply answers nobody.
+            Ok(reason) = halts.wait_for(Option::is_some) => {
+                self.waiters.take(seq);
+                let halted = LogError::Halted(reason.clone().unwrap_or_default());
+                // It may have answered just before it halted.
+                outcome.try_recv().unwrap_or(Err(halted))
             }
         }
     }
@@ -1503,8 +1511,11 @@ async fn heartbeats(
             return;
         }
         let Some(log) = log.upgrade() else { return };
-        // One that stopped meanwhile leads no more, which ends the wait above.
-        let _ = log.raft.trigger().heartbeat().await;
+        // Fails only once Raft ended. After a panic the metrics go on saying
+        // that it leads.
+        if log.raft.trigger().heartbeat().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -1608,6 +1619,7 @@ mod tests {
 
     use super::*;
     use crate::LeaderConfig;
+    use crate::deployments::DeploymentWrites;
 
     // req: SEC-004 (raft restore Task 6: a refused change is told and stops
     // nothing; procfs refuses it even to root)
@@ -1654,8 +1666,8 @@ mod tests {
         assert!(!in_time(Duration::from_secs(4)));
     }
 
-    /// Raft node 2 on `dir`, in no group.
-    async fn open(dir: &Path) -> Arc<RaftLog> {
+    /// Raft node 2 on `dir`: alone in its group with `bootstrap`, else in none.
+    async fn open(dir: &Path, bootstrap: bool) -> (Arc<RaftLog>, watch::Receiver<Leadership>) {
         let clock = Arc::new(SystemClock::new());
         let env = Env::new(
             clock.clone(),
@@ -1672,9 +1684,10 @@ mod tests {
         let config = RaftLogConfig {
             data_dir: dir.to_path_buf(),
             node: 2,
+            bootstrap,
             ..RaftLogConfig::default()
         };
-        RaftLog::open(config, deps).await.unwrap().0
+        RaftLog::open(config, deps).await.unwrap()
     }
 
     /// The leadership and the halt that [`follow_leadership`] leaves behind
@@ -1712,30 +1725,74 @@ mod tests {
     }
 
     // req: RFT-002 (raft hardening Q1: openraft itself ends its metrics so: a
-    // panic of its core halts the log, a shutdown or a dropped log does not)
+    // panic of its core halts the log and ends the heartbeats, a shutdown, also
+    // while a write waits, or a dropped log does not)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_a_panic_of_openraft_halts_the_log() {
+        let wait = Duration::from_secs(20);
         for (how, want) in [
             ("panic", Some("raft: panicked".to_owned())),
             ("shutdown", None),
             ("drop", None),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let log = open(dir.path()).await;
+            let (log, mut leadership) = open(dir.path(), true).await;
+            let leads = leadership.wait_for(Option::is_some);
+            drop(tokio::time::timeout(wait, leads).await.unwrap().unwrap());
             let mut halt = log.halt.subscribe();
+            let (weak, metrics) = (Arc::downgrade(&log), log.raft.metrics());
+            let beats = || heartbeats(weak.clone(), metrics.clone(), Duration::from_millis(1));
+            let early = tokio::time::timeout(Duration::from_millis(50), beats()).await;
+            assert!(early.is_err(), "it leads");
             match how {
                 "panic" => {
                     log.raft.external_request(|_| panic!("the core of Raft"));
-                    let halted = tokio::time::timeout(Duration::from_secs(20), log.halted());
+                    let halted = tokio::time::timeout(wait, log.halted());
                     assert_eq!(halted.await.ok(), want);
                 }
-                "shutdown" => log.shutdown().await,
+                "shutdown" => {
+                    // Whoever holds the leader keeps the apply waiting.
+                    let (release, held) = std::sync::mpsc::channel::<()>();
+                    let (holds, holding) = std::sync::mpsc::channel();
+                    let leader = log.deps.leader.clone();
+                    let holder = std::thread::spawn(move || {
+                        leader.with(|_| {
+                            holds.send(()).unwrap();
+                            held.recv().unwrap_err();
+                        });
+                    });
+                    holding.recv().unwrap();
+                    let before = log.raft.metrics().borrow().last_log_index;
+                    let write = tokio::spawn({
+                        let log = Arc::clone(&log);
+                        async move {
+                            log.write(Write::Deployments(DeploymentWrites::default()))
+                                .await
+                        }
+                    });
+                    let logged = log.raft.wait(Some(wait));
+                    let logged = logged.metrics(|m| m.last_log_index > before, "the write");
+                    logged.await.unwrap();
+                    assert!(!write.is_finished());
+                    log.shutdown().await;
+                    let answer = write.await.unwrap();
+                    assert!(matches!(answer, Err(LogError::Halted(_))), "{answer:?}");
+                    drop(release);
+                    holder.join().unwrap();
+                    assert_eq!(log.machine.halted(), None);
+                }
                 _ => {}
             }
+            if how != "drop" {
+                let ended = tokio::time::timeout(wait, beats()).await;
+                assert!(ended.is_ok(), "{how}: the heartbeats go on");
+            }
             drop(log);
+            let ended = tokio::time::timeout(wait, beats()).await;
+            assert!(ended.is_ok(), "{how}: the heartbeats outlive the log");
             // Ends once `follow_leadership` has, the last to hold the halt.
             let ended = async { while halt.changed().await.is_ok() {} };
-            let ended = tokio::time::timeout(Duration::from_secs(20), ended).await;
+            let ended = tokio::time::timeout(wait, ended).await;
             assert!(ended.is_ok(), "{how}: the metrics do not end");
             assert_eq!(*halt.borrow(), want, "{how}");
         }
@@ -1746,7 +1803,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_founder_that_another_group_reached_keeps_no_id() {
         let dir = tempfile::tempdir().unwrap();
-        let log = open(dir.path()).await;
+        let (log, _) = open(dir.path(), false).await;
         let founding = log.found().unwrap();
         let vote = Vote::new(1, 9);
         log.raft.vote(VoteRequest::new(vote, None)).await.unwrap();

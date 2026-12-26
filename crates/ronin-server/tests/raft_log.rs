@@ -12,11 +12,12 @@
 use std::io::{Cursor, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use kiyome_core::Supervisor;
+use kiyome_core::{Clock, Env, Sleep, Supervisor};
 use kiyome_raft::log_store::RedbLogStore;
 use kiyome_raft::openraft::storage::{RaftLogReader, RaftLogStorage};
 use kiyome_raft::openraft::{EntryPayload, ServerState, Vote};
@@ -36,7 +37,7 @@ use ronin_server::scheduler::{PlanSink, SchedulerProcessor};
 use ronin_server::snapshot::RestoreError;
 use ronin_server::worker::BoxFuture;
 use ronin_server::{
-    Leader, LeaderHandle, ProcessError, Refused, WorkerConfig, WorkerDeps, WorkerPool,
+    Leader, LeaderConfig, LeaderHandle, ProcessError, Refused, WorkerConfig, WorkerDeps, WorkerPool,
 };
 use ronin_state::Table;
 use ronin_structs::{
@@ -982,6 +983,89 @@ async fn a_storage_error_halts_the_log_with_its_cause() {
         reason.starts_with("raft: ") && reason.contains("snapshot"),
         "{reason}"
     );
+}
+
+/// The clock of a leader: once armed, it panics when asked for the time.
+#[derive(Debug, Default)]
+struct NoTime(AtomicBool);
+
+impl Clock for NoTime {
+    fn now(&self) -> jiff::Timestamp {
+        assert!(!self.0.load(Ordering::SeqCst), "no time");
+        jiff::Timestamp::UNIX_EPOCH
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn sleep(&self, _: Duration) -> Sleep {
+        Box::pin(std::future::pending())
+    }
+}
+
+// req: FSM-2, RFT-002 (raft hardening Q1: openraft goes on after a panic while
+// an entry is applied; the log halts, and the write that waits is answered)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_in_an_apply_halts_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    let leads = s.leadership.wait_for(Option::is_some);
+    drop(tokio::time::timeout(WAIT, leads).await.unwrap().unwrap());
+    let ids = Arc::new(SeqIdGen::default());
+    let clock = Arc::new(NoTime::default());
+    let env = Env::new(clock.clone(), Arc::new(SeededRng::new(9)), ids);
+    let state = s.log.reader().snapshot();
+    s.handle.with(|leader| {
+        *leader = Leader::new(LeaderConfig::default(), &env);
+        leader.establish(&state);
+    });
+    clock.0.store(true, Ordering::SeqCst);
+    // The leader looks at the time once this is committed.
+    let waits = Evaluation {
+        wait_until: ronin_structs::go::GoTime::from_unix(1, 0),
+        ..eval("e1")
+    };
+    let write = s.log.write(Write::Deployments(DeploymentWrites {
+        evals: vec![Arc::new(waits)],
+        ..Default::default()
+    }));
+    let answer = tokio::time::timeout(WAIT, write).await;
+    let reason = "raft: the apply panicked".to_owned();
+    assert_eq!(answer, Ok(Err(LogError::Halted(reason.clone()))));
+    let halted = tokio::time::timeout(WAIT, s.log.halted()).await;
+    assert_eq!(halted, Ok(reason));
+}
+
+// req: FSM-2, SNAP-002 (raft hardening Q1: openraft never hears of a panic
+// while a snapshot is built; the log halts, also after later entries)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_in_a_snapshot_halts_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = single(dir.path()).await;
+    s.log.write(eval_write("e1")).await.unwrap();
+    // The numbers of the snapshots go on above this one, and overflow.
+    for ext in ["snap", "json.unreadable"] {
+        let file = format!("server/snapshots/{}.{ext}", u64::MAX - 1);
+        std::fs::write(dir.path().join(file), b"x").unwrap();
+    }
+    s.reopen().await;
+    let leads = s.leadership.wait_for(Option::is_some);
+    drop(tokio::time::timeout(WAIT, leads).await.unwrap().unwrap());
+    s.raft().trigger().snapshot().await.unwrap();
+    let reason = "raft: the snapshot build panicked".to_owned();
+    let halted = tokio::time::timeout(WAIT, s.log.halted()).await;
+    assert_eq!(halted, Ok(reason.clone()));
+    let skipped = Entry {
+        kind: 250,
+        ignore_unknown: true,
+        now: 0,
+        proposer: None,
+        payload: Vec::new(),
+    };
+    s.raft().client_write(skipped).await.unwrap();
+    let refused = s.log.write(eval_write("e2")).await;
+    assert_eq!(refused, Err(LogError::Halted(reason)));
 }
 
 // --- Restores (raft restore plan Q2 to Q4) ---

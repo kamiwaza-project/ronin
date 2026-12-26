@@ -33,7 +33,9 @@
 //!   openraft stops on a failed build: once, then it hands back that pair. A
 //!   snapshot install brings it back, replacing the whole state with the
 //!   leader's past the entry that halted it; the reason it clears stays
-//!   readable ([`Machine::cleared_halt`]).
+//!   readable ([`Machine::cleared_halt`]). A panic in an apply, or while a
+//!   snapshot is built or installed, halts it for good (raft hardening plan
+//!   Q1): openraft hears of it late or never.
 //! - **Snapshots.** A snapshot is the Nomad archive of
 //!   [`snapshot::save`](crate::snapshot::save) and one record more, with what
 //!   an entry can change and Nomad's records do not hold, so a server that
@@ -295,6 +297,8 @@ struct Inner {
     last_membership: StoredMembership<u64, BasicNode>,
     base: u64,
     halt: Option<String>,
+    /// It halted for a panic, which no install clears.
+    panicked: bool,
     /// The halt the last snapshot install cleared.
     cleared: Option<String>,
     /// The number of the next snapshot pair.
@@ -321,6 +325,23 @@ pub struct Machine {
     group: Option<GroupFile>,
     /// What an applied restore entry names; `None` halts on one.
     pub(super) archives: Option<Archives>,
+}
+
+/// Halts the machine when it is dropped by a panic: `what` panicked. Declared
+/// before any lock is taken, so that its drop finds the machine unlocked.
+struct HaltOnPanic<'a>(&'a Machine, &'static str);
+
+impl Drop for HaltOnPanic<'_> {
+    fn drop(&mut self) {
+        let Self(machine, what) = self;
+        if std::thread::panicking() {
+            let mut inner = lock(&machine.inner);
+            inner.panicked = true;
+            let reason = || format!("raft: {what} panicked");
+            inner.halt.get_or_insert_with(reason);
+            machine.publish_halt(&inner);
+        }
+    }
 }
 
 impl Machine {
@@ -353,6 +374,7 @@ impl Machine {
                 last_membership: StoredMembership::default(),
                 base: 0,
                 halt: None,
+                panicked: false,
                 cleared: None,
                 next_snapshot: 0,
             })),
@@ -544,8 +566,11 @@ impl Machine {
             }
             EntryPayload::Normal(e) => {
                 let outcome = match restored {
-                    Some(r) => Some(self.apply_restore(inner, log_id.index, r)),
-                    None => self.apply_write(inner, log_id.index, &e),
+                    // A build can have panicked while it was decoded.
+                    Some(r) if inner.halt.is_none() => {
+                        Some(self.apply_restore(inner, log_id.index, r))
+                    }
+                    _ => self.apply_write(inner, log_id.index, &e),
                 };
                 Some((e.proposer, outcome))
             }
@@ -650,7 +675,9 @@ impl Machine {
         inner.last_applied = meta.last_log_id;
         inner.last_membership = meta.last_membership.clone();
         inner.base = base;
-        if let Some(reason) = inner.halt.take() {
+        if !inner.panicked
+            && let Some(reason) = inner.halt.take()
+        {
             inner.cleared = Some(reason);
         }
         self.publish_halt(&inner);
@@ -805,6 +832,7 @@ fn read_error(e: &MachineError) -> StorageError<u64> {
 
 impl RaftSnapshotBuilder<TypeConfig> for Machine {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
+        let _halts = HaltOnPanic(self, "the snapshot build");
         // Halted, the state is frozen: a pair of it is handed back, not
         // built again on every commit (module docs). Checked again after
         // the read, which an install may pass.
@@ -862,6 +890,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
         I: IntoIterator<Item = kiyome_raft::openraft::Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
+        let _halts = HaltOnPanic(self, "the apply");
         let mut applied = Vec::new();
         for entry in entries {
             let restored = match &entry.payload {
@@ -900,6 +929,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
         meta: &SnapshotMeta<u64, BasicNode>,
         snapshot: Box<ArchiveBuf>,
     ) -> Result<(), StorageError<u64>> {
+        let _halts = HaltOnPanic(self, "the snapshot install");
         let data = snapshot.into_inner();
         // As in `build_snapshot`: each may take long.
         let installed = blocking(|| self.install(meta, &data, self.limits));

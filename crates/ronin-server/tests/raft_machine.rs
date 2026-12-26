@@ -1079,19 +1079,16 @@ async fn a_restore_that_cannot_be_applied_halts() {
     assert!(reason.contains("decoding a log entry"), "{reason}");
 }
 
-// req: RFT-003, SNAP-001 (raft restore Q4: decoding takes seconds, and holds
-// neither the machine nor, on a runtime of one thread, any other task)
-#[tokio::test]
-async fn a_decoding_apply_does_not_hold_the_machine() {
-    let dir = tempfile::tempdir().unwrap();
-    let bytes = archive(5);
-    let (mut f, ids) = restoring(dir.path(), &[&bytes]);
-    f.machine
-        .apply([write_at(1, &eval_write("e1"), 0, None)])
-        .await
-        .unwrap();
-    // The archive is a pipe, which the test fills when it likes.
-    let file = file_of(dir.path(), &ids[0]);
+/// Makes the archive `file` a pipe, which gives `bytes` when the test likes:
+/// hears that it is read, lets it go on, and says whether that came in time.
+fn as_pipe(
+    file: PathBuf,
+    bytes: Vec<u8>,
+) -> (
+    oneshot::Receiver<()>,
+    mpsc::Sender<()>,
+    std::thread::JoinHandle<bool>,
+) {
     std::fs::remove_file(&file).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&file).status();
     assert!(made.unwrap().success());
@@ -1104,6 +1101,84 @@ async fn a_decoding_apply_does_not_hold_the_machine() {
         pipe.write_all(&bytes).unwrap();
         in_time
     });
+    (reading, release, writer)
+}
+
+/// Has the next snapshot of a machine opened on `dir` panic: their numbers go
+/// on above the one it leaves here, and overflow.
+fn overflow_snapshots(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for ext in ["snap", "json.unreadable"] {
+        std::fs::write(dir.join(format!("{}.{ext}", u64::MAX - 1)), b"x").unwrap();
+    }
+}
+
+/// Builds a snapshot of `machine`, which panics.
+async fn assert_build_panics(machine: &Machine) {
+    let mut machine = machine.clone();
+    let built = tokio::spawn(async move { machine.build_snapshot().await.map(drop) });
+    assert!(built.await.unwrap_err().is_panic());
+}
+
+// req: FSM-2, SNAP-002 (raft hardening Q1: a panic while a snapshot is built
+// or installed halts the machine, and no later install hides it)
+#[tokio::test]
+async fn a_panic_halts_for_good() {
+    for what in ["build", "install"] {
+        let dir = tempfile::tempdir().unwrap();
+        overflow_snapshots(dir.path());
+        let machine = open(dir.path()).machine;
+        if what == "build" {
+            assert_build_panics(&machine).await;
+        }
+        let mut installs = machine.clone();
+        let installed = tokio::spawn(async move {
+            let (meta, data) = sent_snapshot(7, 4, "3-2-1");
+            installs.install_snapshot(&meta, data).await
+        });
+        assert!(installed.await.unwrap_err().is_panic());
+        let halted = format!("raft: the snapshot {what} panicked");
+        assert_eq!(machine.halted(), Some(halted), "the first reason stays");
+        assert_eq!(machine.cleared_halt(), None);
+    }
+}
+
+// req: FSM-2, SNAP-001 (raft hardening Q1: a build can panic while the archive
+// of a restore is decoded; the halted machine does not apply the restore then)
+#[tokio::test]
+async fn a_halt_while_a_restore_is_decoded_stops_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = archive(5);
+    overflow_snapshots(&dir.path().join("snapshots"));
+    let (f, ids) = restoring(dir.path(), &[&bytes]);
+    let (reading, release, writer) = as_pipe(file_of(dir.path(), &ids[0]), bytes);
+    let apply = tokio::spawn({
+        let (mut machine, restore) = (f.machine.clone(), restore_at(1, &ids[0], None));
+        async move { machine.apply([restore]).await }
+    });
+    let reads = tokio::time::timeout(Duration::from_secs(20), reading).await;
+    reads.expect("the archive is read").unwrap();
+    assert_build_panics(&f.machine).await;
+    release.send(()).unwrap();
+    assert!(writer.join().unwrap(), "in time");
+    apply.await.unwrap().unwrap();
+    assert!(f.machine.reader().snapshot().node("restored").is_none());
+    let halted = Some("raft: the snapshot build panicked".into());
+    assert_eq!(f.machine.halted(), halted);
+}
+
+// req: RFT-003, SNAP-001 (raft restore Q4: decoding takes seconds, and holds
+// neither the machine nor, on a runtime of one thread, any other task)
+#[tokio::test]
+async fn a_decoding_apply_does_not_hold_the_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = archive(5);
+    let (mut f, ids) = restoring(dir.path(), &[&bytes]);
+    f.machine
+        .apply([write_at(1, &eval_write("e1"), 0, None)])
+        .await
+        .unwrap();
+    let (reading, release, writer) = as_pipe(file_of(dir.path(), &ids[0]), bytes);
     let apply = tokio::spawn({
         let mut machine = f.machine.clone();
         let entries = [
