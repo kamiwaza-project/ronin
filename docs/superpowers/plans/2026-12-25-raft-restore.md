@@ -211,6 +211,22 @@ Added after Task 4. The list routes and `DELETE /v1/evaluations` evaluate a filt
 - [ ] **Step 6: Docs, gates, 5× cluster run, mutants.** The text and the limits are ronin's own, not in the reference: say so.
 - [ ] **Step 7: Commit,** one commit per part: `fix(raft): …` for Step 1, `build: adopt kiyome-crates v0.14.0`, `fix(http): a slow filter costs no leader its lead`
 
+### Task 8: Four tests that fail now and then (runs before Task 5)
+
+Added after Task 7: each failed once or twice in many runs. Two of them concern a server that joins or is replaced, so a real defect is possible.
+
+**Files:** the tests named below; `src` only where a cause is found there.
+
+- [ ] **Step 1: Find the cause of each,** by its failure output and by repeated runs under load, before any change:
+  - `cluster_groups a_voter_replaced_at_its_address_is_cleaned_up`: no replication to the replaced server after 10 s.
+  - `cluster_groups a_server_that_never_got_its_first_snapshot_is_added_again`.
+  - `ronin-gossip::pool a_leaving_member_shows_left`.
+  - `a_write_on_a_follower_reaches_the_leader`: compares an answer with metrics that openraft publishes later (by reading).
+- [ ] **Step 2: Fix each at its cause.** A longer wait counts as a fix only if the cause shows that the old one was too short. For a defect in `src`: a test that shows it without luck. A cause in kiyome-crates is reported, not changed.
+- [ ] **Step 3: The same pattern in other tests** is fixed too.
+- [ ] **Step 4: Show it:** each test at least 200 times under load, the Raft, cluster and gossip tests 10 times in a row, the gates.
+- [ ] **Step 5: Commit,** one commit per cause.
+
 ### Task 5: What an operator should see
 
 **Files:**
