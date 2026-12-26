@@ -21,10 +21,10 @@ use ronin_http::forward::Local;
 use ronin_http::job_routes::ERR_NO_LEADER;
 use ronin_http::snapshot::restore_error;
 use ronin_rpc::{
-    ArchiveId, ArchivePart, ArchiveRequest, ERR_TOO_LARGE, GROUP_LEN, HttpRequest, HttpResponse,
-    IndexRequest, MAX_VALUE, METHOD_ARCHIVE, METHOD_ELECT, METHOD_HTTP, METHOD_INDEX,
-    METHOD_RESTORE, METHOD_STAGE, RestoreRequest, StageRequest, decode, encode, forward_error,
-    pool_config, unknown_method,
+    ArchiveId, ArchivePart, ArchiveRequest, BootstrapRequest, ERR_TOO_LARGE, GROUP_LEN,
+    HttpRequest, HttpResponse, IndexRequest, MAX_VALUE, METHOD_ARCHIVE, METHOD_BOOTSTRAP,
+    METHOD_ELECT, METHOD_HTTP, METHOD_INDEX, METHOD_RESTORE, METHOD_STAGE, RestoreRequest,
+    StageRequest, decode, encode, forward_error, pool_config, unknown_method,
 };
 use ronin_server::log::LogError;
 use ronin_server::raft::{RaftLog, StageError};
@@ -60,8 +60,9 @@ const RESTORE_TIMEOUT: Duration = Duration::from_hours(1);
 /// server's routes once they are built, [`METHOD_ELECT`], which starts an
 /// election on this server's Raft `log`, [`METHOD_ARCHIVE`] and
 /// [`METHOD_STAGE`], with which servers hand each other the archives of
-/// restores, and [`METHOD_RESTORE`] and [`METHOD_INDEX`], what a follower
-/// needs of its leader for a restore and a save (raft restore plan Q6, Q8).
+/// restores, [`METHOD_RESTORE`] and [`METHOD_INDEX`], what a follower needs of
+/// its leader for a restore and a save (raft restore plan Q6, Q8), and
+/// [`METHOD_BOOTSTRAP`], which a server asks before it starts a group.
 #[derive(Debug, Clone)]
 pub(crate) struct Methods {
     pub(crate) http: Arc<OnceLock<Local>>,
@@ -181,6 +182,15 @@ impl Router for Methods {
                     return Err(ERR_NO_LEADER.into());
                 }
                 Ok(Body::new(encode(&confirmed_index(log).await?)?))
+            }
+            METHOD_BOOTSTRAP => {
+                let req: BootstrapRequest = decode(&body).map_err(ErrorReply::from)?;
+                let log = self.log.as_ref().ok_or(ERR_NOT_SERVING)?;
+                if !is_for(req.node, None, log) {
+                    return Err(ERR_NOT_OURS.into());
+                }
+                log.allow_bootstrap(req.from)?;
+                Ok(Body::new(encode(&())?))
             }
             _ => Err(unknown_method(&method)),
         }
@@ -637,6 +647,50 @@ mod tests {
         let other = call(&methods, "Ronin.Other", vec![0xc0]).await;
         assert_eq!(other.unwrap_err().text, "unknown method Ronin.Other");
         log.shutdown().await;
+    }
+
+    // req: RFT-004 (a server agrees to the bootstrap of one server at a time,
+    // and to none once it is in a group or founds one itself; it answers only
+    // for its own ID)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_agrees_to_one_bootstrap() {
+        let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let alone = |i: usize| test_log(dirs[i].path(), (2, "127.0.0.1:1".into(), false));
+        let ask = async |log: Option<&Arc<RaftLog>>, node, from| {
+            let methods = Methods {
+                log: log.cloned(),
+                ..Methods::default()
+            };
+            let body = encode(&BootstrapRequest { node, from }).unwrap();
+            let answer = methods.call(METHOD_BOOTSTRAP.into(), body, PEER).await;
+            answer.map(|a| decode(&a).unwrap()).map_err(|e| e.text)
+        };
+        let member = Err("it is in a Raft group already".to_owned());
+        let taken = Err("another server is about to bootstrap a group with it".to_owned());
+
+        let fresh = alone(0).await;
+        assert_eq!(ask(None, 2, 1).await, Err(ERR_NOT_SERVING.into()));
+        assert_eq!(ask(Some(&fresh), 3, 1).await, Err(ERR_NOT_OURS.into()));
+        for _ in 0..2 {
+            assert_eq!(ask(Some(&fresh), 2, 1).await, Ok(()));
+        }
+        assert_eq!(ask(Some(&fresh), 2, 4).await, taken);
+        assert_eq!(fresh.allow_bootstrap(2), taken);
+
+        // One that asks others itself, and has its ID by then.
+        let founding = alone(1).await;
+        founding.allow_bootstrap(2).unwrap();
+        assert_eq!(ask(Some(&founding), 2, 1).await, taken);
+        founding.found_group().unwrap();
+        assert_eq!(ask(Some(&founding), 2, 1).await, member);
+        assert_eq!(founding.allow_bootstrap(2), Ok(()));
+
+        let grouped = lone_log(dirs[2].path()).await;
+        assert_eq!(ask(Some(&grouped), NODE, 2).await, member);
+        assert_eq!(grouped.allow_bootstrap(NODE), member);
+        for log in [fresh, founding, grouped] {
+            log.shutdown().await;
+        }
     }
 
     // req: WIRE-004 (cancel-safety: a forwarded write runs to its end when

@@ -655,6 +655,45 @@ fn campaigns(agent: &Agent) -> tokio::task::JoinHandle<kiyome_raft::openraft::Se
     })
 }
 
+// req: RFT-004 (gossip shows for some seconds a group's servers as they were
+// before it formed: a new one with the lowest Raft ID that counts enough of
+// them asks first, starts no second group, and is added to theirs)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_that_gossip_does_not_show_yet_is_not_doubled() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let a = Agent::start(&lone("a", dirs[0].path(), None), own_ports(), rng())
+        .await
+        .unwrap();
+    let id = uuid_of(&a).parse().unwrap();
+    let before = tags(id, "global", Some(1), a.rpc_addr().port());
+    let before = raw_pool("before.global", before).await;
+    std::fs::create_dir_all(dirs[1].path().join("server")).unwrap();
+    let node_id = dirs[1].path().join("server/node-id");
+    std::fs::write(node_id, uuid(1).to_string()).unwrap();
+    let late = AgentArgs {
+        bootstrap_expect: 2,
+        ..args("late", dirs[1].path(), Some(before.local_addr()))
+    };
+    let late = Agent::start(&late, own_ports(), rng()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while gossip_status(&late, &id.to_string()).await != "alive" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("it counts two servers");
+    // Three ticks with two candidates, itself the lowest.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!late.raft_log().raft().is_initialized().await.unwrap());
+    before.shutdown().await;
+    a.membership()
+        .join(vec![late.serf_addr().to_string()])
+        .await
+        .unwrap();
+    formed(&[&a, &late], 15).await;
+    stop_all(vec![late, a]).await;
+}
+
 // req: RFT-004 (a server with the lowest Raft ID that sees a formed group,
 // whose leader has not added it yet, waits instead of bootstrapping)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

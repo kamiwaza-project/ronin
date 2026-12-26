@@ -114,8 +114,8 @@ use kiyome_raft::openraft::{
 use kiyome_rpc::{CallError, Pool, TokioNet};
 use ronin_fsm::Limits;
 use ronin_rpc::{
-    ArchiveRequest, Contacts, GROUP_LEN, Group, METHOD_STAGE, RpcConnector, StageRequest,
-    group_hex, group_id, pool_config, unknown_method,
+    ArchiveRequest, BootstrapRequest, Contacts, GROUP_LEN, Group, METHOD_BOOTSTRAP, METHOD_STAGE,
+    RpcConnector, StageRequest, group_hex, group_id, pool_config, unknown_method,
 };
 use ronin_state::{StateReader, StateStore};
 use tokio::sync::OwnedMutexGuard;
@@ -175,6 +175,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(1);
 
 /// How long after a member failed to take the archive it is asked again.
 const STAGE_PAUSE: Duration = Duration::from_secs(1);
+
+/// How long a server that let one bootstrap refuses all others (provisional):
+/// longer than that one asks, so of two that count a server in common only one
+/// starts a group.
+const BOOTSTRAP_HOLD: Duration = Duration::from_secs(5);
 
 /// How often [`RaftLog::majority_lost`] looks, and a restore at the members.
 const LOST_POLL: Duration = Duration::from_millis(50);
@@ -491,6 +496,23 @@ async fn note_named(
     Ok(())
 }
 
+/// The server that may bootstrap a group with this one, and since when.
+#[derive(Debug, Default)]
+struct MayBootstrap(Option<(u64, Instant)>);
+
+impl MayBootstrap {
+    /// Lets server `node` at `now`, unless it let another one within
+    /// [`BOOTSTRAP_HOLD`].
+    fn allow(&mut self, node: u64, now: Instant) -> bool {
+        let taken = |(by, at): (u64, Instant)| by != node && now - at < BOOTSTRAP_HOLD;
+        let free = !self.0.is_some_and(taken);
+        if free {
+            self.0 = Some((node, now));
+        }
+        free
+    }
+}
+
 /// Why a server did not take an archive ([`RaftLog::stage`]).
 #[derive(Debug, thiserror::Error)]
 pub enum StageError {
@@ -601,8 +623,9 @@ pub struct RaftLog {
     addr: String,
     /// The archives of restores.
     pulls: Pulls,
-    /// For [`RaftLog::stage`].
+    /// For [`RaftLog::stage`] and [`RaftLog::ask_to_bootstrap`].
     stages: Pool<TokioNet>,
+    may_bootstrap: Mutex<MayBootstrap>,
     /// [`RaftLogConfig::spread_wait`].
     spread_wait: Duration,
     /// Held by the restore that runs; a later one waits before it reads its
@@ -732,6 +755,7 @@ impl RaftLog {
             this: this.clone(),
             addr: cfg.addr,
             stages: Pool::new(TokioNet, pool_config(STAGE_TIMEOUT)),
+            may_bootstrap: Mutex::default(),
             spread_wait: cfg.spread_wait,
             one_restore: Arc::default(),
             restoring: tokio::sync::Mutex::default(),
@@ -879,6 +903,41 @@ impl RaftLog {
             }
             Err(e) => Err(failed(e.to_string())),
         }
+    }
+
+    /// Lets server `node`, or this one itself, bootstrap a group with this
+    /// server, and for [`BOOTSTRAP_HOLD`] no other.
+    ///
+    /// # Errors
+    /// Why it may not: this server is in a group, or let another one.
+    pub fn allow_bootstrap(&self, node: u64) -> Result<(), String> {
+        let metrics = self.raft.metrics();
+        let member = metrics.borrow().membership_config.nodes().next().is_some();
+        // Its own ID alone is that of a bootstrap that failed: it tries again.
+        if member || (node != self.node && self.group().get().is_some()) {
+            return Err("it is in a Raft group already".into());
+        }
+        let mut may = self
+            .may_bootstrap
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if may.allow(node, Instant::now()) {
+            Ok(())
+        } else {
+            Err("another server is about to bootstrap a group with it".into())
+        }
+    }
+
+    /// Asks server `node` at `addr` to let this one bootstrap a group with it
+    /// ([`RaftLog::allow_bootstrap`]).
+    ///
+    /// # Errors
+    /// Why it does not.
+    pub async fn ask_to_bootstrap(&self, node: u64, addr: &str) -> Result<(), String> {
+        let from = self.node;
+        let request = ronin_rpc::encode(&BootstrapRequest { node, from })?;
+        let answer = self.stages.call(addr, METHOD_BOOTSTRAP, &request).await;
+        answer.map(drop).map_err(|e| format!("server {addr}: {e}"))
     }
 
     /// This server's Raft node ID.
@@ -1458,6 +1517,21 @@ mod tests {
             server.display()
         );
         assert_eq!(shut_others_out(&server), Some(line));
+    }
+
+    // req: RFT-004 (a server that agreed to one bootstrap refuses every other
+    // server for 5 s, from the last time it agreed)
+    #[test]
+    fn an_agreement_to_a_bootstrap_ends() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut may = MayBootstrap::default();
+        assert!(may.allow(1, start));
+        assert!(!may.allow(2, after(4_999)));
+        assert!(may.allow(1, after(4_999)));
+        assert!(!may.allow(2, after(9_998)));
+        assert!(may.allow(2, after(9_999)));
+        assert!(!may.allow(1, after(9_999)));
     }
 
     // req: RFT-002 (raft liveness Q5: an evaluation whose write is too large is

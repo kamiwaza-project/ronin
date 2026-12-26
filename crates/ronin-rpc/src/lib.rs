@@ -4,8 +4,8 @@
 //! ronin routes [`RAFT_BYTE`], its own, and [`SESSION_BYTE`], the observed
 //! multiplexed session, on which it serves ronin-internal methods
 //! ([`METHOD_HTTP`], [`METHOD_ELECT`], [`METHOD_ARCHIVE`], [`METHOD_STAGE`],
-//! [`METHOD_RESTORE`], [`METHOD_INDEX`]; WIRE-004, ADR-0017); every other byte
-//! is refused.
+//! [`METHOD_RESTORE`], [`METHOD_INDEX`], [`METHOD_BOOTSTRAP`]; WIRE-004,
+//! ADR-0017); every other byte is refused.
 
 use std::collections::HashMap;
 use std::io;
@@ -58,6 +58,10 @@ pub const METHOD_RESTORE: &str = "Ronin.Restore";
 /// Asks the leader how far its state is: [`IndexRequest`] → the state's index,
 /// `u64`, once a majority confirmed its lead (ronin-internal).
 pub const METHOD_INDEX: &str = "Ronin.Index";
+
+/// Asks a server whether the asking one may bootstrap a Raft group with it:
+/// [`BootstrapRequest`] → `()` if it may (ronin-internal).
+pub const METHOD_BOOTSTRAP: &str = "Ronin.Bootstrap";
 
 /// A forwarded request or its answer over [`MAX_VALUE`] (provisional).
 pub const ERR_TOO_LARGE: &str = "forwarded request exceeds 16 MiB";
@@ -190,6 +194,15 @@ pub struct IndexRequest {
     pub node: u64,
     /// The sender's Raft group ID; `None` while it knows none.
     pub group: Option<[u8; GROUP_LEN]>,
+}
+
+/// Asks a server to be bootstrapped into a group ([`METHOD_BOOTSTRAP`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootstrapRequest {
+    /// The Raft node ID of the server it is for.
+    pub node: u64,
+    /// The Raft node ID of the server that asks.
+    pub from: u64,
 }
 
 /// Bytes as one value of the format, not a list of integers. In msgpack a raw
@@ -601,6 +614,12 @@ mod tests {
         };
         let bytes = encode(&stage).unwrap();
         assert_eq!(decode::<StageRequest>(&bytes).unwrap(), stage);
+        let bootstrap = BootstrapRequest {
+            node: u64::MAX,
+            from: 1,
+        };
+        let bytes = encode(&bootstrap).unwrap();
+        assert_eq!(decode::<BootstrapRequest>(&bytes).unwrap(), bootstrap);
         let part = ArchivePart(vec![0xff; 3]);
         let bytes = encode(&part).unwrap();
         assert_eq!(bytes, b"\xa3\xff\xff\xff");

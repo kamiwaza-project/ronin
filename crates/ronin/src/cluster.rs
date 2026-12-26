@@ -10,7 +10,9 @@
 //! - **Bootstrap.** While this server's Raft is not initialized and it
 //!   expects peers (`-bootstrap-expect` above 0), the lowest of at least
 //!   that many candidates initializes the group with all of them
-//!   ([`bootstrapper`]). A restart with existing state never bootstraps.
+//!   ([`bootstrapper`]), if each of them agrees ([`agreed`]): gossip can
+//!   still show a group's servers as they were before it formed. A restart
+//!   with existing state never bootstraps.
 //!   The bootstrapper creates the group's ID first. Once its Raft knows a
 //!   membership, a server gossips `ronin_raft=1`, and its group's ID once
 //!   known; while a candidate does, a group has formed and nobody
@@ -101,6 +103,10 @@ pub(crate) const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a tick waits for a server to take the archives of restores before
 /// it is added; the next one asks again.
 const STAGE_WAIT: Duration = TICK;
+
+/// How long a server that is to bootstrap waits for the others to agree; the
+/// next tick asks again.
+const AGREE_WAIT: Duration = TICK;
 
 /// What handing a server those archives is called in a line.
 const STAGING: &str = "handing the archives of restores to";
@@ -445,6 +451,7 @@ async fn tend(
             if let Some(members) = bootstrapper(&cands, me, expect, formed) {
                 // The group's ID comes first: every request carries it.
                 let done = async {
+                    agreed(log, &members).await?;
                     log.found_group()?;
                     log.raft().initialize(members).await?;
                     anyhow::Ok(())
@@ -453,6 +460,26 @@ async fn tend(
             }
         }
     }
+}
+
+/// Asks each of `members` whether the server of `log` may bootstrap a group
+/// with it. A server that is in a group refuses, one that does not answer may
+/// be in one, and each agrees with one server at a time: else a server that
+/// comes a moment after a group formed would start a second one, and stay
+/// alone in it.
+async fn agreed(log: &RaftLog, members: &BTreeMap<u64, BasicNode>) -> anyhow::Result<()> {
+    log.allow_bootstrap(log.node())
+        .map_err(anyhow::Error::msg)?;
+    let until = tokio::time::Instant::now() + AGREE_WAIT;
+    for (id, node) in members.iter().filter(|(id, _)| **id != log.node()) {
+        let asked = tokio::time::timeout_at(until, log.ask_to_bootstrap(*id, &node.addr));
+        let answer = asked.await.unwrap_or_else(|_| {
+            let addr = &node.addr;
+            Err(format!("server {addr}: no answer within {AGREE_WAIT:?}"))
+        });
+        answer.map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
 }
 
 /// The tags `own` gossips next, if they change: once it is a `member`, its
@@ -790,7 +817,7 @@ mod tests {
     #![allow(clippy::unwrap_used)] // test-only
 
     use super::*;
-    use crate::agent::{NODE, lone_log};
+    use crate::agent::{NODE, lone_log, test_log};
     use crate::rpc::forward_pool;
 
     /// The cluster of [`lone_log`]'s log, with no gossip; it is `self`.
@@ -855,6 +882,35 @@ mod tests {
         stage(&log, &mut own, 2, &mut Reported::default()).await;
         assert_eq!(own.add, plan.add[..1]);
         log.shutdown().await;
+    }
+
+    // req: RFT-004 (a server bootstraps only with those that all agreed: one
+    // that does not answer may be in a group; it waits a second for them)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bootstrap_needs_every_servers_answer() {
+        const ME: u64 = 2;
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let fresh = |i: usize| test_log(dirs[i].path(), (ME, "127.0.0.1:1".into(), false));
+        let log = fresh(0).await;
+        let mut members = BTreeMap::from([(ME, BasicNode::new("127.0.0.1:1"))]);
+        agreed(&log, &members).await.unwrap();
+        // Its port is closed.
+        members.insert(3, BasicNode::new("127.0.0.1:1"));
+        let closed = agreed(&log, &members).await.unwrap_err().to_string();
+        assert!(closed.starts_with("server 127.0.0.1:1: "), "{closed}");
+        // It takes the connection and never answers.
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = mute.local_addr().unwrap();
+        members.insert(3, BasicNode::new(addr));
+        let silent = agreed(&log, &members).await.unwrap_err().to_string();
+        assert_eq!(silent, format!("server {addr}: no answer within 1s"));
+        log.shutdown().await;
+        // It agreed with another server itself.
+        let taken = fresh(1).await;
+        taken.allow_bootstrap(3).unwrap();
+        members.remove(&3);
+        assert!(agreed(&taken, &members).await.is_err());
+        taken.shutdown().await;
     }
 
     // req: RFT-004, SNAP-001 (raft restore Q5: a server that takes long is no
