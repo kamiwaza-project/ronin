@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
-use tracing::{Event, Metadata, Subscriber, span};
+use tracing::{Event, Level, Metadata, Subscriber, span};
 
 /// How long a line is not shown again (provisional): openraft repeats those
 /// about a server that is down twice a second.
 const REPEAT: Duration = Duration::from_mins(1);
 
-/// Parts of the lines of openraft 0.9 that mean nothing to an operator.
+/// Parts of the lines of openraft 0.9 that mean nothing to an operator, unless
+/// they say [`PANICKED`].
 const LEFT_OUT: [&str; 14] = [
     // After every election: the answer of a voter that was not needed any more.
     "A message will be ignored because vote changed: ",
@@ -38,13 +39,17 @@ const LEFT_OUT: [&str; 14] = [
     // transfer, which then starts again.
     "failed to send snapshot error=",
     "weak_tx is dropped, no response is sent to ReplicationCore",
-    // Raft has ended: the agent stops, or `quit RaftCore::main on error` says why.
+    // Raft has ended: the agent stops, or `quit RaftCore::main on error` says
+    // why. Only these say it after a panic.
     " RaftCore; message: ",
     "core_call fatal error error=",
     "::recv_msg error=",
     // A change of the members that failed: who asked for it says so.
     " step error: ",
 ];
+
+/// What openraft says of a Raft that ended with a panic.
+const PANICKED: &str = "Panicked";
 
 /// Shows the warnings from now on. Only the first call of a process counts.
 pub(crate) fn show() {
@@ -61,7 +66,8 @@ struct Warnings {
 impl Warnings {
     /// Whether `line` is shown at `now`.
     fn shows(&self, line: &str, now: Instant) -> bool {
-        if LEFT_OUT.iter().any(|part| line.contains(part)) {
+        let left_out = LEFT_OUT.iter().any(|part| line.contains(part));
+        if left_out && !line.contains(PANICKED) {
             return false;
         }
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
@@ -77,10 +83,11 @@ impl Warnings {
 impl Subscriber for Warnings {
     fn enabled(&self, of: &Metadata<'_>) -> bool {
         let raft = ["openraft", "kiyome_raft"];
-        raft.iter().any(|lib| of.target().starts_with(lib))
+        // `max_level_hint` alone holds nothing back while another subscriber
+        // of the process takes more.
+        *of.level() <= Level::WARN && raft.iter().any(|lib| of.target().starts_with(lib))
     }
 
-    // Nothing below this level gets as far as `enabled`.
     fn max_level_hint(&self) -> Option<LevelFilter> {
         Some(LevelFilter::WARN)
     }
@@ -121,7 +128,8 @@ impl Visit for Line {
 mod tests {
     use std::sync::Arc;
 
-    use tracing::{Level, event, event_enabled, field, warn_span};
+    use tracing::subscriber::NoSubscriber;
+    use tracing::{Dispatch, event, event_enabled, field, warn_span};
 
     use super::*;
 
@@ -134,6 +142,17 @@ mod tests {
             assert!(event_enabled!(target: "kiyome_raft::network", Level::WARN));
             assert!(!event_enabled!(target: "openraft::core", Level::INFO));
             assert!(!event_enabled!(target: "h2::proto", Level::ERROR));
+        });
+    }
+
+    // req: RFT-002 (raft restore, final review: also while another subscriber
+    // of the process takes every level)
+    #[test]
+    fn another_subscriber_adds_no_lines() {
+        let _other = Dispatch::new(NoSubscriber::default());
+        tracing::subscriber::with_default(Warnings::default(), || {
+            assert!(event_enabled!(target: "openraft::core", Level::WARN));
+            assert!(!event_enabled!(target: "openraft::core", Level::INFO));
         });
     }
 
@@ -167,5 +186,8 @@ mod tests {
         assert!(!shows("raft: b", 89_999));
         assert!(!shows("raft: a", 119_999));
         assert!(!shows("raft: heartbeat error: x, no update", 0));
+        // Raft has ended, and why.
+        assert!(!shows("raft: core_call fatal error error=Stopped", 0));
+        assert!(shows("raft: core_call fatal error error=Panicked", 0));
     }
 }
