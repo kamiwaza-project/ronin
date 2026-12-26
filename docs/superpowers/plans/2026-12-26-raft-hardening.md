@@ -79,6 +79,11 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 **Interfaces:**
 - Produces: `const DISK_RESERVE: u64 = 512 << 20`; `RestoreError::NoSpace { dir: PathBuf, free: u64 }`. The free space comes from a function the tests can replace, held by `Archives`.
 
+- [ ] **Step 0: First commit, left by the review of Task 1:**
+  - A build that waits for the machine's lock while an apply panics must not store its snapshot: the store can be at entry N and `last_applied` at N-1, and a server that starts from that pair halts at every start. Failing test first.
+  - `get_current_snapshot` gets the guard against a panic too.
+  - `http-api.md`: an ordinary write that is answered with `the log halted: <why>` may be committed, like a restore.
+  - A comment at `overflow_snapshots` (tests): its panic needs overflow checks, which a release build lacks.
 - [ ] **Step 1: Failing tests** in `restores.rs`: `a_damaged_archive_is_set_aside` (hold an archive, change one byte in its file, drop the staged state, `take` fails, `has` is false, `<hash>.damaged` exists, `fetch` of the same archive succeeds and `has` is true again); `an_unreadable_file_is_not_damaged` (an I/O error leaves the name); `damaged_files_go_with_unnamed_archives` (`tidy(false)` keeps them, `tidy(true)` deletes them).
 - [ ] **Step 2: Failing tests** `an_upload_stops_before_the_disk_is_full` (free space falls below the reserve after the first look: `NoSpace`, no file is left) and `a_pull_that_cannot_fit_reads_nothing`.
 - [ ] **Step 3:** Implement Q2 and Q3; run the tests.
