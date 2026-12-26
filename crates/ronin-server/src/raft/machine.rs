@@ -813,7 +813,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Machine {
             (inner.halt.is_some(), inner.last_applied) == (true, meta.last_log_id)
         };
         if lock(&self.inner).halt.is_some()
-            && let Ok(Some((meta, data))) = self.newest()
+            && let Ok(Some((meta, data))) = blocking(|| self.newest())
             && frozen(&meta)
         {
             return Ok(Snapshot {
@@ -913,7 +913,7 @@ impl RaftStateMachine<TypeConfig> for Machine {
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<u64>> {
-        let newest = self.newest().map_err(|e| read_error(&e))?;
+        let newest = blocking(|| self.newest()).map_err(|e| read_error(&e))?;
         Ok(newest.map(|(meta, data)| Snapshot {
             meta,
             snapshot: Box::new(ArchiveBuf::from(data)),

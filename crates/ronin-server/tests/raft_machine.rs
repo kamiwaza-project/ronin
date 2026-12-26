@@ -732,7 +732,7 @@ async fn a_state_index_out_of_range_halts() {
 }
 
 // req: RFT-003
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_loads_the_newest_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(dir.path());
@@ -1170,7 +1170,7 @@ async fn an_installed_server_matches_one_that_applied() {
 
 // req: FSM-2 (a halted machine snapshots its frozen state once and hands
 // that pair back; an install brings it back)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_halted_machine_snapshots_its_frozen_state() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = open(dir.path());

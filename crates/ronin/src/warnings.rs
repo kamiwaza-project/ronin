@@ -39,8 +39,7 @@ const LEFT_OUT: [&str; 14] = [
     // transfer, which then starts again.
     "failed to send snapshot error=",
     "weak_tx is dropped, no response is sent to ReplicationCore",
-    // Raft has ended: the agent stops, or `quit RaftCore::main on error` says
-    // why. Only these say it after a panic.
+    // Raft has ended: the agent stops and says why.
     " RaftCore; message: ",
     "core_call fatal error error=",
     "::recv_msg error=",

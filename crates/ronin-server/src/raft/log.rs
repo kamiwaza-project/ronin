@@ -89,11 +89,11 @@
 //!   the broker's delivery limit ends the evaluation as failed. Launches,
 //!   collections and ended evaluations go in several entries
 //!   ([`commit::writes_of`]); drains and deployment writes are one each, and
-//!   halt the log over the limit. A halted
-//!   machine refuses writes before they are proposed, and
-//!   [`RaftLog::halted`] reports it as well. A snapshot install could bring
-//!   the machine back; nothing sends one to a single server, so its agent
-//!   stops.
+//!   halt the log over the limit. A Raft that ends, unless it is shut down,
+//!   halts the log too. A halted machine refuses writes before they are
+//!   proposed, and [`RaftLog::halted`] reports it as well. A snapshot install
+//!   could bring the machine back; nothing sends one to a single server, so
+//!   its agent stops.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Debug};
@@ -1453,7 +1453,7 @@ async fn next_answer<T: 'static>(asked: &mut JoinSet<T>) -> Option<(task::Id, Op
 /// last entry in its log at the start; at `None` otherwise and once the Raft
 /// stops. It changes only when leadership does. Keeps
 /// `confirm` at what each report says of its majority. A Raft that stops on
-/// an error halts the log with it.
+/// an error or a panic halts the log with it (raft hardening plan Q1).
 async fn follow_leadership(
     mut metrics: watch::Receiver<RaftMetrics<u64, BasicNode>>,
     resumed: Option<LogId<u64>>,
@@ -1475,15 +1475,11 @@ async fn follow_leadership(
         lead.send_if_modified(|l| std::mem::replace(l, leading) != leading);
         if metrics.changed().await.is_err() {
             lead.send_replace(None);
-            let failed = metrics
-                .borrow()
-                .running_state
-                .as_ref()
-                .err()
-                .filter(|e| !matches!(e, Fatal::Stopped))
-                .map(|e| format!("raft: {e}"));
-            if let Some(reason) = failed {
-                halt(&log_halt, reason);
+            // openraft sets the error before it ends, except when it panics.
+            let ended = metrics.borrow().running_state.clone();
+            match ended.err().unwrap_or(Fatal::Panicked) {
+                Fatal::Stopped => {}
+                e => halt(&log_halt, format!("raft: {e}")),
             }
             return;
         }
@@ -1658,11 +1654,8 @@ mod tests {
         assert!(!in_time(Duration::from_secs(4)));
     }
 
-    // req: RFT-004 (another server's Raft can reach a founder between its look
-    // at Raft and the moment its group's ID is stored: it keeps no ID)
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_founder_that_another_group_reached_keeps_no_id() {
-        let dir = tempfile::tempdir().unwrap();
+    /// Raft node 2 on `dir`, in no group.
+    async fn open(dir: &Path) -> Arc<RaftLog> {
         let clock = Arc::new(SystemClock::new());
         let env = Env::new(
             clock.clone(),
@@ -1677,11 +1670,83 @@ mod tests {
             limits: Limits::DEFAULT,
         };
         let config = RaftLogConfig {
-            data_dir: dir.path().to_path_buf(),
+            data_dir: dir.to_path_buf(),
             node: 2,
             ..RaftLogConfig::default()
         };
-        let (log, _leadership) = RaftLog::open(config, deps).await.unwrap();
+        RaftLog::open(config, deps).await.unwrap().0
+    }
+
+    /// The leadership and the halt that [`follow_leadership`] leaves behind
+    /// when the metrics of a leader end with `running_state`.
+    async fn ended_with(running_state: Result<(), Fatal<u64>>) -> (Leadership, Option<String>) {
+        let vote = Vote::new_committed(1, 1);
+        let metrics = RaftMetrics {
+            running_state,
+            state: ServerState::Leader,
+            current_term: 1,
+            vote,
+            last_applied: Some(LogId::new(vote.leader_id, 1)),
+            ..RaftMetrics::new_initial(1)
+        };
+        let (lead, leadership) = watch::channel(None);
+        let log_halt = watch::Sender::new(None);
+        let metrics = watch::channel(metrics).1;
+        let confirm = watch::Sender::new(None);
+        follow_leadership(metrics, None, lead, confirm, log_halt.clone()).await;
+        (*leadership.borrow(), log_halt.borrow().clone())
+    }
+
+    // req: RFT-002 (raft hardening Q1: metrics that end without an error are
+    // those of a Raft that panicked)
+    #[tokio::test]
+    async fn a_raft_that_panics_halts_the_log() {
+        let halted = Some("raft: panicked".into());
+        assert_eq!(ended_with(Ok(())).await, (None, halted));
+    }
+
+    // req: RFT-002 (raft hardening Q1: a graceful stop is no halt)
+    #[tokio::test]
+    async fn a_raft_that_was_shut_down_halts_nothing() {
+        assert_eq!(ended_with(Err(Fatal::Stopped)).await, (None, None));
+    }
+
+    // req: RFT-002 (raft hardening Q1: openraft itself ends its metrics so: a
+    // panic of its core halts the log, a shutdown or a dropped log does not)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_panic_of_openraft_halts_the_log() {
+        for (how, want) in [
+            ("panic", Some("raft: panicked".to_owned())),
+            ("shutdown", None),
+            ("drop", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = open(dir.path()).await;
+            let mut halt = log.halt.subscribe();
+            match how {
+                "panic" => {
+                    log.raft.external_request(|_| panic!("the core of Raft"));
+                    let halted = tokio::time::timeout(Duration::from_secs(20), log.halted());
+                    assert_eq!(halted.await.ok(), want);
+                }
+                "shutdown" => log.shutdown().await,
+                _ => {}
+            }
+            drop(log);
+            // Ends once `follow_leadership` has, the last to hold the halt.
+            let ended = async { while halt.changed().await.is_ok() {} };
+            let ended = tokio::time::timeout(Duration::from_secs(20), ended).await;
+            assert!(ended.is_ok(), "{how}: the metrics do not end");
+            assert_eq!(*halt.borrow(), want, "{how}");
+        }
+    }
+
+    // req: RFT-004 (another server's Raft can reach a founder between its look
+    // at Raft and the moment its group's ID is stored: it keeps no ID)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_founder_that_another_group_reached_keeps_no_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path()).await;
         let founding = log.found().unwrap();
         let vote = Vote::new(1, 9);
         log.raft.vote(VoteRequest::new(vote, None)).await.unwrap();
