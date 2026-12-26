@@ -14,8 +14,11 @@ use ronin_gossip::{GossipConfig, ServerPool, ServerTags};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// With this seed an agent's or a pool's first push/pull is due 29.9 s after
+/// its start: one that falls into a leave shows the server failed, not left
+/// (kiyome-gossip 0.14.0, `gossip.md`, Reconcile).
 pub fn rng() -> Arc<dyn kiyome_core::Rng> {
-    Arc::new(kiyome_core::SystemRng::with_seed(1))
+    Arc::new(kiyome_core::SystemRng::with_seed(8))
 }
 
 pub fn env() -> kiyome_core::Env {
