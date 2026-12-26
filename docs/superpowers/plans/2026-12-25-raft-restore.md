@@ -2,7 +2,50 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** planned 2026-12-25. It follows R2d (`2026-12-24-raft-liveness.md`) and takes from its R2e list what is marked there as first, the restore on a group of several servers, and three small items an operator meets. Everything else on that list goes to R2f unchanged.
+**Status:** done 2026-12-26. It follows R2d (`2026-12-24-raft-liveness.md`). Three tasks were added while it ran: Task 6 (a Raft snapshot keeps the autopilot configuration), Task 7 (kiyome-crates v0.14.0, and a filter costs no leader its lead) and Task 8 (tests that failed now and then). They ran before Task 5, the last one. R2f, a later plan, takes what R2d listed for R2e and this plan does not, and what this plan leaves open. Each point was checked against the code on 2026-12-26.
+
+Large entries and transfers:
+- one entry that the link does not carry within 300 ms never arrives: 16 MiB need about 500 Mbit/s (a backlog of small entries does arrive since v0.13.0, which sends less at once after a timeout);
+- an entry over 64 MiB in a log from before R2d's limit never reaches another server, and a group of several can stop; 17 to 64 MiB are not tried;
+- a membership change restarts all replication in openraft, and with it a snapshot on its way or one that is complete but not acknowledged; a follower that goes down during a transfer gets the old snapshot in full first;
+- drains, deployment writes and other writes of the leader that grow over 16 MiB halt the log, and the parts of a collection are bounded by count, not by bytes;
+- the table of slow links in `rpc.md` is not measured again with v0.14.0, and a restore was never measured over a real network link.
+
+Membership and operations:
+- a documented way out for a group that lost its majority for good;
+- a way out in the message of a start that is refused because no stored snapshot covers the state (`StartError::NoSnapshot`) or because the store cannot be read, as a missing snapshot or log has;
+- a graceful leave that removes the server from Raft first, also when it stops between guard and commit;
+- a `-config` file with `advertise {}` and default-interface advertise selection, which needs an HCL parser;
+- forwarding the event stream;
+- a crashed server that comes back on a new serf address (record 2.0.7 first);
+- the stale own address of a single-voter group;
+- `HoldBack::observe` with a stale membership snapshot restarting a hold-back;
+- a server removed between its first snapshot and learning the group ID, which is never added again (reasoned, not seen);
+- an unnamed leader taking the tag of a member rebuilt with bootstrap under its old node ID;
+- a leader without a group ID that also moves a voter ends a joint configuration only once the group is named;
+- both followers crash and one returns on a new port within 2 s: a readdress that cannot commit; its recovery is untested;
+- `stream_byte` for Phase 2 clients; the RPC listener stopping last while forwarded writes are untracked.
+
+Scheduler and leader work:
+- many periodic launches due at once are committed one after another, and plans wait behind them (not measured);
+- a finished batch job that gets a new evaluation in the middle of a large collection can run part of it again (reasoned);
+- disconnects and follow-ups of an older job version keep their job in the plan's entry;
+- a `regexp` constraint is evaluated without a limit in time, unlike a filter since Task 7.
+
+Answers and messages:
+- from R1: a write whose entry a snapshot install covers is answered like one without a leader, although it may be applied; and the number of a writer that goes away stays in memory until its entry is applied or such an install clears it;
+- the reason of a halt by an entry that does not decode can quote a string of that entry, which can be a variable's value; a snapshot's error does not since Task 5;
+- openraft's line about a voter that lost its log (`follower log is reverted`) does not name the voter;
+- an empty body is refused only after the 5 s wait without a leader; 2.0.7 refuses it first;
+- to record first: `POST /v1/var/:path` (405 here, 400 in 2.0.7), `GET /v1/var/a//b` without a leader, 2.0.7's limit for a request body (2 MB here, axum's default), and more of Go's JSON syntax errors.
+
+Next kiyome-crates release (v0.15.0, once it is tagged):
+- a member that leaves is not turned into a `failed` one, and a pooled session that ended before a request was sent is dialled again; the gossip and agent tests go back to the ordinary seed then;
+- `gojson::decode_limited` is there since v0.14.0 and not used.
+
+Tests:
+- the replication tests of `ronin-server` still free a port and bind it again (the agent's own tests do not since Task 8);
+- a blocking query with exactly the index of a restore; the factor of the cap of `?pretty`; a request that panics, through the whole course of a restore; a nextest group for the two tests with a slow filter.
 
 **Goal:** `PUT /v1/operator/snapshot` works on a running group of several servers, through any of them:
 - every present server and every later one has the restored state;
@@ -11,7 +54,7 @@
 
 **Architecture:** the restore becomes one small, normal log entry that names the archive by its hash. A server takes that entry into its log only once it holds the archive on its disk, so the entry is as durable as if it carried the bytes: a majority has the archive before the entry commits, and so has every server that can be elected. Order, leader change and restart stay Raft's own. No change in kiyome-raft or openraft.
 
-**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.13.0, axum, tokio.
+**Tech Stack:** Rust, openraft 0.9.26 through `kiyome_raft::openraft`, kiyome-crates v0.14.0, axum, tokio.
 
 **Spec:** `docs/spec/04-compatibility.md` SNAP-001 and the migration playbook (step 3), `docs/spec/05-server.md` RFT-002, FSM-2, FSM-3; `docs/protocol/rpc.md`, `http-api.md`, `snapshot.md`; `docs/adr/0017-internal-raft-log.md`.
 

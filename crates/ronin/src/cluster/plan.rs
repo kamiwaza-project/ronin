@@ -395,7 +395,7 @@ pub fn plan_reconcile(
         .filter(|id| passes("removing", without, *id))
         .collect();
     // shortcut: only a single-voter group keeps its stale own address, until a second
-    // server joins; fix it when a lone server can move (R2e)
+    // server joins; fix it when a lone server can move (R2f)
     let mut readdress: Vec<(u64, BasicNode)> = candidates
         .iter()
         .filter(|c| !held.contains(&c.0) && moved(nodes, c) && !split(c))
