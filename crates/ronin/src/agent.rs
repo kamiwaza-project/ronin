@@ -65,6 +65,7 @@ use uuid::Uuid;
 
 use crate::cluster::{RaftControl, run_cluster};
 use crate::rpc::{Methods, PoolForwarder, blocking_pool, forward_pool};
+use crate::warnings;
 
 /// The HTTP port (configuration docs: `ports { http = 4646 }`).
 pub const HTTP_PORT: u16 = 4646;
@@ -419,6 +420,7 @@ impl Agent {
     /// directory).
     #[allow(clippy::too_many_lines)] // the start in its order
     pub async fn start(args: &AgentArgs, ports: Ports, rng: Arc<dyn Rng>) -> anyhow::Result<Self> {
+        warnings::show();
         let key = args.encrypt.as_deref().map(parse_key).transpose()?;
         let server = args.server && !args.dev;
         let bind = args

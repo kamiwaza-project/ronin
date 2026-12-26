@@ -1499,3 +1499,107 @@ fn a_slow_filter_costs_no_election() {
         stop_all(agents).await;
     });
 }
+
+// --- The warnings of the Raft library ---
+
+/// What `test` writes to stderr in a process of its own, where only its agents
+/// show warnings; `None` in that process, which is to run the test.
+fn stderr_of(test: &str) -> Option<String> {
+    let own = "RONIN_TEST_IN_ITS_OWN_PROCESS";
+    if std::env::var_os(own).is_some() {
+        return None;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(own, "1")
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{shown}");
+    Some(shown)
+}
+
+/// Between the lines of the agents on stderr: from here on they stop.
+const STOPPING: &str = "the test stops the servers";
+
+/// Writes [`STOPPING`] to stderr, then stops `agents`.
+async fn stop_marked(agents: Vec<Agent>) {
+    use std::io::Write as _;
+    std::io::stderr()
+        .write_all(format!("{STOPPING}\n").as_bytes())
+        .unwrap();
+    stop_all(agents).await;
+}
+
+/// The warnings of openraft in `lines`: every line that starts with `raft: `,
+/// but ronin's own.
+fn warned(lines: &str) -> Vec<&str> {
+    let raft = lines.lines().filter(|l| l.starts_with("raft: "));
+    raft.filter(|l| !l.starts_with("raft: joined group "))
+        .collect()
+}
+
+// req: RFT-002 (raft restore Task 5: three healthy servers form a group, take
+// writes and a restore, change their leader and stop, all without a warning)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_healthy_cluster_shows_no_warning_of_raft() {
+    if let Some(shown) = stderr_of("a_healthy_cluster_shows_no_warning_of_raft") {
+        let (running, _) = shown.split_once(STOPPING).unwrap();
+        assert!(running.contains("raft: joined group "), "{shown}");
+        assert_eq!(warned(&shown), [""; 0], "{shown}");
+        return;
+    }
+    let (_dirs, mut agents) = three().await;
+    let leader = formed(&agents.iter().collect::<Vec<_>>(), 15).await;
+    voters(&agents[leader], 3).await;
+    register(&agents[leader], "before").await;
+    let r = put_snapshot(&agents[leader], &captured()).await;
+    assert_eq!(r, (200, String::new()));
+    let to = follower(leader);
+    let path = "/v1/operator/raft/transfer-leadership?id=";
+    let path = format!("{path}{}", uuid_of(&agents[to]));
+    let r = request(agents[leader].http_addr, "PUT", &path, "").await;
+    assert_eq!(status(&r), 200, "{r}");
+    all_follow(&agents, agents[to].rpc_addr()).await;
+    register(&agents[to], "after").await;
+    for agent in &agents {
+        has_job(agent, "after", 5).await;
+    }
+    // The leader last: it takes the others out of the group.
+    let last = agents.remove(to);
+    agents.push(last);
+    stop_marked(agents).await;
+}
+
+// req: RFT-002, RFT-004 (raft restore Task 5: a server that is down is named
+// once, not with every try; one that comes back with its ID, but without its
+// log, is reported: it has forgotten its vote and entries it confirmed)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_that_lost_its_log_is_reported() {
+    if let Some(shown) = stderr_of("a_voter_that_lost_its_log_is_reported") {
+        let (running, _) = shown.split_once(STOPPING).unwrap();
+        let lines = warned(running);
+        let of = |part: &str| lines.iter().filter(|l| l.contains(part)).count();
+        assert_eq!(of("raft: error replication to target="), 1, "{shown}");
+        assert_eq!(of(": follower log is reverted; "), 1, "{shown}");
+        return;
+    }
+    let (dirs, mut agents) = three().await;
+    let (f, ports, leader) = crash_a_follower(&mut agents).await;
+    register(&agents[leader], "while-down").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let server = dirs[f].path().join("server");
+    std::fs::remove_dir_all(server.join("snapshots")).unwrap();
+    for lost in ["raft.db", "raft-group"] {
+        std::fs::remove_file(server.join(lost)).unwrap();
+    }
+    let args = args(
+        ["a", "b", "c"][f],
+        dirs[f].path(),
+        Some(agents[leader].serf_addr()),
+    );
+    let back = once_closed(|| Agent::start(&args, ports, rng())).await;
+    has_job(&back, "while-down", 15).await;
+    agents.push(back);
+    stop_marked(agents).await;
+}
