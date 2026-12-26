@@ -31,6 +31,7 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 ## Decisions (provisional)
 
 - **Q1. A Raft that ends with a panic.** openraft sets `running_state` to an error before it ends, for a shutdown and for a failure. After a panic it does not: the metrics channel closes while `running_state` is still `Ok`. So `Ok` at the end of the channel means a panic, and the log halts with `raft: panicked`. The agent then stops as it does for every halt.
+  - *Amended after the review of Task 1:* openraft runs the state machine and the building of a snapshot in tasks of their own, and a panic there does not end the core. After one in `apply` the core notices only with its next command to that task; after one in `build_snapshot` it never does, so no snapshot is built and no log is purged until a restart. So a panic in `apply`, `build_snapshot` or `install_snapshot` halts the machine itself, with `raft: <what> panicked`.
 - **Q2. A damaged archive.** `has` keeps looking at name and size only: it runs for every `AppendEntries` that carries a restore entry, and hashing an archive takes seconds. Instead, whoever reads a file and finds that it is not its archive renames it to `<hash>.damaged`. From then on `has` says no, and the gate, `Ronin.Stage` and `commit_restore` pull it again. The machine still halts at the apply (FSM-2), and its message says what to do.
   - So that the damage is found before the entry is in the log, a server that is asked to take an archive it holds (`Ronin.Stage`, `commit_restore`) also has it decoded and staged, in the task that holds the pull's turn. Today it answers at once for a file of the right size, and the damage shows only at the apply. A state that is staged already is not decoded again.
   - Only a wrong hash, a wrong size or an archive that does not decode counts as damage. An I/O error does not: the file may be good.
@@ -66,6 +67,8 @@ The Global Constraints of `2026-12-23-raft-safety.md` bind this plan word for wo
 - [ ] **Step 3: Check the claim of Q1** against openraft 0.9.26 (`core/raft_core.rs`, `main`), and that `RaftLog::shutdown` never drops the core another way. Say in the report what you read.
 - [ ] **Step 4:** Read the files in `get_current_snapshot`, and in `build_snapshot` on a halted machine, inside `blocking(…)`, as `persist` is. Test: the existing tests of both paths stay green on a runtime of several threads.
 - [ ] **Step 5:** `docs/protocol/rpc.md` or `http-api.md`, wherever halts are described: a panic is one too. Gates, 5 runs of the Raft tests, commit.
+
+- [ ] **Step 6 (added after the review):** the amendment of Q1. Failing tests first, with a real openraft: a panic while an entry is applied, and one while a snapshot is built, each complete `RaftLog::halted`, and a write that waits is answered. The snapshot's halt must outlive the entries applied after it.
 
 ### Task 2: Damaged archives and a full disk
 
